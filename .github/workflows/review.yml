@@ -38,6 +38,9 @@ jobs:
             - Hygiene: errors wrapped with context; API changes reflected in the spec or README;
               the diff limited to what the ticket needs.
             A break of the standards or the design guide is BLOCKING, like a bug.
+            Judge only what the diff shows. How the author worked (for example whether tests were
+            written first) cannot be seen in a diff: do not block on it. Block on its result
+            instead: a criterion without a test, or a test that would pass without the change.
             Post inline comments only for real problems, each marked BLOCKING or NIT.
             Finish with one PR comment: a verdict line "Verdict: ready for human review" or
             "Verdict: changes needed", then the blocking items.
