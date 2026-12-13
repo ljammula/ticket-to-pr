@@ -22,7 +22,7 @@ done
 target="${1:?usage: install.sh [--force] [--hook] /path/to/repo | install.sh --update /path/to/repo}"
 here="$(cd "$(dirname "$0")" && pwd)"
 tpl="$here/template"
-[ -d "$target/.git" ] || { echo "not a git repo: $target" >&2; exit 1; }
+git -C "$target" rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repo: $target" >&2; exit 1; }  # a worktree has a .git file, not a folder
 
 # Files the kit owns: the same in every repo, so --update may replace them. Everything else
 # (scripts/check.sh, .golangci.yml, AGENTS.md, CI, settings) is tuned per repo and left alone.
