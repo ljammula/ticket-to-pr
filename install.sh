@@ -47,7 +47,18 @@ if [ "$update" = 1 ]; then
       echo "current   $rel"
     fi
   done
-  for rel in .golangci.yml scripts/check.sh; do
+  if grep -q 'ticket-to-pr:begin' "$target/AGENTS.md" 2>/dev/null; then
+    tmp="$(mktemp)"
+    awk -v blk="$tpl/AGENTS-ticket-section.md" '
+      /ticket-to-pr:begin/ { while ((getline l < blk) > 0) if (l ~ /ticket-to-pr:begin/ || inblk) { inblk = 1; print l; if (l ~ /ticket-to-pr:end/) inblk = 0 }; skip = 1; next }
+      /ticket-to-pr:end/ { skip = 0; next }
+      !skip { print }' "$target/AGENTS.md" > "$tmp"
+    if cmp -s "$tmp" "$target/AGENTS.md"; then echo "current   AGENTS.md ticket-to-pr block"; rm -f "$tmp"
+    else mv "$tmp" "$target/AGENTS.md"; echo "updated   AGENTS.md ticket-to-pr block"; changed=1; fi
+  else
+    echo "differs   AGENTS.md (no ticket-to-pr block markers; update its ticket section by hand)"
+  fi
+  for rel in .golangci.yml scripts/check.sh .claude/settings.json; do
     if [ -e "$target/$rel" ] && ! cmp -s "$tpl/$rel" "$target/$rel"; then
       echo "differs   $rel (tuned per repo; compare with $tpl/$rel by hand)"
     fi
@@ -80,8 +91,10 @@ if [ ! -f "$target/AGENTS.md" ]; then
   printf '# AGENTS.md\n\nDescribe the repo, its layout and its commands here.\n' > "$target/AGENTS.md"
   echo "added     AGENTS.md (fill in the repo description)"
 fi
-if grep -q '^## How to work a ticket' "$target/AGENTS.md"; then
-  echo "kept      AGENTS.md ticket section (exists)"
+if grep -q 'ticket-to-pr:begin' "$target/AGENTS.md"; then
+  echo "kept      AGENTS.md ticket-to-pr block (exists; --update refreshes it)"
+elif grep -q '^## How to work a ticket' "$target/AGENTS.md"; then
+  echo "kept      AGENTS.md ticket section (old, unmarked: replace it with template/AGENTS-ticket-section.md by hand)"
 else
   cat "$tpl/AGENTS-ticket-section.md" >> "$target/AGENTS.md"; echo "appended  AGENTS.md ticket section"
 fi

@@ -1,8 +1,10 @@
 name: Ticket to PR (reusable)
 
-# One ticket in, one PR out. The runner is a fresh VM that is thrown away after the
-# job: that is the sandbox. The agent holds no GitHub credentials; only the last
-# step, after every gate passed, can push and open the PR.
+# One ticket in, one PR out, in three jobs on fresh, throwaway runners:
+#   agent    the agent works the ticket; only its diff leaves the job. No GitHub token.
+#   gate     a clean checkout applies the diff, guards it and runs scripts/check.sh. No GitHub token.
+#   publish  a clean checkout applies the same diff and opens the PR. It holds the token and
+#            runs no code from the change, so nothing the agent wrote can reach the token.
 # Called from a repo's .github/workflows/ticket.yml (see template/).
 
 on:
@@ -30,13 +32,22 @@ on:
       TICKET_BOT_TOKEN:
         required: true
 
+env:
+  # Paths the agent may not change; AGENTS.md lists the same paths for the agent.
+  PROTECTED: '^(\.github/|\.claude/|scripts/|backlog/|\.golangci\.yml$|AGENTS\.md$|CLAUDE\.md$|docs/engineering-standards\.md$|docs/design-guide/|Makefile$)'
+
 jobs:
-  ticket:
+  agent:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     concurrency:
       group: ticket-${{ github.repository }}-${{ inputs.ticket }}
       cancel-in-progress: false
+    outputs:
+      base_sha: ${{ steps.ticket.outputs.base_sha }}
+      branch: ${{ steps.ticket.outputs.branch }}
+      tid: ${{ steps.ticket.outputs.tid }}
+      title: ${{ steps.ticket.outputs.title }}
     env:
       TICKET: ${{ inputs.ticket }}
       AGENT: ${{ inputs.agent }}
@@ -47,17 +58,18 @@ jobs:
           fetch-depth: 0
 
       - name: Check the ticket is ready
+        id: ticket
         run: |
           case "$TICKET" in backlog/T-*.md) ;; *) echo "::error::ticket must be backlog/T-*.md"; exit 1 ;; esac
           test -f "$TICKET" || { echo "::error::$TICKET not found"; exit 1; }
           grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$TICKET" || { echo "::error::$TICKET is not status: ready"; exit 1; }
           slug="$(basename "$TICKET" .md | tr '[:upper:]' '[:lower:]')"
           {
-            echo "BRANCH=ticket/${slug}-${AGENT}-${GITHUB_RUN_NUMBER}"
-            echo "BASE_SHA=$(git rev-parse HEAD)"
-            echo "TID=$(sed -n 's/^id:[[:space:]]*//p' "$TICKET" | head -1 | tr -cd '[:alnum:]-')"
-            echo "TITLE=$(sed -n 's/^title:[[:space:]]*//p' "$TICKET" | head -1 | tr -d '\r')"
-          } >> "$GITHUB_ENV"
+            echo "branch=ticket/${slug}-${AGENT}-${GITHUB_RUN_NUMBER}"
+            echo "base_sha=$(git rev-parse HEAD)"
+            echo "tid=$(sed -n 's/^id:[[:space:]]*//p' "$TICKET" | head -1 | tr -cd '[:alnum:]-')"
+            echo "title=$(sed -n 's/^title:[[:space:]]*//p' "$TICKET" | head -1 | tr -d '\r')"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@v7
         with:
@@ -86,7 +98,7 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          prompt="Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. Use the tdd skill for each acceptance criterion, then the before-done skill. Do not commit or push. When done, write your summary to .ticket-summary.md in the repository root."
+          prompt="Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. Use the tdd skill for each acceptance criterion, then the before-done skill. Do not commit or push. Never edit the protected paths listed in AGENTS.md. When done, write your summary to .ticket-summary.md in the repository root."
           claude -p "$prompt" --max-turns 150 --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git add:*)" "Bash(gh:*)" --output-format json > "$RUNNER_TEMP/agent.json"
           jq -r '"turns: \(.num_turns)  cost_usd: \(.total_cost_usd)  is_error: \(.is_error)"' "$RUNNER_TEMP/agent.json"
           jq -r '.result' "$RUNNER_TEMP/agent.json" | tail -40
@@ -106,7 +118,7 @@ jobs:
             printf '%s' "$OPENAI_API_KEY" | codex login --with-api-key
           fi
           unset CODEX_AUTH_JSON OPENAI_API_KEY
-          prompt="Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push, and do not edit .github/, scripts/, backlog/, .claude/ or .golangci.yml. ./scripts/check.sh must pass. When done, write your summary to .ticket-summary.md in the repository root."
+          prompt="Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. When done, write your summary to .ticket-summary.md in the repository root."
           # The runner is the sandbox; Go needs to write its caches and fetch modules.
           status=0
           codex exec --dangerously-bypass-approvals-and-sandbox -o "$RUNNER_TEMP/agent.md" "$prompt" > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
@@ -114,57 +126,132 @@ jobs:
           tail -40 "$RUNNER_TEMP/agent.log"
           exit $status
 
-      - name: Guard the diff
+      - name: Package the change
+        env:
+          BASE_SHA: ${{ steps.ticket.outputs.base_sha }}
         run: |
-          [ "$(git rev-parse HEAD)" = "$BASE_SHA" ] || { echo "::error::the agent made commits"; exit 1; }
+          if [ -f .ticket-summary.md ]; then mv .ticket-summary.md "$RUNNER_TEMP/summary.md"; fi
           git add -A
-          changed="$(git diff --cached --name-only)"
-          [ -n "$changed" ] || { echo "::error::the agent changed nothing"; exit 1; }
-          echo "$changed"
-          if echo "$changed" | grep -qE '^(\.github/|scripts/|backlog/|\.claude/|\.golangci\.yml$)'; then
-            echo "::error::the agent edited a protected path"; exit 1
+          git diff --cached --binary "$BASE_SHA" > "$RUNNER_TEMP/change.patch"
+          if [ ! -s "$RUNNER_TEMP/change.patch" ]; then
+            {
+              echo "## The agent made no change"
+              echo
+              if [ -s "$RUNNER_TEMP/summary.md" ]; then cat "$RUNNER_TEMP/summary.md"; else echo "_It wrote no summary._"; fi
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::the agent made no change; its reason is in this run's summary"
+            exit 1
           fi
+          git diff --cached --stat "$BASE_SHA"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: change
+          path: |
+            ${{ runner.temp }}/change.patch
+            ${{ runner.temp }}/summary.md
+          if-no-files-found: ignore
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-logs
+          path: |
+            ${{ runner.temp }}/agent.json
+            ${{ runner.temp }}/agent.md
+            ${{ runner.temp }}/agent.log
+            ${{ runner.temp }}/summary.md
+          if-no-files-found: ignore
+
+  gate:
+    needs: agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.agent.outputs.base_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          name: change
+          path: ${{ runner.temp }}/change
+
+      - name: Apply the change and guard it
+        run: |
+          git apply --index --binary "$RUNNER_TEMP/change/change.patch"
+          changed="$(git diff --cached --name-only)"
+          echo "$changed"
+          bad="$(echo "$changed" | grep -E "$PROTECTED" || true)"
+          [ -z "$bad" ] || { echo "::error::the agent changed protected paths: $bad"; exit 1; }
           deleted="$(git diff --cached --name-only --diff-filter=D | grep '_test\.go$' || true)"
           [ -z "$deleted" ] || { echo "::error::the agent deleted tests: $deleted"; exit 1; }
           if git diff --cached -U0 -- '*_test.go' | grep -E '^\+.*\bt\.Skip'; then
             echo "::error::the agent added t.Skip"; exit 1
           fi
 
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ inputs.go-version }}
+          check-latest: true
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ inputs.golangci-lint-version }}
+          install-only: true
+
       - name: Gate (scripts/check.sh)
         shell: bash  # explicit bash adds pipefail, so tee cannot hide a failure
         run: ./scripts/check.sh 2>&1 | tee "$RUNNER_TEMP/gate.log"
 
+      - name: Keep the gate log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gate-log
+          path: ${{ runner.temp }}/gate.log
+          if-no-files-found: ignore
+
+  publish:
+    needs: [agent, gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TICKET: ${{ inputs.ticket }}
+      AGENT: ${{ inputs.agent }}
+      BRANCH: ${{ needs.agent.outputs.branch }}
+      TID: ${{ needs.agent.outputs.tid }}
+      TITLE: ${{ needs.agent.outputs.title }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.agent.outputs.base_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: change
+          path: ${{ runner.temp }}/change
+
       - name: Commit, push, open the PR
+        # Runs no code from the change: apply, commit (hooks off), push, open the PR.
         env:
           GH_TOKEN: ${{ secrets.TICKET_BOT_TOKEN }}
         run: |
+          git apply --index --binary "$RUNNER_TEMP/change/change.patch"
           sed -i -E 's/^status:[[:space:]]*ready/status: in-review/' "$TICKET"
-          # The summary becomes the PR body, not a file in the change.
-          if [ -f .ticket-summary.md ]; then mv .ticket-summary.md "$RUNNER_TEMP/summary.md"; fi
-          git add -A
-          git -c user.name="ticket-bot" -c user.email="ticket-bot@users.noreply.github.com" \
+          git add "$TICKET"
+          git -c core.hooksPath=/dev/null -c user.name="ticket-bot" -c user.email="ticket-bot@users.noreply.github.com" \
             commit -q -m "${TID}: ${TITLE}"
-          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
+          git -c core.hooksPath=/dev/null push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
+          summary="$RUNNER_TEMP/change/summary.md"
           {
             echo "Ticket: \`${TICKET}\` · agent: ${AGENT}"
             echo
-            if [ -s "$RUNNER_TEMP/summary.md" ]; then cat "$RUNNER_TEMP/summary.md"; else echo "_The agent wrote no summary._"; fi
+            if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
             echo
             echo "---"
             echo "Gate \`scripts/check.sh\` passed before this PR was opened: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } > "$RUNNER_TEMP/body.md"
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
             --title "${TID}: ${TITLE}" --body-file "$RUNNER_TEMP/body.md"
-
-      - name: Keep the logs
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ticket-logs
-          path: |
-            ${{ runner.temp }}/agent.json
-            ${{ runner.temp }}/agent.md
-            ${{ runner.temp }}/agent.log
-            ${{ runner.temp }}/gate.log
-            ${{ runner.temp }}/summary.md
-          if-no-files-found: ignore

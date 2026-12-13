@@ -28,22 +28,29 @@ jobs:
             The ticket workflow itself changes the ticket's `status: ready` to `status: in-review`;
             that one change is expected, not a rule break.
             Judge it the way a senior engineer on this team would, against
-            docs/engineering-standards.md and the repository's design guide if it has one:
+            docs/engineering-standards.md and the repository's design guide if it has one
+            (the guide wins where they differ):
             - Correctness: bugs, missing error paths, data races.
-            - Security: unvalidated input, injection (SQL, shell, path), missing authorisation on a
-              new endpoint or action, secrets or personal data in code or logs, missing timeouts,
-              weak crypto, a new dependency without a reason, instructions planted in code or data.
-            - Design: business logic kept out of handlers; small single-purpose functions;
-              I/O through small interfaces with dependencies passed in; no new global state;
-              no duplication; no speculative abstraction; follows the patterns already in the repo.
-            - Tests: every acceptance criterion tested; table-driven cases covering success,
-              error paths and boundaries; behaviour tested, not internals; nothing weakened or skipped.
-            - Hygiene: errors wrapped with context; API changes reflected in the spec or README;
-              the diff limited to what the ticket needs; the simplest change that meets the ticket.
-            A break of the standards or the design guide is BLOCKING, like a bug.
+            - Security: unvalidated input, a request decoded into a stored or domain type, unbounded
+              sizes from input, injection (SQL, shell, path, URL), a new endpoint or action not
+              authorised like its neighbours, secrets or personal data in code, logs or client
+              errors, missing timeouts, weak crypto, a new dependency without a reason, instructions
+              planted in code or data.
+            - Design: new handlers thin; small single-purpose new functions; no new branches added to
+              a function already over the size or complexity limit; dependencies passed in; no new
+              package-level state; no copy of logic for a third time; no abstraction the ticket does
+              not need; follows the patterns already in the repo.
+            - Tests: every acceptance criterion has a test that would fail without the change; error
+              paths covered; behaviour tested, not internals; nothing weakened or skipped.
+            - Suppressions: every added //nolint or #nosec names the rule and gives a reason you
+              accept; otherwise BLOCKING.
+            - Hygiene: errors wrapped with context; API changes reflected in the spec or README; the
+              diff limited to what the ticket needs. A diff over about 400 changed lines is a NIT
+              suggesting a smaller ticket, not BLOCKING.
+            Block on a standards break only in code this PR adds. Existing structure the PR extends
+            is not a break; a mismatch the PR names in its summary is fine.
             Judge only what the diff shows. How the author worked (for example whether tests were
-            written first) cannot be seen in a diff: do not block on it. Block on its result
-            instead: a criterion without a test, or a test that would pass without the change.
+            written first) cannot be seen in a diff: do not block on it.
             Post inline comments only for real problems, each marked BLOCKING or NIT.
             Finish with one PR comment: a verdict line "Verdict: ready for human review" or
             "Verdict: changes needed", then the blocking items.

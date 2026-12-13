@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-COVERAGE_MIN="${COVERAGE_MIN:-0}"   # set to the repo's current unit coverage, rounded down
+COVERAGE_MIN="${COVERAGE_MIN:-0}"   # optional floor on total unit coverage; the real check is that every criterion has a test
 LINT_BASE="${LINT_BASE:-origin/main}"  # lint reports only issues new since main: the existing code predates the linter
 
 step() { printf '\n== %s\n' "$1"; }
@@ -37,7 +37,7 @@ awk -v t="$total" -v m="$COVERAGE_MIN" 'BEGIN { exit !(t >= m) }' \
   || { echo "coverage ${total}% is below ${COVERAGE_MIN}%"; exit 1; }
 
 step "govulncheck"
-go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...   # pinned: bump on purpose, not by surprise
 
 # Integration tests, if the repo has them: set INTEGRATION_CMD below, e.g. "make verify".
 INTEGRATION_CMD="${INTEGRATION_CMD:-}"
