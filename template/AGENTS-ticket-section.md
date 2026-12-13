@@ -5,13 +5,19 @@
 `go test -race` with a coverage floor, govulncheck, and the integration tests if the repo has them.
 It must pass before you finish.
 
+## Engineering standards
+
+Every change meets `docs/engineering-standards.md` (and the repository's own design guide, if it
+has one, which wins where they differ). A change that works but breaks the standards is not done.
+
 ## How to work a ticket
 
 Tickets are markdown files in `backlog/`.
 
-1. Read the ticket file and this file. Find the code the ticket touches before writing anything.
+1. Read the ticket file, this file and the engineering standards. Find the code the ticket touches,
+   and the patterns around it, before writing anything.
 2. Use the `tdd` skill: write a failing test for each acceptance criterion, see it fail, then make it pass.
-3. Use the `before-done` skill before you stop.
+3. Use the `before-done` skill before you stop. It includes a self-review against the standards.
 4. Never edit `.github/`, `scripts/check.sh`, `.golangci.yml` or `backlog/` files, never lower the
    coverage threshold, never skip, delete or weaken an existing test. If the ticket seems to need
    one of these, stop and say so in your summary instead.

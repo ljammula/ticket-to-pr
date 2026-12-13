@@ -27,9 +27,17 @@ jobs:
             is implemented and covered by a test; list any that are not.
             The ticket workflow itself changes the ticket's `status: ready` to `status: in-review`;
             that one change is expected, not a rule break.
-            Look for: correctness bugs, missing error paths, unsafe input handling, data-race risks,
-            API changes missing from the repo's API spec or README, weakened or skipped tests,
-            and breaks of the rules in AGENTS.md.
+            Judge it the way a senior engineer on this team would, against
+            docs/engineering-standards.md and the repository's design guide if it has one:
+            - Correctness: bugs, missing error paths, unsafe input handling, data races.
+            - Design: business logic kept out of handlers; small single-purpose functions;
+              I/O through small interfaces with dependencies passed in; no new global state;
+              no duplication; no speculative abstraction; follows the patterns already in the repo.
+            - Tests: every acceptance criterion tested; table-driven cases covering success,
+              error paths and boundaries; behaviour tested, not internals; nothing weakened or skipped.
+            - Hygiene: errors wrapped with context; API changes reflected in the spec or README;
+              the diff limited to what the ticket needs.
+            A break of the standards or the design guide is BLOCKING, like a bug.
             Post inline comments only for real problems, each marked BLOCKING or NIT.
             Finish with one PR comment: a verdict line "Verdict: ready for human review" or
             "Verdict: changes needed", then the blocking items.

@@ -86,7 +86,7 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          prompt="Work the ticket in ${TICKET}. Follow AGENTS.md. Use the tdd skill for each acceptance criterion, then the before-done skill. Do not commit or push. When done, write your summary to .ticket-summary.md in the repository root."
+          prompt="Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. Use the tdd skill for each acceptance criterion, then the before-done skill. Do not commit or push. When done, write your summary to .ticket-summary.md in the repository root."
           claude -p "$prompt" --max-turns 150 --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git add:*)" "Bash(gh:*)" --output-format json > "$RUNNER_TEMP/agent.json"
           jq -r '"turns: \(.num_turns)  cost_usd: \(.total_cost_usd)  is_error: \(.is_error)"' "$RUNNER_TEMP/agent.json"
           jq -r '.result' "$RUNNER_TEMP/agent.json" | tail -40
@@ -106,7 +106,7 @@ jobs:
             printf '%s' "$OPENAI_API_KEY" | codex login --with-api-key
           fi
           unset CODEX_AUTH_JSON OPENAI_API_KEY
-          prompt="Work the ticket in ${TICKET}. Follow AGENTS.md. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push, and do not edit .github/, scripts/, backlog/, .claude/ or .golangci.yml. ./scripts/check.sh must pass. When done, write your summary to .ticket-summary.md in the repository root."
+          prompt="Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push, and do not edit .github/, scripts/, backlog/, .claude/ or .golangci.yml. ./scripts/check.sh must pass. When done, write your summary to .ticket-summary.md in the repository root."
           # The runner is the sandbox; Go needs to write its caches and fetch modules.
           status=0
           codex exec --dangerously-bypass-approvals-and-sandbox -o "$RUNNER_TEMP/agent.md" "$prompt" > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
