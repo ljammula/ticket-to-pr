@@ -1,0 +1,22 @@
+name: Claude (fix on request)
+
+# Comment "@claude <what to fix>" on a PR and Claude pushes a fix to that PR's branch.
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+jobs:
+  claude:
+    if: |
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude'))
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    uses: ljammula/ticket-to-pr/.github/workflows/fix.yml@v1
+    secrets: inherit

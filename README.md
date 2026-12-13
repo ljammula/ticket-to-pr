@@ -1,0 +1,45 @@
+# ticket-to-pr
+
+A markdown ticket goes in; a pull request comes out for a person to review.
+
+An agent (Claude Code or Codex) works the ticket on a throwaway GitHub Actions runner, test-first.
+The PR opens only after the repo's gate passes. CI runs the gate again with a secret scan, Claude
+reviews the PR, and you review and merge. Nothing merges without you.
+
+Built for Go repos on GitHub.
+
+## What is in here
+
+| Path | What it is |
+|---|---|
+| `.github/workflows/ticket.yml` | Reusable: runs one ticket and opens the PR |
+| `.github/workflows/review.yml` | Reusable: Claude reviews a PR against its ticket and `AGENTS.md` |
+| `.github/workflows/fix.yml` | Reusable: `@claude <what to fix>` on a PR pushes a fix |
+| `template/` | Files `install.sh` copies into a repo: workflow stubs that call the above, `scripts/check.sh` (the gate), CI, agent settings, the `tdd` and `before-done` skills, the ticket template |
+| `install.sh` | Copies `template/` into a repo without overwriting anything, then prints the setup steps |
+
+## Install in a repo
+
+```bash
+./install.sh /path/to/repo
+```
+
+Then follow the steps it prints: tune `scripts/check.sh`, describe the repo in `AGENTS.md`, add the
+secrets, protect `main`.
+
+## Run a ticket
+
+1. Copy `backlog/TEMPLATE.md` to `backlog/T-NNN-short-name.md`, fill it in, set `status: ready`, merge it.
+2. Actions tab, **Ticket to PR**, give the ticket path and pick the agent. Or:
+   `gh workflow run ticket.yml -f ticket=backlog/T-NNN-short-name.md -f agent=claude`
+
+## Changing the kit
+
+Repos call the workflows at `@v1`. Try a change on `ljammula/ticket-to-pr-sandbox` first, then move the tag:
+`git tag -f v1 && git push -f origin v1`.
+
+## Limits
+
+- The repo's own review is the last gate. The agent's PR can be wrong; the gate and review catch a lot, not everything.
+- Go only: the gate and the runner setup assume Go and golangci-lint.
+- Workflows in a company org cannot call this personal repo; fork it into the org.

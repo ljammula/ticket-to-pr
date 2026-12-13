@@ -1,0 +1,15 @@
+name: Claude review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    uses: ljammula/ticket-to-pr/.github/workflows/review.yml@v1
+    secrets: inherit

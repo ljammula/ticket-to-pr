@@ -1,0 +1,26 @@
+name: Ticket to PR
+
+# Runs one backlog ticket through an agent and opens a PR. The steps live in
+# ljammula/ticket-to-pr; this file only starts them.
+on:
+  workflow_dispatch:
+    inputs:
+      ticket:
+        description: "Ticket file, e.g. backlog/T-001-example.md"
+        required: true
+      agent:
+        description: "Agent that works the ticket"
+        type: choice
+        options: [claude, codex]
+        default: claude
+
+permissions:
+  contents: read
+
+jobs:
+  ticket:
+    uses: ljammula/ticket-to-pr/.github/workflows/ticket.yml@v1
+    with:
+      ticket: ${{ inputs.ticket }}
+      agent: ${{ inputs.agent }}
+    secrets: inherit
