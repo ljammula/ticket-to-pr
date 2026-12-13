@@ -24,6 +24,9 @@ Built for Go repos on GitHub.
 ./install.sh /path/to/repo
 ```
 
+Add `--hook` to also install a git pre-push hook that runs `scripts/check.sh` before every push
+(skip it once with `git push --no-verify`).
+
 Then follow the steps it prints: tune `scripts/check.sh`, describe the repo in `AGENTS.md`, add the
 secrets, protect `main`.
 
@@ -32,6 +35,11 @@ secrets, protect `main`.
 1. Copy `backlog/TEMPLATE.md` to `backlog/T-NNN-short-name.md`, fill it in, set `status: ready`, merge it.
 2. Actions tab, **Ticket to PR**, give the ticket path and pick the agent. Or:
    `gh workflow run ticket.yml -f ticket=backlog/T-NNN-short-name.md -f agent=claude`
+
+## Check locally before pushing
+
+- In a repo: `git fetch origin && ./scripts/check.sh` runs the same gate as CI. `SKIP_INTEGRATION=1` skips integration tests for a quick pass.
+- In this kit: `actionlint` checks every workflow; CI runs it too.
 
 ## Changing the kit
 

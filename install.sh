@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
-# Copy the ticket-to-pr files into a Go repo. Never overwrites a file that exists
-# (pass --force to replace the workflow stubs only). Run from anywhere:
-#   ./install.sh [--force] /path/to/repo
+# Copy the ticket-to-pr files into a Go repo. Never overwrites a file that exists.
+#   --force  replace the workflow stubs (only those)
+#   --hook   add a git pre-push hook that runs scripts/check.sh before every push
+# Run from anywhere:
+#   ./install.sh [--force] [--hook] /path/to/repo
 set -euo pipefail
 
-force=0
-if [ "${1:-}" = "--force" ]; then force=1; shift; fi
-target="${1:?usage: install.sh [--force] /path/to/repo}"
+force=0; hook=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --force) force=1; shift ;;
+    --hook) hook=1; shift ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+target="${1:?usage: install.sh [--force] [--hook] /path/to/repo}"
 here="$(cd "$(dirname "$0")" && pwd)"
 tpl="$here/template"
 [ -d "$target/.git" ] || { echo "not a git repo: $target" >&2; exit 1; }
@@ -44,6 +53,24 @@ touch "$target/.gitignore"
 for line in .ticket-summary.md coverage.out; do
   grep -qxF "$line" "$target/.gitignore" || { echo "$line" >> "$target/.gitignore"; echo "ignored   $line"; }
 done
+
+if [ "$hook" = 1 ]; then
+  hooks="$(git -C "$target" rev-parse --git-path hooks)"
+  case "$hooks" in /*) ;; *) hooks="$target/$hooks" ;; esac
+  if [ -e "$hooks/pre-push" ]; then
+    echo "kept      pre-push hook (exists; add ./scripts/check.sh to it yourself)"
+  else
+    mkdir -p "$hooks"
+    cat > "$hooks/pre-push" <<'HOOK'
+#!/bin/sh
+# Added by ticket-to-pr: run the gate before every push. Skip once with: git push --no-verify
+cd "$(git rev-parse --show-toplevel)" || exit 1
+git fetch -q origin 2>/dev/null || true
+exec ./scripts/check.sh
+HOOK
+    chmod +x "$hooks/pre-push"; echo "added     pre-push hook (runs scripts/check.sh)"
+  fi
+fi
 
 cat <<'MSG'
 
