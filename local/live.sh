@@ -8,7 +8,7 @@
 # the keychain: security add-generic-password -s ticket-to-pr -a <NAME> -w
 # The command is the repo's scripts/check-live.sh. Use test keys with a spending cap.
 set -euo pipefail
-# shellcheck source=run.sh
+# shellcheck source=local/run.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/run.sh"
 
 main_live() {
@@ -37,7 +37,7 @@ main_live() {
   [ -n "$names" ] || die "origin/$default has no .ticket-to-pr/secrets listing the key names"
   git -C "$repo" cat-file -e "$sha:scripts/check-live.sh" 2>/dev/null || die "PR #$pr has no scripts/check-live.sh"
 
-  say "PR #$pr at ${sha:0:12}: these commits will run with keys $(echo $names | tr '\n' ' ')"
+  say "PR #$pr at ${sha:0:12}: these commits will run with keys $(echo "$names" | tr '\n' ' ')"
   git -C "$repo" log --oneline "origin/$default..$sha" >&2
   git -C "$repo" diff --stat "origin/$default...$sha" | tail -1 >&2
   if [ "$yes" != 1 ]; then
@@ -75,7 +75,7 @@ main_live() {
   say "live tests $verdict on ${sha:0:12}; log $run/live.log"
   if [ "$comment" = 1 ]; then
     {
-      echo "[live] $verdict on \`${sha:0:12}\`: \`scripts/check-live.sh\` with keys $(echo $names | tr '\n' ' '), run after review."
+      echo "[live] $verdict on \`${sha:0:12}\`: \`scripts/check-live.sh\` with keys $(echo "$names" | tr '\n' ' '), run after review."
       echo; echo '<details><summary>Log (end)</summary>'; echo; echo '```'; tail -40 "$run/live.log"; echo '```'; echo '</details>'
     } > "$run/comment.md"
     (cd "$repo" && gh pr comment "$pr" --body-file "$run/comment.md" >/dev/null)

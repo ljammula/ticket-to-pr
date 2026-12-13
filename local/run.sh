@@ -110,7 +110,8 @@ guard() {  # guard <work> <base>: stage the change and refuse protected paths, d
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
   bad="$(git -C "$work" diff --cached --name-only --diff-filter=D "$base" | grep -E "$TEST_FILE" || true)"
   [ -z "$bad" ] || { say "the agent deleted tests: $bad"; return 1; }
-  if git -C "$work" diff --cached -U0 "$base" | grep -E '^\+' | grep -qE "$SKIP_ADDED"; then
+  local added; added="$(git -C "$work" diff --cached -U0 "$base" | grep -E '^\+' || true)"
+  if grep -qE "$SKIP_ADDED" <<<"$added"; then
     say "the agent added a skipped or focused test"; return 1
   fi
 }
