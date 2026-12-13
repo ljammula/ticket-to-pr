@@ -20,5 +20,5 @@ jobs:
           ./actionlint -color .github/workflows/*.yml template/.github/workflows/*.yml
       - name: shellcheck and syntax of the scripts
         run: |
-          bash -n install.sh template/scripts/check.sh
-          shellcheck install.sh template/scripts/check.sh
+          bash -n install.sh template/scripts/check.sh local/*.sh stacks/*/check.sh
+          shellcheck -x install.sh template/scripts/check.sh local/*.sh stacks/*/check.sh

@@ -79,9 +79,10 @@ detect_stack() {
   [ -f "$target/go.mod" ] && found="$found go"
   { [ -f "$target/pyproject.toml" ] || [ -f "$target/setup.py" ] || ls "$target"/requirements*.txt >/dev/null 2>&1; } && found="$found python"
   [ -f "$target/package.json" ] && found="$found node"
-  set -- $found
-  [ $# = 1 ] || { echo "cannot tell the stack (found:${found:- nothing} at the top level): pass --stack go|python|node" >&2; exit 2; }
-  echo "$1"
+  found="${found# }"
+  case "$found" in go|python|node) echo "$found" ;;
+    *) echo "cannot tell the stack (found: ${found:-nothing} at the top level): pass --stack go|python|node" >&2; exit 2 ;;
+  esac
 }
 [ -n "$stack" ] || stack="$(detect_stack)"
 case "$stack" in go|python|node) ;; *) echo "--stack is go, python or node" >&2; exit 2 ;; esac
