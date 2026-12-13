@@ -47,6 +47,8 @@
       "Write(backlog/**)",
       "Edit(.golangci.yml)",
       "Write(.golangci.yml)",
+      "Edit(**/.golangci.yml)",
+      "Write(**/.golangci.yml)",
       "Edit(AGENTS.md)",
       "Write(AGENTS.md)",
       "Edit(CLAUDE.md)",

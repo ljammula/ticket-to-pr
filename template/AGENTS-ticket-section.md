@@ -14,7 +14,7 @@ one (the guide wins where they differ). A change that works but breaks them is n
 ## Protected files
 
 Never edit, add or delete anything under these paths. The workflow refuses a change that does:
-`.github/`, `.claude/`, `scripts/`, `backlog/`, `.golangci.yml`, `AGENTS.md`, `CLAUDE.md`,
+`.github/`, `.claude/`, `scripts/`, `backlog/`, `.golangci.yml` (in any folder), `AGENTS.md`, `CLAUDE.md`,
 `docs/engineering-standards.md`, `docs/design-guide/`, `Makefile`.
 
 ## How to work a ticket
