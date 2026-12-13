@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Copy the ticket-to-pr files into a Go repo. Never overwrites a file that exists.
+# Copy the ticket-to-pr files into a Go, Python or Node repo. Never overwrites a file that exists.
+#   --stack go|python|node  which gate to install (default: detected from go.mod, pyproject.toml /
+#            requirements.txt / setup.py, or package.json)
+#   --local  for local/run.sh only: no GitHub Actions workflows
 #   --force  replace the workflow stubs (only those)
 #   --hook   add a git pre-push hook that runs scripts/check.sh before every push
 #   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
@@ -9,12 +12,14 @@
 #   ./install.sh --update /path/to/repo
 set -euo pipefail
 
-force=0; hook=0; update=0
+force=0; hook=0; update=0; stack=""; local_only=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) force=1; shift ;;
     --hook) hook=1; shift ;;
     --update) update=1; shift ;;
+    --stack) stack="${2:-}"; shift 2 ;;
+    --local) local_only=1; shift ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -69,8 +74,22 @@ if [ "$update" = 1 ]; then
   exit 0
 fi
 
+detect_stack() {
+  local found=""
+  [ -f "$target/go.mod" ] && found="$found go"
+  { [ -f "$target/pyproject.toml" ] || [ -f "$target/setup.py" ] || ls "$target"/requirements*.txt >/dev/null 2>&1; } && found="$found python"
+  [ -f "$target/package.json" ] && found="$found node"
+  set -- $found
+  [ $# = 1 ] || { echo "cannot tell the stack (found:${found:- nothing} at the top level): pass --stack go|python|node" >&2; exit 2; }
+  echo "$1"
+}
+[ -n "$stack" ] || stack="$(detect_stack)"
+case "$stack" in go|python|node) ;; *) echo "--stack is go, python or node" >&2; exit 2 ;; esac
+echo "stack     $stack$([ "$local_only" = 1 ] && echo ' (local runner only)')"
+
 copy() {  # copy <relative path>
   local rel="$1" src="$tpl/$1" dst="$target/$1"
+  if [ "$rel" = scripts/check.sh ] && [ "$stack" != go ]; then src="$here/stacks/$stack/check.sh"; fi
   if [ -e "$dst" ]; then
     if [ "$force" = 1 ] && [[ "$rel" == .github/workflows/* ]]; then
       cp "$src" "$dst"; echo "replaced  $rel"
@@ -83,6 +102,10 @@ copy() {  # copy <relative path>
 }
 
 (cd "$tpl" && find . -type f ! -name AGENTS-ticket-section.md | sed 's#^\./##' | sort) | while read -r rel; do
+  case "$rel" in
+    .github/*) [ "$local_only" = 1 ] && continue ;;
+    .golangci.yml) [ "$stack" = go ] || continue ;;
+  esac
   copy "$rel"
 done
 chmod +x "$target/scripts/check.sh"
@@ -101,7 +124,7 @@ fi
 [ -f "$target/CLAUDE.md" ] || { echo '@AGENTS.md' > "$target/CLAUDE.md"; echo "added     CLAUDE.md"; }
 
 touch "$target/.gitignore"
-for line in .ticket-summary.md coverage.out; do
+for line in .ticket-summary.md .ticket-gate.log .ticket.md coverage.out; do
   grep -qxF "$line" "$target/.gitignore" || { echo "$line" >> "$target/.gitignore"; echo "ignored   $line"; }
 done
 
@@ -121,6 +144,20 @@ exec ./scripts/check.sh
 HOOK
     chmod +x "$hooks/pre-push"; echo "added     pre-push hook (runs scripts/check.sh)"
   fi
+fi
+
+if [ "$local_only" = 1 ]; then
+cat <<'MSG'
+
+Next, in this order:
+  1. scripts/check.sh: point it at the code (the cd at the top) and run it until it passes on main.
+  2. AGENTS.md: describe the repo, its layout and its conventions above the ticket section.
+  3. Optional: .ticket-to-pr/compose.yml for local services the tests need (no keys).
+     Optional: scripts/check-live.sh for tests that need keys, and .ticket-to-pr/secrets naming them.
+  4. Commit on a branch, open a PR, merge it.
+  5. Run tickets: <kit>/local/run.sh <repo> <ticket.md>... (see <kit>/local/README.md)
+MSG
+exit 0
 fi
 
 cat <<'MSG'

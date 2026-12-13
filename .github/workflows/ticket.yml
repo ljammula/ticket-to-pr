@@ -34,7 +34,7 @@ on:
 
 env:
   # Paths the agent may not change; AGENTS.md lists the same paths for the agent.
-  PROTECTED: '^(\.github/|\.claude/|scripts/|backlog/|(.*/)?\.golangci\.yml$|AGENTS\.md$|CLAUDE\.md$|docs/engineering-standards\.md$|docs/design-guide/|Makefile$)'
+  PROTECTED: '^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|docs/engineering-standards\.md$|docs/design-guide/|Makefile$)|(^|/)(\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
 
 jobs:
   agent:
