@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Run the tests that need keys, on a PR you have read, and post the result to the PR.
+#
+#   local/live.sh [--yes] [--no-comment] <repo-dir> <PR number>
+#
+# The PR's code runs in the same box as run.sh, which now gets the keys named in the default
+# branch's .ticket-to-pr/secrets (one name per line). Each value comes from the environment or
+# the keychain: security add-generic-password -s ticket-to-pr -a <NAME> -w
+# The command is the repo's scripts/check-live.sh. Use test keys with a spending cap.
+set -euo pipefail
+# shellcheck source=run.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/run.sh"
+
+main_live() {
+  local yes=0 comment=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes) yes=1; shift ;;
+      --no-comment) comment=0; shift ;;
+      -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+      -*) die "unknown option $1" ;;
+      *) break ;;
+    esac
+  done
+  [ $# = 2 ] || die "usage: live.sh [--yes] [--no-comment] <repo-dir> <PR number>"
+  local repo pr; repo="$(cd "$1" && pwd)"; pr="$2"
+  case "$pr" in *[!0-9]*) die "PR must be a number" ;; esac
+
+  git -C "$repo" fetch -q origin "+refs/pull/$pr/head:refs/remotes/origin/pr/$pr"
+  local default sha
+  default="$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"; default="${default:-main}"
+  sha="$(git -C "$repo" rev-parse "origin/pr/$pr")"
+
+  # Names and dependencies come from the default branch, never from the PR.
+  local names
+  names="$(git -C "$repo" show "origin/$default:.ticket-to-pr/secrets" 2>/dev/null | sed 's/#.*//' | tr -d ' \r' | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' || true)"
+  [ -n "$names" ] || die "origin/$default has no .ticket-to-pr/secrets listing the key names"
+  git -C "$repo" cat-file -e "$sha:scripts/check-live.sh" 2>/dev/null || die "PR #$pr has no scripts/check-live.sh"
+
+  say "PR #$pr at ${sha:0:12}: these commits will run with keys $(echo $names | tr '\n' ' ')"
+  git -C "$repo" log --oneline "origin/$default..$sha" >&2
+  git -C "$repo" diff --stat "origin/$default...$sha" | tail -1 >&2
+  if [ "$yes" != 1 ]; then
+    printf 'Have you reviewed exactly this code? Run it with the keys [y/N] ' >&2
+    local answer; read -r answer; [ "$answer" = y ] || die "not run"
+  fi
+
+  local n env_args=()
+  for n in $names; do
+    if [ -z "${!n:-}" ]; then
+      local v; v="$(keychain "$n" || true)"
+      [ -n "$v" ] || die "no value for $n: export it or security add-generic-password -s ticket-to-pr -a $n -w"
+      export "$n=$v"
+    fi
+    env_args+=(-e "$n")
+  done
+
+  need_docker; ensure_image 0
+  local stamp run work net=bridge proj="" status=0
+  stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-live-pr$pr"; work="$run/work"
+  mkdir -p "$run/home"; chmod 700 "$run"
+  git clone -q --no-hardlinks "$repo" "$work"
+  git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*"
+  git -C "$work" checkout -q --detach "$sha"
+  if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/compose.yml" 2>/dev/null; then
+    git -C "$repo" show "origin/$default:.ticket-to-pr/compose.yml" > "$run/compose.yml"
+    proj="tp-live-$stamp"; docker compose -p "$proj" -f "$run/compose.yml" up -d --wait >/dev/null
+    net="${proj}_default"
+  fi
+  box "tp-live-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${env_args[@]}" -- \
+    ./scripts/check-live.sh > "$run/live.log" 2>&1 || status=$?
+  [ -z "$proj" ] || docker compose -p "$proj" -f "$run/compose.yml" down -v >/dev/null 2>&1 || true
+
+  local verdict=passed; [ "$status" = 0 ] || verdict="failed (exit $status)"
+  say "live tests $verdict on ${sha:0:12}; log $run/live.log"
+  if [ "$comment" = 1 ]; then
+    {
+      echo "[live] $verdict on \`${sha:0:12}\`: \`scripts/check-live.sh\` with keys $(echo $names | tr '\n' ' '), run after review."
+      echo; echo '<details><summary>Log (end)</summary>'; echo; echo '```'; tail -40 "$run/live.log"; echo '```'; echo '</details>'
+    } > "$run/comment.md"
+    (cd "$repo" && gh pr comment "$pr" --body-file "$run/comment.md" >/dev/null)
+  fi
+  [ "$status" = 0 ]
+}
+
+main_live "$@"
