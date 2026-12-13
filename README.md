@@ -36,6 +36,18 @@ secrets, protect `main`.
 2. Actions tab, **Ticket to PR**, give the ticket path and pick the agent. Or:
    `gh workflow run ticket.yml -f ticket=backlog/T-NNN-short-name.md -f agent=claude`
 
+## Update a repo to the latest kit
+
+The workflows update by themselves through `@v1`. The copied files that every repo shares (the
+standards, the `tdd` and `before-done` skills, the ticket template) update with:
+
+```bash
+./install.sh --update /path/to/repo
+```
+
+It never touches the files a repo tunes for itself (`scripts/check.sh`, `.golangci.yml`, `AGENTS.md`);
+it lists them if they differ from the template, for you to compare.
+
 ## Check locally before pushing
 
 - In a repo: `git fetch origin && ./scripts/check.sh` runs the same gate as CI. `SKIP_INTEGRATION=1` skips integration tests for a quick pass.

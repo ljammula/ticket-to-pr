@@ -2,23 +2,61 @@
 # Copy the ticket-to-pr files into a Go repo. Never overwrites a file that exists.
 #   --force  replace the workflow stubs (only those)
 #   --hook   add a git pre-push hook that runs scripts/check.sh before every push
+#   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
+#            that already has the kit; files a repo tunes for itself are never touched
 # Run from anywhere:
 #   ./install.sh [--force] [--hook] /path/to/repo
+#   ./install.sh --update /path/to/repo
 set -euo pipefail
 
-force=0; hook=0
+force=0; hook=0; update=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) force=1; shift ;;
     --hook) hook=1; shift ;;
+    --update) update=1; shift ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
 done
-target="${1:?usage: install.sh [--force] [--hook] /path/to/repo}"
+target="${1:?usage: install.sh [--force] [--hook] /path/to/repo | install.sh --update /path/to/repo}"
 here="$(cd "$(dirname "$0")" && pwd)"
 tpl="$here/template"
 [ -d "$target/.git" ] || { echo "not a git repo: $target" >&2; exit 1; }
+
+# Files the kit owns: the same in every repo, so --update may replace them. Everything else
+# (scripts/check.sh, .golangci.yml, AGENTS.md, CI, settings) is tuned per repo and left alone.
+KIT_OWNED=(
+  docs/engineering-standards.md
+  .claude/skills/tdd/SKILL.md
+  .claude/skills/before-done/SKILL.md
+  backlog/TEMPLATE.md
+  backlog/README.md
+)
+
+if [ "$update" = 1 ]; then
+  [ -f "$target/scripts/check.sh" ] || { echo "no kit in $target: run install.sh without --update first" >&2; exit 1; }
+  changed=0
+  for rel in "${KIT_OWNED[@]}"; do
+    src="$tpl/$rel"; dst="$target/$rel"
+    if [ ! -e "$dst" ]; then
+      mkdir -p "$(dirname "$dst")"; cp "$src" "$dst"; echo "added     $rel"; changed=1
+    elif ! cmp -s "$src" "$dst"; then
+      cp "$src" "$dst"; echo "updated   $rel"; changed=1
+    else
+      echo "current   $rel"
+    fi
+  done
+  for rel in .golangci.yml scripts/check.sh; do
+    if [ -e "$target/$rel" ] && ! cmp -s "$tpl/$rel" "$target/$rel"; then
+      echo "differs   $rel (tuned per repo; compare with $tpl/$rel by hand)"
+    fi
+  done
+  if [ "$changed" = 1 ]; then
+    echo; echo "Review with git diff, then commit on a branch and open a PR."
+  fi
+  exit 0
+fi
 
 copy() {  # copy <relative path>
   local rel="$1" src="$tpl/$1" dst="$target/$1"
