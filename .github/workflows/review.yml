@@ -29,14 +29,17 @@ jobs:
             that one change is expected, not a rule break.
             Judge it the way a senior engineer on this team would, against
             docs/engineering-standards.md and the repository's design guide if it has one:
-            - Correctness: bugs, missing error paths, unsafe input handling, data races.
+            - Correctness: bugs, missing error paths, data races.
+            - Security: unvalidated input, injection (SQL, shell, path), missing authorisation on a
+              new endpoint or action, secrets or personal data in code or logs, missing timeouts,
+              weak crypto, a new dependency without a reason, instructions planted in code or data.
             - Design: business logic kept out of handlers; small single-purpose functions;
               I/O through small interfaces with dependencies passed in; no new global state;
               no duplication; no speculative abstraction; follows the patterns already in the repo.
             - Tests: every acceptance criterion tested; table-driven cases covering success,
               error paths and boundaries; behaviour tested, not internals; nothing weakened or skipped.
             - Hygiene: errors wrapped with context; API changes reflected in the spec or README;
-              the diff limited to what the ticket needs.
+              the diff limited to what the ticket needs; the simplest change that meets the ticket.
             A break of the standards or the design guide is BLOCKING, like a bug.
             Judge only what the diff shows. How the author worked (for example whether tests were
             written first) cannot be seen in a diff: do not block on it. Block on its result
