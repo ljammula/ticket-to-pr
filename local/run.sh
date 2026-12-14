@@ -7,12 +7,17 @@
 #
 # For each ticket:
 #   1. a fresh clone of <repo-dir> at its default branch (origin's, after a fetch)
-#   2. the agent works it in a container that sees only that clone: no keys, no home folder,
+#   2. a plan, unless the ticket says "plan: skip": an agent writes one (HumanLayer's rpi,
+#      local/vendor/rpi) and no code. A plan that touches a path in .ticket-to-pr/plan-paths, or
+#      whose ticket says "plan: review", goes to a draft PR and the run stops there. Run the ticket
+#      again: new comments revise the plan; the plan-approved label builds it on the same PR.
+#      Other plans are built straight away and the PR carries them.
+#   3. the agent works it in a container that sees only that clone: no keys, no home folder,
 #      no host environment, no docker socket, and not the clone's .git (a scratch one stands in)
-#   3. guard: no protected path changed, no test deleted or skipped
-#   4. the gate, scripts/check.sh, in the same kind of container, still with no keys;
+#   4. guard: no protected path changed, no test deleted or skipped
+#   5. the gate, scripts/check.sh, in the same kind of container, still with no keys;
 #      on a failure the agent gets the log and one more try
-#   5. push a branch and open a PR (on this Mac, with your git and gh sign-in)
+#   6. push a branch and open a PR (on this Mac, with your git and gh sign-in)
 # Tests that need keys never run here: run local/live.sh on a PR after you have read its diff.
 #
 # Agents are plug-ins: --agent <name> loads local/agents/<name>.sh (claude, codex; how to add one:
@@ -24,9 +29,11 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"
 # shellcheck source=local/lib/guard.sh
 . "$HERE/lib/guard.sh"
+# shellcheck source=local/lib/plan.sh
+. "$HERE/lib/plan.sh"
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate log]
-  local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root."
+  local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root."
   if [ -n "${2:-}" ]; then
     p="$p The gate (./scripts/check.sh) failed after your first attempt. The end of its log is in .ticket-gate.log. Fix the cause, run ./scripts/check.sh until it passes, and update .ticket-summary.md."
   fi
@@ -35,6 +42,9 @@ agent_prompt() {  # agent_prompt <ticket path in /work> [gate log]
 
 # closes <ticket>: the ticket's "Closes #N" lines, so the merge closes the issue and moves the board.
 closes() { grep -Eio '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' "$1" | sort -u | sed '1s/^/\n/' || true; }
+
+# outcome <ticket>: the ticket's "How we'll know it worked" section, for the PR body.
+outcome() { awk '/^## /{on = ($0 ~ /^## How we.ll know it worked/); next} on' "$1" | sed '/./,$!d'; }
 
 field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
 
@@ -74,7 +84,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   else
     cp "$ticket" "$work/.ticket.md"; rel=".ticket.md"
   fi
-  tid="$(field id "$ticket" | tr -cd '[:alnum:]-')"; tid="${tid:-$(basename "$ticket" .md)}"
+  tid="$(field id "$ticket" | tr -cd '[:alnum:]-')"; tid="${tid:-$(basename "$ticket" .md | tr -cd '[:alnum:]-')}"; tid="${tid:-ticket}"
   title="$(field title "$ticket")"; title="${title:-$(basename "$ticket" .md)}"
   branch="ticket/$slug-$agent-$stamp"
 
@@ -90,19 +100,117 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   agent_prepare "$home" "$run"
   for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$n"); done
 
+  # session <log name> <prompt>: one agent run in the box (rpi copied in when there is a plan).
+  session() {
+    agent_command "$2"
+    [ -z "$pdir" ] || rpi_in "$work"
+    box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
+      "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || say "agent exited non-zero ($1); see $run/$1.log"
+    rpi_out "$work"
+  }
+  # Hand the agent's sign-in back (a refresh inside the box would otherwise log this Mac out),
+  # take it out of the box's home, and stop the services.
+  end_run() { agent_finish "$home" "$run"; [ -z "$proj" ] || services_down "$run/compose.yml" "$proj"; }
+  # take <name> <dest>: move an agent's note file out of the work tree.
+  take() { if [ -f "$work/$1" ]; then mv "$work/$1" "$2"; else rm -f "$2"; fi; }
+
+  # 2. the planning phase (local/lib/plan.sh)
+  local pdir="" reviewed=0 ppr="" purl="" approved=0 built=0 pbranch="ticket/$slug-plan" risky="" seen
+  if [ "$open_pr" = 1 ] && [ -n "$origin" ]; then
+    IFS=$'\t' read -r ppr purl approved built < <(plan_pr "$work" "$pbranch") || true
+  fi
+  if [ -n "$ppr" ]; then
+    if [ "$built" = 1 ]; then end_run; say "ALREADY BUILT $tid: $purl (merge or close it to run the ticket again)"; return 0; fi
+    pdir="$(plan_dir "$tid")"; reviewed=1
+    seen="$(now_utc)"   # comments made after this are read on the next run
+    { git -C "$work" fetch -q origin "+refs/heads/$pbranch:refs/tp/plan" &&
+      git -C "$work" checkout -q --detach refs/tp/plan &&
+      base="$(git -C "$work" merge-base refs/tp/plan "origin/$default")"; } \
+      || { end_run; say "NOT DONE $tid: could not fetch $pbranch"; return 1; }
+    plan_feedback "$work" "$ppr" "$(plan_seen "$work" "$ppr")" > "$work/.ticket-plan-feedback.md" \
+      || { end_run; say "NOT DONE $tid: could not read the comments on $purl"; return 1; }
+    if [ "$approved" = 1 ]; then
+      say "plan approved on $purl: building it"
+    elif [ ! -s "$work/.ticket-plan-feedback.md" ]; then
+      rm -f "$work/.ticket-plan-feedback.md"; end_run
+      say "PLAN WAITING $tid: $purl has no new comments and no $PLAN_LABEL label"
+      return 0
+    else
+      session plan-revise "$(revise_prompt "$rel" "$pdir")"
+      take .ticket-plan-feedback.md "$run/feedback.md"; take .ticket-plan-files "$run/plan-files"
+      take .ticket-summary.md "$run/plan-summary.md"
+      [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
+      end_run
+      plan_only "$work" "$base" "$pdir" || { say "NOT DONE $tid: plan revision refused. Work kept in $run"; return 1; }
+      local revised=0
+      git -C "$work" add -f -- "$pdir"   # -f: repos often ignore .agents/artifacts
+      if ! git -C "$work" diff --cached --quiet; then
+        if ! { git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: plan revised" &&
+               git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log"; }; then
+          cat "$run/push.log" >&2 2>/dev/null; say "NOT DONE $tid: could not push the revised plan. Work kept in $run"; return 1
+        fi
+        revised=1
+      fi
+      { echo "<!-- ticket-to-pr seen=$seen -->"
+        if [ "$revised" = 1 ]; then echo "Plan revised from the comments since the last version."
+        else echo "Read the comments; the plan did not change."; fi
+        echo; [ ! -s "$run/plan-summary.md" ] || cat "$run/plan-summary.md"; } > "$run/comment.md"
+      (cd "$work" && gh pr comment "$ppr" --body-file "$run/comment.md" >/dev/null) \
+        || { say "NOT DONE $tid: the plan is pushed but the comment failed; rerunning will read the same comments again"; return 1; }
+      say "PLAN $([ "$revised" = 1 ] && echo REVISED || echo UNCHANGED) $tid: $purl"
+      return 0
+    fi
+  elif [ "$(plan_mode "$ticket")" != skip ]; then
+    pdir="$(plan_dir "$tid")"
+    session plan "$(plan_prompt "$rel" "$pdir")"
+    take .ticket-plan-files "$run/plan-files"; take .ticket-summary.md "$run/plan-summary.md"
+    [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
+    if ! plan_only "$work" "$base" "$pdir"; then end_run; say "NOT DONE $tid: planning failed. Work kept in $run"; return 1; fi
+    [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
+    if [ -s "$work/.ticket-to-pr/plan-paths" ]; then
+      # The file list is the agent's own word; with no list, assume the worst.
+      if [ -s "$run/plan-files" ]; then risky="$(risky_files "$work/.ticket-to-pr/plan-paths" < "$run/plan-files")"
+      else risky="the plan lists no files (.ticket-plan-files missing)"; fi
+    fi
+    [ "$(plan_mode "$ticket")" != review ] || risky="${risky:-the ticket asks for a plan review}"
+    if [ -n "$risky" ]; then
+      end_run
+      if [ "$open_pr" != 1 ]; then
+        say "PLANNED $tid (no PR: --no-pr): it needs review ($(echo "$risky" | tr '\n' ' ')). Plan in $work/$pdir"
+        return 0
+      fi
+      git -C "$work" add -f -- "$pdir"   # -f: repos often ignore .agents/artifacts
+      { git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: plan" &&
+        git -C "$work" -c core.hooksPath=/dev/null push -q -f origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log"; } \
+        || { cat "$run/push.log" >&2 2>/dev/null; say "NOT DONE $tid: could not commit or push the plan. Plan kept in $work/$pdir"; return 1; }
+      ensure_plan_label "$work"
+      plan_body "$ticket" "$in_repo" "$pdir" "$run/plan-summary.md" "$agent" > "$run/plan-body.md"
+      { echo; echo "Needs review because: $(echo "$risky" | paste -sd, - | sed 's/,/, /g')."; } >> "$run/plan-body.md"
+      # A draft where the plan allows it; otherwise a normal PR (its "Plan: " title marks it).
+      url="$(cd "$work" && { gh pr create --draft --base "$default" --head "$pbranch" --title "Plan: $tid: $title" --body-file "$run/plan-body.md" 2>"$run/pr.log" ||
+                             gh pr create --base "$default" --head "$pbranch" --title "Plan: $tid: $title" --body-file "$run/plan-body.md" 2>>"$run/pr.log"; })" \
+        || { cat "$run/pr.log" >&2; say "NOT DONE $tid: gh pr create failed (branch $pbranch is pushed)"; return 1; }
+      say "PLANNED $tid: review the plan in $url, then add the $PLAN_LABEL label and run the ticket again"
+      echo "$url"
+      return 0
+    fi
+    say "plan touches no risky path: building it without a review"
+  fi
+
+  # 3-5. the build, guard and gate, with one retry
   local attempt gate_ok=0 why="" tree=""
   for attempt in 1 2; do
-    local log_tail=""
+    local log_tail="" prompt
     [ "$attempt" = 1 ] || { tail -150 "$run/gate.log" > "$work/.ticket-gate.log"; log_tail=1; }
-    agent_command "$(agent_prompt "$rel" "$log_tail")"
-    box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
-      "${AGENT_CMD[@]}" > "$run/agent-$attempt.log" 2>&1 \
-      || say "agent exited non-zero (attempt $attempt); see $run/agent-$attempt.log"
-    rm -f "$work/.ticket-gate.log"
+    prompt="$(agent_prompt "$rel" "$log_tail")"
+    [ -z "$pdir" ] || prompt="$prompt$(build_with_plan "$pdir")"
+    session "agent-$attempt" "$prompt"
+    rm -f "$work/.ticket-gate.log" "$work/.ticket-plan-files"
     [ -f "$work/.ticket-summary.md" ] && cp "$work/.ticket-summary.md" "$run/summary.md"
     mv "$work/.ticket-summary.md" "$run/.summary.tmp" 2>/dev/null || true
+    mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
     [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
-    if ! guard "$work" "$base"; then why="guard"; break; fi
+    if ! guard "$work" "$base" "$pdir"; then why="guard"; break; fi
     tree="$(git -C "$work" write-tree)"   # the guarded change: exactly this is committed
     git -C "$work" reset -q
     mkdir -p "$run/gate-home"
@@ -113,12 +221,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     why="gate"; say "gate failed (attempt $attempt); log $run/gate.log"
     [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
     mv "$run/.summary.tmp" "$work/.ticket-summary.md" 2>/dev/null || true
+    mv "$run/.feedback.tmp" "$work/.ticket-plan-feedback.md" 2>/dev/null || true
   done
-
-  # Hand the agent's sign-in back (a refresh inside the box would otherwise log this Mac out)
-  # and take it out of the box's home.
-  agent_finish "$home" "$run"
-  [ -z "$proj" ] || services_down "$run/compose.yml" "$proj"
+  end_run
 
   local mins=$(( ($(date +%s) - t0 + 59) / 60 ))
   if [ "$gate_ok" != 1 ]; then
@@ -126,7 +231,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     return 1
   fi
 
-  # 5. commit, push, PR: runs no code from the change (hooks off, host git config only).
+  # 6. commit, push, PR: runs no code from the change (hooks off, host git config only).
   # Commit the tree the guard passed, not whatever the gate left behind (lockfiles, caches).
   git -C "$work" read-tree "$tree"
   if [ -n "$in_repo" ]; then
@@ -135,11 +240,27 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   fi
   git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: $title"
   git -C "$work" checkout -q -- . 2>/dev/null || true
+  # Complexity of the changed files before and after (local/lib/complexity.py), in a box: no keys.
+  mkdir -p "$run/cx-home"; cp "$HERE/lib/complexity.py" "$run/cx-home/"
+  box "tp-cx-$stamp" "$work" "$run/cx-home" bridge 600 -- python3 /home/agent/complexity.py "$base" \
+    > "$run/complexity.md" 2>"$run/complexity.log" || true
+  # Risky paths changed without a reviewed plan: say so first, so the reviewer reads the code.
+  local touched=""
+  if [ "$reviewed" != 1 ] && [ -s "$work/.ticket-to-pr/plan-paths" ]; then
+    touched="$(git -C "$work" diff --name-only "$base" HEAD | risky_files "$work/.ticket-to-pr/plan-paths")"
+  fi
   {
+    if [ -n "$touched" ]; then
+      echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(echo "$touched" | paste -sd, - | sed 's/,/, /g')"; echo
+    fi
     if [ -n "$in_repo" ]; then echo "Ticket: \`$in_repo\` · agent: $agent"
     else echo "Ticket (not in the repo) · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi
+    [ -z "$pdir" ] || { echo; echo "Plan: \`$pdir/\`$([ "$reviewed" = 1 ] && echo ", reviewed in this PR" || echo ", not reviewed (no risky path)")."; }
     echo
     if [ -s "$run/summary.md" ]; then cat "$run/summary.md"; else echo "_The agent wrote no summary._"; fi
+    local done_when; done_when="$(outcome "$ticket")"
+    [ -z "$done_when" ] || { echo; echo "**How we'll know it worked** (check after merge):"; echo; echo "$done_when"; }
+    [ ! -s "$run/complexity.md" ] || { echo; cat "$run/complexity.md"; }
     closes "$ticket"
     echo; echo "---"
     echo "Gate \`scripts/check.sh\` passed locally before this PR opened (attempt $attempt, ${mins} min, no secrets)."
@@ -148,6 +269,15 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   } > "$run/body.md"
   if [ "$open_pr" != 1 ]; then
     say "DONE $tid in ${mins} min (no PR: --no-pr). Commit in $work, body $run/body.md"
+    return 0
+  fi
+  if [ -n "$ppr" ]; then   # the plan's draft PR gets the code and becomes ready for review
+    git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log" \
+      || { cat "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
+    (cd "$work" && gh pr edit "$ppr" --title "$tid: $title" --body-file "$run/body.md" >/dev/null && gh pr ready "$ppr" >/dev/null) \
+      || { say "NOT DONE $tid: the code is pushed to $purl but the PR could not be updated"; return 1; }
+    say "DONE $tid in ${mins} min: $purl"
+    echo "$purl"
     return 0
   fi
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$run/push.log" \
@@ -198,7 +328,7 @@ main() {
       --no-pr) open_pr=0; shift ;;
       --rebuild) rebuild=1; shift ;;
       --gate-only) gate=1; shift ;;
-      -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
       -*) die "unknown option $1" ;;
       *) break ;;
     esac

@@ -1,0 +1,4 @@
+humanlayer/skills plugins/rpi/skills/rpi at 4d69d20f6e9b57b4fcf0d501ccfb1be961f0f329 (2026-11-01), MIT (LICENSE).
+Copied unchanged. To update: copy that folder from a newer commit and change this line.
+The runner copies this folder into the work tree as .ticket-rpi for planning and implementing
+sessions, and removes it before the guard, so it is never committed to a repo.

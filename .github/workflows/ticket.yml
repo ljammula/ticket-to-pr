@@ -22,12 +22,19 @@ on:
       golangci-lint-version:
         type: string
         default: v2.14.0
+      kit-ref:
+        description: "This kit's ref, for its helper scripts (keep it equal to the @ref you call)"
+        type: string
+        default: v2
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: false
       CODEX_AUTH_JSON:
         required: false
       OPENAI_API_KEY:
+        required: false
+      COPILOT_GITHUB_TOKEN:
+        # A fine-grained token with only the Copilot Requests permission and no repository access.
         required: false
       TICKET_BOT_TOKEN:
         required: true
@@ -85,6 +92,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: The prompt, the same for every agent
+        run: |
+          echo "PROMPT=Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. When done, write your summary to .ticket-summary.md in the repository root." >> "$GITHUB_ENV"
+
       - name: Install Claude Code
         if: env.AGENT == 'claude'
         run: npm install -g @anthropic-ai/claude-code
@@ -101,8 +112,7 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          prompt="Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. Use the tdd skill for each acceptance criterion, then the before-done skill. Do not commit or push. Never edit the protected paths listed in AGENTS.md. When done, write your summary to .ticket-summary.md in the repository root."
-          claude -p "$prompt" --max-turns 150 --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git add:*)" "Bash(gh:*)" --output-format json > "$RUNNER_TEMP/agent.json"
+          claude -p "$PROMPT" --max-turns 150 --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git add:*)" "Bash(gh:*)" --output-format json > "$RUNNER_TEMP/agent.json"
           jq -r '"turns: \(.num_turns)  cost_usd: \(.total_cost_usd)  is_error: \(.is_error)"' "$RUNNER_TEMP/agent.json"
           jq -r '.result' "$RUNNER_TEMP/agent.json" | tail -40
 
@@ -121,11 +131,29 @@ jobs:
             printf '%s' "$OPENAI_API_KEY" | codex login --with-api-key
           fi
           unset CODEX_AUTH_JSON OPENAI_API_KEY
-          prompt="Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. When done, write your summary to .ticket-summary.md in the repository root."
           # The runner is the sandbox; Go needs to write its caches and fetch modules.
           status=0
-          codex exec --dangerously-bypass-approvals-and-sandbox -o "$RUNNER_TEMP/agent.md" "$prompt" > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
+          codex exec --dangerously-bypass-approvals-and-sandbox -o "$RUNNER_TEMP/agent.md" "$PROMPT" > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
           rm -f "$HOME/.codex/auth.json"
+          tail -40 "$RUNNER_TEMP/agent.log"
+          exit $status
+
+      - name: Agent works the ticket (Copilot)
+        if: env.AGENT == 'copilot'
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          COPILOT_AUTO_UPDATE: "false"
+        run: |
+          test -n "$COPILOT_GITHUB_TOKEN" || { echo "::error::no COPILOT_GITHUB_TOKEN secret"; exit 1; }
+          case "$COPILOT_GITHUB_TOKEN" in github_pat_*) ;; *) echo "::error::COPILOT_GITHUB_TOKEN must be a fine-grained token with only Copilot Requests"; exit 1 ;; esac
+          # A token that can see private repos could reach them from here: refuse it.
+          seen="$(curl -fsS -H "Authorization: Bearer $COPILOT_GITHUB_TOKEN" "https://api.github.com/user/repos?visibility=private&per_page=1" | jq length)" \
+            || { echo "::error::GitHub refused COPILOT_GITHUB_TOKEN"; exit 1; }
+          [ "$seen" = 0 ] || { echo "::error::COPILOT_GITHUB_TOKEN can see private repos; give it no repository access"; exit 1; }
+          npm install -g @github/copilot@1.0.125
+          status=0
+          copilot -p "$PROMPT" --allow-all-tools --no-ask-user --disable-builtin-mcps --no-auto-update \
+            --autopilot --max-autopilot-continues 5 > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
           tail -40 "$RUNNER_TEMP/agent.log"
           exit $status
 
@@ -208,6 +236,23 @@ jobs:
         shell: bash  # explicit bash adds pipefail, so tee cannot hide a failure
         run: ./scripts/check.sh 2>&1 | tee "$RUNNER_TEMP/gate.log"
 
+      - uses: astral-sh/setup-uv@v7
+      - name: Complexity of the changed files (report only)
+        continue-on-error: true
+        env:
+          KIT_REF: ${{ inputs.kit-ref }}
+          BASE_SHA: ${{ needs.agent.outputs.base_sha }}
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/ljammula/ticket-to-pr/${KIT_REF}/local/lib/complexity.py" -o "$RUNNER_TEMP/complexity.py"
+          git -c core.hooksPath=/dev/null -c user.name=gate -c user.email=gate@localhost commit -q --no-verify -m change
+          python3 "$RUNNER_TEMP/complexity.py" "$BASE_SHA" > "$RUNNER_TEMP/complexity.md"
+          cat "$RUNNER_TEMP/complexity.md"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: complexity
+          path: ${{ runner.temp }}/complexity.md
+          if-no-files-found: ignore
+
       - name: Keep the gate log
         if: always()
         uses: actions/upload-artifact@v7
@@ -236,6 +281,12 @@ jobs:
           name: change
           path: ${{ runner.temp }}/change
 
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: complexity
+          path: ${{ runner.temp }}/complexity
+
       - name: Commit, push, open the PR
         # Runs no code from the change: apply, commit (hooks off), push, open the PR.
         env:
@@ -252,6 +303,11 @@ jobs:
             echo "Ticket: \`${TICKET}\` · agent: ${AGENT}"
             echo
             if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
+            # The ticket's "How we'll know it worked" section: what to check after the merge.
+            done_when="$(awk '/^## /{on = ($0 ~ /^## How we.ll know it worked/); next} on' "$TICKET" | sed '/./,$!d')"
+            [ -z "$done_when" ] || { echo; echo "**How we'll know it worked** (check after merge):"; echo; echo "$done_when"; }
+            cx="$RUNNER_TEMP/complexity/complexity.md"
+            [ ! -s "$cx" ] || { echo; cat "$cx"; }
             # The ticket's "Closes #N" lines, so the merge closes the issue and moves the board.
             grep -Eio '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' "$TICKET" | sort -u | sed '1s/^/\n/' || true
             echo

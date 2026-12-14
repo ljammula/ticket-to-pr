@@ -26,6 +26,14 @@ So an agent qualifies if it can run unattended from one prompt, reads `AGENTS.md
 prompt's pointer to it), and keeps its sign-in in a file or env var. The sign-in is the only
 credential inside the box.
 
+## The agents here
+
+| Agent | Sign-in inside the box | Set up once |
+|---|---|---|
+| `claude` | `CLAUDE_CODE_OAUTH_TOKEN` (model access only) | `claude setup-token`, then the keychain line in `claude.sh` |
+| `codex` | a copy of `~/.codex/auth.json`, handed back if refreshed | `codex login` |
+| `copilot` | `COPILOT_GITHUB_TOKEN`: a fine-grained token with only **Copilot Requests**; classic and OAuth tokens are refused because they reach your repos | the steps at the top of `copilot.sh` |
+
 ## Adding an agent (pi, for example)
 
 1. `../Dockerfile`: add its install to the `AGENT_PACKAGES` list (npm), or a `RUN` line, then
@@ -36,5 +44,5 @@ credential inside the box.
 3. Prove it on the sandbox repo: `run.sh --agent pi --no-pr <repo> <ticket>`, and check that the
    Mac is still signed in afterwards.
 
-The GitHub Actions workflow (`.github/workflows/ticket.yml`) has its own Claude and Codex steps; an
-agent added here runs on the local runner only.
+The GitHub Actions workflow (`.github/workflows/ticket.yml`) has its own steps for Claude, Codex and
+Copilot; an agent added here runs on the local runner only until it gets a step there too.

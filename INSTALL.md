@@ -55,6 +55,9 @@ It never overwrites a file that exists, and it prints what it added. It adds `sc
 - **Tests need real keys** (live model calls, paid APIs): leave them out of `check.sh`. Put them
   in `scripts/check-live.sh` and the key names in `.ticket-to-pr/secrets`; they run only through
   `local/live.sh` after a person has reviewed the PR.
+- **Risky paths** (optional): list in `.ticket-to-pr/plan-paths` the paths where a wrong approach
+  is costly (schema, migrations, protos, money, auth), one glob per line. A ticket whose plan
+  touches one waits in a draft PR for your `plan-approved` label before any code is written.
 
 ## 3. Prove the gate in the box
 
@@ -92,12 +95,23 @@ Run `install.sh` without `--local`, then follow what it prints: Actions on, the 
 App, the secrets `CLAUDE_CODE_OAUTH_TOKEN` and `TICKET_BOT_TOKEN` (a person sets them with
 `gh secret set` in their own terminal), and protection requiring `gate` and `secret-scan`.
 
+For Copilot on Actions, add the secret `COPILOT_GITHUB_TOKEN`: a fine-grained token with only the
+**Copilot Requests** account permission and Repository access "Public repositories" (steps at the
+top of `local/agents/copilot.sh`). A token that can see private repos is refused. Planning runs on
+the local runner only for now.
+
 ## 7. Put it on the board (optional)
 
 To see tickets by status, add the repo to a GitHub Project
 (`gh project link <number> --owner <owner> --repo <owner>/<repo>`), open one issue per ticket, and
 put `Closes #<issue>` in the ticket; the runner copies it into the PR. The project's built-in workflows then move the cards: a linked PR
 sets In Progress, and a merge sets Done.
+
+## When a mistake repeats
+
+When the same problem shows up in two PRs, fix the system, not the PR: a lint rule, a check in
+`scripts/check.sh`, or a rule in `AGENTS.md`. Name the PR that caused it next to the rule, so a
+rule nobody needs any more can be found and removed. Anything a tool can catch, let the tool catch.
 
 ## Is my repo healthy?
 

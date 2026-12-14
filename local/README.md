@@ -31,6 +31,8 @@ cap: the reviewed code runs with them.
 | `live.sh` | Tests that need keys, on a PR after review. |
 | `lib/box.sh` | Shared: settings, the image, the box (container) and the repo's compose services. |
 | `lib/guard.sh` | What a change may not do: protected paths, deleted or skipped tests. |
+| `lib/plan.sh` | The planning phase: when a ticket gets a plan, the plan's draft PR, review comments. |
+| `vendor/rpi/` | HumanLayer's [rpi](https://github.com/humanlayer/skills) skill (MIT), pinned in `vendor/rpi/SOURCE`; the agent plans and builds with it. |
 | `agents/<name>.sh` | One file per agent (`claude`, `codex`). Adding one, such as pi: [`agents/README.md`](agents/README.md). |
 | `Dockerfile` | The box's toolchains (Go, uv, Node) and the agents' CLIs. |
 
@@ -82,6 +84,38 @@ A ticket can be any markdown file (the PR body then carries it), or a `backlog/T
 `status: ready` on the default branch (the PR flips it to `in-review`). Tickets run one at a time.
 Each run keeps its logs, summary and clone in `~/.cache/ticket-to-pr/runs/`. `--no-pr` stops
 after the commit.
+
+## Plan before code
+
+Every ticket gets a plan first, unless it says `plan: skip`. The agent writes, and changes nothing else:
+research questions, research, a design discussion with its open questions and recommendations,
+and an outline of testable phases, in `.agents/artifacts/<ticket id>/`.
+
+| The plan | What happens |
+|---|---|
+| The ticket says `plan: review`, or the plan touches a risky path | A draft PR `Plan: T-…` with the plan and no code; the run stops. |
+| Anything else (`plan: auto`, the default) | It is built straight away; the PR carries the plan. |
+
+Risky paths: `.ticket-to-pr/plan-paths`, one glob per line (`*` also matches `/`), for example
+`migrations/*`, `*.proto`, `internal/money/*`. A line `*` makes every plan wait for review.
+
+Then run the same command again (the runner records when it last read the comments, so comments
+made while it works are read on the next run):
+
+- **New comments** on the draft PR (from people who can write to the repo; nobody else's reach the
+  agent): the plan is revised and pushed, with a comment saying so.
+- **The `plan-approved` label**: the plan is built on the same branch; the PR gets the code and
+  becomes ready for review. Your comments count as decisions.
+- **Neither**: it says the plan is waiting, and does nothing.
+- **The code is on the PR already**: it says so and does nothing; merge or close the PR first.
+
+Only comments from people with write access reach the agent. Where draft PRs are not available
+(private repos on GitHub Free), the plan PR is a normal PR titled `Plan: …`.
+
+On Copilot's free plan (about 50 premium requests a month) planning doubles the sessions per
+ticket: use `plan: skip` on small tickets, or plan with another agent.
+
+A PR that changes a risky path without a reviewed plan opens with a warning to read the code.
 
 Gates: `stacks/python/check.sh` (uv, ruff on changed files, mypy if configured, pytest,
 pip-audit), `stacks/node/check.sh` (the repo's lint, typecheck, build and test scripts, then the
