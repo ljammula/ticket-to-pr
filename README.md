@@ -2,14 +2,15 @@
 
 A markdown ticket goes in; a pull request comes out for a person to review.
 
-An agent (Claude Code, Codex, or one you add) works the ticket test-first. The PR opens only after
+An agent (Claude Code, Codex, GitHub Copilot, or one you add) works the ticket test-first, on the
+model you pick or the agent's default. The PR opens only after
 the repo's gate passes, and you review and merge. Nothing merges without you.
 
 Two ways to run it:
 - **On your Mac** with [`local/run.sh`](local/README.md) (Go, Python and Node repos): the agent works
-  in a container that cannot read your keys, on your own Claude or Codex subscription, and tests
+  in a container that cannot read your keys, on your own Claude, Codex or Copilot subscription, and tests
   that need keys run only after you review.
-- **On GitHub Actions** (Go repos): a throwaway runner; CI runs the gate again with a secret scan and
+- **On GitHub Actions** (Go and Python repos): a throwaway runner; CI runs the gate again with a secret scan and
   Claude reviews the PR.
 
 ## What is in here
@@ -36,7 +37,7 @@ The short way is to ask your agent:
 By hand, it comes down to:
 
 ```bash
-./install.sh --local /path/to/repo           # or without --local for GitHub Actions (Go)
+./install.sh --local /path/to/repo           # or without --local for GitHub Actions (Go, Python)
 # make scripts/check.sh the repo's real gate, add .ticket-to-pr/compose.yml if tests need services
 local/run.sh --gate-only /path/to/repo       # until it prints GATE PASSED
 # describe the repo in AGENTS.md, open a PR, merge, protect main
@@ -44,6 +45,20 @@ local/run.sh --gate-only /path/to/repo       # until it prints GATE PASSED
 
 Add `--hook` to also install a git pre-push hook that runs `scripts/check.sh` before every push
 (skip it once with `git push --no-verify`).
+
+## Quick reference
+
+```bash
+# On your Mac (any agent, any model; empty --model = the agent's default)
+~/code/ticket-to-pr/local/run.sh --agent claude --model sonnet /path/to/repo backlog/T-007-thing.md
+~/code/ticket-to-pr/local/run.sh --agent codex  --model gpt-5.6-luna /path/to/repo backlog/T-007-thing.md
+
+# On GitHub Actions, from the repo
+gh workflow run ticket.yml -f ticket=backlog/T-007-thing.md -f agent=codex -f model=gpt-5.6-luna
+
+# Is a repo set up right?
+~/code/ticket-to-pr/install.sh --update --check /path/to/repo && ~/code/ticket-to-pr/local/run.sh --gate-only /path/to/repo
+```
 
 ## Run a ticket
 
@@ -62,8 +77,9 @@ Add `--hook` to also install a git pre-push hook that runs `scripts/check.sh` be
 
 The workflows update by themselves within a major tag. `@v2` adds Copilot, the ownership line, the
 outcome check and the complexity report; a repo moves to it by changing `@v1` to `@v2` in its
-`.github/workflows/ticket.yml` (and adding `copilot` to the agent options to offer it). `v1` stays as
-it was. The copied files that every repo shares (the
+`.github/workflows/ticket.yml`, then copying in the `agent` options and the `model` input from
+[`template/.github/workflows/ticket.yml`](template/.github/workflows/ticket.yml) (with `model: ${{ inputs.model }}`
+under `with:`). `install.sh --update --check` flags a stub that lacks them. `v1` stays as it was. The copied files that every repo shares (the
 standards, the `tdd` and `before-done` skills, the ticket template) update with:
 
 ```bash
@@ -82,12 +98,15 @@ it is the kit's health check: [`INSTALL.md`](INSTALL.md#is-my-repo-healthy).
 
 ## Changing the kit
 
-Repos call the workflows at `@v1`. Try a change on `ljammula/ticket-to-pr-sandbox` first, then move the tag:
-`git tag -f v1 && git push -f origin v1`.
+Repos call the workflows at `@v2` (`@v1` is frozen). Try a change on `ljammula/ticket-to-pr-sandbox`
+(Go) or `ljammula/ticket-to-pr-sandbox-py` (Python) first, from a trial branch whose stub calls your
+branch, then merge and move the tag: `git tag -f v2 && git push -f origin v2`.
 
 ## Limits
 
 - The repo's own review is the last gate. The agent's PR can be wrong; the gate and review catch a lot, not everything.
 - Planning (every ticket; `plan: review|skip`, `.ticket-to-pr/plan-paths`) runs on the local runner only so far: [local/README.md](local/README.md#plan-before-code).
-- On Actions, Go only: the runner setup assumes Go and golangci-lint. Python and Node run locally.
-- Workflows in a company org cannot call this personal repo; fork it into the org.
+- On Actions, Go and Python are proven; Node runs on the local runner (not yet tried on Actions).
+- Copilot Free has no model picker: it refuses every `--model` but `auto`. Paid plans are not yet tried.
+- A company org that allows only its own actions cannot call this repo's workflows; fork it into the
+  org and point the stubs at the fork.

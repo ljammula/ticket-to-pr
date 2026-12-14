@@ -12,7 +12,7 @@ ticket.md ─► fresh clone ─► agent in a box (no keys) ─► guard ─►
 
 ## What the agent can and cannot reach
 
-The agent (Claude Code or Codex) runs in a container that sees only the ticket's fresh clone and
+The agent (Claude Code, Codex or Copilot) runs in a container that sees only the ticket's fresh clone and
 an empty home folder. It runs as your user id with no capabilities, no host environment, no
 `/Users`, no docker socket, and not the clone's real `.git` (a throwaway copy stands in, so
 nothing it does to git runs on your Mac). Its only credential is its own sign-in. The gate runs in
@@ -33,7 +33,7 @@ cap: the reviewed code runs with them.
 | `lib/guard.sh` | What a change may not do: protected paths, deleted or skipped tests. |
 | `lib/plan.sh` | The planning phase: when a ticket gets a plan, the plan's draft PR, review comments. |
 | `vendor/rpi/` | HumanLayer's [rpi](https://github.com/humanlayer/skills) skill (MIT), pinned in `vendor/rpi/SOURCE`; the agent plans and builds with it. |
-| `agents/<name>.sh` | One file per agent (`claude`, `codex`). Adding one, such as pi: [`agents/README.md`](agents/README.md). |
+| `agents/<name>.sh` | One file per agent (`claude`, `codex`, `copilot`). Adding one, such as pi: [`agents/README.md`](agents/README.md). |
 | `Dockerfile` | The box's toolchains (Go, uv, Node) and the agents' CLIs. |
 
 ## Set up once
@@ -46,6 +46,9 @@ colima start ticket-to-pr --cpu 4 --memory 8 --disk 60   # run.sh finds this VM 
 Agent sign-in, one of:
 - Codex: `codex login` (the runner gives the box a copy of `~/.codex/auth.json` and hands a refreshed one back).
 - Claude: `claude setup-token`, then `security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w` and paste it.
+- Copilot: a fine-grained token with only **Copilot Requests**, saved as `COPILOT_GITHUB_TOKEN` the same way (steps at the top of [`agents/copilot.sh`](agents/copilot.sh)).
+
+Pick the model per run with `--model <name>`; without it the agent uses its default.
 
 ## Set up a repo
 

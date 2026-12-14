@@ -17,7 +17,7 @@ The steps below are written so an agent can follow them as they are.
   ```
   Installing and `--gate-only` need no agent sign-in. Running tickets does: see
   [`local/README.md`](local/README.md). Signing in is a person's job; an agent never handles tokens.
-- GitHub Actions instead (Go only): see step 6.
+- GitHub Actions instead (Go or Python): see step 6.
 
 ## 1. Copy the kit
 
@@ -89,11 +89,16 @@ ticket's reach; the owner changes it by hand.
 - Protect `main`: require a PR and the repo's CI check, and branches up to date. Keep any
   protection already there.
 
-## 6. GitHub Actions instead of the local runner (Go repos)
+## 6. GitHub Actions instead of the local runner (Go and Python repos)
 
 Run `install.sh` without `--local`, then follow what it prints: Actions on, the Claude GitHub
 App, the secrets `CLAUDE_CODE_OAUTH_TOKEN` and `TICKET_BOT_TOKEN` (a person sets them with
-`gh secret set` in their own terminal), and protection requiring `gate` and `secret-scan`.
+`gh secret set` in their own terminal), and protection requiring `gate` and `secret-scan`. For
+Codex, also `CODEX_AUTH_JSON` (`gh secret set CODEX_AUTH_JSON -R <owner>/<repo> < ~/.codex/auth.json`;
+set it again when `codex login` refreshes) or `OPENAI_API_KEY`.
+
+The same `claude setup-token` token also signs the local runner in: save it once with
+`security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w`.
 
 For Copilot on Actions, add the secret `COPILOT_GITHUB_TOKEN`: a fine-grained token with only the
 **Copilot Requests** account permission and Repository access "Public repositories" (steps at the
