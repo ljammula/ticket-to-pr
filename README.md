@@ -22,6 +22,7 @@ Two ways to run it:
 | `.github/workflows/fix.yml` | Reusable: `@claude <what to fix>` on a PR pushes a fix |
 | `template/` | Files `install.sh` copies into a repo: workflow stubs that call the above, `scripts/check.sh` (the gate), CI, agent settings, the `tdd` and `before-done` skills, the ticket template |
 | `INSTALL.md` | How to install the kit in a repo, for a person or an agent |
+| `AGENTS.md` | For an agent pointed at this repo: installing the kit, or changing it and releasing `v2` |
 | `install.sh` | Copies `template/` into a repo without overwriting anything, then prints the setup steps (`--stack go\|python\|node`, `--local`) |
 | `local/` | The local runner: `run.sh` (tickets to PRs), `live.sh` (key-using tests after review), the container image |
 | `stacks/` | The Python and Node gates (`scripts/check.sh`); Go's is in `template/` |
@@ -98,7 +99,7 @@ it is the kit's health check: [`INSTALL.md`](INSTALL.md#is-my-repo-healthy).
 
 ## Changing the kit
 
-Repos call the workflows at `@v2` (`@v1` is frozen). Try a change on `ljammula/ticket-to-pr-sandbox`
+An agent (or a person) changing the kit follows [`AGENTS.md`](AGENTS.md). In short: repos call the workflows at `@v2` (`@v1` is frozen). Try a change on `ljammula/ticket-to-pr-sandbox`
 (Go) or `ljammula/ticket-to-pr-sandbox-py` (Python) first, from a trial branch whose stub calls your
 branch, then merge and move the tag: `git tag -f v2 && git push -f origin v2`.
 
