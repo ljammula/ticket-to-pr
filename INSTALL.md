@@ -23,7 +23,7 @@ The steps below are written so an agent can follow them as they are.
 
 ```bash
 cd <repo> && git switch -c chore/ticket-to-pr-kit
-~/code/ticket-to-pr/install.sh --local .          # --stack go|python|node if it guesses wrong
+~/code/ticket-to-pr/install.sh --local .          # --stack go|python|node if it guesses wrong; --review (step 6b)
 ```
 
 It never overwrites a file that exists, and it prints what it added. It adds `scripts/check.sh`
@@ -104,6 +104,14 @@ For Copilot on Actions, add the secret `COPILOT_GITHUB_TOKEN`: a fine-grained to
 **Copilot Requests** account permission and Repository access "Public repositories" (steps at the
 top of `local/agents/copilot.sh`). A token that can see private repos is refused. Planning runs on
 the local runner only for now.
+
+## 6b. Pick the reviewer
+
+`install.sh` asks who reviews PRs (`claude`, `copilot`, `codex`, `none`, or several); an agent
+passes `--review` or gets the default (`claude`, or `none` with `--local`). Every reviewer applies
+the Code Review Rules in the kit's block of `AGENTS.md`. Only `claude` adds a workflow; for
+Copilot or Codex, the person turns on automatic review in that tool's settings, as `install.sh`
+prints. See the README's [Pick the reviewer](README.md#pick-the-reviewer).
 
 ## 7. Put it on the board (optional)
 

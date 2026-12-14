@@ -34,6 +34,9 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
   Keep it that way.
 - Keep the kit small. Before adding a feature, check whether the agent, the repo's own gate or
   GitHub already does it.
+- The review rules live in `template/AGENTS-ticket-section.md` (Code Review Rules; Copilot, Codex
+  and Claude all read them from a repo's AGENTS.md). `review.yml` keeps a fallback copy for repos
+  with an older block: change both together.
 - Docs change in the same PR as the behaviour: `README.md` (quick reference), `INSTALL.md`,
   `local/README.md`, `install.sh`'s printed next steps.
 

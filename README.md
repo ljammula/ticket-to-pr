@@ -74,6 +74,23 @@ gh workflow run ticket.yml -f ticket=backlog/T-007-thing.md -f agent=codex -f mo
    default. The PR says which model worked it. A name the agent does not offer fails the ticket at
    once. Copilot Free has no model picker, so it refuses every name but `auto`: leave it empty there.
 
+## Pick the reviewer
+
+Every PR gets reviewed against the **Code Review Rules** in the repo's `AGENTS.md` (the kit writes
+them). Pick who applies them when you install; `install.sh` asks, or pass `--review`:
+
+| `--review` | What it uses | Turn it on |
+|---|---|---|
+| `claude` (default on Actions) | `claude-review.yml` on every PR | Claude GitHub App + secret `CLAUDE_CODE_OAUTH_TOKEN` |
+| `copilot` | GitHub's own Copilot code review | Settings > Rules > Rulesets: "Automatically request Copilot code review" |
+| `codex` | Codex's own GitHub code review | Connect the repo to Codex, then Codex settings > Code review > Automatic review |
+| `none` (default with `--local`) | you review | — |
+
+Several at once: `--review copilot,codex`. Copilot and Codex read `AGENTS.md` themselves, so they
+need no workflow. To switch later, delete or add `.github/workflows/claude-review.yml` and flip the
+other reviewer's setting. Copilot needs a plan with code review (Copilot Free on a personal repo did
+not review); Codex reviews count against your ChatGPT plan's review limit.
+
 ## Update a repo to the latest kit
 
 The workflows update by themselves within a major tag. `@v2` adds Copilot, the ownership line, the
