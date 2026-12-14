@@ -12,7 +12,7 @@ An agent file defines four functions. The runner calls them in this order, once 
 |---|---|---|
 | `agent_check` | on the Mac, before any ticket | Stop with `die "<what to run>"` if the sign-in is missing. Export any env var the agent reads. |
 | `agent_prepare <home> <run>` | on the Mac | Put the sign-in where the agent looks for it inside `<home>` (the box's `$HOME`), and set `AGENT_ENV=(NAMES…)`: env vars passed into the box. `<run>` is a private folder for state such as a copy to compare against. |
-| `agent_command <prompt>` | on the Mac | Set `AGENT_CMD=(…)`: the command the box runs in `/work`, unattended, printing its log, exiting when done. |
+| `agent_command <prompt>` | on the Mac | Set `AGENT_CMD=(…)`: the command the box runs in `/work`, unattended, printing its log, exiting when done. When `TP_MODEL` is set (`run.sh --model`), pass it as the agent's model flag. |
 | `agent_finish <home> <run>` | on the Mac, after the last attempt | Hand back a sign-in the agent refreshed inside the box, then remove the sign-in from `<home>`. |
 
 What the runner does for every agent, so an agent file never does it:

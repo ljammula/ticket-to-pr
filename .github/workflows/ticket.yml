@@ -16,6 +16,10 @@ on:
       agent:
         type: string
         default: claude
+      model:
+        description: "The agent's model, for example sonnet or gpt-5.6-luna; empty = the agent's default"
+        type: string
+        default: ""
       go-version:
         type: string
         default: stable
@@ -58,6 +62,7 @@ jobs:
     env:
       TICKET: ${{ inputs.ticket }}
       AGENT: ${{ inputs.agent }}
+      MODEL: ${{ inputs.model }}
       # The gate job runs the full scripts/check.sh on the result, so the author's own run may be
       # shorter: a check.sh can read this and test only what changed (see template/scripts/check.sh).
       TICKET_AUTHOR_CHECK: quick
@@ -73,6 +78,7 @@ jobs:
           case "$TICKET" in backlog/T-*.md) ;; *) echo "::error::ticket must be backlog/T-*.md"; exit 1 ;; esac
           test -f "$TICKET" || { echo "::error::$TICKET not found"; exit 1; }
           grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$TICKET" || { echo "::error::$TICKET is not status: ready"; exit 1; }
+          case "$MODEL" in *[!A-Za-z0-9._:/-]*) echo "::error::model must be a model name such as sonnet or gpt-5.6-luna"; exit 1 ;; esac
           slug="$(basename "$TICKET" .md | tr '[:upper:]' '[:lower:]')"
           {
             echo "branch=ticket/${slug}-${AGENT}-${GITHUB_RUN_NUMBER}"
@@ -112,8 +118,8 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          claude -p "$PROMPT" --max-turns 150 --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git add:*)" "Bash(gh:*)" --output-format json > "$RUNNER_TEMP/agent.json"
-          jq -r '"turns: \(.num_turns)  cost_usd: \(.total_cost_usd)  is_error: \(.is_error)"' "$RUNNER_TEMP/agent.json"
+          claude -p "$PROMPT" ${MODEL:+--model "$MODEL"} --max-turns 150 --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git add:*)" "Bash(gh:*)" --output-format json > "$RUNNER_TEMP/agent.json"
+          jq -r '"models: \(.modelUsage // {} | keys | join(","))  turns: \(.num_turns)  cost_usd: \(.total_cost_usd)  is_error: \(.is_error)"' "$RUNNER_TEMP/agent.json"
           jq -r '.result' "$RUNNER_TEMP/agent.json" | tail -40
 
       - name: Agent works the ticket (Codex)
@@ -133,8 +139,9 @@ jobs:
           unset CODEX_AUTH_JSON OPENAI_API_KEY
           # The runner is the sandbox; Go needs to write its caches and fetch modules.
           status=0
-          codex exec --dangerously-bypass-approvals-and-sandbox -o "$RUNNER_TEMP/agent.md" "$PROMPT" > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
+          codex exec --dangerously-bypass-approvals-and-sandbox ${MODEL:+-m "$MODEL"} -o "$RUNNER_TEMP/agent.md" "$PROMPT" > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
           rm -f "$HOME/.codex/auth.json"
+          grep -m1 '^model:' "$RUNNER_TEMP/agent.log" || true
           tail -40 "$RUNNER_TEMP/agent.log"
           exit $status
 
@@ -153,7 +160,7 @@ jobs:
           npm install -g @github/copilot@1.0.125
           status=0
           copilot -p "$PROMPT" --allow-all-tools --no-ask-user --disable-builtin-mcps --no-auto-update \
-            --autopilot --max-autopilot-continues 5 > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
+            --autopilot --max-autopilot-continues 5 ${MODEL:+--model "$MODEL"} > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
           tail -40 "$RUNNER_TEMP/agent.log"
           exit $status
 
@@ -268,6 +275,7 @@ jobs:
     env:
       TICKET: ${{ inputs.ticket }}
       AGENT: ${{ inputs.agent }}
+      MODEL: ${{ inputs.model }}
       BRANCH: ${{ needs.agent.outputs.branch }}
       TID: ${{ needs.agent.outputs.tid }}
       TITLE: ${{ needs.agent.outputs.title }}
@@ -300,7 +308,7 @@ jobs:
           git -c core.hooksPath=/dev/null push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
           summary="$RUNNER_TEMP/change/summary.md"
           {
-            echo "Ticket: \`${TICKET}\` · agent: ${AGENT}"
+            echo "Ticket: \`${TICKET}\` · agent: ${AGENT}${MODEL:+ · model: ${MODEL}}"
             echo
             if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
             # The ticket's "How we'll know it worked" section: what to check after the merge.

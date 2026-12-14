@@ -53,6 +53,10 @@ Add `--hook` to also install a git pre-push hook that runs `scripts/check.sh` be
    `--agent copilot`). The ticket is planned first; see [Plan before code](local/README.md#plan-before-code).
    On Actions: Actions tab, **Ticket to PR**, give the ticket path and pick the agent, or
    `gh workflow run ticket.yml -f ticket=backlog/T-NNN-short-name.md -f agent=claude`.
+3. Optional: pick the agent's model with `--model <name>` (Mac) or the **model** field / `-f model=<name>`
+   (Actions), for example `sonnet` for Claude or `gpt-5.6-luna` for Codex. Empty means the agent's
+   default. The PR says which model worked it. A name the agent does not offer fails the ticket at
+   once. Copilot Free has no model picker, so it refuses every name but `auto`: leave it empty there.
 
 ## Update a repo to the latest kit
 

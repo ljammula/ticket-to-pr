@@ -77,6 +77,7 @@ update. Each box gets 6 GB of memory.
 
 ```bash
 <kit>/local/run.sh --agent codex /path/to/repo ~/tickets/T-001-*.md     # default agent: claude
+<kit>/local/run.sh --agent claude --model sonnet /path/to/repo T-002.md  # default model: the agent's
 <kit>/local/live.sh /path/to/repo 42                                    # after reviewing PR #42
 ```
 

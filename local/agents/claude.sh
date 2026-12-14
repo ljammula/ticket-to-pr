@@ -16,8 +16,10 @@ agent_prepare() {  # agent_prepare <home> <run>
 }
 
 agent_command() {  # agent_command <prompt>
-  AGENT_CMD=(claude -p "$1" --max-turns 150 --permission-mode bypassPermissions
-    --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
+  AGENT_CMD=(claude -p "$1" --max-turns 150 --permission-mode bypassPermissions)
+  # Before --disallowedTools: that flag takes a list and would swallow what follows.
+  [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
+  AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
 }
 
 agent_finish() {  # agent_finish <home> <run>

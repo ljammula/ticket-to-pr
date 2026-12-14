@@ -15,7 +15,9 @@ agent_prepare() {  # agent_prepare <home> <run>
 }
 
 agent_command() {  # agent_command <prompt>
-  AGENT_CMD=(codex exec --dangerously-bypass-approvals-and-sandbox "$1")
+  AGENT_CMD=(codex exec --dangerously-bypass-approvals-and-sandbox)
+  [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(-m "$TP_MODEL")
+  AGENT_CMD+=("$1")
 }
 
 agent_finish() {  # agent_finish <home> <run>
