@@ -94,6 +94,11 @@ if [ "$update" = 1 ]; then
       echo "differs   $rel (tuned per repo; compare with ${src#"$here"/} by hand)"
     fi
   done
+  # The Actions stub is the repo's own file; only say when it lacks the model input.
+  tw="$target/.github/workflows/ticket.yml"
+  if [ -f "$tw" ] && ! grep -q 'inputs\.model' "$tw"; then
+    echo "old       .github/workflows/ticket.yml (no model input; copy the agent options and model from template/.github/workflows/ticket.yml by hand)"
+  fi
   if [ "$check" = 1 ]; then
     if [ "$changed" = 1 ]; then echo; echo "Stale: run install.sh --update $target, then review and open a PR."; exit 1; fi
     echo; echo "Kit files are current."
@@ -185,13 +190,14 @@ fi
 cat <<'MSG'
 
 Next, in this order:
-  1. scripts/check.sh: set COVERAGE_MIN to the current coverage, and INTEGRATION_CMD if the repo
-     has integration tests. Run ./scripts/check.sh until it passes on main.
+  1. scripts/check.sh: make it the repo's real gate (INSTALL.md step 2). For Go, set COVERAGE_MIN
+     to the current coverage. Run ./scripts/check.sh until it passes on main.
   2. AGENTS.md: describe the repo, its layout and its conventions above the ticket section.
   3. GitHub: turn Actions on; install the Claude GitHub App (https://github.com/apps/claude).
   4. Secrets (gh secret set NAME -R owner/repo, in your own terminal):
        CLAUDE_CODE_OAUTH_TOKEN  from `claude setup-token`
        TICKET_BOT_TOKEN         a token that can push and open PRs on this repo
        CODEX_AUTH_JSON or OPENAI_API_KEY, only to run tickets with Codex
+       COPILOT_GITHUB_TOKEN     only for Copilot: fine-grained, Copilot Requests only
   5. Branch protection on main: require a PR and the checks gate and secret-scan.
 MSG
