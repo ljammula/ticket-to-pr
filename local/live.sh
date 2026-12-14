@@ -58,7 +58,7 @@ main_live() {
     env_args+=(-e "$n")
   done
 
-  need_docker; ensure_image 0
+  need_docker; repo_memory "$repo"; ensure_image 0
   local stamp run work net=bridge proj="" status=0
   stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-live-pr$pr"; work="$run/work"
   mkdir -p "$run/home"; chmod 700 "$run"

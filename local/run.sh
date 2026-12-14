@@ -298,6 +298,12 @@ gate_only() {  # gate_only <repo>
   stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-gate-only"
   mkdir -p "$run/home"
   rsync -a --exclude .venv --exclude node_modules "$repo/" "$run/work/"
+  # A git worktree's .git is a file naming a folder the box cannot see: give the copy its own.
+  if [ -f "$repo/.git" ]; then
+    rm -f "$run/work/.git"
+    git clone -q --no-checkout "$repo" "$run/gitcopy" && mv "$run/gitcopy/.git" "$run/work/.git" && rm -rf "$run/gitcopy"
+    git -C "$run/work" reset -q   # index = HEAD; the working tree stays as it is
+  fi
   if [ -f "$run/work/.ticket-to-pr/compose.yml" ]; then
     proj="tp-gate-$stamp"
     net="$(services_up "$run/work/.ticket-to-pr/compose.yml" "$proj")"
@@ -340,7 +346,7 @@ main() {
   if [ "$gate" = 1 ]; then
     [ $# = 1 ] || die "usage: run.sh --gate-only <repo-dir>"
     [ -x "$1/scripts/check.sh" ] || die "$1 has no executable scripts/check.sh: run install.sh first"
-    need_docker; ensure_image "$rebuild"; gate_only "$(cd "$1" && pwd)"; return
+    need_docker; repo_memory "$1"; ensure_image "$rebuild"; gate_only "$(cd "$1" && pwd)"; return
   fi
   [ $# -ge 2 ] || die "usage: run.sh [--agent <name>] [--model <model>] [--no-pr] <repo-dir> <ticket.md>... | run.sh --gate-only <repo-dir>"
   load_agent "$agent"
@@ -351,7 +357,7 @@ main() {
   [ -x "$repo/scripts/check.sh" ] || die "$repo has no executable scripts/check.sh: install the kit first"
   for t in "$@"; do [ -f "$t" ] || die "no ticket file $t"; done
   agent_check
-  need_docker; ensure_image "$rebuild"
+  need_docker; repo_memory "$repo"; ensure_image "$rebuild"
   local t failed=0
   for t in "$@"; do work_ticket "$agent" "$repo" "$t" "$open_pr" || failed=$((failed + 1)); done
   say "$(( $# - failed )) of $# tickets done"

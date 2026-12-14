@@ -74,9 +74,14 @@ Environment variables, all optional: `TP_HOME` (runs and logs, default `~/.cache
 `TP_IMAGE` (the box image, default `ticket-to-pr-agent:2`; for an extra system tool, build an image
 `FROM ticket-to-pr-agent:2` and set this), `TP_AGENT_TIMEOUT` (seconds per agent attempt, 3600),
 `TP_GATE_TIMEOUT` (seconds for the gate, 1800). `run.sh --rebuild` rebuilds the image after a kit
-update. Each box gets 3 GB of memory (`TP_BOX_MEMORY`, e.g. `6g`); a gate killed for memory
-(exit 137) needs more: `colima stop ticket-to-pr && colima start ticket-to-pr --memory 8` and
-`TP_BOX_MEMORY=6g`.
+update.
+
+Memory: each box gets 3 GB, in a 4 GB VM. A heavier repo asks for more in
+`.ticket-to-pr/memory` (one line, such as `6g`; protected, so an agent cannot change it). The runner
+then makes sure the VM has that plus 1 GB for the repo's services, restarting it bigger when needed
+(about a minute). It never shrinks it by itself: `colima stop ticket-to-pr && colima start
+ticket-to-pr --memory 4`. `TP_BOX_MEMORY=6g` overrides it for one run. A gate killed for memory
+exits 137: raise the repo's file.
 
 ## Run tickets
 
