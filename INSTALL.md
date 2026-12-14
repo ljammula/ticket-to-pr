@@ -13,7 +13,7 @@ The steps below are written so an agent can follow them as they are.
 - Local runner (any stack, on a Mac), once per Mac:
   ```bash
   brew install colima docker docker-compose jq gh
-  colima start ticket-to-pr --cpu 4 --memory 8 --disk 60
+  colima start ticket-to-pr --cpu 4 --memory 4 --disk 60
   ```
   Installing and `--gate-only` need no agent sign-in. Running tickets does: see
   [`local/README.md`](local/README.md). Signing in is a person's job; an agent never handles tokens.
@@ -51,7 +51,7 @@ It never overwrites a file that exists, and it prints what it added. It adds `sc
   else make verify-db; fi                                                  # a laptop with Docker
   ```
   The box has `psql` and the Postgres client tools. For another system tool, build your own image
-  `FROM ticket-to-pr-agent:1` and point `TP_IMAGE` at it (see `local/README.md`).
+  `FROM ticket-to-pr-agent:2` and point `TP_IMAGE` at it (see `local/README.md`).
 - **Tests need real keys** (live model calls, paid APIs): leave them out of `check.sh`. Put them
   in `scripts/check-live.sh` and the key names in `.ticket-to-pr/secrets`; they run only through
   `local/live.sh` after a person has reviewed the PR.

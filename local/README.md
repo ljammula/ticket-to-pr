@@ -40,7 +40,7 @@ cap: the reviewed code runs with them.
 
 ```bash
 brew install colima docker docker-compose jq
-colima start ticket-to-pr --cpu 4 --memory 8 --disk 60   # run.sh finds this VM by itself
+colima start ticket-to-pr --cpu 4 --memory 4 --disk 60   # run.sh finds and starts this VM by itself
 ```
 
 Agent sign-in, one of:
@@ -71,10 +71,12 @@ All three are protected: the agent may not change them.
 ## Settings
 
 Environment variables, all optional: `TP_HOME` (runs and logs, default `~/.cache/ticket-to-pr`),
-`TP_IMAGE` (the box image, default `ticket-to-pr-agent:1`; for an extra system tool, build an image
-`FROM ticket-to-pr-agent:1` and set this), `TP_AGENT_TIMEOUT` (seconds per agent attempt, 3600),
+`TP_IMAGE` (the box image, default `ticket-to-pr-agent:2`; for an extra system tool, build an image
+`FROM ticket-to-pr-agent:2` and set this), `TP_AGENT_TIMEOUT` (seconds per agent attempt, 3600),
 `TP_GATE_TIMEOUT` (seconds for the gate, 1800). `run.sh --rebuild` rebuilds the image after a kit
-update. Each box gets 6 GB of memory.
+update. Each box gets 3 GB of memory (`TP_BOX_MEMORY`, e.g. `6g`); a gate killed for memory
+(exit 137) needs more: `colima stop ticket-to-pr && colima start ticket-to-pr --memory 8` and
+`TP_BOX_MEMORY=6g`.
 
 ## Run tickets
 
@@ -123,4 +125,4 @@ A PR that changes a risky path without a reviewed plan opens with a warning to r
 
 Gates: `stacks/python/check.sh` (uv, ruff on changed files, mypy if configured, pytest,
 pip-audit), `stacks/node/check.sh` (the repo's lint, typecheck, build and test scripts, then the
-package manager's audit), and the Go gate in `template/scripts/check.sh`.
+package manager's audit), and `stacks/go/check.sh`.
