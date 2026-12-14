@@ -158,16 +158,19 @@ ensure_plan_label() {  # ensure_plan_label <work>
        --description "ticket-to-pr: build this plan on the next run" >/dev/null 2>&1) || true
 }
 
-plan_body() {  # plan_body <ticket> <in_repo> <tid> <summary> <agent>
-  local ticket="$1" in_repo="$2" tid="$3" summary="$4" agent="$5"
+plan_parts() {  # plan_parts <parts dir> <ticket> <in_repo> <tid> <summary> <agent> <risky>: see prbody.sh
+  local d="$1" ticket="$2" in_repo="$3" tid="$4" summary="$5" agent="$6" risky="$7"
+  mkdir -p "$d"
   if [ -n "$in_repo" ]; then echo "Plan for \`$in_repo\` · agent: $agent"
-  else echo "Plan for a ticket not in the repo · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi
-  echo
-  if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
-  echo
-  echo "**No code yet.** Read the design discussion and the outline in \`$PLANS/$tid/\`."
-  echo
-  echo "- To change the plan: comment on it (inline or here), then run the ticket again; the plan is revised."
-  echo "- To build it: add the \`$PLAN_LABEL\` label, then run the ticket again. The code lands on this PR."
-  closes "$ticket"
+  else echo "Plan for a ticket not in the repo · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi > "$d/ticket"
+  {
+    if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
+    echo
+    echo "**No code yet.** Read the design discussion and the outline in \`$PLANS/$tid/\`."
+    echo
+    echo "- To change the plan: comment on it (inline or here), then run the ticket again; the plan is revised."
+    echo "- To build it: add the \`$PLAN_LABEL\` label, then run the ticket again. The code lands on this PR."
+  } > "$d/summary"
+  closes "$ticket" > "$d/closes"
+  [ -z "$risky" ] || echo "Needs review because: $(echo "$risky" | paste -sd, - | sed 's/,/, /g')." > "$d/note"
 }

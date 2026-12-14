@@ -21,6 +21,8 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `get.sh` | The one-command install: fetches the kit to `~/.ticket-to-pr`, with `--local` on a Mac brews the runner's tools and makes its VM, then runs `install.sh` on the current folder | `curl … \| bash` |
 | `install.sh` | Install (`--local`, `--stack`), refresh (`--update`), health check (`--update --check`) | people and agents |
 | `local/run.sh`, `local/live.sh`, `local/lib/`, `local/agents/` | The local runner (the Mac is the main runner) | `run.sh` |
+| `local/lib/prbody.sh` | PR bodies: the runner's parts, poured into the repo's PR template when it has one | `run.sh` |
+| `tests/local.sh` | Offline tests of the runner's functions | `lint.yml`, you |
 | `local/agents/<name>.sh` | One file per agent; the contract is in `local/agents/README.md` | `run.sh --agent` |
 | `local/Dockerfile` | The box image; changing it needs `run.sh --rebuild` on every Mac | `run.sh` |
 

@@ -59,6 +59,13 @@ it checks that this branch holds `scripts/check.sh` (executable), `AGENTS.md` an
 
 Each run keeps its logs, summary and clone in `~/.cache/ticket-to-pr/runs/`.
 
+If the default branch has a pull request template (`.github/`, the root or `docs/`, as GitHub picks
+it), every PR the runner opens or updates keeps all of it. The summary goes under the first heading
+about a summary or description, the ticket and `Closes #N` under one about the issue or context,
+and the gate's result, what has not run, and the ticket's outcome under one about testing or
+verification. What finds no heading goes in a `## ticket-to-pr` section at the end. The runner ticks
+no checkbox: those are the reviewer's. With no template, the body is the runner's own layout.
+
 ### Tests that need keys
 
 After you have reviewed a PR's diff:
