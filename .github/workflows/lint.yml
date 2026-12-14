@@ -20,7 +20,7 @@ jobs:
           ./actionlint -color .github/workflows/*.yml template/.github/workflows/*.yml
       - name: shellcheck and syntax of the scripts
         run: |
-          bash -n get.sh install.sh local/*.sh stacks/*/check.sh
+          bash -n get.sh install.sh local/*.sh stacks/*/check.sh tests/*.sh
           shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh tests/*.sh
       - name: runner tests
-        run: bash tests/local.sh
+        run: bash tests/local.sh && bash tests/install.sh
