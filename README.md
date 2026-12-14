@@ -29,10 +29,21 @@ Two ways to run it:
 
 ## Install in a repo
 
+One command, from the repo's folder (drop `--local` for GitHub Actions):
+
+```bash
+cd <repo>
+curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local
+```
+
+It puts the kit in `~/.ticket-to-pr` (or updates it), on a Mac installs what the local runner
+needs (colima, docker, jq, gh and the runner's VM; only what is missing), then copies the kit into
+the repo. Any `install.sh` option passes through (`--stack`, `--review`, `--hook`).
+
 [`INSTALL.md`](INSTALL.md) has the steps, written so a person or a coding agent can follow them.
 The short way is to ask your agent:
 
-> Install ticket-to-pr on `<path to repo>` by following `~/code/ticket-to-pr/INSTALL.md`. Open a PR
+> Install ticket-to-pr on `<path to repo>` by following https://github.com/ljammula/ticket-to-pr/blob/main/INSTALL.md. Open a PR
 > with the result; do not merge it.
 
 By hand, it comes down to:
@@ -51,14 +62,14 @@ Add `--hook` to also install a git pre-push hook that runs `scripts/check.sh` be
 
 ```bash
 # On your Mac (any agent, any model; empty --model = the agent's default)
-~/code/ticket-to-pr/local/run.sh --agent claude --model sonnet /path/to/repo backlog/T-007-thing.md
-~/code/ticket-to-pr/local/run.sh --agent codex  --model gpt-5.6-luna /path/to/repo backlog/T-007-thing.md
+~/.ticket-to-pr/local/run.sh --agent claude --model sonnet /path/to/repo backlog/T-007-thing.md
+~/.ticket-to-pr/local/run.sh --agent codex  --model gpt-5.6-luna /path/to/repo backlog/T-007-thing.md
 
 # On GitHub Actions, from the repo
 gh workflow run ticket.yml -f ticket=backlog/T-007-thing.md -f agent=codex -f model=gpt-5.6-luna
 
 # Is a repo set up right?
-~/code/ticket-to-pr/install.sh --update --check /path/to/repo && ~/code/ticket-to-pr/local/run.sh --gate-only /path/to/repo
+~/.ticket-to-pr/install.sh --update --check /path/to/repo && ~/.ticket-to-pr/local/run.sh --gate-only /path/to/repo
 ```
 
 ## Run a ticket

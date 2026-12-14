@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# One command to install ticket-to-pr in a repo. From the repo's folder:
+#   curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local
+# It fetches the kit (or updates it), and with --local on a Mac installs what the runner needs
+# (brew: colima docker docker-compose jq gh; the colima VM "ticket-to-pr"), skipping anything
+# already there. Then it runs install.sh with the same options; the repo defaults to the current
+# folder. TICKET_TO_PR_HOME moves the kit (default ~/.ticket-to-pr); TICKET_TO_PR_REF picks a branch or tag.
+set -euo pipefail
+
+kit="${TICKET_TO_PR_HOME:-$HOME/.ticket-to-pr}"
+ref="${TICKET_TO_PR_REF:-main}"
+url="https://github.com/ljammula/ticket-to-pr.git"
+say() { printf '==> %s\n' "$*"; }
+die() { printf 'get.sh: %s\n' "$*" >&2; exit 1; }
+
+command -v git >/dev/null || die "git is not installed"
+
+# 1. The kit: clone it, or fast-forward a clean checkout; never touch one with local changes.
+if [ ! -e "$kit" ]; then
+  say "fetching the kit into $kit"
+  git clone -q --branch "$ref" "$url" "$kit"
+elif [ -d "$kit/.git" ] || [ -f "$kit/.git" ]; then
+  if [ -z "$(git -C "$kit" status --porcelain)" ] && [ "$(git -C "$kit" branch --show-current)" = "$ref" ]; then
+    if git -C "$kit" pull -q --ff-only; then say "kit up to date in $kit"
+    else say "kit in $kit could not fast-forward; using it as it is"; fi
+  else
+    say "kit in $kit has local changes or is not on $ref; using it as it is"
+  fi
+else
+  die "$kit exists and is not a git checkout: move it, or set TICKET_TO_PR_HOME"
+fi
+[ -x "$kit/install.sh" ] || die "no install.sh in $kit"
+
+# 2. The local runner's tools and VM (Mac only; elsewhere docker must already be reachable).
+local_only=0
+for a in "$@"; do [ "$a" = --local ] && local_only=1; done
+if [ "$local_only" = 1 ] && [ "$(uname -s)" = Darwin ]; then
+  command -v brew >/dev/null || die "Homebrew is needed for the local runner: see https://brew.sh"
+  missing=()
+  for t in colima docker docker-compose jq gh; do
+    brew list --formula "$t" >/dev/null 2>&1 || command -v "$t" >/dev/null || missing+=("$t")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then say "brew install ${missing[*]}"; brew install "${missing[@]}"; fi
+  if [ ! -f "$HOME/.colima/ticket-to-pr/colima.yaml" ]; then
+    say "creating the runner's VM (colima start ticket-to-pr), a few minutes"
+    colima start ticket-to-pr --cpu 4 --memory 4 --disk 60
+  fi
+fi
+
+# 3. Install into the repo: the current folder unless the last argument is a folder.
+args=("$@")
+last="${args[*]: -1}"; prev="${args[*]: -2:1}"
+if [ "$#" -eq 0 ] || [ ! -d "$last" ] || [ "$prev" = --stack ] || [ "$prev" = --review ]; then
+  args+=("$PWD")
+fi
+# Piped from curl, stdin is the script: give install.sh the terminal so it can ask its question.
+if [ ! -t 0 ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
+  exec "$kit/install.sh" "${args[@]}" </dev/tty
+fi
+exec "$kit/install.sh" "${args[@]}"
