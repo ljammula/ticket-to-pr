@@ -45,6 +45,9 @@ on:
 
 env:
   # Paths the agent may not change; AGENTS.md lists the same paths for the agent.
+  # Test files and skip markers of Go, Python and Node: same patterns as local/lib/guard.sh.
+  TEST_FILE: '(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?)$'
+  SKIP_ADDED: '\bt\.Skip|pytest\.mark\.skip|unittest\.skip|\b(it|test|describe)\.(skip|only)\(|\bx(it|describe)\('
   PROTECTED: '^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|docs/engineering-standards\.md$|docs/design-guide/|Makefile$)|(^|/)(\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
 
 jobs:
@@ -98,6 +101,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - uses: astral-sh/setup-uv@v7  # Python repos: scripts/check.sh runs on uv
       - name: The prompt, the same for every agent
         run: |
           echo "PROMPT=Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. When done, write your summary to .ticket-summary.md in the repository root." >> "$GITHUB_ENV"
@@ -224,10 +228,10 @@ jobs:
           echo "$changed"
           bad="$(echo "$changed" | grep -E "$PROTECTED" || true)"
           [ -z "$bad" ] || { echo "::error::the agent changed protected paths: $bad"; exit 1; }
-          deleted="$(git diff --cached --name-only --diff-filter=D | grep '_test\.go$' || true)"
+          deleted="$(git diff --cached --name-only --diff-filter=D | grep -E "$TEST_FILE" || true)"
           [ -z "$deleted" ] || { echo "::error::the agent deleted tests: $deleted"; exit 1; }
-          if git diff --cached -U0 -- '*_test.go' | grep -E '^\+.*\bt\.Skip'; then
-            echo "::error::the agent added t.Skip"; exit 1
+          if git diff --cached -U0 | grep -E '^\+' | grep -E "$SKIP_ADDED"; then
+            echo "::error::the agent added a skipped or focused test"; exit 1
           fi
 
       - uses: actions/setup-go@v7
@@ -238,12 +242,12 @@ jobs:
         with:
           version: ${{ inputs.golangci-lint-version }}
           install-only: true
+      - uses: astral-sh/setup-uv@v7  # Python repos: scripts/check.sh runs on uv
 
       - name: Gate (scripts/check.sh)
         shell: bash  # explicit bash adds pipefail, so tee cannot hide a failure
         run: ./scripts/check.sh 2>&1 | tee "$RUNNER_TEMP/gate.log"
 
-      - uses: astral-sh/setup-uv@v7
       - name: Complexity of the changed files (report only)
         continue-on-error: true
         env:

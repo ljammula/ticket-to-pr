@@ -38,6 +38,8 @@ jobs:
         with:
           version: v2.14.0
           install-only: true
+      - uses: astral-sh/setup-uv@v7  # Python repos: scripts/check.sh runs on uv
+        if: steps.prior.outputs.done != 'true'
       - name: scripts/check.sh
         if: steps.prior.outputs.done != 'true'
         run: ./scripts/check.sh
