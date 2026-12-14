@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # The one gate. The agent runs it before it finishes; the ticket workflow runs it
 # before opening a PR; CI runs it on every PR. Same list everywhere.
+# The ticket and @claude workflows set TICKET_AUTHOR_CHECK=quick for the authoring agent. A repo
+# whose full run is slow may read it to test only the packages that changed: the gate job and CI
+# still run everything.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

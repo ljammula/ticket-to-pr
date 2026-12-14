@@ -51,6 +51,9 @@ jobs:
     env:
       TICKET: ${{ inputs.ticket }}
       AGENT: ${{ inputs.agent }}
+      # The gate job runs the full scripts/check.sh on the result, so the author's own run may be
+      # shorter: a check.sh can read this and test only what changed (see template/scripts/check.sh).
+      TICKET_AUTHOR_CHECK: quick
     steps:
       - uses: actions/checkout@v7
         with:
@@ -257,3 +260,7 @@ jobs:
           } > "$RUNNER_TEMP/body.md"
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
             --title "${TID}: ${TITLE}" --body-file "$RUNNER_TEMP/body.md"
+          # The gate job passed on this exact tree: mark the commit, so a PR check can skip a second full run.
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/$(git rev-parse HEAD)" -f state=success -f context=ticket-gate \
+            -f description="scripts/check.sh passed in the ticket run" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null
