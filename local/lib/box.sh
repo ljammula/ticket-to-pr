@@ -14,12 +14,19 @@ say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
 
 need_docker() {
-  # Prefer the runner's own colima VM (colima start ticket-to-pr), which shares $HOME.
-  if [ -z "${DOCKER_HOST:-}" ] && [ -S "$HOME/.colima/ticket-to-pr/docker.sock" ]; then
-    export DOCKER_HOST="unix://$HOME/.colima/ticket-to-pr/docker.sock"
+  # Prefer the runner's own colima VM (colima start ticket-to-pr), which shares $HOME. After a
+  # restart it is stopped: start it, rather than fall back to another docker that may not share it.
+  local vm="$HOME/.colima/ticket-to-pr"
+  if [ -z "${DOCKER_HOST:-}" ] && [ -f "$vm/colima.yaml" ]; then
+    if ! docker -H "unix://$vm/docker.sock" info >/dev/null 2>&1; then
+      command -v colima >/dev/null 2>&1 || die "the runner's VM is stopped and colima is not installed: brew install colima"
+      say "starting the runner's VM (colima start ticket-to-pr), about a minute"
+      colima start ticket-to-pr >/dev/null 2>&1 || die "colima start ticket-to-pr failed: run it yourself to see why"
+    fi
+    export DOCKER_HOST="unix://$vm/docker.sock"
   fi
   docker info >/dev/null 2>&1 && return 0
-  die "docker is not reachable. Start it (colima start) or set DOCKER_HOST, e.g. DOCKER_HOST=unix://\$HOME/.colima/<profile>/docker.sock"
+  die "docker is not reachable. Run: colima start ticket-to-pr --cpu 4 --memory 8 --disk 60 (INSTALL.md step 0), or set DOCKER_HOST"
 }
 
 ensure_image() {

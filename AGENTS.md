@@ -1,0 +1,65 @@
+# ticket-to-pr: notes for agents
+
+This repo is a kit: it turns a markdown ticket into a PR on *another* repo. Work out which job
+you have before you read further.
+
+## Job 1: install the kit in a repo
+
+Follow [`INSTALL.md`](INSTALL.md) step by step; it is written for you. Open a PR on the target
+repo and do not merge it. Never handle tokens: signing in (`claude setup-token`, `codex login`,
+`gh secret set`, `security add-generic-password`) is the person's job, in their own terminal.
+
+## Job 2: change the kit itself
+
+### Layout
+
+| Path | What it is | Used by |
+|---|---|---|
+| `.github/workflows/ticket.yml`, `review.yml`, `fix.yml` | Reusable workflows: ticket to PR, Claude review, `@claude` fixes | repos on Actions, through `@v2` |
+| `template/` | What `install.sh` copies into a repo: workflow stubs, `scripts/check.sh` (Go gate), skills, ticket template | `install.sh` |
+| `stacks/<stack>/check.sh` | The Python and Node gates | `install.sh --stack` |
+| `install.sh` | Install (`--local`, `--stack`), refresh (`--update`), health check (`--update --check`) | people and agents |
+| `local/run.sh`, `local/live.sh`, `local/lib/`, `local/agents/` | The local runner (the Mac is the main runner) | `run.sh` |
+| `local/agents/<name>.sh` | One file per agent; the contract is in `local/agents/README.md` | `run.sh --agent` |
+| `local/Dockerfile` | The box image; changing it needs `run.sh --rebuild` on every Mac | `run.sh` |
+
+### Rules
+
+- Repos call the workflows at `@v2`; `v1` is frozen. A change reaches every repo when the `v2`
+  tag moves, so nothing moves `v2` without the proof below.
+- The guard patterns (protected paths, test files, skip markers) exist twice: `local/lib/guard.sh`
+  and `env:` in `.github/workflows/ticket.yml`. Change both together.
+- An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and
+  only `publish` holds `TICKET_BOT_TOKEN`; locally the box holds only the agent's own sign-in.
+  Keep it that way.
+- Keep the kit small. Before adding a feature, check whether the agent, the repo's own gate or
+  GitHub already does it.
+- Docs change in the same PR as the behaviour: `README.md` (quick reference), `INSTALL.md`,
+  `local/README.md`, `install.sh`'s printed next steps.
+
+### Check a change
+
+```bash
+actionlint .github/workflows/*.yml template/.github/workflows/*.yml
+bash -n install.sh template/scripts/check.sh local/*.sh stacks/*/check.sh
+shellcheck -x install.sh template/scripts/check.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh
+```
+
+CI runs the same (`lint.yml`). Then prove it on a sandbox before release:
+
+- Local runner: `local/run.sh --agent <agent> --no-pr <sandbox clone> <ticket.md>`, on
+  `ljammula/ticket-to-pr-sandbox` (Go) and `ljammula/ticket-to-pr-sandbox-py` (Python).
+- Actions: push your kit branch; on a sandbox trial branch, point the stub at it
+  (`ticket.yml@<branch>` and `kit-ref: <branch>`), add a `status: ready` ticket, then
+  `gh workflow run ticket.yml --ref <trial branch> -f ticket=... -f agent=...`. Close the trial
+  PRs and delete the trial branch afterwards.
+
+### Release
+
+Merge the PR (squash), then `git tag -f v2 && git push -f origin v2`. Repos whose stub lacks a new
+input need it added by hand; `install.sh --update --check <repo>` tells you which.
+
+## Writing
+
+Commits: `<emoji> [type] scope: subject` plus short bullets (✨ feat, 🐛 fix, 📝 docs, 🔧 chore,
+♻️ refactor). Plain words, short sentences.
