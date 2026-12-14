@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Shared by run.sh and live.sh: settings, messages, docker, the image, the box, the keychain and the
+# per-repo services. Sourced, never run.
+# shellcheck disable=SC2034  # settings are read by the scripts that source this file
+
+TP_HOME="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
+IMAGE="${TP_IMAGE:-ticket-to-pr-agent:1}"
+AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
+GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
+
+say() { printf '%s\n' "$*" >&2; }
+die() { say "error: $*"; exit 1; }
+
+need_docker() {
+  # Prefer the runner's own colima VM (colima start ticket-to-pr), which shares $HOME.
+  if [ -z "${DOCKER_HOST:-}" ] && [ -S "$HOME/.colima/ticket-to-pr/docker.sock" ]; then
+    export DOCKER_HOST="unix://$HOME/.colima/ticket-to-pr/docker.sock"
+  fi
+  docker info >/dev/null 2>&1 && return 0
+  die "docker is not reachable. Start it (colima start) or set DOCKER_HOST, e.g. DOCKER_HOST=unix://\$HOME/.colima/<profile>/docker.sock"
+}
+
+ensure_image() {
+  if [ "${1:-0}" = 1 ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    say "building $IMAGE (first run takes a few minutes)"
+    docker build -q -t "$IMAGE" "$HERE" >/dev/null
+  fi
+  docker volume create tp-cache >/dev/null
+  docker run --rm --user 0 -v tp-cache:/cache "$IMAGE" chown "$(id -u):$(id -g)" /cache
+  # Docker mounts an empty folder when the VM does not share a path: check that it does.
+  mkdir -p "$TP_HOME"; local mark; mark="$(mktemp "$TP_HOME/.mount-check.XXXXXX")"
+  docker run --rm -v "$TP_HOME:/tp" "$IMAGE" test -f "/tp/$(basename "$mark")" || {
+    rm -f "$mark"; die "the docker VM does not share $TP_HOME with containers (colima shares \$HOME by default; check the profile's mounts)"; }
+  rm -f "$mark"
+}
+
+# box <name> <workdir> <home> <network> <timeout> [docker args...] -- <command...>
+# A container that sees only <workdir> at /work and <home>. The clone's own .git is masked by a
+# throwaway copy taken at the base commit, so nothing the box does to git reaches this Mac's git.
+box() {
+  local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
+  local scratch="$home.git"
+  rm -rf "$scratch"; cp -R "$work/.git" "$scratch"
+  local extra=()
+  while [ "$1" != -- ]; do extra+=("$1"); shift; done; shift
+  local status=0
+  docker run --rm --name "$name" --init \
+    --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+    --network "$net" --memory 6g --pids-limit 2048 \
+    -v "$work:/work" -v "$scratch:/work/.git" \
+    -v "$home:/home/agent" -e HOME=/home/agent -e USER=agent \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+    -v tp-cache:/cache \
+    ${extra[@]+"${extra[@]}"} \
+    "$IMAGE" timeout --kill-after=30 "$limit" "$@" || status=$?
+  rm -rf "$scratch"
+  return $status
+}
+
+
+keychain() { security find-generic-password -s ticket-to-pr -a "$1" -w 2>/dev/null; }
+
+# services_up <compose file> <project>: start the repo's services (no keys) and print the network
+# the boxes join. services_down <compose file> <project> removes them and their volumes.
+services_up() {
+  docker compose -p "$2" -f "$1" up -d --wait >/dev/null
+  printf '%s_default' "$2"
+}
+services_down() { docker compose -p "$2" -f "$1" down -v >/dev/null 2>&1 || true; }

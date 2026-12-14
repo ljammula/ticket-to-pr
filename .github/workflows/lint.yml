@@ -21,4 +21,4 @@ jobs:
       - name: shellcheck and syntax of the scripts
         run: |
           bash -n install.sh template/scripts/check.sh local/*.sh stacks/*/check.sh
-          shellcheck -x install.sh template/scripts/check.sh local/*.sh stacks/*/check.sh
+          shellcheck -x install.sh template/scripts/check.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh
