@@ -45,6 +45,8 @@ In the repo, these optional files tell the runner more. The agent cannot change 
 | `--agent claude\|codex\|copilot` | Which agent works the ticket. Default: `claude`. |
 | `--model <name>` | The agent's model. Default: the agent's own. A name the agent doesn't offer fails the ticket. |
 | `--no-pr` | Stop after the commit, without pushing. |
+| `--approve` | Build a plan you have reviewed. See [Review a plan](#review-a-plan). |
+| `--plan-pr` | Put the plan in a draft PR for a coworker to review. |
 | `--rebuild` | Rebuild the container image, after a kit update. |
 | `--gate-only` | Run the repo's `scripts/check.sh` as a ticket's gate would, on the working tree as it is. |
 
@@ -79,19 +81,37 @@ outline of testable phases. It lands in `.agents/artifacts/<ticket id>/`.
 
 | When | What happens |
 |---|---|
-| The ticket says `plan: review`, or the plan touches a path in `.ticket-to-pr/plan-paths` | A draft PR `Plan: T-…` with the plan and no code. The run stops there. |
+| The ticket says `plan: review`, or the plan touches a path in `.ticket-to-pr/plan-paths` | The plan is saved on your Mac and the run stops, printing what to do next. |
 | Otherwise (`plan: auto`, the default) | The code is built straight away, and the PR includes the plan. |
 
 In `.ticket-to-pr/plan-paths`, put one glob per line, such as `migrations/*`, `*.proto` or
-`internal/money/*`. Here `*` also matches `/`, so a line with just `*` makes every plan wait for
+`internal/models/*`. Here `*` also matches `/`, so a line with just `*` makes every plan wait for
 review.
 
-To move a waiting plan on, comment or label the draft PR, then run the same command again:
+### Review a plan
+
+A waiting plan is in `~/.cache/ticket-to-pr/plans/<repo>/<ticket id>/plan/`, outside the repo.
+Read it, and edit it directly if you want to change it. Then:
+
+| To | Run |
+|---|---|
+| Build it as it is now | `run.sh --approve <repo> <ticket>` |
+| Have the agent revise it | Write notes in `plans/<repo>/<ticket id>/feedback.md`, then `run.sh <repo> <ticket>` |
+| Get a coworker's review | `run.sh --plan-pr <repo> <ticket>` |
+
+With `--approve`, the build follows your edited plan, and any `feedback.md` you left. The PR says
+the plan was reviewed.
+
+### A coworker reviews the plan
+
+`--plan-pr` opens a draft PR titled `Plan: T-…` with the plan and no code. It sends the plan that
+is waiting, or plans the ticket first. After that, comment or label the PR, then run the same
+command again (without `--plan-pr`):
 
 | On the draft PR | The next run |
 |---|---|
 | New comments | Revises the plan, pushes it and comments on the PR. |
-| The `plan-approved` label | Builds the plan on the same branch. Your comments count as decisions. The PR becomes ready for review. |
+| The `plan-approved` label | Builds the plan on the same branch. The comments count as decisions. The PR becomes ready for review. |
 | Nothing new | Says the plan is waiting, and stops. |
 | The code is already there | Says so, and stops. Merge or close the PR first. |
 
@@ -158,7 +178,7 @@ A gate killed for lack of memory exits with code 137: raise the repo's `.ticket-
 | `live.sh` | Tests that need keys, on a PR after review. |
 | `lib/box.sh` | Settings, the image, the container and the repo's services. |
 | `lib/guard.sh` | What a change may not do: touch protected paths, delete or skip tests. |
-| `lib/plan.sh` | The planning step: when a ticket gets a plan, the draft PR, review comments. |
+| `lib/plan.sh` | The planning step: when a ticket gets a plan, where it waits for review, the draft PR for a coworker. |
 | `vendor/rpi/` | HumanLayer's [rpi](https://github.com/humanlayer/skills) skill (MIT), pinned in `vendor/rpi/SOURCE`. The agent plans and builds with it. |
 | `agents/<name>.sh` | One file per agent. To add one, see [`agents/README.md`](agents/README.md). |
 | `Dockerfile` | The container's toolchains (Go, uv, Node) and the agents' CLIs. |
