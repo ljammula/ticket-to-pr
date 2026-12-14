@@ -151,12 +151,14 @@ if [ "$local_only" = 1 ]; then
 cat <<'MSG'
 
 Next, in this order:
-  1. scripts/check.sh: point it at the code (the cd at the top) and run it until it passes on main.
-  2. AGENTS.md: describe the repo, its layout and its conventions above the ticket section.
-  3. Optional: .ticket-to-pr/compose.yml for local services the tests need (no keys).
+  1. scripts/check.sh: if the repo already has a full check (make verify, make check, a CI
+     job), make check.sh run that instead; else point the cd at the code. See INSTALL.md.
+  2. Optional: .ticket-to-pr/compose.yml for local services the tests need (no keys).
      Optional: scripts/check-live.sh for tests that need keys, and .ticket-to-pr/secrets naming them.
-  4. Commit on a branch, open a PR, merge it.
-  5. Run tickets: <kit>/local/run.sh <repo> <ticket.md>... (see <kit>/local/README.md)
+  3. Prove it in the box: <kit>/local/run.sh --gate-only <repo>, until it prints GATE PASSED.
+  4. AGENTS.md: describe the repo, its layout and its conventions above the ticket section.
+  5. Commit on a branch, open a PR, merge it.
+  6. Run tickets: <kit>/local/run.sh <repo> <ticket.md>... (see <kit>/local/README.md)
 MSG
 exit 0
 fi
