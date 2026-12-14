@@ -82,6 +82,21 @@ To see tickets by status, add the repo to a GitHub Project
 put `Closes #<issue>` in each PR. The project's built-in workflows then move the cards: a linked PR
 sets In Progress, and a merge sets Done.
 
+## Is my repo healthy?
+
+Two commands; together they are the kit's doctor. Neither changes anything.
+
+```bash
+~/code/ticket-to-pr/install.sh --update --check <repo>   # kit files current? exit 1 if stale
+~/code/ticket-to-pr/local/run.sh --gate-only <repo>      # gate passes in the box, services up?
+```
+
+- `stale` or `missing`: run `install.sh --update <repo>`, review the diff, open a PR.
+- `differs` on `check.sh`, `.golangci.yml` or `.claude/settings.json`: those are tuned per repo, so
+  this is only a prompt to compare with the kit's template when the kit has changed.
+- `GATE FAILED`: the log path it prints says why. A red main is the repo's first ticket.
+- Docker, the colima VM or an agent sign-in missing: `run.sh` stops and names the fix.
+
 ## Check before you call it done
 
 - `local/run.sh --gate-only <repo>` printed `GATE PASSED` on the branch you are opening.

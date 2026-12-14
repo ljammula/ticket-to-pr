@@ -59,7 +59,9 @@ standards, the `tdd` and `before-done` skills, the ticket template) update with:
 ```
 
 It never touches the files a repo tunes for itself (`scripts/check.sh`, `.golangci.yml`, `AGENTS.md`);
-it lists them if they differ from the template, for you to compare.
+it lists them if they differ from the template, for you to compare. To see what is stale without
+changing anything, add `--check` (exit 1 if anything is). With `local/run.sh --gate-only <repo>`
+it is the kit's health check: [`INSTALL.md`](INSTALL.md#is-my-repo-healthy).
 
 ## Check locally before pushing
 
