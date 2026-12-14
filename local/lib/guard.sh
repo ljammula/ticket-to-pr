@@ -7,11 +7,16 @@ PROTECTED='^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|C
 TEST_FILE='(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?)$'
 SKIP_ADDED='\bt\.Skip|pytest\.mark\.skip|unittest\.skip|\b(it|test|describe)\.(skip|only)\(|\bx(it|describe)\('
 
-guard() {  # guard <work> <base>: stage the change and refuse protected paths, deleted or skipped tests
-  local work="$1" base="$2" changed bad
+# guard <work> <base> [plan dir]: stage the change and refuse protected paths, deleted or skipped
+# tests. The plan dir is staged even where gitignored, and is checked like the rest, but a change
+# to it alone is not a change: the build must change code.
+guard() {
+  local work="$1" base="$2" pdir="${3:-}" changed bad
   git -C "$work" add -A
+  [ -z "$pdir" ] || [ ! -d "$work/$pdir" ] || git -C "$work" add -f -- "$pdir"
   changed="$(git -C "$work" diff --cached --name-only "$base")"
-  [ -n "$changed" ] || { say "the agent made no change"; return 1; }
+  [ -n "$(printf '%s\n' "$changed" | grep -v -e '^$' ${pdir:+-e "^$pdir/"} || true)" ] \
+    || { say "the agent made no change${pdir:+ outside the plan}"; return 1; }
   bad="$(printf '%s\n' "$changed" | grep -E "$PROTECTED" || true)"
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
   bad="$(git -C "$work" diff --cached --name-only --diff-filter=D "$base" | grep -E "$TEST_FILE" || true)"

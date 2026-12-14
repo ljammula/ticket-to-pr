@@ -22,7 +22,7 @@ RUN curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/ins
 
 # Agents (one file each in agents/), plus pnpm and yarn through corepack. Adding an agent: add its
 # npm package here, or its own RUN line, and see agents/README.md.
-ARG AGENT_PACKAGES="@anthropic-ai/claude-code @openai/codex"
+ARG AGENT_PACKAGES="@anthropic-ai/claude-code @openai/codex @github/copilot"
 RUN npm install -g ${AGENT_PACKAGES} && corepack enable
 
 # Caches live in a volume mounted at /cache; HOME is a fresh folder per run.

@@ -80,5 +80,6 @@ Repos call the workflows at `@v1`. Try a change on `ljammula/ticket-to-pr-sandbo
 ## Limits
 
 - The repo's own review is the last gate. The agent's PR can be wrong; the gate and review catch a lot, not everything.
+- Planning (every ticket; `plan: review|skip`, `.ticket-to-pr/plan-paths`) runs on the local runner only so far: [local/README.md](local/README.md#plan-before-code).
 - On Actions, Go only: the runner setup assumes Go and golangci-lint. Python and Node run locally.
 - Workflows in a company org cannot call this personal repo; fork it into the org.

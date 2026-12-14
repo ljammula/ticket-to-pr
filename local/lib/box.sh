@@ -4,7 +4,8 @@
 # shellcheck disable=SC2034  # settings are read by the scripts that source this file
 
 TP_HOME="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
-IMAGE="${TP_IMAGE:-ticket-to-pr-agent:1}"
+IMAGE="${TP_IMAGE:-ticket-to-pr-agent:2}"   # bump when the Dockerfile changes
+BOX_CACHE="${BOX_CACHE:-tp-cache}"          # live.sh uses its own: agents must not plant code it runs
 AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
 GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
@@ -26,13 +27,18 @@ ensure_image() {
     say "building $IMAGE (first run takes a few minutes)"
     docker build -q -t "$IMAGE" "$HERE" >/dev/null
   fi
-  docker volume create tp-cache >/dev/null
-  docker run --rm --user 0 -v tp-cache:/cache "$IMAGE" chown "$(id -u):$(id -g)" /cache
+  ensure_cache "$BOX_CACHE"
   # Docker mounts an empty folder when the VM does not share a path: check that it does.
   mkdir -p "$TP_HOME"; local mark; mark="$(mktemp "$TP_HOME/.mount-check.XXXXXX")"
   docker run --rm -v "$TP_HOME:/tp" "$IMAGE" test -f "/tp/$(basename "$mark")" || {
     rm -f "$mark"; die "the docker VM does not share $TP_HOME with containers (colima shares \$HOME by default; check the profile's mounts)"; }
   rm -f "$mark"
+}
+
+# ensure_cache <volume>: a docker volume for the tool caches, owned by this Mac's user.
+ensure_cache() {
+  docker volume create "$1" >/dev/null
+  docker run --rm --user 0 -v "$1:/cache" "$IMAGE" chown "$(id -u):$(id -g)" /cache
 }
 
 # box <name> <workdir> <home> <network> <timeout> [docker args...] -- <command...>
@@ -57,7 +63,7 @@ box() {
     -v "$home:/home/agent" -e HOME=/home/agent -e USER=agent \
     -v "$ids/passwd:/etc/passwd:ro" -v "$ids/group:/etc/group:ro" \
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
-    -v tp-cache:/cache \
+    -v "$BOX_CACHE:/cache" \
     ${extra[@]+"${extra[@]}"} \
     "$IMAGE" timeout --kill-after=30 "$limit" "$@" || status=$?
   rm -rf "$scratch" "$ids"
