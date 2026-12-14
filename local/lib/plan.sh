@@ -2,8 +2,12 @@
 # The planning phase: before code, an agent writes a plan with HumanLayer's rpi skill (vendored in
 # local/vendor/rpi). Every ticket gets one unless it says "plan: skip". A ticket that says
 # "plan: review", or whose plan touches a path listed in the repo's .ticket-to-pr/plan-paths, waits
-# in $TP_HOME/plans/ for the person at this Mac (run.sh --approve builds it), or with --plan-pr in
-# a draft PR until someone adds the plan-approved label. Other plans are built straight away.
+# in the repo's backlog/plans/<ticket id>/ (uncommitted, gitignored) for the person at this Mac:
+# run.sh --approve builds it. With --plan-pr it waits in a draft PR until someone adds the
+# plan-approved label. Other plans are built straight away.
+# The agent reads and writes the plan in .agents/artifacts/<id> (plan_dir); the runner moves it
+# to backlog/plans/<id> (PLANS) in your checkout and in every commit, so agents never write under
+# backlog/, which stays protected.
 # Sourced by run.sh, never run.
 
 PLAN_LABEL=plan-approved
@@ -33,12 +37,30 @@ risky_files() {
   done
 }
 
-# saved_plan <repo> <tid>: where a plan waits for review between runs, outside the repo.
-saved_plan() { printf '%s/plans/%s/%s' "$TP_HOME" "$(basename "$1")" "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"; }
+PLANS=backlog/plans   # where plans live in a repo: one folder per ticket id
 
-save_plan() {  # save_plan <work> <plan dir> <run> <dest>
-  rm -rf "$4/plan"; mkdir -p "$4"; cp -R "$1/$2" "$4/plan"
+# plan_waiting <repo> <tid>: a plan is waiting for review in the checkout (there, not yet committed).
+plan_waiting() {
+  [ -d "$1/$PLANS/$2" ] && [ -z "$(git -C "$1" ls-files -- "$PLANS/$2" 2>/dev/null)" ]
+}
+
+save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout
+  rm -rf "$4"; mkdir -p "$(dirname "$4")"; cp -R "$1/$2" "$4"
   if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$4/summary.md"; fi
+}
+
+# plan_out <work> <tid> <plan dir>: move the agent's plan to backlog/plans/<tid> and stage it there.
+plan_out() {
+  [ -d "$1/$3" ] || return 0
+  git -C "$1" rm -rq --cached --ignore-unmatch -- "$3" >/dev/null
+  rm -rf "${1:?}/$PLANS/$2"; mkdir -p "$1/$PLANS"; mv "$1/$3" "$1/$PLANS/$2"
+  git -C "$1" add -f -- "$PLANS/$2"   # -f: backlog/plans is gitignored for waiting plans
+}
+
+# plan_in <work> <tid> <plan dir>: a committed plan back where the agent reads it.
+plan_in() {
+  [ -d "$1/$PLANS/$2" ] || return 0
+  mkdir -p "$(dirname "$1/$3")"; rm -rf "${1:?}/$3"; mv "$1/$PLANS/$2" "$1/$3"
 }
 
 plan_next() {  # plan_next <saved> <repo> <ticket>: what the person can do with a waiting plan
@@ -46,7 +68,7 @@ plan_next() {  # plan_next <saved> <repo> <ticket>: what the person can do with 
   [ ! -s "$1/summary.md" ] || { echo; cat "$1/summary.md"; } >&2
   cat >&2 <<EOF
 
-Read and edit the plan: $1/plan/
+Read and edit the plan: $1/
   Build it:        $me --approve $2 $3
   Change it:       write notes in $1/feedback.md, then $me $2 $3
   Coworker review: $me --plan-pr $2 $3   (opens a draft PR with the plan)
@@ -136,14 +158,14 @@ ensure_plan_label() {  # ensure_plan_label <work>
        --description "ticket-to-pr: build this plan on the next run" >/dev/null 2>&1) || true
 }
 
-plan_body() {  # plan_body <ticket> <in_repo> <plan dir> <summary> <agent>
-  local ticket="$1" in_repo="$2" dir="$3" summary="$4" agent="$5"
+plan_body() {  # plan_body <ticket> <in_repo> <tid> <summary> <agent>
+  local ticket="$1" in_repo="$2" tid="$3" summary="$4" agent="$5"
   if [ -n "$in_repo" ]; then echo "Plan for \`$in_repo\` · agent: $agent"
   else echo "Plan for a ticket not in the repo · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi
   echo
   if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
   echo
-  echo "**No code yet.** Read the design discussion and the outline in \`$dir/\`."
+  echo "**No code yet.** Read the design discussion and the outline in \`$PLANS/$tid/\`."
   echo
   echo "- To change the plan: comment on it (inline or here), then run the ticket again; the plan is revised."
   echo "- To build it: add the \`$PLAN_LABEL\` label, then run the ticket again. The code lands on this PR."
