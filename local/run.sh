@@ -36,6 +36,8 @@ set -euo pipefail
 . "$HERE/lib/guard.sh"
 # shellcheck source=local/lib/plan.sh
 . "$HERE/lib/plan.sh"
+# shellcheck source=local/lib/prbody.sh
+. "$HERE/lib/prbody.sh"
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate log]
   local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root."
@@ -62,6 +64,29 @@ base_missing() {
   [ "$(git -C "$1" ls-tree "$2" scripts/check.sh | cut -c1-6)" = 100755 ] \
     || echo "scripts/check.sh$(git -C "$1" cat-file -e "$2:scripts/check.sh" 2>/dev/null && echo ' (not executable: git update-index --chmod=+x)')"
   for f in $KIT_FILES; do git -C "$1" cat-file -e "$2:$f" 2>/dev/null || echo "$f"; done
+}
+
+# build_parts <dir> <ticket> <in_repo> <agent> <plan line> <summary> <complexity> <touched> <gate line> <gate log>:
+# the parts of a built ticket's PR body (local/lib/prbody.sh).
+build_parts() {
+  local d="$1" ticket="$2" in_repo="$3" agent="$4" plan_line="$5" summary="$6" cx="$7" touched="$8"
+  mkdir -p "$d"
+  [ -z "$touched" ] || { echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(echo "$touched" | paste -sd, - | sed 's/,/, /g')"; } > "$d/lead"
+  {
+    if [ -n "$in_repo" ]; then echo "Ticket: \`$in_repo\` · agent: $agent"
+    else echo "Ticket (not in the repo) · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi
+    [ -z "$plan_line" ] || { echo; echo "$plan_line"; }
+  } > "$d/ticket"
+  if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi > "$d/summary"
+  local done_when; done_when="$(outcome "$ticket")"
+  [ -z "$done_when" ] || { echo "**How we'll know it worked** (check after merge):"; echo; echo "$done_when"; } > "$d/outcome"
+  [ ! -s "$cx" ] || cp "$cx" "$d/cx"
+  closes "$ticket" > "$d/closes"
+  {
+    echo "$9"
+    echo "Tests that need keys have not run: after review, \`local/live.sh <repo> <PR>\`."
+    echo; echo '<details><summary>Gate log (end)</summary>'; echo; echo '```'; tail -40 "${10}"; echo '```'; echo '</details>'
+  } > "$d/verify"
 }
 
 work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
@@ -147,8 +172,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
       git -C "$work" -c core.hooksPath=/dev/null push -q -f origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log"; } \
       || { cat "$run/push.log" >&2 2>/dev/null; say "NOT DONE $tid: could not commit or push the plan. Plan kept in $work/$PLANS/$tid"; return 1; }
     ensure_plan_label "$work"
-    plan_body "$ticket" "$in_repo" "$tid" "$run/plan-summary.md" "$agent_label" > "$run/plan-body.md"
-    [ -z "$risky" ] || { echo; echo "Needs review because: $(echo "$risky" | paste -sd, - | sed 's/,/, /g')."; } >> "$run/plan-body.md"
+    plan_parts "$run/plan-parts" "$ticket" "$in_repo" "$tid" "$run/plan-summary.md" "$agent_label" "$risky"
+    template_at "$work" "$base" > "$run/template.md"
+    pr_body "$run/plan-parts" "$run/template.md" > "$run/plan-body.md"
     # A draft where the plan allows it; otherwise a normal PR (its "Plan: " title marks it).
     url="$(cd "$work" && { gh pr create --draft --base "$default" --head "$pbranch" --title "Plan: $tid: $title" --body-file "$run/plan-body.md" 2>"$run/pr.log" ||
                            gh pr create --base "$default" --head "$pbranch" --title "Plan: $tid: $title" --body-file "$run/plan-body.md" 2>>"$run/pr.log"; })" \
@@ -314,24 +340,12 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   if [ "$reviewed" != 1 ] && [ -s "$work/.ticket-to-pr/plan-paths" ]; then
     touched="$(git -C "$work" diff --name-only "$base" HEAD | risky_files "$work/.ticket-to-pr/plan-paths")"
   fi
-  {
-    if [ -n "$touched" ]; then
-      echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(echo "$touched" | paste -sd, - | sed 's/,/, /g')"; echo
-    fi
-    if [ -n "$in_repo" ]; then echo "Ticket: \`$in_repo\` · agent: $agent_label"
-    else echo "Ticket (not in the repo) · agent: $agent_label"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi
-    [ -z "$pdir" ] || { echo; echo "Plan: \`$PLANS/$tid/\`, $(if [ -n "$ppr" ]; then echo "reviewed in this PR"; elif [ "$reviewed" = 1 ]; then echo "reviewed and approved before the build"; else echo "not reviewed (no risky path)"; fi)."; }
-    echo
-    if [ -s "$run/summary.md" ]; then cat "$run/summary.md"; else echo "_The agent wrote no summary._"; fi
-    local done_when; done_when="$(outcome "$ticket")"
-    [ -z "$done_when" ] || { echo; echo "**How we'll know it worked** (check after merge):"; echo; echo "$done_when"; }
-    [ ! -s "$run/complexity.md" ] || { echo; cat "$run/complexity.md"; }
-    closes "$ticket"
-    echo; echo "---"
-    echo "Gate \`scripts/check.sh\` passed locally before this PR opened (attempt $attempt, ${mins} min, no secrets)."
-    echo "Tests that need keys have not run: after review, \`local/live.sh <repo> <PR>\`."
-    echo; echo '<details><summary>Gate log (end)</summary>'; echo; echo '```'; tail -40 "$run/gate.log"; echo '```'; echo '</details>'
-  } > "$run/body.md"
+  local plan_line=""
+  [ -z "$pdir" ] || plan_line="Plan: \`$PLANS/$tid/\`, $(if [ -n "$ppr" ]; then echo "reviewed in this PR"; elif [ "$reviewed" = 1 ]; then echo "reviewed and approved before the build"; else echo "not reviewed (no risky path)"; fi)."
+  build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
+    "Gate \`scripts/check.sh\` passed locally before this PR opened (attempt $attempt, ${mins} min, no secrets)." "$run/gate.log"
+  template_at "$work" "$base" > "$run/template.md"   # from the base, never the change
+  pr_body "$run/body" "$run/template.md" > "$run/body.md"
   if [ "$open_pr" != 1 ]; then
     [ "$reviewed" != 1 ] || [ -n "$ppr" ] || rm -rf "$saved"
     say "DONE $tid in ${mins} min (no PR: --no-pr). Commit in $work, body $run/body.md"
