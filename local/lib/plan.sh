@@ -2,7 +2,8 @@
 # The planning phase: before code, an agent writes a plan with HumanLayer's rpi skill (vendored in
 # local/vendor/rpi). Every ticket gets one unless it says "plan: skip". A ticket that says
 # "plan: review", or whose plan touches a path listed in the repo's .ticket-to-pr/plan-paths, waits
-# in a draft PR until a person adds the plan-approved label; other plans are built straight away.
+# in $TP_HOME/plans/ for the person at this Mac (run.sh --approve builds it), or with --plan-pr in
+# a draft PR until someone adds the plan-approved label. Other plans are built straight away.
 # Sourced by run.sh, never run.
 
 PLAN_LABEL=plan-approved
@@ -30,6 +31,26 @@ risky_files() {
       if [[ $f == $g ]]; then printf '%s\n' "$f"; break; fi
     done < "$1"
   done
+}
+
+# saved_plan <repo> <tid>: where a plan waits for review between runs, outside the repo.
+saved_plan() { printf '%s/plans/%s/%s' "$TP_HOME" "$(basename "$1")" "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"; }
+
+save_plan() {  # save_plan <work> <plan dir> <run> <dest>
+  rm -rf "$4/plan"; mkdir -p "$4"; cp -R "$1/$2" "$4/plan"
+  if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$4/summary.md"; fi
+}
+
+plan_next() {  # plan_next <saved> <repo> <ticket>: what the person can do with a waiting plan
+  local me; me="$HERE/run.sh"
+  [ ! -s "$1/summary.md" ] || { echo; cat "$1/summary.md"; } >&2
+  cat >&2 <<EOF
+
+Read and edit the plan: $1/plan/
+  Build it:        $me --approve $2 $3
+  Change it:       write notes in $1/feedback.md, then $me $2 $3
+  Coworker review: $me --plan-pr $2 $3   (opens a draft PR with the plan)
+EOF
 }
 
 rpi_in() { rm -rf "$1/.ticket-rpi"; cp -R "$HERE/vendor/rpi" "$1/.ticket-rpi"; }  # rpi_in <work>

@@ -76,8 +76,9 @@ Options:
 - `--no-pr` stops after the commit, without pushing.
 
 Every ticket is planned before any code is written. Add `plan: review` to a ticket to approve the
-plan yourself first, or `plan: skip` for a trivial change. See
-[Plan before code](local/README.md#plan-before-code).
+plan yourself first, or `plan: skip` for a trivial change. A plan waiting for review is saved on
+your Mac: edit it, then build it with `--approve`. Use `--plan-pr` instead when a coworker should
+review it. See [Plan before code](local/README.md#plan-before-code).
 
 To track tickets on a GitHub Project board, open an issue for each ticket and put
 `Closes #<issue>` in it. The merge moves the card to Done.

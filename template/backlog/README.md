@@ -6,7 +6,7 @@ One markdown file per ticket, named `T-<number>-<short-name>.md`. Start from `TE
 `ready` tickets run.
 
 **Plan:** every ticket is planned before any code is written. `plan: review` waits for your
-approval in a draft PR. `plan: skip` is for trivial changes.
+approval (the run prints where the plan is and how to build it). `plan: skip` is for trivial changes.
 
 **Run one:**
 
