@@ -49,13 +49,17 @@ Add `--hook` to also install a git pre-push hook that runs `scripts/check.sh` be
 
 1. Copy `backlog/TEMPLATE.md` to `backlog/T-NNN-short-name.md`, fill it in, set `status: ready`, merge it.
    For the board, add `Closes #<issue>` to it.
-2. On your Mac: `local/run.sh --agent codex /path/to/repo backlog/T-NNN-short-name.md` (or `--agent claude`).
+2. On your Mac: `local/run.sh --agent codex /path/to/repo backlog/T-NNN-short-name.md` (or `--agent claude`,
+   `--agent copilot`). The ticket is planned first; see [Plan before code](local/README.md#plan-before-code).
    On Actions: Actions tab, **Ticket to PR**, give the ticket path and pick the agent, or
    `gh workflow run ticket.yml -f ticket=backlog/T-NNN-short-name.md -f agent=claude`.
 
 ## Update a repo to the latest kit
 
-The workflows update by themselves through `@v1`. The copied files that every repo shares (the
+The workflows update by themselves within a major tag. `@v2` adds Copilot, the ownership line, the
+outcome check and the complexity report; a repo moves to it by changing `@v1` to `@v2` in its
+`.github/workflows/ticket.yml` (and adding `copilot` to the agent options to offer it). `v1` stays as
+it was. The copied files that every repo shares (the
 standards, the `tdd` and `before-done` skills, the ticket template) update with:
 
 ```bash

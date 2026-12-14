@@ -99,13 +99,21 @@ and an outline of testable phases, in `.agents/artifacts/<ticket id>/`.
 Risky paths: `.ticket-to-pr/plan-paths`, one glob per line (`*` also matches `/`), for example
 `migrations/*`, `*.proto`, `internal/money/*`. A line `*` makes every plan wait for review.
 
-Then run the same command again:
+Then run the same command again (the runner records when it last read the comments, so comments
+made while it works are read on the next run):
 
 - **New comments** on the draft PR (from people who can write to the repo; nobody else's reach the
   agent): the plan is revised and pushed, with a comment saying so.
 - **The `plan-approved` label**: the plan is built on the same branch; the PR gets the code and
   becomes ready for review. Your comments count as decisions.
 - **Neither**: it says the plan is waiting, and does nothing.
+- **The code is on the PR already**: it says so and does nothing; merge or close the PR first.
+
+Only comments from people with write access reach the agent. Where draft PRs are not available
+(private repos on GitHub Free), the plan PR is a normal PR titled `Plan: …`.
+
+On Copilot's free plan (about 50 premium requests a month) planning doubles the sessions per
+ticket: use `plan: skip` on small tickets, or plan with another agent.
 
 A PR that changes a risky path without a reviewed plan opens with a warning to read the code.
 

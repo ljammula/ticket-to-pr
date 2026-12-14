@@ -1,6 +1,6 @@
 # Plan: Horthy's practices and Copilot across ticket-to-pr (2026-12-14)
 
-Status: draft for adversarial review. Branch `feat/planning-phase`. Nothing merged, `v1` untouched.
+Status: reviewed (Fable, adversarial, 12 findings), fixed, proven on the sandboxes. Released as `v2`; `v1` untouched.
 
 ## Outcome
 
@@ -66,3 +66,34 @@ the core beats the baseline" — planning is not hardening but is new scope he e
 (b) the Actions half doubles the surface; doing local-only tonight and Actions after 12-15 is the
 smaller bet; (c) Copilot cannot be proven without his token, so "ready by 8" for Copilot means
 "ready to try", not "proven".
+
+## Adversarial review (Fable, 2026-12-14 ~01:00) and what was done
+
+| # | Finding | Done |
+|---|---|---|
+| 1 | A failed agent session could produce a ready PR with only the plan | Guard: a change to the plan alone is "no change". Proven: agent cut off after 5 s → NOT DONE, PR stays a plan |
+| 2 | Agent box and `live.sh` (keys) shared the tool cache | `live.sh` uses its own volume `tp-live-cache` |
+| 3 | Image tag not bumped: Copilot missing for existing installs | Tag `:2`; Copilot pinned `@1.0.125` on Actions |
+| 4 | `github_pat_` prefix proves no scope; deny rules bypassable | `agent_check` asks GitHub and refuses a token that sees any private repo; Copilot deny rules removed |
+| 5 | Missing plan file list → unreviewed build | Treated as risky |
+| 6 | `set -e` off inside `work_ticket` | Explicit failure checks on fetch, checkout, commit, push, comment |
+| 7 | Approved PR rebuilt on every rerun | Title `Plan: …` marks a plan; otherwise "ALREADY BUILT" |
+| 8 | MEMBER/COLLABORATOR wider than "can write"; fork PRs | Writers only (permission API); same-repo PRs only |
+| 9 | Comments during a run lost; old comments replayed on approval | A `seen=` marker records when comments were read; only later ones are passed |
+| 10 | Plan dir added after the guard; unsafe ticket id; half plans | Staged inside the guard; id sanitised; an outline is required |
+| 11 | Draft PRs on private Free repos; no trap; `.agents` not protected | Draft falls back to a normal `Plan: …` PR; the others are noted, not changed |
+| 12 | Complexity ignored deletions; radon on 3.11 | Deletions count; radon on Python 3.13 |
+
+Not taken: "default `plan: skip`" (Kanna asked for every ticket to plan; the 12-22 stop rule tests it)
+and "defer all Actions work" (taken in part: planning stays local; Copilot, ownership, outcome and
+complexity went to Actions, which add no new trigger or token).
+
+## Proofs (2026-12-14)
+
+| Proof | Result |
+|---|---|
+| Plan → draft PR → comment → revised → waiting → approve → code on the same PR (Go, Codex) | PR #21 (before the fixes) and PR #22 (after) |
+| `plan: auto`, no risky path → plan + code in one run (Python, Codex) | 4 min, outcome and complexity in the body |
+| Copilot in the box (Python, `plan: skip`, fine-grained token) | 2 min, gate passed, 0.92 AI credits, box home empty afterwards |
+| Actions `v2` with Codex: outcome + complexity in the PR body | sandbox PR #23 |
+| Copilot on Actions | see the release notes |

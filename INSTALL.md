@@ -95,6 +95,11 @@ Run `install.sh` without `--local`, then follow what it prints: Actions on, the 
 App, the secrets `CLAUDE_CODE_OAUTH_TOKEN` and `TICKET_BOT_TOKEN` (a person sets them with
 `gh secret set` in their own terminal), and protection requiring `gate` and `secret-scan`.
 
+For Copilot on Actions, add the secret `COPILOT_GITHUB_TOKEN`: a fine-grained token with only the
+**Copilot Requests** account permission and Repository access "Public repositories" (steps at the
+top of `local/agents/copilot.sh`). A token that can see private repos is refused. Planning runs on
+the local runner only for now.
+
 ## 7. Put it on the board (optional)
 
 To see tickets by status, add the repo to a GitHub Project
