@@ -52,6 +52,9 @@ It never overwrites a file that exists, and it prints what it added. It adds `sc
   ```
   The box has `psql` and the Postgres client tools. For another system tool, build your own image
   `FROM ticket-to-pr-agent:2` and point `TP_IMAGE` at it (see `local/README.md`).
+- **Big repo** (a large test suite, a broker such as Kafka): measure it with `--gate-only`; if it
+  is killed for memory (exit 137), put the size it needs in `.ticket-to-pr/memory`, such as `6g`.
+  The runner grows its VM to fit.
 - **Tests need real keys** (live model calls, paid APIs): leave them out of `check.sh`. Put them
   in `scripts/check-live.sh` and the key names in `.ticket-to-pr/secrets`; they run only through
   `local/live.sh` after a person has reviewed the PR.

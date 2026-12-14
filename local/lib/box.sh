@@ -8,7 +8,7 @@ IMAGE="${TP_IMAGE:-ticket-to-pr-agent:2}"   # bump when the Dockerfile changes
 BOX_CACHE="${BOX_CACHE:-tp-cache}"          # live.sh uses its own: agents must not plant code it runs
 AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
 GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
-BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; fits a 4 GB VM with room for compose services
+BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; a repo may ask for more in .ticket-to-pr/memory
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
 
 say() { printf '%s\n' "$*" >&2; }
@@ -28,6 +28,27 @@ need_docker() {
   fi
   docker info >/dev/null 2>&1 && return 0
   die "docker is not reachable. Run: colima start ticket-to-pr --cpu 4 --memory 4 --disk 60 (INSTALL.md step 0), or set DOCKER_HOST"
+}
+
+# repo_memory <dir>: the box memory a repo asks for in .ticket-to-pr/memory (e.g. 6g), unless
+# TP_BOX_MEMORY is set; then make sure the runner's VM has that plus 1 GB for the repo's services.
+# The VM only grows (colima restarts it, about a minute); shrink it by hand:
+#   colima stop ticket-to-pr && colima start ticket-to-pr --memory 4
+repo_memory() {
+  local f="$1/.ticket-to-pr/memory" want
+  if [ -z "${TP_BOX_MEMORY:-}" ] && [ -f "$f" ]; then
+    want="$(tr -d ' \n' < "$f" | tr '[:upper:]' '[:lower:]')"
+    case "$want" in [1-9]g|[1-9][0-9]g) BOX_MEMORY="$want" ;; *) die "$f must hold a size in GB such as 6g, not '$want'" ;; esac
+  fi
+  local need=$(( ${BOX_MEMORY%g} + 1 )) have
+  have="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
+  have=$(( (have + 536870912) / 1073741824 ))   # bytes to GB, rounded
+  [ "$have" -lt "$need" ] || return 0
+  case "${DOCKER_HOST:-}" in *"/.colima/ticket-to-pr/"*) ;;
+    *) die "this repo needs $need GB in the docker VM; it has $have GB (raise it, or set TP_BOX_MEMORY lower)" ;; esac
+  say "this repo needs $need GB; the runner's VM has $have GB: restarting it bigger (about a minute)"
+  colima stop ticket-to-pr >/dev/null 2>&1 || true
+  colima start ticket-to-pr --memory "$need" >/dev/null 2>&1 || die "colima start ticket-to-pr --memory $need failed: run it yourself to see why"
 }
 
 ensure_image() {
