@@ -38,7 +38,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 - The review rules live in `template/AGENTS-ticket-section.md` (Code Review Rules; Copilot, Codex
   and Claude all read them from a repo's AGENTS.md). `review.yml` keeps a fallback copy for repos
   with an older block: change both together.
-- Docs change in the same PR as the behaviour: `README.md` (quick reference), `INSTALL.md`,
+- Docs change in the same PR as the behaviour: `README.md`, `INSTALL.md`,
   `local/README.md`, `install.sh`'s printed next steps.
 
 ### Check a change
