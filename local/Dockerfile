@@ -6,6 +6,7 @@ ARG GOLANGCI_LINT_VERSION=v2.14.0
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git jq ca-certificates curl make python3 python3-venv \
+      postgresql-client \
  && rm -rf /var/lib/apt/lists/*
 
 # Go: the latest stable release at build time.

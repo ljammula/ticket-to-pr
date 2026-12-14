@@ -63,6 +63,14 @@ Then make `scripts/check.sh` the repo's real gate, prove it with `local/run.sh -
 
 All three are protected: the agent may not change them.
 
+## Settings
+
+Environment variables, all optional: `TP_HOME` (runs and logs, default `~/.cache/ticket-to-pr`),
+`TP_IMAGE` (the box image, default `ticket-to-pr-agent:1`; for an extra system tool, build an image
+`FROM ticket-to-pr-agent:1` and set this), `TP_AGENT_TIMEOUT` (seconds per agent attempt, 3600),
+`TP_GATE_TIMEOUT` (seconds for the gate, 1800). `run.sh --rebuild` rebuilds the image after a kit
+update. Each box gets 6 GB of memory.
+
 ## Run tickets
 
 ```bash

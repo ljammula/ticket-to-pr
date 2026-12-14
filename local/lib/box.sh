@@ -40,8 +40,13 @@ ensure_image() {
 # throwaway copy taken at the base commit, so nothing the box does to git reaches this Mac's git.
 box() {
   local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
-  local scratch="$home.git"
+  local scratch="$home.git" ids="$home.ids"
   rm -rf "$scratch"; cp -R "$work/.git" "$scratch"
+  # A passwd and group entry for the box's uid: tools that look up the user (Go's os/user, psql,
+  # ssh) fail on a uid with none.
+  mkdir -p "$ids"
+  printf 'root:x:0:0:root:/root:/bin/sh\nagent:x:%s:%s:agent:/home/agent:/bin/bash\n' "$(id -u)" "$(id -g)" > "$ids/passwd"
+  printf 'root:x:0:\nagent:x:%s:\n' "$(id -g)" > "$ids/group"
   local extra=()
   while [ "$1" != -- ]; do extra+=("$1"); shift; done; shift
   local status=0
@@ -50,11 +55,12 @@ box() {
     --network "$net" --memory 6g --pids-limit 2048 \
     -v "$work:/work" -v "$scratch:/work/.git" \
     -v "$home:/home/agent" -e HOME=/home/agent -e USER=agent \
+    -v "$ids/passwd:/etc/passwd:ro" -v "$ids/group:/etc/group:ro" \
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
     -v tp-cache:/cache \
     ${extra[@]+"${extra[@]}"} \
     "$IMAGE" timeout --kill-after=30 "$limit" "$@" || status=$?
-  rm -rf "$scratch"
+  rm -rf "$scratch" "$ids"
   return $status
 }
 

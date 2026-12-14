@@ -1,6 +1,6 @@
 # Install ticket-to-pr in a repo
 
-About 15 minutes for a person, or hand it to your coding agent:
+Hand it to your coding agent, or follow it yourself:
 
 > Install ticket-to-pr on `<path to repo>` by following `~/code/ticket-to-pr/INSTALL.md`. Open a PR
 > with the result; do not merge it.
@@ -10,9 +10,13 @@ The steps below are written so an agent can follow them as they are.
 ## 0. Before you start
 
 - The repo is a git checkout whose default branch is clean, and you can push a branch to it.
-- Local runner (any stack, on a Mac): `colima start ticket-to-pr --cpu 4 --memory 8 --disk 60`
-  is running, and one agent is signed in (`codex login`, or a Claude token in the keychain; see
-  [`local/README.md`](local/README.md)). Signing in is a person's job: an agent never handles tokens.
+- Local runner (any stack, on a Mac), once per Mac:
+  ```bash
+  brew install colima docker docker-compose jq gh
+  colima start ticket-to-pr --cpu 4 --memory 8 --disk 60
+  ```
+  Installing and `--gate-only` need no agent sign-in. Running tickets does: see
+  [`local/README.md`](local/README.md). Signing in is a person's job; an agent never handles tokens.
 - GitHub Actions instead (Go only): see step 6.
 
 ## 1. Copy the kit
@@ -38,8 +42,16 @@ It never overwrites a file that exists, and it prints what it added. It adds `sc
   `COVERAGE_MIN` to today's coverage.
 - **Tests need a database or broker**: add `.ticket-to-pr/compose.yml` with those services and no
   secrets. The runner starts it and the box reaches each service by its compose name (`db:5432`),
-  not `localhost`. Make `check.sh` use that name when it resolves
-  (`getent hosts db`) and fall back to the repo's own way on a laptop.
+  not `localhost`. Set the tests' env vars in `check.sh` when that name resolves, and fall back to
+  the repo's own way on a laptop. agent-approval-gate's, for example:
+  ```bash
+  if [ -n "${AAG_TEST_DATABASE_URL:-}" ]; then make verify
+  elif command -v getent >/dev/null && getent hosts db >/dev/null; then   # in the runner's box
+    AAG_TEST_DATABASE_URL='postgres://aag:aag@db:5432/aag?sslmode=disable' make verify
+  else make verify-db; fi                                                  # a laptop with Docker
+  ```
+  The box has `psql` and the Postgres client tools. For another system tool, build your own image
+  `FROM ticket-to-pr-agent:1` and point `TP_IMAGE` at it (see `local/README.md`).
 - **Tests need real keys** (live model calls, paid APIs): leave them out of `check.sh`. Put them
   in `scripts/check-live.sh` and the key names in `.ticket-to-pr/secrets`; they run only through
   `local/live.sh` after a person has reviewed the PR.
@@ -51,8 +63,9 @@ It never overwrites a file that exists, and it prints what it added. It adds `sc
 ```
 
 It runs `check.sh` on the working tree exactly as a ticket's gate runs. Repeat until it prints
-`GATE PASSED`. If main itself is red, do not hide it: stop, and make "make the gate pass on main"
-the repo's first ticket.
+`GATE PASSED`. If main itself is red, do not hide it. A new advisory in an existing dependency is
+the usual cause: bump that dependency in this same kit PR. Anything bigger becomes the repo's first
+ticket ("make the gate pass on main").
 
 ## 4. Describe the repo in `AGENTS.md`
 
@@ -60,6 +73,10 @@ Above the kit's block (between `ticket-to-pr:begin` and `:end`; never edit insid
 what the repo does in two or three sentences, the layout (folder to concept), the rules that
 travel with the code (boundaries, generated files, naming), and the commands. Read the README,
 any design or plan docs and the Makefile first; link to them rather than copying them.
+
+Protected paths: the agent may not change `scripts/`, `Makefile`, `AGENTS.md`, lint settings and
+the kit's files, because the gate runs them. Code that lives under `scripts/` is therefore out of a
+ticket's reach; the owner changes it by hand.
 
 ## 5. Open the PR and protect main
 
@@ -79,7 +96,7 @@ App, the secrets `CLAUDE_CODE_OAUTH_TOKEN` and `TICKET_BOT_TOKEN` (a person sets
 
 To see tickets by status, add the repo to a GitHub Project
 (`gh project link <number> --owner <owner> --repo <owner>/<repo>`), open one issue per ticket, and
-put `Closes #<issue>` in each PR. The project's built-in workflows then move the cards: a linked PR
+put `Closes #<issue>` in the ticket; the runner copies it into the PR. The project's built-in workflows then move the cards: a linked PR
 sets In Progress, and a merge sets Done.
 
 ## Is my repo healthy?
