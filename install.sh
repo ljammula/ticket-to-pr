@@ -179,7 +179,11 @@ elif grep -q '^## How to work a ticket' "$target/AGENTS.md"; then
 else
   cat "$tpl/AGENTS-ticket-section.md" >> "$target/AGENTS.md"; echo "appended  AGENTS.md ticket section"
 fi
-[ -f "$target/CLAUDE.md" ] || { echo '@AGENTS.md' > "$target/CLAUDE.md"; echo "added     CLAUDE.md"; }
+# CLAUDE.md points Claude Code at AGENTS.md; other agents read AGENTS.md themselves. Added when
+# Claude is in use: on Actions (the @claude workflow) or as a reviewer.
+if [ -f "$target/CLAUDE.md" ]; then :
+elif [ "$local_only" = 0 ] || reviews claude; then echo '@AGENTS.md' > "$target/CLAUDE.md"; echo "added     CLAUDE.md"
+else echo "skipped   CLAUDE.md (Claude not in use; if someone uses Claude Code here: echo @AGENTS.md > CLAUDE.md)"; fi
 
 ignore_lines 0 || true
 
