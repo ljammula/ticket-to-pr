@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Work markdown tickets on this Mac, one at a time, and open a PR for each that passes the gate.
 #
-#   local/run.sh [--agent claude|codex] [--no-pr] [--rebuild] <repo-dir> <ticket.md>...
+#   local/run.sh [--agent <name>] [--no-pr] [--rebuild] <repo-dir> <ticket.md>...
 #   local/run.sh --gate-only <repo-dir>    run the repo's scripts/check.sh in the box, as tickets do
 #                                          (working tree as it is, compose services up); for installs
 #
@@ -15,72 +15,15 @@
 #   5. push a branch and open a PR (on this Mac, with your git and gh sign-in)
 # Tests that need keys never run here: run local/live.sh on a PR after you have read its diff.
 #
-# Agent sign-in: claude reads CLAUDE_CODE_OAUTH_TOKEN from the environment or the keychain
-# (security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w); codex uses a copy
-# of ~/.codex/auth.json. That sign-in is the only credential inside the agent's container.
+# Agents are plug-ins: --agent <name> loads local/agents/<name>.sh (claude, codex; how to add one:
+# local/agents/README.md). The agent's own sign-in is the only credential inside its container.
 # Optional per repo: .ticket-to-pr/compose.yml, started for the agent and the gate (no keys).
 set -euo pipefail
 
-TP_HOME="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
-IMAGE="${TP_IMAGE:-ticket-to-pr-agent:1}"
-AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
-GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-# Paths the agent may not change. Same list as the Actions workflow, plus the local runner's
-# config and the lint and type settings of Python and Node repos.
-PROTECTED='^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|docs/engineering-standards\.md$|docs/design-guide/|Makefile$)|(^|/)(\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
-TEST_FILE='(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?)$'
-SKIP_ADDED='\bt\.Skip|pytest\.mark\.skip|unittest\.skip|\b(it|test|describe)\.(skip|only)\(|\bx(it|describe)\('
-
-say() { printf '%s\n' "$*" >&2; }
-die() { say "error: $*"; exit 1; }
-
-need_docker() {
-  # Prefer the runner's own colima VM (colima start ticket-to-pr), which shares $HOME.
-  if [ -z "${DOCKER_HOST:-}" ] && [ -S "$HOME/.colima/ticket-to-pr/docker.sock" ]; then
-    export DOCKER_HOST="unix://$HOME/.colima/ticket-to-pr/docker.sock"
-  fi
-  docker info >/dev/null 2>&1 && return 0
-  die "docker is not reachable. Start it (colima start) or set DOCKER_HOST, e.g. DOCKER_HOST=unix://\$HOME/.colima/<profile>/docker.sock"
-}
-
-ensure_image() {
-  if [ "${1:-0}" = 1 ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    say "building $IMAGE (first run takes a few minutes)"
-    docker build -q -t "$IMAGE" "$HERE" >/dev/null
-  fi
-  docker volume create tp-cache >/dev/null
-  docker run --rm --user 0 -v tp-cache:/cache "$IMAGE" chown "$(id -u):$(id -g)" /cache
-  # Docker mounts an empty folder when the VM does not share a path: check that it does.
-  mkdir -p "$TP_HOME"; local mark; mark="$(mktemp "$TP_HOME/.mount-check.XXXXXX")"
-  docker run --rm -v "$TP_HOME:/tp" "$IMAGE" test -f "/tp/$(basename "$mark")" || {
-    rm -f "$mark"; die "the docker VM does not share $TP_HOME with containers (colima shares \$HOME by default; check the profile's mounts)"; }
-  rm -f "$mark"
-}
-
-# box <name> <workdir> <home> <network> <timeout> [docker args...] -- <command...>
-# A container that sees only <workdir> at /work and <home>. The clone's own .git is masked by a
-# throwaway copy taken at the base commit, so nothing the box does to git reaches this Mac's git.
-box() {
-  local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
-  local scratch="$home.git"
-  rm -rf "$scratch"; cp -R "$work/.git" "$scratch"
-  local extra=()
-  while [ "$1" != -- ]; do extra+=("$1"); shift; done; shift
-  local status=0
-  docker run --rm --name "$name" --init \
-    --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
-    --network "$net" --memory 6g --pids-limit 2048 \
-    -v "$work:/work" -v "$scratch:/work/.git" \
-    -v "$home:/home/agent" -e HOME=/home/agent -e USER=agent \
-    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
-    -v tp-cache:/cache \
-    ${extra[@]+"${extra[@]}"} \
-    "$IMAGE" timeout --kill-after=30 "$limit" "$@" || status=$?
-  rm -rf "$scratch"
-  return $status
-}
+# shellcheck source=local/lib/box.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"
+# shellcheck source=local/lib/guard.sh
+. "$HERE/lib/guard.sh"
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate log]
   local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root."
@@ -89,36 +32,6 @@ agent_prompt() {  # agent_prompt <ticket path in /work> [gate log]
   fi
   printf '%s' "$p"
 }
-
-run_agent() {  # run_agent <agent> <work> <home> <net> <name> <prompt> <log>
-  local agent="$1" work="$2" home="$3" net="$4" name="$5" prompt="$6" log="$7"
-  if [ "$agent" = claude ]; then
-    jq -n '{projects: {"/work": {hasTrustDialogAccepted: true}}}' > "$home/.claude.json"
-    box "$name" "$work" "$home" "$net" "$AGENT_TIMEOUT" -e CLAUDE_CODE_OAUTH_TOKEN -- \
-      claude -p "$prompt" --max-turns 150 --permission-mode bypassPermissions \
-        --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)" > "$log" 2>&1
-  else
-    box "$name" "$work" "$home" "$net" "$AGENT_TIMEOUT" -- \
-      codex exec --dangerously-bypass-approvals-and-sandbox "$prompt" > "$log" 2>&1
-  fi
-}
-
-guard() {  # guard <work> <base>: stage the change and refuse protected paths, deleted or skipped tests
-  local work="$1" base="$2" changed bad
-  git -C "$work" add -A
-  changed="$(git -C "$work" diff --cached --name-only "$base")"
-  [ -n "$changed" ] || { say "the agent made no change"; return 1; }
-  bad="$(printf '%s\n' "$changed" | grep -E "$PROTECTED" || true)"
-  [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
-  bad="$(git -C "$work" diff --cached --name-only --diff-filter=D "$base" | grep -E "$TEST_FILE" || true)"
-  [ -z "$bad" ] || { say "the agent deleted tests: $bad"; return 1; }
-  local added; added="$(git -C "$work" diff --cached -U0 "$base" | grep -E '^\+' || true)"
-  if grep -qE "$SKIP_ADDED" <<<"$added"; then
-    say "the agent added a skipped or focused test"; return 1
-  fi
-}
-
-keychain() { security find-generic-password -s ticket-to-pr -a "$1" -w 2>/dev/null; }
 
 field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
 
@@ -166,25 +79,21 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   if [ -f "$work/.ticket-to-pr/compose.yml" ]; then
     proj="tp-$(printf '%s' "$stamp-$slug" | tr -c 'a-z0-9' '-' | cut -c1-40)"
     cp "$work/.ticket-to-pr/compose.yml" "$run/compose.yml"
-    docker compose -p "$proj" -f "$run/compose.yml" up -d --wait >/dev/null
-    net="${proj}_default"
+    net="$(services_up "$run/compose.yml" "$proj")"
   fi
 
-  # Agent sign-in, the only credential the agent's container gets.
-  if [ "$agent" = claude ]; then
-    : "${CLAUDE_CODE_OAUTH_TOKEN:=$(keychain CLAUDE_CODE_OAUTH_TOKEN || true)}"
-    [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || die "no Claude token: run claude setup-token, then security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w"
-    export CLAUDE_CODE_OAUTH_TOKEN
-  else
-    [ -f "$HOME/.codex/auth.json" ] || die "no ~/.codex/auth.json: run codex login"
-    mkdir -p "$home/.codex"; ( umask 077; cp "$HOME/.codex/auth.json" "$home/.codex/auth.json"; cp "$HOME/.codex/auth.json" "$run/.auth.orig" )
-  fi
+  # Agent sign-in, the only credential the agent's container gets (local/agents/<agent>.sh).
+  local AGENT_ENV=() AGENT_CMD=() env_args=() n
+  agent_prepare "$home" "$run"
+  for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$n"); done
 
   local attempt gate_ok=0 why="" tree=""
   for attempt in 1 2; do
     local log_tail=""
     [ "$attempt" = 1 ] || { tail -150 "$run/gate.log" > "$work/.ticket-gate.log"; log_tail=1; }
-    run_agent "$agent" "$work" "$home" "$net" "tp-agent-$stamp" "$(agent_prompt "$rel" "$log_tail")" "$run/agent-$attempt.log" \
+    agent_command "$(agent_prompt "$rel" "$log_tail")"
+    box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
+      "${AGENT_CMD[@]}" > "$run/agent-$attempt.log" 2>&1 \
       || say "agent exited non-zero (attempt $attempt); see $run/agent-$attempt.log"
     rm -f "$work/.ticket-gate.log"
     [ -f "$work/.ticket-summary.md" ] && cp "$work/.ticket-summary.md" "$run/summary.md"
@@ -203,13 +112,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     mv "$run/.summary.tmp" "$work/.ticket-summary.md" 2>/dev/null || true
   done
 
-  # Hand the agent's sign-in back: a refresh inside the box would otherwise log this Mac out.
-  # Only when the box refreshed it, so a newer sign-in on this Mac is never overwritten.
-  if [ "$agent" = codex ] && ! cmp -s "$home/.codex/auth.json" "$run/.auth.orig"; then
-    ( umask 077; cp "$home/.codex/auth.json" "$HOME/.codex/auth.json.tp-new" ) && mv "$HOME/.codex/auth.json.tp-new" "$HOME/.codex/auth.json"
-  fi
-  rm -rf "$home/.codex" "$home/.claude.json" "$run/.auth.orig"
-  [ -z "$proj" ] || docker compose -p "$proj" -f "$run/compose.yml" down -v >/dev/null 2>&1 || true
+  # Hand the agent's sign-in back (a refresh inside the box would otherwise log this Mac out)
+  # and take it out of the box's home.
+  agent_finish "$home" "$run"
+  [ -z "$proj" ] || services_down "$run/compose.yml" "$proj"
 
   local mins=$(( ($(date +%s) - t0 + 59) / 60 ))
   if [ "$gate_ok" != 1 ]; then
@@ -257,16 +163,27 @@ gate_only() {  # gate_only <repo>
   rsync -a --exclude .venv --exclude node_modules "$repo/" "$run/work/"
   if [ -f "$run/work/.ticket-to-pr/compose.yml" ]; then
     proj="tp-gate-$stamp"
-    docker compose -p "$proj" -f "$run/work/.ticket-to-pr/compose.yml" up -d --wait >/dev/null
-    net="${proj}_default"
+    net="$(services_up "$run/work/.ticket-to-pr/compose.yml" "$proj")"
   fi
   box "tp-gate-$stamp" "$run/work" "$run/home" "$net" "$GATE_TIMEOUT" -e LINT_BASE=HEAD -- \
     ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
-  [ -z "$proj" ] || docker compose -p "$proj" -f "$run/work/.ticket-to-pr/compose.yml" down -v >/dev/null 2>&1 || true
+  [ -z "$proj" ] || services_down "$run/work/.ticket-to-pr/compose.yml" "$proj"
   tail -25 "$run/gate.log" >&2
   if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm -rf "$run/work"
   else say "GATE FAILED in the box (exit $status). Log and copy kept in $run"; fi
   return "$status"
+}
+
+# load_agent <name>: source local/agents/<name>.sh and check it defines the contract.
+load_agent() {
+  local f="$HERE/agents/$1.sh" fn
+  case "$1" in ''|*[!a-z0-9-]*) die "--agent takes a name such as claude or codex" ;; esac
+  [ -f "$f" ] || die "no agent '$1': known are $(find "$HERE/agents" -name '*.sh' -exec basename {} .sh \; | sort | tr '\n' ' ')(add one: local/agents/README.md)"
+  # shellcheck source=/dev/null
+  . "$f"
+  for fn in agent_check agent_prepare agent_command agent_finish; do
+    declare -F "$fn" >/dev/null || die "$f does not define $fn (see local/agents/README.md)"
+  done
 }
 
 main() {
@@ -287,11 +204,12 @@ main() {
     [ -x "$1/scripts/check.sh" ] || die "$1 has no executable scripts/check.sh: run install.sh first"
     need_docker; ensure_image "$rebuild"; gate_only "$(cd "$1" && pwd)"; return
   fi
-  [ $# -ge 2 ] || die "usage: run.sh [--agent claude|codex] [--no-pr] <repo-dir> <ticket.md>... | run.sh --gate-only <repo-dir>"
-  case "$agent" in claude|codex) ;; *) die "--agent is claude or codex" ;; esac
+  [ $# -ge 2 ] || die "usage: run.sh [--agent <name>] [--no-pr] <repo-dir> <ticket.md>... | run.sh --gate-only <repo-dir>"
+  load_agent "$agent"
   local repo; repo="$(cd "$1" && pwd)"; shift
   [ -x "$repo/scripts/check.sh" ] || die "$repo has no executable scripts/check.sh: install the kit first"
   for t in "$@"; do [ -f "$t" ] || die "no ticket file $t"; done
+  agent_check
   need_docker; ensure_image "$rebuild"
   local t failed=0
   for t in "$@"; do work_ticket "$agent" "$repo" "$t" "$open_pr" || failed=$((failed + 1)); done

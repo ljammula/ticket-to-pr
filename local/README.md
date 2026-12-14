@@ -23,6 +23,17 @@ Limits: the box has network access (the agent needs its API and package registri
 reach services listening on your Mac. Keys used by `live.sh` should be test keys with a spending
 cap: the reviewed code runs with them.
 
+## How it is built
+
+| File | What it does |
+|---|---|
+| `run.sh` | The ticket flow: clone, agent, guard, gate, one retry, commit, PR. Also `--gate-only`. |
+| `live.sh` | Tests that need keys, on a PR after review. |
+| `lib/box.sh` | Shared: settings, the image, the box (container) and the repo's compose services. |
+| `lib/guard.sh` | What a change may not do: protected paths, deleted or skipped tests. |
+| `agents/<name>.sh` | One file per agent (`claude`, `codex`). Adding one, such as pi: [`agents/README.md`](agents/README.md). |
+| `Dockerfile` | The box's toolchains (Go, uv, Node) and the agents' CLIs. |
+
 ## Set up once
 
 ```bash

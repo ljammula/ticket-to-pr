@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034  # AGENT_ENV and AGENT_CMD are read by run.sh, which sources this file
+# Claude Code. Sign-in: a token from `claude setup-token`, kept in the keychain
+# (security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w) or the environment.
+# The contract every agent file meets is in local/agents/README.md.
+
+agent_check() {
+  : "${CLAUDE_CODE_OAUTH_TOKEN:=$(keychain CLAUDE_CODE_OAUTH_TOKEN || true)}"
+  [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || die "no Claude token: run claude setup-token, then security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w"
+  export CLAUDE_CODE_OAUTH_TOKEN
+}
+
+agent_prepare() {  # agent_prepare <home> <run>
+  jq -n '{projects: {"/work": {hasTrustDialogAccepted: true}}}' > "$1/.claude.json"
+  AGENT_ENV=(CLAUDE_CODE_OAUTH_TOKEN)
+}
+
+agent_command() {  # agent_command <prompt>
+  AGENT_CMD=(claude -p "$1" --max-turns 150 --permission-mode bypassPermissions
+    --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
+}
+
+agent_finish() {  # agent_finish <home> <run>
+  rm -f "$1/.claude.json"
+}

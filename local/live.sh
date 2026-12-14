@@ -8,8 +8,8 @@
 # the keychain: security add-generic-password -s ticket-to-pr -a <NAME> -w
 # The command is the repo's scripts/check-live.sh. Use test keys with a spending cap.
 set -euo pipefail
-# shellcheck source=local/run.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/run.sh"
+# shellcheck source=local/lib/box.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"
 
 main_live() {
   local yes=0 comment=1
@@ -64,12 +64,11 @@ main_live() {
   git -C "$work" checkout -q --detach "$sha"
   if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/compose.yml" 2>/dev/null; then
     git -C "$repo" show "origin/$default:.ticket-to-pr/compose.yml" > "$run/compose.yml"
-    proj="tp-live-$stamp"; docker compose -p "$proj" -f "$run/compose.yml" up -d --wait >/dev/null
-    net="${proj}_default"
+    proj="tp-live-$stamp"; net="$(services_up "$run/compose.yml" "$proj")"
   fi
   box "tp-live-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${env_args[@]}" -- \
     ./scripts/check-live.sh > "$run/live.log" 2>&1 || status=$?
-  [ -z "$proj" ] || docker compose -p "$proj" -f "$run/compose.yml" down -v >/dev/null 2>&1 || true
+  [ -z "$proj" ] || services_down "$run/compose.yml" "$proj"
 
   local verdict=passed; [ "$status" = 0 ] || verdict="failed (exit $status)"
   say "live tests $verdict on ${sha:0:12}; log $run/live.log"

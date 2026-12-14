@@ -19,8 +19,10 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 RUN curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh \
       | sh -s -- -b /usr/local/bin "${GOLANGCI_LINT_VERSION}"
 
-# Agents, plus pnpm and yarn through corepack.
-RUN npm install -g @anthropic-ai/claude-code @openai/codex && corepack enable
+# Agents (one file each in agents/), plus pnpm and yarn through corepack. Adding an agent: add its
+# npm package here, or its own RUN line, and see agents/README.md.
+ARG AGENT_PACKAGES="@anthropic-ai/claude-code @openai/codex"
+RUN npm install -g ${AGENT_PACKAGES} && corepack enable
 
 # Caches live in a volume mounted at /cache; HOME is a fresh folder per run.
 ENV GOMODCACHE=/cache/go/mod GOCACHE=/cache/go/build GOLANGCI_LINT_CACHE=/cache/golangci \
