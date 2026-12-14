@@ -22,7 +22,9 @@ jobs:
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
 
-            Review this PR as a senior engineer on this repository. Read AGENTS.md first.
+            Review this PR as a senior engineer on this repository. Read AGENTS.md first. If it has
+            a "Code Review Rules" section, those rules are the bar and win over the list below;
+            the list below is the fallback for repos whose AGENTS.md predates that section.
             If the PR body names a ticket file under backlog/, check every acceptance criterion
             is implemented and covered by a test; list any that are not.
             The ticket workflow itself changes the ticket's `status: ready` to `status: in-review`;

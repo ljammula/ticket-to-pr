@@ -8,12 +8,14 @@
 #   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
 #            that already has the kit; files a repo tunes for itself are never touched
 #   --check  with --update: change nothing, report what is stale, exit 1 if anything is
+#   --review claude|copilot|codex|none  who reviews PRs (several: copilot,codex). Default claude,
+#            none with --local. All use AGENTS.md's Code Review Rules; only claude adds a workflow.
 # Run from anywhere:
-#   ./install.sh [--local] [--stack go|python|node] [--hook] [--force] /path/to/repo
+#   ./install.sh [--local] [--stack go|python|node] [--review claude|copilot|codex|none] [--hook] [--force] /path/to/repo
 #   ./install.sh --update [--check] /path/to/repo
 set -euo pipefail
 
-force=0; hook=0; update=0; check=0; stack=""; local_only=0
+force=0; hook=0; update=0; check=0; stack=""; local_only=0; review=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) force=1; shift ;;
@@ -22,13 +24,27 @@ while [ $# -gt 0 ]; do
     --check) check=1; shift ;;
     --stack) stack="${2:-}"; shift 2 ;;
     --local) local_only=1; shift ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    --review) review="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
 done
 target="${1:?usage: install.sh [--local] [--stack go|python|node] [--hook] [--force] /path/to/repo | install.sh --update [--check] /path/to/repo}"
 [ "$check" = 0 ] || [ "$update" = 1 ] || { echo "--check goes with --update" >&2; exit 2; }
+if [ -z "$review" ]; then
+  [ "$local_only" = 1 ] && review=none || review=claude
+  # A person at a terminal is asked; an agent or a script gets the default (pass --review to choose).
+  if [ "$update" = 0 ] && [ -t 0 ] && [ -t 1 ]; then
+    printf 'Who reviews PRs? claude, copilot, codex, none, or several (copilot,codex) [%s]: ' "$review"
+    read -r answer || answer=""
+    [ -z "$answer" ] || review="$(printf '%s' "$answer" | tr -d ' ' | tr '[:upper:]' '[:lower:]')"
+  fi
+fi
+for r in ${review//,/ }; do
+  case "$r" in claude|copilot|codex|none) ;; *) echo "--review takes claude, copilot, codex or none (comma-separated)" >&2; exit 2 ;; esac
+done
+reviews() { case ",$review," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }  # reviews <name>
 here="$(cd "$(dirname "$0")" && pwd)"
 tpl="$here/template"
 git -C "$target" rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repo: $target" >&2; exit 1; }  # a worktree has a .git file, not a folder
@@ -128,6 +144,7 @@ copy() {  # copy <relative path>
 
 (cd "$tpl" && find . -type f ! -name AGENTS-ticket-section.md | sed 's#^\./##' | sort) | while read -r rel; do
   case "$rel" in
+    .github/workflows/claude-review.yml) reviews claude || continue ;;  # the only reviewer with a workflow
     .github/*|.claude/settings.json) [ "$local_only" = 1 ] && continue ;;  # Actions only
     .golangci.yml) [ "$stack" = go ] || continue ;;
   esac
@@ -170,6 +187,20 @@ exec ./scripts/check.sh
 HOOK
     chmod +x "$hooks/pre-push"; echo "added     pre-push hook (runs scripts/check.sh)"
   fi
+fi
+
+# Who reviews PRs: each reviewer reads the Code Review Rules in AGENTS.md (kit block).
+echo; echo "reviewer  $review (rules: AGENTS.md, Code Review Rules)"
+if reviews claude; then
+  echo "  claude:  .github/workflows/claude-review.yml; needs the Claude GitHub App and the secret CLAUDE_CODE_OAUTH_TOKEN"
+fi
+if reviews copilot; then
+  echo "  copilot: Settings > Rules > Rulesets > new branch ruleset on main > 'Automatically request"
+  echo "           Copilot code review' and 'Review new pushes'. Copilot reads AGENTS.md itself."
+fi
+if reviews codex; then
+  echo "  codex:   connect the repo to Codex (chatgpt.com/codex), then in Codex settings > Code review turn on"
+  echo "           code review for the repo and Automatic review. One-off: comment '@codex review' on a PR."
 fi
 
 if [ "$local_only" = 1 ]; then
