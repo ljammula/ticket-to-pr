@@ -7,24 +7,27 @@
 #   --hook   add a git pre-push hook that runs scripts/check.sh before every push
 #   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
 #            that already has the kit; files a repo tunes for itself are never touched
+#   --check  with --update: change nothing, report what is stale, exit 1 if anything is
 # Run from anywhere:
 #   ./install.sh [--force] [--hook] /path/to/repo
-#   ./install.sh --update /path/to/repo
+#   ./install.sh --update [--check] /path/to/repo
 set -euo pipefail
 
-force=0; hook=0; update=0; stack=""; local_only=0
+force=0; hook=0; update=0; check=0; stack=""; local_only=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) force=1; shift ;;
     --hook) hook=1; shift ;;
     --update) update=1; shift ;;
+    --check) check=1; shift ;;
     --stack) stack="${2:-}"; shift 2 ;;
     --local) local_only=1; shift ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
 done
-target="${1:?usage: install.sh [--force] [--hook] /path/to/repo | install.sh --update /path/to/repo}"
+target="${1:?usage: install.sh [--force] [--hook] /path/to/repo | install.sh --update [--check] /path/to/repo}"
+[ "$check" = 0 ] || [ "$update" = 1 ] || { echo "--check goes with --update" >&2; exit 2; }
 here="$(cd "$(dirname "$0")" && pwd)"
 tpl="$here/template"
 git -C "$target" rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repo: $target" >&2; exit 1; }  # a worktree has a .git file, not a folder
@@ -39,15 +42,28 @@ KIT_OWNED=(
   backlog/README.md
 )
 
+detect_stack() {
+  local found=""
+  [ -f "$target/go.mod" ] && found="$found go"
+  { [ -f "$target/pyproject.toml" ] || [ -f "$target/setup.py" ] || ls "$target"/requirements*.txt >/dev/null 2>&1; } && found="$found python"
+  [ -f "$target/package.json" ] && found="$found node"
+  found="${found# }"
+  case "$found" in go|python|node) echo "$found" ;;
+    *) echo "cannot tell the stack (found: ${found:-nothing} at the top level): pass --stack go|python|node" >&2; exit 2 ;;
+  esac
+}
+
 if [ "$update" = 1 ]; then
   [ -f "$target/scripts/check.sh" ] || { echo "no kit in $target: run install.sh without --update first" >&2; exit 1; }
   changed=0
   for rel in "${KIT_OWNED[@]}"; do
     src="$tpl/$rel"; dst="$target/$rel"
     if [ ! -e "$dst" ]; then
-      mkdir -p "$(dirname "$dst")"; cp "$src" "$dst"; echo "added     $rel"; changed=1
+      changed=1
+      if [ "$check" = 1 ]; then echo "missing   $rel"; else mkdir -p "$(dirname "$dst")"; cp "$src" "$dst"; echo "added     $rel"; fi
     elif ! cmp -s "$src" "$dst"; then
-      cp "$src" "$dst"; echo "updated   $rel"; changed=1
+      changed=1
+      if [ "$check" = 1 ]; then echo "stale     $rel"; else cp "$src" "$dst"; echo "updated   $rel"; fi
     else
       echo "current   $rel"
     fi
@@ -59,31 +75,33 @@ if [ "$update" = 1 ]; then
       /ticket-to-pr:end/ { skip = 0; next }
       !skip { print }' "$target/AGENTS.md" > "$tmp"
     if cmp -s "$tmp" "$target/AGENTS.md"; then echo "current   AGENTS.md ticket-to-pr block"; rm -f "$tmp"
+    elif [ "$check" = 1 ]; then echo "stale     AGENTS.md ticket-to-pr block"; rm -f "$tmp"; changed=1
     else mv "$tmp" "$target/AGENTS.md"; echo "updated   AGENTS.md ticket-to-pr block"; changed=1; fi
   else
     echo "differs   AGENTS.md (no ticket-to-pr block markers; update its ticket section by hand)"
   fi
+  # Files each repo tunes: compare with the template for this repo's stack, and only report.
+  st="$stack"   # detect_stack exits on a mixed repo: then compare no check.sh
+  [ -n "$st" ] || st="$(detect_stack 2>/dev/null)" || st=""
   for rel in .golangci.yml scripts/check.sh .claude/settings.json; do
-    if [ -e "$target/$rel" ] && ! cmp -s "$tpl/$rel" "$target/$rel"; then
-      echo "differs   $rel (tuned per repo; compare with $tpl/$rel by hand)"
+    src="$tpl/$rel"
+    case "$rel" in
+      scripts/check.sh) [ -n "$st" ] || continue; [ "$st" = go ] || src="$here/stacks/$st/check.sh" ;;
+      .golangci.yml) [ "$st" = go ] || continue ;;
+    esac
+    if [ -e "$target/$rel" ] && ! cmp -s "$src" "$target/$rel"; then
+      echo "differs   $rel (tuned per repo; compare with ${src#"$here"/} by hand)"
     fi
   done
-  if [ "$changed" = 1 ]; then
+  if [ "$check" = 1 ]; then
+    if [ "$changed" = 1 ]; then echo; echo "Stale: run install.sh --update $target, then review and open a PR."; exit 1; fi
+    echo; echo "Kit files are current."
+  elif [ "$changed" = 1 ]; then
     echo; echo "Review with git diff, then commit on a branch and open a PR."
   fi
   exit 0
 fi
 
-detect_stack() {
-  local found=""
-  [ -f "$target/go.mod" ] && found="$found go"
-  { [ -f "$target/pyproject.toml" ] || [ -f "$target/setup.py" ] || ls "$target"/requirements*.txt >/dev/null 2>&1; } && found="$found python"
-  [ -f "$target/package.json" ] && found="$found node"
-  found="${found# }"
-  case "$found" in go|python|node) echo "$found" ;;
-    *) echo "cannot tell the stack (found: ${found:-nothing} at the top level): pass --stack go|python|node" >&2; exit 2 ;;
-  esac
-}
 [ -n "$stack" ] || stack="$(detect_stack)"
 case "$stack" in go|python|node) ;; *) echo "--stack is go, python or node" >&2; exit 2 ;; esac
 echo "stack     $stack$([ "$local_only" = 1 ] && echo ' (local runner only)')"
