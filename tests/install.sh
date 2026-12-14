@@ -88,5 +88,40 @@ case "$out" in *"ALL CHECKS PASSED"*) fail "a failing target: no pass line" ;; *
 out="$("$ROOT/install.sh" --update --check "$TMP/sw" 2>&1)"
 case "$out" in *"differs   scripts/check.sh"*) fail "--update: a make gate is not reported as differing" ;; *) ok "--update: a make gate is not reported as differing" ;; esac
 
+# --- the docs folder ---------------------------------------------------------------------------
+d="$(repo dd '' go.mod)"
+out="$(install "$d")"
+check "default docs/: the standards there" "$([ -f "$d/docs/engineering-standards.md" ] && echo yes)" "yes"
+has   "says which docs folder" "$out" "docs      docs/"
+
+d="$(repo office '' go.mod)"; mkdir -p "$d/doc"; touch "$d/doc/README.md"
+out="$("$ROOT/install.sh" --review none "$d" 2>&1)"
+check "a repo with doc/ and no docs/: the standards in doc/" "$([ -f "$d/doc/engineering-standards.md" ] && echo yes)" "yes"
+check "  and no docs/ folder made" "$([ -e "$d/docs" ] && echo made)" ""
+check "  AGENTS.md names doc/" "$(grep -c 'doc/engineering-standards.md' "$d/AGENTS.md")" "$(grep -c 'docs/engineering-standards.md' "$ROOT/template/AGENTS-ticket-section.md")"
+check "  AGENTS.md never names docs/" "$(grep -c 'docs/' "$d/AGENTS.md")" 0
+check "  the skills name doc/" "$(cat "$d/.claude/skills/tdd/SKILL.md" "$d/.claude/skills/before-done/SKILL.md" | grep -c 'docs/')" 0
+check "  Claude's deny rules name doc/" "$(grep -c '(doc/engineering-standards.md)' "$d/.claude/settings.json")" 2
+out="$("$ROOT/install.sh" --update --check "$d" 2>&1)"; st=$?
+check "  --update finds doc/ and calls it current" "$st" 0
+has   "  --update reports the doc/ standards" "$out" "current   doc/engineering-standards.md"
+
+d="$(repo pickdocs '' go.mod)"
+install --docs handbook/eng "$d" >/dev/null
+check "--docs picks the folder" "$([ -f "$d/handbook/eng/engineering-standards.md" ] && echo yes)" "yes"
+check "  AGENTS.md names it" "$(grep -c 'handbook/eng/engineering-standards.md' "$d/AGENTS.md")" "$(grep -c 'docs/engineering-standards.md' "$ROOT/template/AGENTS-ticket-section.md")"
+for bad in ../x /etc a/../b; do
+  d="$(repo "bad$RANDOM" '' go.mod)"; install --docs "$bad" "$d" >/dev/null; st=$?
+  check "--docs refuses $bad" "$st" 2
+done
+
+# The guard protects the standards and design guide in any folder.
+PROTECTED="$(sed -n "s/^PROTECTED='\(.*\)'$/\1/p" "$ROOT/local/lib/guard.sh")"
+for f in docs/engineering-standards.md doc/engineering-standards.md doc/design-guide/api.md; do
+  check "guard protects $f" "$(echo "$f" | grep -cE "$PROTECTED")" 1
+done
+check "guard leaves doc/notes.md alone" "$(echo doc/notes.md | grep -cE "$PROTECTED")" 0
+check "guard patterns match in ticket.yml" "$(sed -n "s/^  PROTECTED: '\(.*\)'$/\1/p" "$ROOT/.github/workflows/ticket.yml")" "$PROTECTED"
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

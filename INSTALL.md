@@ -38,7 +38,8 @@ What it does:
 - With `--local` on a Mac: installs colima, docker, docker-compose, jq and gh if they are missing,
   and creates the runner's VM (`colima start ticket-to-pr`).
 - Adds these files to the repo, without overwriting any that exist: `scripts/check.sh` (the gate),
-  `AGENTS.md`, `CLAUDE.md` (when Claude is in use: on Actions, or as the reviewer), `docs/engineering-standards.md`, the `tdd` and `before-done` skills
+  `AGENTS.md`, `CLAUDE.md` (when Claude is in use: on Actions, or as the reviewer), `docs/engineering-standards.md`
+  (in `doc/` when the repo keeps its docs there; `--docs <dir>` picks another folder, and every kit file names it), the `tdd` and `before-done` skills
   under `.claude/`, `backlog/` with the ticket template, and a few `.gitignore` lines (scratch files,
   and `backlog/plans/` for plans waiting for review).
 
