@@ -39,7 +39,8 @@ What it does:
   and creates the runner's VM (`colima start ticket-to-pr`).
 - Adds these files to the repo, without overwriting any that exist: `scripts/check.sh` (the gate),
   `AGENTS.md`, `CLAUDE.md`, `docs/engineering-standards.md`, the `tdd` and `before-done` skills
-  under `.claude/`, and `backlog/` with the ticket template.
+  under `.claude/`, `backlog/` with the ticket template, and a few `.gitignore` lines (scratch files,
+  and `backlog/plans/` for plans waiting for review).
 
 If the kit is already in `~/.ticket-to-pr`, `~/.ticket-to-pr/install.sh --local .` does the same.
 

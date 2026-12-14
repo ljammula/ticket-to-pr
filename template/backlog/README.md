@@ -5,8 +5,9 @@ One markdown file per ticket, named `T-<number>-<short-name>.md`. Start from `TE
 **Status:** `ready` → `in-review` (set on the PR) → `done` (you set it when you merge). Only
 `ready` tickets run.
 
-**Plan:** every ticket is planned before any code is written. `plan: review` waits for your
-approval (the run prints where the plan is and how to build it). `plan: skip` is for trivial changes.
+**Plan:** every ticket is planned before any code is written. Plans live in `plans/<ticket id>/`.
+`plan: review` stops there for you to read and edit the plan (uncommitted until it is built); the
+run prints how to build it. `plan: skip` is for trivial changes.
 
 **Run one:**
 

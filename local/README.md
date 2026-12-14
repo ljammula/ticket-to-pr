@@ -77,11 +77,11 @@ Use test keys with a spending cap: the PR's code runs with them.
 
 Every ticket gets a plan first, unless it says `plan: skip`. The agent writes only the plan:
 research questions, research, a design discussion with open questions and recommendations, and an
-outline of testable phases. It lands in `.agents/artifacts/<ticket id>/`.
+outline of testable phases. It lands in `backlog/plans/<ticket id>/`, next to the ticket.
 
 | When | What happens |
 |---|---|
-| The ticket says `plan: review`, or the plan touches a path in `.ticket-to-pr/plan-paths` | The plan is saved on your Mac and the run stops, printing what to do next. |
+| The ticket says `plan: review`, or the plan touches a path in `.ticket-to-pr/plan-paths` | The plan is saved in your checkout, not committed, and the run stops, printing what to do next. |
 | Otherwise (`plan: auto`, the default) | The code is built straight away, and the PR includes the plan. |
 
 In `.ticket-to-pr/plan-paths`, put one glob per line, such as `migrations/*`, `*.proto` or
@@ -90,17 +90,19 @@ review.
 
 ### Review a plan
 
-A waiting plan is in `~/.cache/ticket-to-pr/plans/<repo>/<ticket id>/plan/`, outside the repo.
-Read it, and edit it directly if you want to change it. Then:
+A waiting plan is in your checkout at `backlog/plans/<ticket id>/`, next to the ticket. The folder is
+gitignored, so it never shows up as a change. Read the plan, and edit it directly if you want to
+change it. Then:
 
 | To | Run |
 |---|---|
 | Build it as it is now | `run.sh --approve <repo> <ticket>` |
-| Have the agent revise it | Write notes in `plans/<repo>/<ticket id>/feedback.md`, then `run.sh <repo> <ticket>` |
+| Have the agent revise it | Write notes in `backlog/plans/<ticket id>/feedback.md`, then `run.sh <repo> <ticket>` |
 | Get a coworker's review | `run.sh --plan-pr <repo> <ticket>` |
 
-With `--approve`, the build follows your edited plan, and any `feedback.md` you left. The PR says
-the plan was reviewed.
+With `--approve`, the build follows your edited plan, and any `feedback.md` you left. The PR commits
+the plan in `backlog/plans/<ticket id>/` and says it was reviewed. After the merge, every plan stays
+in the repo next to its ticket.
 
 ### A coworker reviews the plan
 

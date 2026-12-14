@@ -59,6 +59,20 @@ KIT_OWNED=(
   backlog/README.md
 )
 
+# Lines the kit adds to a repo's .gitignore: the runner's scratch files, and plans waiting for
+# review in backlog/plans/ (a PR commits a plan with git add -f once it is built).
+IGNORED=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out backlog/plans/)
+ignore_lines() {  # ignore_lines <check 0|1>: add the missing lines, or report them; 1 if any were missing
+  local line missing=0
+  [ "$1" = 1 ] || touch "$target/.gitignore"
+  for line in "${IGNORED[@]}"; do
+    grep -qxF "$line" "$target/.gitignore" 2>/dev/null && continue
+    missing=1
+    if [ "$1" = 1 ]; then echo "missing   .gitignore line $line"; else echo "$line" >> "$target/.gitignore"; echo "ignored   $line"; fi
+  done
+  return "$missing"
+}
+
 detect_stack() {
   local found=""
   [ -f "$target/go.mod" ] && found="$found go"
@@ -85,6 +99,7 @@ if [ "$update" = 1 ]; then
       echo "current   $rel"
     fi
   done
+  ignore_lines "$check" || changed=1
   if grep -q 'ticket-to-pr:begin' "$target/AGENTS.md" 2>/dev/null; then
     tmp="$(mktemp)"
     awk -v blk="$tpl/AGENTS-ticket-section.md" '
@@ -166,10 +181,7 @@ else
 fi
 [ -f "$target/CLAUDE.md" ] || { echo '@AGENTS.md' > "$target/CLAUDE.md"; echo "added     CLAUDE.md"; }
 
-touch "$target/.gitignore"
-for line in .ticket-summary.md .ticket-gate.log .ticket.md coverage.out; do
-  grep -qxF "$line" "$target/.gitignore" || { echo "$line" >> "$target/.gitignore"; echo "ignored   $line"; }
-done
+ignore_lines 0 || true
 
 if [ "$hook" = 1 ]; then
   hooks="$(git -C "$target" rev-parse --git-path hooks)"
