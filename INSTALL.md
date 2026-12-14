@@ -1,0 +1,90 @@
+# Install ticket-to-pr in a repo
+
+About 15 minutes for a person, or hand it to your coding agent:
+
+> Install ticket-to-pr on `<path to repo>` by following `~/code/ticket-to-pr/INSTALL.md`. Open a PR
+> with the result; do not merge it.
+
+The steps below are written so an agent can follow them as they are.
+
+## 0. Before you start
+
+- The repo is a git checkout whose default branch is clean, and you can push a branch to it.
+- Local runner (any stack, on a Mac): `colima start ticket-to-pr --cpu 4 --memory 8 --disk 60`
+  is running, and one agent is signed in (`codex login`, or a Claude token in the keychain; see
+  [`local/README.md`](local/README.md)). Signing in is a person's job: an agent never handles tokens.
+- GitHub Actions instead (Go only): see step 6.
+
+## 1. Copy the kit
+
+```bash
+cd <repo> && git switch -c chore/ticket-to-pr-kit
+~/code/ticket-to-pr/install.sh --local .          # --stack go|python|node if it guesses wrong
+```
+
+It never overwrites a file that exists, and it prints what it added. It adds `scripts/check.sh`
+(the gate), `AGENTS.md` and `CLAUDE.md`, `docs/engineering-standards.md`, the `tdd` and
+`before-done` skills under `.claude/`, and `backlog/` with the ticket template.
+
+## 2. Make the gate the repo's real gate
+
+`scripts/check.sh` is the one check every ticket must pass, in a container with no keys.
+
+- **The repo already has a full check** (`make verify`, `make check`, a CI job that runs lint and
+  tests): replace the kit's `check.sh` body with a call to it, then add the dependency audit for the
+  stack (`pip-audit`, `govulncheck`, `npm audit`). Do not lower or duplicate the repo's own checks.
+  Example: agent-approval-gate's `check.sh` runs `make verify` with Postgres, then `pip-audit`.
+- **It has none**: keep the kit's `check.sh` and point its `cd` at the code. For Go, set
+  `COVERAGE_MIN` to today's coverage.
+- **Tests need a database or broker**: add `.ticket-to-pr/compose.yml` with those services and no
+  secrets. The runner starts it and the box reaches each service by its compose name (`db:5432`),
+  not `localhost`. Make `check.sh` use that name when it resolves
+  (`getent hosts db`) and fall back to the repo's own way on a laptop.
+- **Tests need real keys** (live model calls, paid APIs): leave them out of `check.sh`. Put them
+  in `scripts/check-live.sh` and the key names in `.ticket-to-pr/secrets`; they run only through
+  `local/live.sh` after a person has reviewed the PR.
+
+## 3. Prove the gate in the box
+
+```bash
+~/code/ticket-to-pr/local/run.sh --gate-only <repo>
+```
+
+It runs `check.sh` on the working tree exactly as a ticket's gate runs. Repeat until it prints
+`GATE PASSED`. If main itself is red, do not hide it: stop, and make "make the gate pass on main"
+the repo's first ticket.
+
+## 4. Describe the repo in `AGENTS.md`
+
+Above the kit's block (between `ticket-to-pr:begin` and `:end`; never edit inside it), write:
+what the repo does in two or three sentences, the layout (folder to concept), the rules that
+travel with the code (boundaries, generated files, naming), and the commands. Read the README,
+any design or plan docs and the Makefile first; link to them rather than copying them.
+
+## 5. Open the PR and protect main
+
+- Commit, push, open a PR titled `chore: ticket-to-pr kit`. The PR body says what `check.sh` runs
+  and that it passed in the box.
+- A person merges it.
+- Protect `main`: require a PR and the repo's CI check, and branches up to date. Keep any
+  protection already there.
+
+## 6. GitHub Actions instead of the local runner (Go repos)
+
+Run `install.sh` without `--local`, then follow what it prints: Actions on, the Claude GitHub
+App, the secrets `CLAUDE_CODE_OAUTH_TOKEN` and `TICKET_BOT_TOKEN` (a person sets them with
+`gh secret set` in their own terminal), and protection requiring `gate` and `secret-scan`.
+
+## 7. Put it on the board (optional)
+
+To see tickets by status, add the repo to a GitHub Project
+(`gh project link <number> --owner <owner> --repo <owner>/<repo>`), open one issue per ticket, and
+put `Closes #<issue>` in each PR. The project's built-in workflows then move the cards: a linked PR
+sets In Progress, and a merge sets Done.
+
+## Check before you call it done
+
+- `local/run.sh --gate-only <repo>` printed `GATE PASSED` on the branch you are opening.
+- No secret is in any file you added, and `check.sh` reads none.
+- `AGENTS.md` describes this repo, not a template.
+- You merged nothing yourself unless the owner said to.

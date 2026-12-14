@@ -40,7 +40,9 @@ Agent sign-in, one of:
 <kit>/install.sh --local /path/to/repo     # --stack go|python|node if it cannot tell
 ```
 
-Then make `scripts/check.sh` pass on main, describe the repo in `AGENTS.md`, and merge. Optional:
+Then make `scripts/check.sh` the repo's real gate, prove it with `local/run.sh --gate-only /path/to/repo`
+(the gate in the box, as tickets run it), describe the repo in `AGENTS.md`, and merge. Steps:
+[`../INSTALL.md`](../INSTALL.md). Optional:
 
 | File | What it is |
 |---|---|

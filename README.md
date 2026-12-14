@@ -18,21 +18,30 @@ that cannot read your keys, and tests that need keys run only after you review.
 | `.github/workflows/review.yml` | Reusable: Claude reviews a PR against its ticket and `AGENTS.md` |
 | `.github/workflows/fix.yml` | Reusable: `@claude <what to fix>` on a PR pushes a fix |
 | `template/` | Files `install.sh` copies into a repo: workflow stubs that call the above, `scripts/check.sh` (the gate), CI, agent settings, the `tdd` and `before-done` skills, the ticket template |
+| `INSTALL.md` | How to install the kit in a repo, for a person or an agent |
 | `install.sh` | Copies `template/` into a repo without overwriting anything, then prints the setup steps (`--stack go\|python\|node`, `--local`) |
 | `local/` | The local runner: `run.sh` (tickets to PRs), `live.sh` (key-using tests after review), the container image |
 | `stacks/` | The Python and Node gates (`scripts/check.sh`); Go's is in `template/` |
 
 ## Install in a repo
 
+[`INSTALL.md`](INSTALL.md) has the steps, written so a person or a coding agent can follow them.
+The short way is to ask your agent:
+
+> Install ticket-to-pr on `<path to repo>` by following `~/code/ticket-to-pr/INSTALL.md`. Open a PR
+> with the result; do not merge it.
+
+By hand, it comes down to:
+
 ```bash
-./install.sh /path/to/repo
+./install.sh --local /path/to/repo           # or without --local for GitHub Actions (Go)
+# make scripts/check.sh the repo's real gate, add .ticket-to-pr/compose.yml if tests need services
+local/run.sh --gate-only /path/to/repo       # until it prints GATE PASSED
+# describe the repo in AGENTS.md, open a PR, merge, protect main
 ```
 
 Add `--hook` to also install a git pre-push hook that runs `scripts/check.sh` before every push
 (skip it once with `git push --no-verify`).
-
-Then follow the steps it prints: tune `scripts/check.sh`, describe the repo in `AGENTS.md`, add the
-secrets, protect `main`.
 
 ## Run a ticket
 

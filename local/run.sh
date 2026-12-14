@@ -2,6 +2,8 @@
 # Work markdown tickets on this Mac, one at a time, and open a PR for each that passes the gate.
 #
 #   local/run.sh [--agent claude|codex] [--no-pr] [--rebuild] <repo-dir> <ticket.md>...
+#   local/run.sh --gate-only <repo-dir>    run the repo's scripts/check.sh in the box, as tickets do
+#                                          (working tree as it is, compose services up); for installs
 #
 # For each ticket:
 #   1. a fresh clone of <repo-dir> at its default branch (origin's, after a fetch)
@@ -246,19 +248,46 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   echo "$url"
 }
 
+# Run the gate on a repo's working tree exactly as a ticket's gate runs: in a box with no keys,
+# with the services from .ticket-to-pr/compose.yml. Used when installing the kit.
+gate_only() {  # gate_only <repo>
+  local repo="$1" stamp run net="bridge" proj="" status=0
+  stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-gate-only"
+  mkdir -p "$run/home"
+  rsync -a --exclude .venv --exclude node_modules "$repo/" "$run/work/"
+  if [ -f "$run/work/.ticket-to-pr/compose.yml" ]; then
+    proj="tp-gate-$stamp"
+    docker compose -p "$proj" -f "$run/work/.ticket-to-pr/compose.yml" up -d --wait >/dev/null
+    net="${proj}_default"
+  fi
+  box "tp-gate-$stamp" "$run/work" "$run/home" "$net" "$GATE_TIMEOUT" -e LINT_BASE=HEAD -- \
+    ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
+  [ -z "$proj" ] || docker compose -p "$proj" -f "$run/work/.ticket-to-pr/compose.yml" down -v >/dev/null 2>&1 || true
+  tail -25 "$run/gate.log" >&2
+  if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm -rf "$run/work"
+  else say "GATE FAILED in the box (exit $status). Log and copy kept in $run"; fi
+  return "$status"
+}
+
 main() {
-  local agent=claude open_pr=1 rebuild=0
+  local agent=claude open_pr=1 rebuild=0 gate=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --agent) agent="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
       --rebuild) rebuild=1; shift ;;
-      -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+      --gate-only) gate=1; shift ;;
+      -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
       -*) die "unknown option $1" ;;
       *) break ;;
     esac
   done
-  [ $# -ge 2 ] || die "usage: run.sh [--agent claude|codex] [--no-pr] <repo-dir> <ticket.md>..."
+  if [ "$gate" = 1 ]; then
+    [ $# = 1 ] || die "usage: run.sh --gate-only <repo-dir>"
+    [ -x "$1/scripts/check.sh" ] || die "$1 has no executable scripts/check.sh: run install.sh first"
+    need_docker; ensure_image "$rebuild"; gate_only "$(cd "$1" && pwd)"; return
+  fi
+  [ $# -ge 2 ] || die "usage: run.sh [--agent claude|codex] [--no-pr] <repo-dir> <ticket.md>... | run.sh --gate-only <repo-dir>"
   case "$agent" in claude|codex) ;; *) die "--agent is claude or codex" ;; esac
   local repo; repo="$(cd "$1" && pwd)"; shift
   [ -x "$repo/scripts/check.sh" ] || die "$repo has no executable scripts/check.sh: install the kit first"
