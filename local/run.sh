@@ -33,6 +33,9 @@ agent_prompt() {  # agent_prompt <ticket path in /work> [gate log]
   printf '%s' "$p"
 }
 
+# closes <ticket>: the ticket's "Closes #N" lines, so the merge closes the issue and moves the board.
+closes() { grep -Eio '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' "$1" | sort -u | sed '1s/^/\n/' || true; }
+
 field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
 
 work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
@@ -137,6 +140,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     else echo "Ticket (not in the repo) · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi
     echo
     if [ -s "$run/summary.md" ]; then cat "$run/summary.md"; else echo "_The agent wrote no summary._"; fi
+    closes "$ticket"
     echo; echo "---"
     echo "Gate \`scripts/check.sh\` passed locally before this PR opened (attempt $attempt, ${mins} min, no secrets)."
     echo "Tests that need keys have not run: after review, \`local/live.sh <repo> <PR>\`."

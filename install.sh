@@ -9,7 +9,7 @@
 #            that already has the kit; files a repo tunes for itself are never touched
 #   --check  with --update: change nothing, report what is stale, exit 1 if anything is
 # Run from anywhere:
-#   ./install.sh [--force] [--hook] /path/to/repo
+#   ./install.sh [--local] [--stack go|python|node] [--hook] [--force] /path/to/repo
 #   ./install.sh --update [--check] /path/to/repo
 set -euo pipefail
 
@@ -22,11 +22,12 @@ while [ $# -gt 0 ]; do
     --check) check=1; shift ;;
     --stack) stack="${2:-}"; shift 2 ;;
     --local) local_only=1; shift ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
 done
-target="${1:?usage: install.sh [--force] [--hook] /path/to/repo | install.sh --update [--check] /path/to/repo}"
+target="${1:?usage: install.sh [--local] [--stack go|python|node] [--hook] [--force] /path/to/repo | install.sh --update [--check] /path/to/repo}"
 [ "$check" = 0 ] || [ "$update" = 1 ] || { echo "--check goes with --update" >&2; exit 2; }
 here="$(cd "$(dirname "$0")" && pwd)"
 tpl="$here/template"
@@ -122,7 +123,7 @@ copy() {  # copy <relative path>
 
 (cd "$tpl" && find . -type f ! -name AGENTS-ticket-section.md | sed 's#^\./##' | sort) | while read -r rel; do
   case "$rel" in
-    .github/*) [ "$local_only" = 1 ] && continue ;;
+    .github/*|.claude/settings.json) [ "$local_only" = 1 ] && continue ;;  # Actions only
     .golangci.yml) [ "$stack" = go ] || continue ;;
   esac
   copy "$rel"

@@ -249,6 +249,8 @@ jobs:
             echo "Ticket: \`${TICKET}\` · agent: ${AGENT}"
             echo
             if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
+            # The ticket's "Closes #N" lines, so the merge closes the issue and moves the board.
+            grep -Eio '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' "$TICKET" | sort -u | sed '1s/^/\n/' || true
             echo
             echo "---"
             echo "Gate \`scripts/check.sh\` passed before this PR was opened: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"

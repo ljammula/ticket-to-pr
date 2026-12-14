@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # point this at the package folder in a monorepo
 
-LINT_BASE="${LINT_BASE:-origin/main}"  # ruff checks only files changed since main
+LINT_BASE="${LINT_BASE:-$(git rev-parse -q --verify origin/HEAD >/dev/null && echo origin/HEAD || echo origin/main)}"  # ruff checks only files changed since the default branch
 step() { printf '\n== %s\n' "$1"; }
 
 step "install (uv)"

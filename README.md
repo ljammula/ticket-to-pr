@@ -2,13 +2,15 @@
 
 A markdown ticket goes in; a pull request comes out for a person to review.
 
-An agent (Claude Code or Codex) works the ticket on a throwaway GitHub Actions runner, test-first.
-The PR opens only after the repo's gate passes. CI runs the gate again with a secret scan, Claude
-reviews the PR, and you review and merge. Nothing merges without you.
+An agent (Claude Code, Codex, or one you add) works the ticket test-first. The PR opens only after
+the repo's gate passes, and you review and merge. Nothing merges without you.
 
-Two ways to run it: on GitHub Actions (Go repos), or on your Mac with
-[`local/run.sh`](local/README.md) (Go, Python and Node repos), where the agent works in a container
-that cannot read your keys, and tests that need keys run only after you review.
+Two ways to run it:
+- **On your Mac** with [`local/run.sh`](local/README.md) (Go, Python and Node repos): the agent works
+  in a container that cannot read your keys, on your own Claude or Codex subscription, and tests
+  that need keys run only after you review.
+- **On GitHub Actions** (Go repos): a throwaway runner; CI runs the gate again with a secret scan and
+  Claude reviews the PR.
 
 ## What is in here
 
@@ -46,8 +48,10 @@ Add `--hook` to also install a git pre-push hook that runs `scripts/check.sh` be
 ## Run a ticket
 
 1. Copy `backlog/TEMPLATE.md` to `backlog/T-NNN-short-name.md`, fill it in, set `status: ready`, merge it.
-2. Actions tab, **Ticket to PR**, give the ticket path and pick the agent. Or:
-   `gh workflow run ticket.yml -f ticket=backlog/T-NNN-short-name.md -f agent=claude`
+   For the board, add `Closes #<issue>` to it.
+2. On your Mac: `local/run.sh --agent codex /path/to/repo backlog/T-NNN-short-name.md` (or `--agent claude`).
+   On Actions: Actions tab, **Ticket to PR**, give the ticket path and pick the agent, or
+   `gh workflow run ticket.yml -f ticket=backlog/T-NNN-short-name.md -f agent=claude`.
 
 ## Update a repo to the latest kit
 

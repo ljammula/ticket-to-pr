@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 COVERAGE_MIN="${COVERAGE_MIN:-0}"   # optional floor on total unit coverage; the real check is that every criterion has a test
-LINT_BASE="${LINT_BASE:-origin/main}"  # lint reports only issues new since main: the existing code predates the linter
+LINT_BASE="${LINT_BASE:-$(git rev-parse -q --verify origin/HEAD >/dev/null && echo origin/HEAD || echo origin/main)}"  # lint reports only issues new since the default branch: the existing code predates the linter
 
 step() { printf '\n== %s\n' "$1"; }
 
