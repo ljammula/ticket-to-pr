@@ -87,7 +87,7 @@ if [ "$update" = 1 ]; then
   for rel in .golangci.yml scripts/check.sh .claude/settings.json; do
     src="$tpl/$rel"
     case "$rel" in
-      scripts/check.sh) [ -n "$st" ] || continue; [ "$st" = go ] || src="$here/stacks/$st/check.sh" ;;
+      scripts/check.sh) [ -n "$st" ] || continue; src="$here/stacks/$st/check.sh" ;;
       .golangci.yml) [ "$st" = go ] || continue ;;
     esac
     if [ -e "$target/$rel" ] && ! cmp -s "$src" "$target/$rel"; then
@@ -114,7 +114,7 @@ echo "stack     $stack$([ "$local_only" = 1 ] && echo ' (local runner only)')"
 
 copy() {  # copy <relative path>
   local rel="$1" src="$tpl/$1" dst="$target/$1"
-  if [ "$rel" = scripts/check.sh ] && [ "$stack" != go ]; then src="$here/stacks/$stack/check.sh"; fi
+  if [ "$rel" = scripts/check.sh ]; then src="$here/stacks/$stack/check.sh"; fi  # the gate, per stack
   if [ -e "$dst" ]; then
     if [ "$force" = 1 ] && [[ "$rel" == .github/workflows/* ]]; then
       cp "$src" "$dst"; echo "replaced  $rel"
@@ -133,6 +133,7 @@ copy() {  # copy <relative path>
   esac
   copy "$rel"
 done
+copy scripts/check.sh
 chmod +x "$target/scripts/check.sh"
 
 if [ ! -f "$target/AGENTS.md" ]; then

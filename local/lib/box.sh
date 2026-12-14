@@ -8,6 +8,7 @@ IMAGE="${TP_IMAGE:-ticket-to-pr-agent:2}"   # bump when the Dockerfile changes
 BOX_CACHE="${BOX_CACHE:-tp-cache}"          # live.sh uses its own: agents must not plant code it runs
 AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
 GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
+BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; fits a 4 GB VM with room for compose services
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
 
 say() { printf '%s\n' "$*" >&2; }
@@ -26,7 +27,7 @@ need_docker() {
     export DOCKER_HOST="unix://$vm/docker.sock"
   fi
   docker info >/dev/null 2>&1 && return 0
-  die "docker is not reachable. Run: colima start ticket-to-pr --cpu 4 --memory 8 --disk 60 (INSTALL.md step 0), or set DOCKER_HOST"
+  die "docker is not reachable. Run: colima start ticket-to-pr --cpu 4 --memory 4 --disk 60 (INSTALL.md step 0), or set DOCKER_HOST"
 }
 
 ensure_image() {
@@ -65,7 +66,7 @@ box() {
   local status=0
   docker run --rm --name "$name" --init \
     --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
-    --network "$net" --memory 6g --pids-limit 2048 \
+    --network "$net" --memory "$BOX_MEMORY" --pids-limit 2048 \
     -v "$work:/work" -v "$scratch:/work/.git" \
     -v "$home:/home/agent" -e HOME=/home/agent -e USER=agent \
     -v "$ids/passwd:/etc/passwd:ro" -v "$ids/group:/etc/group:ro" \

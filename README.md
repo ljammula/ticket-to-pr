@@ -20,12 +20,12 @@ Two ways to run it:
 | `.github/workflows/ticket.yml` | Reusable: runs one ticket and opens the PR |
 | `.github/workflows/review.yml` | Reusable: Claude reviews a PR against its ticket and `AGENTS.md` |
 | `.github/workflows/fix.yml` | Reusable: `@claude <what to fix>` on a PR pushes a fix |
-| `template/` | Files `install.sh` copies into a repo: workflow stubs that call the above, `scripts/check.sh` (the gate), CI, agent settings, the `tdd` and `before-done` skills, the ticket template |
+| `template/` | Files `install.sh` copies into a repo: workflow stubs that call the above, CI, agent settings, the `tdd` and `before-done` skills, the ticket template |
 | `INSTALL.md` | How to install the kit in a repo, for a person or an agent |
 | `AGENTS.md` | For an agent pointed at this repo: installing the kit, or changing it and releasing `v2` |
 | `install.sh` | Copies `template/` into a repo without overwriting anything, then prints the setup steps (`--stack go\|python\|node`, `--local`) |
 | `local/` | The local runner: `run.sh` (tickets to PRs), `live.sh` (key-using tests after review), the container image |
-| `stacks/` | The Python and Node gates (`scripts/check.sh`); Go's is in `template/` |
+| `stacks/` | The gate for each stack (`go`, `python`, `node`), installed as the repo's `scripts/check.sh` |
 
 ## Install in a repo
 

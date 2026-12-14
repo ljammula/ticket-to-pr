@@ -67,7 +67,7 @@ jobs:
       AGENT: ${{ inputs.agent }}
       MODEL: ${{ inputs.model }}
       # The gate job runs the full scripts/check.sh on the result, so the author's own run may be
-      # shorter: a check.sh can read this and test only what changed (see template/scripts/check.sh).
+      # shorter: a check.sh can read this and test only what changed (see stacks/go/check.sh).
       TICKET_AUTHOR_CHECK: quick
     steps:
       - uses: actions/checkout@v7
