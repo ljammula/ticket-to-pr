@@ -18,6 +18,9 @@ jobs:
   claude:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # The PR's own gate runs the full scripts/check.sh on the pushed fix, so this run may be shorter.
+      TICKET_AUTHOR_CHECK: quick
     steps:
       - uses: actions/checkout@v7
         with:
