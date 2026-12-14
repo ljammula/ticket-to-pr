@@ -1,154 +1,178 @@
 # Install ticket-to-pr in a repo
 
-Hand it to your coding agent, or follow it yourself:
+Follow these steps yourself, or hand them to your coding agent:
 
-> Install ticket-to-pr on `<path to repo>` by following https://github.com/ljammula/ticket-to-pr/blob/main/INSTALL.md. Open a PR
-> with the result; do not merge it.
+> Install ticket-to-pr on `<path to repo>` by following
+> https://github.com/ljammula/ticket-to-pr/blob/main/INSTALL.md. Open a PR with the result; do not merge it.
 
-The steps below are written so an agent can follow them as they are.
+The steps are written so an agent can follow them exactly.
 
-## 0. Before you start
+## Before you start
 
-- The repo is a git checkout whose default branch is clean, and you can push a branch to it.
-- Local runner (any stack, on a Mac): Homebrew. Step 1 installs the rest (colima, docker,
-  docker-compose, jq, gh, and the runner's colima VM `ticket-to-pr`), skipping what is there.
-  Installing and `--gate-only` need no agent sign-in. Running tickets does: see
-  [`local/README.md`](local/README.md). Signing in is a person's job; an agent never handles tokens.
-- GitHub Actions instead (Go or Python): see step 6.
+- The repo is a git checkout, its default branch is clean, and you can push a branch to it.
+- Pick where tickets run:
+  - **On a Mac** (Go, Python or Node). You need [Homebrew](https://brew.sh); step 1 installs the rest.
+  - **On GitHub Actions** (Go or Python). Also do step 6.
+- Installing needs no agent sign-in. Running tickets does (see the
+  [README](README.md#sign-in-an-agent-once-per-mac)). Signing in is a person's job: an agent never
+  handles tokens.
 
-## 1. Copy the kit
+## 1. Add the kit
 
 ```bash
-cd <repo> && git switch -c chore/ticket-to-pr-kit
+cd <repo>
+git switch -c chore/ticket-to-pr-kit
 curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local
-# --stack go|python|node if it guesses wrong; --review (step 6b)
 ```
 
-`get.sh` puts the kit in `~/.ticket-to-pr` (`TICKET_TO_PR_HOME` to move it) or fast-forwards it,
-then runs `install.sh` on the current folder. With the kit already there,
-`~/.ticket-to-pr/install.sh --local .` does the same copy.
+For GitHub Actions, leave out `--local`. Useful options:
 
-It never overwrites a file that exists, and it prints what it added. It adds `scripts/check.sh`
-(the gate), `AGENTS.md` and `CLAUDE.md`, `docs/engineering-standards.md`, the `tdd` and
-`before-done` skills under `.claude/`, and `backlog/` with the ticket template.
+- `--stack go|python|node` if it detects the wrong stack.
+- `--review claude|copilot|codex|none` picks who reviews PRs (step 5). A person at a terminal is
+  asked; an agent gets the default.
+- `--hook` adds a git pre-push hook that runs the gate.
 
-## 2. Make the gate the repo's real gate
+What it does:
 
-`scripts/check.sh` is the one check every ticket must pass, in a container with no keys.
+- Puts the kit in `~/.ticket-to-pr`, or updates it. Set `TICKET_TO_PR_HOME` to use another folder.
+- With `--local` on a Mac: installs colima, docker, docker-compose, jq and gh if they are missing,
+  and creates the runner's VM (`colima start ticket-to-pr`).
+- Adds these files to the repo, without overwriting any that exist: `scripts/check.sh` (the gate),
+  `AGENTS.md`, `CLAUDE.md`, `docs/engineering-standards.md`, the `tdd` and `before-done` skills
+  under `.claude/`, and `backlog/` with the ticket template.
 
-- **The repo already has a full check** (`make verify`, `make check`, a CI job that runs lint and
-  tests): replace the kit's `check.sh` body with a call to it, then add the dependency audit for the
-  stack (`pip-audit`, `govulncheck`, `npm audit`). Do not lower or duplicate the repo's own checks.
-  Example: agent-approval-gate's `check.sh` runs `make verify` with Postgres, then `pip-audit`.
-- **It has none**: keep the kit's `check.sh` and point its `cd` at the code. For Go, set
+If the kit is already in `~/.ticket-to-pr`, `~/.ticket-to-pr/install.sh --local .` does the same.
+
+## 2. Make `scripts/check.sh` the repo's real gate
+
+Every ticket must pass `scripts/check.sh` before its PR opens. It runs in a container with no keys.
+Do whichever of these apply:
+
+- **The repo already has a full check** (`make verify`, `make check`, or a CI job that lints and
+  tests): replace the body of `check.sh` with a call to it. Then add the dependency audit for the
+  stack: `govulncheck`, `pip-audit` or `npm audit`. Don't weaken or duplicate the repo's checks.
+- **The repo has no check:** keep the kit's `check.sh` and point its `cd` at the code. For Go, set
   `COVERAGE_MIN` to today's coverage.
-- **Tests need a database or broker**: add `.ticket-to-pr/compose.yml` with those services and no
-  secrets. The runner starts it and the box reaches each service by its compose name (`db:5432`),
-  not `localhost`. Set the tests' env vars in `check.sh` when that name resolves, and fall back to
-  the repo's own way on a laptop. agent-approval-gate's, for example:
-  ```bash
-  if [ -n "${AAG_TEST_DATABASE_URL:-}" ]; then make verify
-  elif command -v getent >/dev/null && getent hosts db >/dev/null; then   # in the runner's box
-    AAG_TEST_DATABASE_URL='postgres://aag:aag@db:5432/aag?sslmode=disable' make verify
-  else make verify-db; fi                                                  # a laptop with Docker
-  ```
-  The box has `psql` and the Postgres client tools. For another system tool, build your own image
-  `FROM ticket-to-pr-agent:2` and point `TP_IMAGE` at it (see `local/README.md`).
-- **Big repo** (a large test suite, a broker such as Kafka): measure it with `--gate-only`; if it
-  is killed for memory (exit 137), put the size it needs in `.ticket-to-pr/memory`, such as `6g`.
-  The runner grows its VM to fit.
-- **Tests need real keys** (live model calls, paid APIs): leave them out of `check.sh`. Put them
-  in `scripts/check-live.sh` and the key names in `.ticket-to-pr/secrets`; they run only through
-  `local/live.sh` after a person has reviewed the PR.
-- **Risky paths** (optional): list in `.ticket-to-pr/plan-paths` the paths where a wrong approach
-  is costly (schema, migrations, protos, money, auth), one glob per line. A ticket whose plan
-  touches one waits in a draft PR for your `plan-approved` label before any code is written.
+- **Tests need a database or broker:** add `.ticket-to-pr/compose.yml` with those services and no
+  secrets. The runner starts them, and the container reaches each one by its service name (such as
+  `db:5432`), not `localhost`. In `check.sh`, use those names when they resolve, and fall back to
+  the repo's own setup on a laptop:
 
-## 3. Prove the gate in the box
+  ```bash
+  if command -v getent >/dev/null && getent hosts db >/dev/null; then   # inside the runner
+    TEST_DATABASE_URL='postgres://app:app@db:5432/app?sslmode=disable' make verify
+  else
+    make verify-db                                                     # a laptop with Docker
+  fi
+  ```
+
+  The container has `psql` and the Postgres client tools. For other system tools, build an image
+  `FROM ticket-to-pr-agent:2` and set `TP_IMAGE` to it.
+- **Tests need real keys** (live model calls, paid APIs): keep them out of `check.sh`. Put them in
+  `scripts/check-live.sh`, and the key names in `.ticket-to-pr/secrets`. They run only through
+  `local/live.sh`, after a person has reviewed the PR.
+- **The repo is big** (a large test suite, or a broker such as Kafka): if step 3 fails with exit
+  137 (out of memory), put the memory it needs in `.ticket-to-pr/memory`, such as `6g`. The runner
+  grows its VM to fit.
+- **Some paths are risky to change** (schema, migrations, protos, money, auth): list them in
+  `.ticket-to-pr/plan-paths`, one glob per line. A ticket whose plan touches one waits in a draft
+  PR for your `plan-approved` label before any code is written.
+
+## 3. Prove the gate passes
 
 ```bash
-~/.ticket-to-pr/local/run.sh --gate-only <repo>
+~/.ticket-to-pr/local/run.sh --gate-only .
 ```
 
-It runs `check.sh` on the working tree exactly as a ticket's gate runs. Repeat until it prints
-`GATE PASSED`. If main itself is red, do not hide it. A new advisory in an existing dependency is
-the usual cause: bump that dependency in this same kit PR. Anything bigger becomes the repo's first
-ticket ("make the gate pass on main").
+This runs `check.sh` exactly as a ticket's gate does. Repeat until it prints `GATE PASSED`.
+
+If it fails on the default branch as it is, don't hide the failure. The usual cause is a new
+security advisory in a dependency: bump that dependency in this same PR. Anything bigger becomes
+the repo's first ticket: "make the gate pass on main".
 
 ## 4. Describe the repo in `AGENTS.md`
 
-Above the kit's block (between `ticket-to-pr:begin` and `:end`; never edit inside it), write:
-what the repo does in two or three sentences, the layout (folder to concept), the rules that
-travel with the code (boundaries, generated files, naming), and the commands. Read the README,
-any design or plan docs and the Makefile first; link to them rather than copying them.
+Write this above the kit's block. Never edit between `ticket-to-pr:begin` and `ticket-to-pr:end`.
 
-Protected paths: the agent may not change `scripts/`, `Makefile`, `AGENTS.md`, lint settings and
-the kit's files, because the gate runs them. Code that lives under `scripts/` is therefore out of a
-ticket's reach; the owner changes it by hand.
+- What the repo does, in two or three sentences.
+- The layout: which folder holds what.
+- Rules that come with the code: boundaries, generated files, naming.
+- The commands to build, test and run it.
 
-## 5. Open the PR and protect main
+Read the README, any design docs and the Makefile first. Link to them instead of copying them.
 
-- Commit, push, open a PR titled `chore: ticket-to-pr kit`. The PR body says what `check.sh` runs
-  and that it passed in the box.
-- A person merges it.
-- Protect `main`: require a PR and the repo's CI check, and branches up to date. Keep any
-  protection already there.
+The agent can't change `scripts/`, `Makefile`, `AGENTS.md`, lint settings or the kit's files,
+because the gate depends on them. That means code under `scripts/` is out of reach for tickets:
+the owner changes it by hand.
 
-## 6. GitHub Actions instead of the local runner (Go and Python repos)
+## 5. Pick the reviewer
 
-Run `install.sh` without `--local`, then follow what it prints: Actions on, the Claude GitHub
-App, the secrets `CLAUDE_CODE_OAUTH_TOKEN` and `TICKET_BOT_TOKEN` (a person sets them with
-`gh secret set` in their own terminal), and protection requiring `gate` and `secret-scan`. For
-Codex, also `CODEX_AUTH_JSON` (`gh secret set CODEX_AUTH_JSON -R <owner>/<repo> < ~/.codex/auth.json`;
-set it again when `codex login` refreshes) or `OPENAI_API_KEY`.
+Every reviewer applies the Code Review Rules in the kit's block of `AGENTS.md`. Only `claude` adds
+a workflow file. For Copilot or Codex, a person turns on automatic review in that tool's settings;
+the install prints how. Details: [Pick the reviewer](README.md#pick-the-reviewer).
 
-The same `claude setup-token` token also signs the local runner in: save it once with
-`security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w`.
+## 6. GitHub Actions only: secrets and settings
 
-For Copilot on Actions, add the secret `COPILOT_GITHUB_TOKEN`: a fine-grained token with only the
-**Copilot Requests** account permission and Repository access "Public repositories" (steps at the
-top of `local/agents/copilot.sh`). A token that can see private repos is refused. Planning runs on
-the local runner only for now.
+Skip this step if tickets run on a Mac. Otherwise, follow what the install printed:
 
-## 6b. Pick the reviewer
+1. Turn on Actions, and install the [Claude GitHub App](https://github.com/apps/claude).
+2. A person sets the secrets in their own terminal, with `gh secret set NAME -R <owner>/<repo>`:
 
-`install.sh` asks who reviews PRs (`claude`, `copilot`, `codex`, `none`, or several); an agent
-passes `--review` or gets the default (`claude`, or `none` with `--local`). Every reviewer applies
-the Code Review Rules in the kit's block of `AGENTS.md`. Only `claude` adds a workflow; for
-Copilot or Codex, the person turns on automatic review in that tool's settings, as `install.sh`
-prints. See the README's [Pick the reviewer](README.md#pick-the-reviewer).
+   | Secret | When | Value |
+   |---|---|---|
+   | `CLAUDE_CODE_OAUTH_TOKEN` | always | from `claude setup-token` |
+   | `TICKET_BOT_TOKEN` | always | a token that can push and open PRs on this repo |
+   | `CODEX_AUTH_JSON` or `OPENAI_API_KEY` | for Codex | `gh secret set CODEX_AUTH_JSON -R <owner>/<repo> < ~/.codex/auth.json`; set it again after `codex login` refreshes |
+   | `COPILOT_GITHUB_TOKEN` | for Copilot | a fine-grained token with only **Copilot Requests**, repository access "Public repositories" (steps at the top of `local/agents/copilot.sh`) |
 
-## 7. Put it on the board (optional)
+3. Require the checks `gate` and `secret-scan` in branch protection (step 7).
 
-To see tickets by status, add the repo to a GitHub Project
-(`gh project link <number> --owner <owner> --repo <owner>/<repo>`), open one issue per ticket, and
-put `Closes #<issue>` in the ticket; the runner copies it into the PR. The project's built-in workflows then move the cards: a linked PR
-sets In Progress, and a merge sets Done.
+Planning runs on the Mac only, not on Actions.
+
+## 7. Open the PR and protect main
+
+1. Commit, push, and open a PR titled `chore: ticket-to-pr kit`. In the body, say what `check.sh`
+   runs and that it passed in step 3.
+2. A person merges it.
+3. Protect `main`: require a PR, the repo's CI check, and branches up to date. Keep any protection
+   that is already there.
+
+## 8. Optional: a project board
+
+To see tickets by status, link the repo to a GitHub Project:
+
+```bash
+gh project link <number> --owner <owner> --repo <owner>/<repo>
+```
+
+Open one issue per ticket and put `Closes #<issue>` in the ticket. The runner copies it into the
+PR, so the board moves the card to In Progress when the PR opens and to Done when it merges.
+
+## Before you call it done
+
+- `run.sh --gate-only` printed `GATE PASSED` on the branch you are opening.
+- No file you added contains a secret, and `check.sh` reads none.
+- `AGENTS.md` describes this repo, not the template.
+- You merged nothing yourself, unless the owner said to.
+
+## Later: is the repo healthy?
+
+Two commands. Neither changes anything.
+
+```bash
+~/.ticket-to-pr/install.sh --update --check <repo>   # are the kit's files current? (exit 1 if not)
+~/.ticket-to-pr/local/run.sh --gate-only <repo>      # does the gate pass, with its services?
+```
+
+| It says | Do this |
+|---|---|
+| `stale` or `missing` | Run `install.sh --update <repo>`, review the diff, open a PR. |
+| `differs` on `check.sh`, `.golangci.yml` or `.claude/settings.json` | Nothing required: the repo tunes these. Compare with the kit's template if the kit changed. |
+| `GATE FAILED` | Read the log it names. A failing main is the repo's first ticket. |
+| Docker, the VM or a sign-in is missing | `run.sh` stops and says what to run. |
 
 ## When a mistake repeats
 
-When the same problem shows up in two PRs, fix the system, not the PR: a lint rule, a check in
-`scripts/check.sh`, or a rule in `AGENTS.md`. Name the PR that caused it next to the rule, so a
-rule nobody needs any more can be found and removed. Anything a tool can catch, let the tool catch.
-
-## Is my repo healthy?
-
-Two commands; together they are the kit's doctor. Neither changes anything.
-
-```bash
-~/.ticket-to-pr/install.sh --update --check <repo>   # kit files current? exit 1 if stale
-~/.ticket-to-pr/local/run.sh --gate-only <repo>      # gate passes in the box, services up?
-```
-
-- `stale` or `missing`: run `install.sh --update <repo>`, review the diff, open a PR.
-- `differs` on `check.sh`, `.golangci.yml` or `.claude/settings.json`: those are tuned per repo, so
-  this is only a prompt to compare with the kit's template when the kit has changed.
-- `GATE FAILED`: the log path it prints says why. A red main is the repo's first ticket.
-- Docker, the colima VM or an agent sign-in missing: `run.sh` stops and names the fix.
-
-## Check before you call it done
-
-- `local/run.sh --gate-only <repo>` printed `GATE PASSED` on the branch you are opening.
-- No secret is in any file you added, and `check.sh` reads none.
-- `AGENTS.md` describes this repo, not a template.
-- You merged nothing yourself unless the owner said to.
+When the same problem shows up in two PRs, fix the system instead of the PR: a lint rule, a check
+in `scripts/check.sh`, or a rule in `AGENTS.md`. Note the PR that caused it next to the rule, so
+the rule can be found and removed once nobody needs it. If a tool can catch it, let the tool do it.

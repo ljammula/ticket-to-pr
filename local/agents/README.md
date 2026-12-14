@@ -1,8 +1,8 @@
 # Agents
 
-Each file here is one coding agent (harness) the local runner can use: `run.sh --agent <name>`
-loads `<name>.sh`. Nothing else in the runner names an agent, so adding one is one file here plus
-its install line in `../Dockerfile`.
+Each file here is one coding agent the Mac runner can use: `run.sh --agent <name>` loads
+`<name>.sh`. Nothing else in the runner names an agent, so adding one takes one file here and one
+install line in `../Dockerfile`.
 
 ## The contract
 
@@ -22,9 +22,11 @@ What the runner does for every agent, so an agent file never does it:
   protected paths, not to commit or push, and to write `.ticket-summary.md`.
 - The guard (protected paths, deleted or skipped tests), the gate, one retry, the commit and the PR.
 
-So an agent qualifies if it can run unattended from one prompt, reads `AGENTS.md` (or follows the
-prompt's pointer to it), and keeps its sign-in in a file or env var. The sign-in is the only
-credential inside the box.
+So an agent works here if it:
+
+- runs unattended from one prompt,
+- reads `AGENTS.md`, or follows the prompt's pointer to it,
+- keeps its sign-in in a file or an env var. That sign-in is the only credential inside the box.
 
 ## The agents here
 
@@ -45,4 +47,4 @@ credential inside the box.
    Mac is still signed in afterwards.
 
 The GitHub Actions workflow (`.github/workflows/ticket.yml`) has its own steps for Claude, Codex and
-Copilot; an agent added here runs on the local runner only until it gets a step there too.
+Copilot. An agent added here runs on the Mac only, until it gets a step there too.
