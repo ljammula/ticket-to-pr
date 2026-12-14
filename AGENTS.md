@@ -46,7 +46,8 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 ```bash
 actionlint .github/workflows/*.yml template/.github/workflows/*.yml
 bash -n get.sh install.sh local/*.sh stacks/*/check.sh
-shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh
+shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh tests/*.sh
+bash tests/local.sh   # the runner's functions, offline: no docker, no agent
 ```
 
 CI runs the same (`lint.yml`). Then prove it on a sandbox before release:

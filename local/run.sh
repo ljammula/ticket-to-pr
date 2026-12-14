@@ -53,6 +53,17 @@ outcome() { awk '/^## /{on = ($0 ~ /^## How we.ll know it worked/); next} on' "$
 
 field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
 
+# The files the agent and the gate need, read from the commit the run works on, not the checkout.
+KIT_FILES="AGENTS.md .claude/skills/tdd/SKILL.md .claude/skills/before-done/SKILL.md"
+
+# base_missing <git dir> <rev>: one line per kit file <rev> lacks; scripts/check.sh must be executable.
+base_missing() {
+  local f
+  [ "$(git -C "$1" ls-tree "$2" scripts/check.sh | cut -c1-6)" = 100755 ] \
+    || echo "scripts/check.sh$(git -C "$1" cat-file -e "$2:scripts/check.sh" 2>/dev/null && echo ' (not executable: git update-index --chmod=+x)')"
+  for f in $KIT_FILES; do git -C "$1" cat-file -e "$2:$f" 2>/dev/null || echo "$f"; done
+}
+
 work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   local agent="$1" repo="$2" ticket="$3" open_pr="$4"
   local agent_label="$agent${TP_MODEL:+ · model: $TP_MODEL}"
@@ -79,6 +90,15 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   [ -z "$origin" ] || git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*"
   git -C "$work" checkout -q --detach "$base"
   [ -z "$origin" ] || git -C "$work" remote set-url origin "$origin"
+  # The run works on $base, not on the checkout: an install that is not merged yet is not there.
+  local missing
+  missing="$(base_missing "$work" "$base")"
+  if [ -n "$missing" ]; then
+    say "NOT DONE $ticket: $default ($(git -C "$work" rev-parse --short "$base")) lacks the kit's files:"
+    say "$(printf '%s\n' "$missing" | sed 's/^/  - /')"
+    say "  Commit them and merge them into $default${origin:+ on origin}, then run the ticket again."
+    rm -rf "$run"; return 1
+  fi
 
   # The ticket: the committed backlog file if it is one, else a copy the change leaves out.
   local in_repo="" rel

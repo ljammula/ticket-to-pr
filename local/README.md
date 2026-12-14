@@ -53,6 +53,10 @@ In the repo, these optional files tell the runner more. The agent cannot change 
 A ticket is either a `backlog/T-*.md` file with `status: ready` on the default branch (the PR
 sets it to `in-review`), or any markdown file (the PR body then carries it).
 
+A run works on the default branch as origin has it, not on your checkout. Before any agent starts,
+it checks that this branch holds `scripts/check.sh` (executable), `AGENTS.md` and the two skills in
+`.claude/skills/`. If the kit's install is not merged yet, the run stops and names the missing files.
+
 Each run keeps its logs, summary and clone in `~/.cache/ticket-to-pr/runs/`.
 
 ### Tests that need keys
