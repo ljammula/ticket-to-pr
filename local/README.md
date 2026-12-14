@@ -38,8 +38,10 @@ cap: the reviewed code runs with them.
 
 ## Set up once
 
+`get.sh --local` (the one-command install in the main README) does this; by hand:
+
 ```bash
-brew install colima docker docker-compose jq
+brew install colima docker docker-compose jq gh
 colima start ticket-to-pr --cpu 4 --memory 4 --disk 60   # run.sh finds and starts this VM by itself
 ```
 

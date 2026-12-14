@@ -2,7 +2,7 @@
 
 Hand it to your coding agent, or follow it yourself:
 
-> Install ticket-to-pr on `<path to repo>` by following `~/code/ticket-to-pr/INSTALL.md`. Open a PR
+> Install ticket-to-pr on `<path to repo>` by following https://github.com/ljammula/ticket-to-pr/blob/main/INSTALL.md. Open a PR
 > with the result; do not merge it.
 
 The steps below are written so an agent can follow them as they are.
@@ -10,11 +10,8 @@ The steps below are written so an agent can follow them as they are.
 ## 0. Before you start
 
 - The repo is a git checkout whose default branch is clean, and you can push a branch to it.
-- Local runner (any stack, on a Mac), once per Mac:
-  ```bash
-  brew install colima docker docker-compose jq gh
-  colima start ticket-to-pr --cpu 4 --memory 4 --disk 60
-  ```
+- Local runner (any stack, on a Mac): Homebrew. Step 1 installs the rest (colima, docker,
+  docker-compose, jq, gh, and the runner's colima VM `ticket-to-pr`), skipping what is there.
   Installing and `--gate-only` need no agent sign-in. Running tickets does: see
   [`local/README.md`](local/README.md). Signing in is a person's job; an agent never handles tokens.
 - GitHub Actions instead (Go or Python): see step 6.
@@ -23,8 +20,13 @@ The steps below are written so an agent can follow them as they are.
 
 ```bash
 cd <repo> && git switch -c chore/ticket-to-pr-kit
-~/code/ticket-to-pr/install.sh --local .          # --stack go|python|node if it guesses wrong; --review (step 6b)
+curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local
+# --stack go|python|node if it guesses wrong; --review (step 6b)
 ```
+
+`get.sh` puts the kit in `~/.ticket-to-pr` (`TICKET_TO_PR_HOME` to move it) or fast-forwards it,
+then runs `install.sh` on the current folder. With the kit already there,
+`~/.ticket-to-pr/install.sh --local .` does the same copy.
 
 It never overwrites a file that exists, and it prints what it added. It adds `scripts/check.sh`
 (the gate), `AGENTS.md` and `CLAUDE.md`, `docs/engineering-standards.md`, the `tdd` and
@@ -65,7 +67,7 @@ It never overwrites a file that exists, and it prints what it added. It adds `sc
 ## 3. Prove the gate in the box
 
 ```bash
-~/code/ticket-to-pr/local/run.sh --gate-only <repo>
+~/.ticket-to-pr/local/run.sh --gate-only <repo>
 ```
 
 It runs `check.sh` on the working tree exactly as a ticket's gate runs. Repeat until it prints
@@ -134,8 +136,8 @@ rule nobody needs any more can be found and removed. Anything a tool can catch, 
 Two commands; together they are the kit's doctor. Neither changes anything.
 
 ```bash
-~/code/ticket-to-pr/install.sh --update --check <repo>   # kit files current? exit 1 if stale
-~/code/ticket-to-pr/local/run.sh --gate-only <repo>      # gate passes in the box, services up?
+~/.ticket-to-pr/install.sh --update --check <repo>   # kit files current? exit 1 if stale
+~/.ticket-to-pr/local/run.sh --gate-only <repo>      # gate passes in the box, services up?
 ```
 
 - `stale` or `missing`: run `install.sh --update <repo>`, review the diff, open a PR.
