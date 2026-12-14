@@ -25,5 +25,8 @@ RUN npm install -g @anthropic-ai/claude-code @openai/codex && corepack enable
 # Caches live in a volume mounted at /cache; HOME is a fresh folder per run.
 ENV GOMODCACHE=/cache/go/mod GOCACHE=/cache/go/build GOLANGCI_LINT_CACHE=/cache/golangci \
     npm_config_cache=/cache/npm UV_CACHE_DIR=/cache/uv COREPACK_HOME=/cache/corepack \
-    XDG_CACHE_HOME=/cache/xdg UV_LINK_MODE=copy CI=true
+    XDG_CACHE_HOME=/cache/xdg UV_LINK_MODE=copy CI=true \
+    UV_PYTHON_INSTALL_DIR=/cache/uv-python
+# uv's Pythons live in the cache volume, not in HOME: HOME is a folder on the Mac's case-insensitive
+# disk, where CPython's terminfo files (2621a and 2621A) collide and the extraction fails.
 WORKDIR /work
