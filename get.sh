@@ -50,7 +50,7 @@ fi
 # 3. Install into the repo: the current folder unless the last argument is a folder.
 args=("$@")
 last="${args[*]: -1}"; prev="${args[*]: -2:1}"
-if [ "$#" -eq 0 ] || [ ! -d "$last" ] || [ "$prev" = --stack ] || [ "$prev" = --review ]; then
+if [ "$#" -eq 0 ] || [ ! -d "$last" ] || case "$prev" in --stack|--review|--docs|--make) true ;; *) false ;; esac; then
   args+=("$PWD")
 fi
 # Piped from curl, stdin is the script: give install.sh the terminal so it can ask its question.

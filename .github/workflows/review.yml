@@ -30,7 +30,7 @@ jobs:
             The ticket workflow itself changes the ticket's `status: ready` to `status: in-review`;
             that one change is expected, not a rule break.
             Judge it the way a senior engineer on this team would, against
-            docs/engineering-standards.md and the repository's design guide if it has one
+            the engineering standards AGENTS.md names (docs/ or doc/engineering-standards.md) and the repository's design guide if it has one
             (the guide wins where they differ):
             - Correctness: bugs, missing error paths, data races.
             - Security: unvalidated input, a request decoded into a stored or domain type, unbounded

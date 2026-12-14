@@ -11,14 +11,16 @@
 #   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
 #            that already has the kit; files a repo tunes for itself are never touched
 #   --check  with --update: change nothing, report what is stale, exit 1 if anything is
+#   --docs <dir>  the repo's docs folder, for the engineering standards (default: where they already
+#            are, else doc/ when the repo has doc/ and no docs/, else docs/)
 #   --review claude|copilot|codex|none  who reviews PRs (several: copilot,codex). Default claude,
 #            none with --local. All use AGENTS.md's Code Review Rules; only claude adds a workflow.
 # Run from anywhere:
-#   ./install.sh [--local] [--stack go|python|node] [--make "<targets>"|none] [--review claude|copilot|codex|none] [--hook] [--force] /path/to/repo
+#   ./install.sh [--local] [--stack go|python|node] [--make "<targets>"|none] [--docs <dir>] [--review claude|copilot|codex|none] [--hook] [--force] /path/to/repo
 #   ./install.sh --update [--check] /path/to/repo
 set -euo pipefail
 
-force=0; hook=0; update=0; check=0; stack=""; local_only=0; review=""; make_arg="auto"
+force=0; hook=0; update=0; check=0; stack=""; local_only=0; review=""; make_arg="auto"; docs=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) force=1; shift ;;
@@ -29,7 +31,8 @@ while [ $# -gt 0 ]; do
     --local) local_only=1; shift ;;
     --review) review="${2:-}"; shift 2 ;;
     --make) make_arg="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    --docs) docs="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -53,10 +56,31 @@ here="$(cd "$(dirname "$0")" && pwd)"
 tpl="$here/template"
 git -C "$target" rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repo: $target" >&2; exit 1; }  # a worktree has a .git file, not a folder
 
+# The docs folder: --docs, else where the standards already are (an update), else doc/ when the
+# repo uses it, else docs/. The template says docs/; a copy of it says the repo's folder.
+if [ -z "$docs" ]; then
+  found="$(cd "$target" && find . -maxdepth 3 -name engineering-standards.md -not -path './node_modules/*' -not -path './vendor/*' 2>/dev/null | sort | head -1)"
+  if [ -n "$found" ]; then docs="$(dirname "${found#./}")"
+  elif [ -d "$target/doc" ] && [ ! -d "$target/docs" ]; then docs=doc
+  else docs=docs; fi
+fi
+docs="${docs%/}"
+case "/$docs/" in */../*|*/./*|//) echo "--docs takes a folder inside the repo, such as doc or docs" >&2; exit 2 ;; esac
+case "$docs" in /*|*[!A-Za-z0-9_./-]*) echo "--docs takes a folder inside the repo, such as doc or docs" >&2; exit 2 ;; esac
+if [ "$docs" != docs ]; then
+  rendered="$(mktemp -d)"; trap 'rm -rf "$rendered"' EXIT
+  cp -R "$tpl/." "$rendered/"
+  mv "$rendered/docs" "$rendered/.docs"; mkdir -p "$(dirname "$rendered/$docs")"; mv "$rendered/.docs" "$rendered/$docs"
+  find "$rendered" -type f -exec sed -i.bak -e "s#docs/engineering-standards\.md#$docs/engineering-standards.md#g" \
+    -e "s#docs/design-guide#$docs/design-guide#g" {} + && find "$rendered" -name '*.bak' -delete
+  tpl="$rendered"
+fi
+echo "docs      $docs/ (the standards: $docs/engineering-standards.md)"
+
 # Files the kit owns: the same in every repo, so --update may replace them. Everything else
 # (scripts/check.sh, .golangci.yml, AGENTS.md, CI, settings) is tuned per repo and left alone.
 KIT_OWNED=(
-  docs/engineering-standards.md
+  "$docs/engineering-standards.md"
   .claude/skills/tdd/SKILL.md
   .claude/skills/before-done/SKILL.md
   backlog/TEMPLATE.md
