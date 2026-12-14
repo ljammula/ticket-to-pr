@@ -9,8 +9,8 @@
 # refused. Store it once:
 #   security add-generic-password -s ticket-to-pr -a COPILOT_GITHUB_TOKEN -w
 # Quota: every prompt and every autopilot continuation spends premium requests (the free plan has
-# about 50 a month). TP_COPILOT_MODEL picks a cheaper model; TP_COPILOT_CONTINUES caps continuations
-# (default 5). On the free plan, use "plan: skip" tickets: one session per ticket instead of two.
+# about 50 a month). run.sh --model picks the model (Copilot Free accepts none: it refuses every
+# --model, so leave it empty there); TP_COPILOT_CONTINUES caps continuations (default 5). On the free plan, use "plan: skip" tickets: one session per ticket instead of two.
 
 agent_check() {
   : "${COPILOT_GITHUB_TOKEN:=$(keychain COPILOT_GITHUB_TOKEN || true)}"
@@ -37,7 +37,6 @@ agent_check() {
 agent_prepare() {  # agent_prepare <home> <run>
   export COPILOT_AUTO_UPDATE=false
   AGENT_ENV=(COPILOT_GITHUB_TOKEN COPILOT_AUTO_UPDATE)
-  if [ -n "${TP_COPILOT_MODEL:-}" ]; then export COPILOT_MODEL="$TP_COPILOT_MODEL"; AGENT_ENV+=(COPILOT_MODEL); fi
 }
 
 agent_command() {  # agent_command <prompt>
@@ -46,6 +45,8 @@ agent_command() {  # agent_command <prompt>
   # shell gets around them, and the box has no git credentials and no gh to begin with.
   AGENT_CMD=(copilot -p "$1" --allow-all-tools --no-ask-user --disable-builtin-mcps --no-auto-update
     --autopilot --max-autopilot-continues "${TP_COPILOT_CONTINUES:-5}")
+  # --model, not COPILOT_MODEL: the CLI ignores the variable silently but refuses a bad flag.
+  [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
 }
 
 agent_finish() {  # agent_finish <home> <run>

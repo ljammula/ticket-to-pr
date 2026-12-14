@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Work markdown tickets on this Mac, one at a time, and open a PR for each that passes the gate.
 #
-#   local/run.sh [--agent <name>] [--no-pr] [--rebuild] <repo-dir> <ticket.md>...
+#   local/run.sh [--agent <name>] [--model <model>] [--no-pr] [--rebuild] <repo-dir> <ticket.md>...
 #   local/run.sh --gate-only <repo-dir>    run the repo's scripts/check.sh in the box, as tickets do
 #                                          (working tree as it is, compose services up); for installs
 #
@@ -22,6 +22,8 @@
 #
 # Agents are plug-ins: --agent <name> loads local/agents/<name>.sh (claude, codex; how to add one:
 # local/agents/README.md). The agent's own sign-in is the only credential inside its container.
+# --model <model> (or TP_MODEL) picks the agent's model, for the plan and the build; empty = the
+# agent's default. The agent refuses a name it does not offer, and that ticket fails.
 # Optional per repo: .ticket-to-pr/compose.yml, started for the agent and the gate (no keys).
 set -euo pipefail
 
@@ -50,6 +52,7 @@ field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
 
 work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   local agent="$1" repo="$2" ticket="$3" open_pr="$4"
+  local agent_label="$agent${TP_MODEL:+ · model: $TP_MODEL}"
   local slug stamp run work home base branch tid title url net="bridge" proj="" status=0
   slug="$(basename "$ticket" .md | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | sed 's/-*$//')"
   stamp="$(date +%Y%m%d-%H%M%S)"
@@ -184,7 +187,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
         git -C "$work" -c core.hooksPath=/dev/null push -q -f origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log"; } \
         || { cat "$run/push.log" >&2 2>/dev/null; say "NOT DONE $tid: could not commit or push the plan. Plan kept in $work/$pdir"; return 1; }
       ensure_plan_label "$work"
-      plan_body "$ticket" "$in_repo" "$pdir" "$run/plan-summary.md" "$agent" > "$run/plan-body.md"
+      plan_body "$ticket" "$in_repo" "$pdir" "$run/plan-summary.md" "$agent_label" > "$run/plan-body.md"
       { echo; echo "Needs review because: $(echo "$risky" | paste -sd, - | sed 's/,/, /g')."; } >> "$run/plan-body.md"
       # A draft where the plan allows it; otherwise a normal PR (its "Plan: " title marks it).
       url="$(cd "$work" && { gh pr create --draft --base "$default" --head "$pbranch" --title "Plan: $tid: $title" --body-file "$run/plan-body.md" 2>"$run/pr.log" ||
@@ -253,8 +256,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     if [ -n "$touched" ]; then
       echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(echo "$touched" | paste -sd, - | sed 's/,/, /g')"; echo
     fi
-    if [ -n "$in_repo" ]; then echo "Ticket: \`$in_repo\` · agent: $agent"
-    else echo "Ticket (not in the repo) · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi
+    if [ -n "$in_repo" ]; then echo "Ticket: \`$in_repo\` · agent: $agent_label"
+    else echo "Ticket (not in the repo) · agent: $agent_label"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi
     [ -z "$pdir" ] || { echo; echo "Plan: \`$pdir/\`$([ "$reviewed" = 1 ] && echo ", reviewed in this PR" || echo ", not reviewed (no risky path)")."; }
     echo
     if [ -s "$run/summary.md" ]; then cat "$run/summary.md"; else echo "_The agent wrote no summary._"; fi
@@ -325,10 +328,11 @@ main() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --agent) agent="$2"; shift 2 ;;
+      --model) TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
       --rebuild) rebuild=1; shift ;;
       --gate-only) gate=1; shift ;;
-      -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
       -*) die "unknown option $1" ;;
       *) break ;;
     esac
@@ -338,8 +342,11 @@ main() {
     [ -x "$1/scripts/check.sh" ] || die "$1 has no executable scripts/check.sh: run install.sh first"
     need_docker; ensure_image "$rebuild"; gate_only "$(cd "$1" && pwd)"; return
   fi
-  [ $# -ge 2 ] || die "usage: run.sh [--agent <name>] [--no-pr] <repo-dir> <ticket.md>... | run.sh --gate-only <repo-dir>"
+  [ $# -ge 2 ] || die "usage: run.sh [--agent <name>] [--model <model>] [--no-pr] <repo-dir> <ticket.md>... | run.sh --gate-only <repo-dir>"
   load_agent "$agent"
+  TP_MODEL="${TP_MODEL:-}"
+  case "$TP_MODEL" in *[!A-Za-z0-9._:/-]*) die "--model takes a model name such as sonnet or gpt-5.6-luna" ;; esac
+  export TP_MODEL
   local repo; repo="$(cd "$1" && pwd)"; shift
   [ -x "$repo/scripts/check.sh" ] || die "$repo has no executable scripts/check.sh: install the kit first"
   for t in "$@"; do [ -f "$t" ] || die "no ticket file $t"; done
