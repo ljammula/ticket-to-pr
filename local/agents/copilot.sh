@@ -9,8 +9,8 @@
 # refused. Store it once:
 #   security add-generic-password -s ticket-to-pr -a COPILOT_GITHUB_TOKEN -w
 # Quota: every prompt and every autopilot continuation spends premium requests (the free plan has
-# about 50 a month). run.sh --model picks the model (Copilot Free accepts none: it refuses every
-# --model, so leave it empty there); TP_COPILOT_CONTINUES caps continuations (default 5). On the free plan, use "plan: skip" tickets: one session per ticket instead of two.
+# about 50 a month). run.sh --model picks the model (Copilot Free has no model picker and refuses
+# every name but auto, so leave it empty there); TP_COPILOT_CONTINUES caps continuations (default 5). On the free plan, use "plan: skip" tickets: one session per ticket instead of two.
 
 agent_check() {
   : "${COPILOT_GITHUB_TOKEN:=$(keychain COPILOT_GITHUB_TOKEN || true)}"
