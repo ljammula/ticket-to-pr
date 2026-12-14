@@ -18,11 +18,12 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `.github/workflows/ticket.yml`, `review.yml`, `fix.yml` | Reusable workflows: ticket to PR, Claude review, `@claude` fixes | repos on Actions, through `@v2` |
 | `template/` | What `install.sh` copies into every repo: workflow stubs, skills, standards, ticket template | `install.sh` |
 | `stacks/<stack>/check.sh` | The gate per stack (`go`, `python`, `node`), copied to the repo's `scripts/check.sh` | `install.sh --stack` |
+| `stacks/make/check.sh` | The gate for a repo with a Makefile: its make targets, then the stack's audit | `install.sh --make` |
 | `get.sh` | The one-command install: fetches the kit to `~/.ticket-to-pr`, with `--local` on a Mac brews the runner's tools and makes its VM, then runs `install.sh` on the current folder | `curl … \| bash` |
 | `install.sh` | Install (`--local`, `--stack`), refresh (`--update`), health check (`--update --check`) | people and agents |
 | `local/run.sh`, `local/live.sh`, `local/lib/`, `local/agents/` | The local runner (the Mac is the main runner) | `run.sh` |
 | `local/lib/prbody.sh` | PR bodies: the runner's parts, poured into the repo's PR template when it has one | `run.sh` |
-| `tests/local.sh` | Offline tests of the runner's functions | `lint.yml`, you |
+| `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions and of install.sh's gate choice | `lint.yml`, you |
 | `local/agents/<name>.sh` | One file per agent; the contract is in `local/agents/README.md` | `run.sh --agent` |
 | `local/Dockerfile` | The box image; changing it needs `run.sh --rebuild` on every Mac | `run.sh` |
 
@@ -47,9 +48,9 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 
 ```bash
 actionlint .github/workflows/*.yml template/.github/workflows/*.yml
-bash -n get.sh install.sh local/*.sh stacks/*/check.sh
+bash -n get.sh install.sh local/*.sh stacks/*/check.sh tests/*.sh
 shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh tests/*.sh
-bash tests/local.sh   # the runner's functions, offline: no docker, no agent
+bash tests/local.sh && bash tests/install.sh   # offline: no docker, no agent
 ```
 
 CI runs the same (`lint.yml`). Then prove it on a sandbox before release:

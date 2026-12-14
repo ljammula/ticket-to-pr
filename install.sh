@@ -2,6 +2,9 @@
 # Copy the ticket-to-pr files into a Go, Python or Node repo. Never overwrites a file that exists.
 #   --stack go|python|node  which gate to install (default: detected from go.mod, pyproject.toml /
 #            requirements.txt / setup.py, or package.json)
+#   --make "<targets>"|none  the gate runs these make targets, then the stack's dependency audit.
+#            Default: when the repo has a Makefile, `check` (or `lint`) and `test`, or else `verify`
+#            or `ci`; none = the kit's own gate for the stack
 #   --local  for local/run.sh only: no GitHub Actions workflows
 #   --force  replace the workflow stubs (only those)
 #   --hook   add a git pre-push hook that runs scripts/check.sh before every push
@@ -11,11 +14,11 @@
 #   --review claude|copilot|codex|none  who reviews PRs (several: copilot,codex). Default claude,
 #            none with --local. All use AGENTS.md's Code Review Rules; only claude adds a workflow.
 # Run from anywhere:
-#   ./install.sh [--local] [--stack go|python|node] [--review claude|copilot|codex|none] [--hook] [--force] /path/to/repo
+#   ./install.sh [--local] [--stack go|python|node] [--make "<targets>"|none] [--review claude|copilot|codex|none] [--hook] [--force] /path/to/repo
 #   ./install.sh --update [--check] /path/to/repo
 set -euo pipefail
 
-force=0; hook=0; update=0; check=0; stack=""; local_only=0; review=""
+force=0; hook=0; update=0; check=0; stack=""; local_only=0; review=""; make_arg="auto"
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) force=1; shift ;;
@@ -25,7 +28,8 @@ while [ $# -gt 0 ]; do
     --stack) stack="${2:-}"; shift 2 ;;
     --local) local_only=1; shift ;;
     --review) review="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    --make) make_arg="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -84,6 +88,20 @@ detect_stack() {
   esac
 }
 
+# make_targets <repo>: the gate's make targets from the top-level Makefile, as the --make default
+# picks them; nothing when there is no Makefile or no such target. Reads the file, runs no make.
+make_targets() {
+  local mf="" t have out=""
+  for t in GNUmakefile makefile Makefile; do [ -f "$1/$t" ] && mf="$1/$t"; done
+  [ -n "$mf" ] || return 0
+  have=" $(grep -hoE '^[A-Za-z0-9][A-Za-z0-9_./ -]*:([^=]|$)' "$mf" | sed 's/:.*//' | tr '\n' ' ') "
+  has() { case "$have" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+  if has check; then out="check"; elif has lint; then out="lint"; fi
+  has test && out="${out:+$out }test"
+  if [ -z "$out" ]; then for t in verify ci; do has "$t" && { out="$t"; break; }; done; fi
+  echo "$out"
+}
+
 if [ "$update" = 1 ]; then
   [ -f "$target/scripts/check.sh" ] || { echo "no kit in $target: run install.sh without --update first" >&2; exit 1; }
   changed=0
@@ -118,7 +136,8 @@ if [ "$update" = 1 ]; then
   for rel in .golangci.yml scripts/check.sh .claude/settings.json; do
     src="$tpl/$rel"
     case "$rel" in
-      scripts/check.sh) [ -n "$st" ] || continue; src="$here/stacks/$st/check.sh" ;;
+      scripts/check.sh) [ -n "$st" ] || continue; src="$here/stacks/$st/check.sh"
+                        ! grep -q '^MAKE_TARGETS=' "$target/$rel" 2>/dev/null || continue ;;  # a make gate is the repo's own
       .golangci.yml) [ "$st" = go ] || continue ;;
     esac
     if [ -e "$target/$rel" ] && ! cmp -s "$src" "$target/$rel"; then
@@ -139,13 +158,34 @@ if [ "$update" = 1 ]; then
   exit 0
 fi
 
-[ -n "$stack" ] || stack="$(detect_stack)"
-case "$stack" in go|python|node) ;; *) echo "--stack is go, python or node" >&2; exit 2 ;; esac
-echo "stack     $stack$([ "$local_only" = 1 ] && echo ' (local runner only)')"
+# The gate: the repo's make targets when it has them (the stack only picks the audit), else the
+# kit's gate for the stack.
+case "$make_arg" in
+  auto) targets="$(make_targets "$target")" ;;
+  none) targets="" ;;
+  *) targets="$make_arg"
+     case "$targets" in *[!A-Za-z0-9_./\ -]*|'') echo "--make takes make target names, or none" >&2; exit 2 ;; esac ;;
+esac
+if [ -n "$targets" ]; then
+  [ -n "$stack" ] || stack="$(detect_stack 2>/dev/null)" || stack=""
+else
+  [ -n "$stack" ] || stack="$(detect_stack)"
+fi
+case "$stack" in go|python|node) ;; '') [ -n "$targets" ] || exit 2 ;; *) echo "--stack is go, python or node" >&2; exit 2 ;; esac
+echo "stack     ${stack:-mixed or none (no dependency audit)}$([ "$local_only" = 1 ] && echo ' (local runner only)')"
+if [ -n "$targets" ]; then
+  echo "gate      make $targets, then the ${stack:-no} dependency audit"
+  case " $targets " in *" check "*|*" lint "*) ;;
+    *) echo "warning   no check or lint target, so this gate does not lint: add the repo's lint to MAKE_TARGETS, or --make none for the kit's gate" ;; esac
+else echo "gate      the kit's $stack gate (stacks/$stack/check.sh)"; fi
 
 copy() {  # copy <relative path>
   local rel="$1" src="$tpl/$1" dst="$target/$1"
-  if [ "$rel" = scripts/check.sh ]; then src="$here/stacks/$stack/check.sh"; fi  # the gate, per stack
+  if [ "$rel" = scripts/check.sh ]; then  # the gate: the repo's make targets, or the kit's for the stack
+    if [ -n "$targets" ]; then
+      src="$(mktemp)"; sed -e "s|@TARGETS@|$targets|" -e "s|@STACK@|$stack|" "$here/stacks/make/check.sh" > "$src"
+    else src="$here/stacks/$stack/check.sh"; fi
+  fi
   if [ -e "$dst" ]; then
     if [ "$force" = 1 ] && [[ "$rel" == .github/workflows/* ]]; then
       cp "$src" "$dst"; echo "replaced  $rel"
@@ -161,7 +201,7 @@ copy() {  # copy <relative path>
   case "$rel" in
     .github/workflows/claude-review.yml) reviews claude || continue ;;  # the only reviewer with a workflow
     .github/*|.claude/settings.json) [ "$local_only" = 1 ] && continue ;;  # Actions only
-    .golangci.yml) [ "$stack" = go ] || continue ;;
+    .golangci.yml) [ "$stack" = go ] && [ -z "$targets" ] || continue ;;  # a make gate lints the repo's own way
   esac
   copy "$rel"
 done
@@ -223,8 +263,9 @@ if [ "$local_only" = 1 ]; then
 cat <<MSG
 
 Next, in this order:
-  1. scripts/check.sh: if the repo already has a full check (make verify, make check, a CI
-     job), make check.sh run that instead; else point the cd at the code. See INSTALL.md.
+  1. scripts/check.sh: $(if [ -n "$targets" ]; then echo "it runs make $targets. Check those are the repo's full lint and
+     unit tests (change MAKE_TARGETS if not); targets that need Docker get services from step 2."; else echo "if the repo already has a full check (a CI job), make check.sh run that
+     instead; else point the cd at the code. See INSTALL.md."; fi)
   2. Optional: .ticket-to-pr/compose.yml for local services the tests need (no keys).
      Optional: scripts/check-live.sh for tests that need keys, and .ticket-to-pr/secrets naming them.
   3. Prove it in the box: $here/local/run.sh --gate-only <repo>, until it prints GATE PASSED.

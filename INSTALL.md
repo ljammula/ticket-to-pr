@@ -49,9 +49,16 @@ If the kit is already in `~/.ticket-to-pr`, `~/.ticket-to-pr/install.sh --local 
 Every ticket must pass `scripts/check.sh` before its PR opens. It runs in a container with no keys.
 Do whichever of these apply:
 
-- **The repo already has a full check** (`make verify`, `make check`, or a CI job that lints and
-  tests): replace the body of `check.sh` with a call to it. Then add the dependency audit for the
-  stack: `govulncheck`, `pip-audit` or `npm audit`. Don't weaken or duplicate the repo's checks.
+- **The repo has a Makefile:** `install.sh` already made `check.sh` run its targets. It picks
+  `check` (or `lint`) and `test`, or `verify` or `ci` when none of those exist, then the stack's
+  dependency audit. It prints the targets it picked (`gate      make check test, …`). Read the
+  Makefile: if those are not the full lint and unit tests, change `MAKE_TARGETS` in `check.sh`, or
+  rerun with `--make "<targets>"`. `--make none` keeps the kit's own gate instead. A target that
+  starts containers (`docker compose up`) cannot run in the box: give it services (below) or leave
+  it out.
+- **The repo has a full check elsewhere** (a CI job that lints and tests): replace the body of
+  `check.sh` with the same commands. Then add the dependency audit for the stack: `govulncheck`,
+  `pip-audit` or `npm audit`. Don't weaken or duplicate the repo's checks.
 - **The repo has no check:** keep the kit's `check.sh` and point its `cd` at the code. For Go, set
   `COVERAGE_MIN` to today's coverage.
 - **Tests need a database or broker:** add `.ticket-to-pr/compose.yml` with those services and no
