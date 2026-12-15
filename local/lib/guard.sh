@@ -5,6 +5,7 @@
 # config and the lint and type settings of Python and Node repos.
 PROTECTED='^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|(GNU)?[Mm]akefile$)|(^|/)(engineering-standards\.md|design-guide/.*|\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
 TEST_FILE='(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?)$'
+DOC_FILES=(':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst')   # not checked for skip markers
 SKIP_ADDED='\bt\.Skip|pytest\.mark\.skip|unittest\.skip|\b(it|test|describe)\.(skip|only)\(|\bx(it|describe)\('
 
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, deleted or skipped
@@ -21,7 +22,8 @@ guard() {
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
   bad="$(git -C "$work" diff --cached --name-only --diff-filter=D "$base" | grep -E "$TEST_FILE" || true)"
   [ -z "$bad" ] || { say "the agent deleted tests: $bad"; return 1; }
-  local added; added="$(git -C "$work" diff --cached -U0 "$base" | grep -E '^\+' || true)"
+  # Code only: a plan or a doc may quote the rule ("no t.Skip") without skipping anything.
+  local added; added="$(git -C "$work" diff --cached -U0 "$base" -- . "${DOC_FILES[@]}" | grep -E '^\+' || true)"
   if grep -qE "$SKIP_ADDED" <<<"$added"; then
     say "the agent added a skipped or focused test"; return 1
   fi

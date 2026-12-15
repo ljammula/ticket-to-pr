@@ -370,5 +370,19 @@ makefile"
 if grep -q 'remote set-url --push origin "$push_url"' "$ROOT/local/run.sh"; then ok "run.sh keeps the checkout's push URL"
 else fail "run.sh keeps the checkout's push URL"; fi
 
+# --- the skip-marker check reads code, not docs or plans (a plan may quote "no t.Skip") ----------
+gw="$TMP/guardskip"; git init -q "$gw"; echo 'package x' > "$gw/x.go"; git -C "$gw" add -A
+git -C "$gw" commit -q --message base
+gb="$(git -C "$gw" rev-parse HEAD)"
+mkdir -p "$gw/.agents/artifacts/t-1"; printf -- '- Repo rules: no `t.Skip`; it.skip( is banned\n' > "$gw/.agents/artifacts/t-1/plan.md"
+printf 'package x\n\nfunc Y() {}\n' >> "$gw/x.go"
+out="$( (guard "$gw" "$gb" .agents/artifacts/t-1) 2>&1 )"; st=$?
+check "guard: a plan quoting t.Skip is not a skipped test" "$st" 0
+git -C "$gw" reset -q
+printf 'package x\n\nimport "testing"\n\nfunc TestY(t *testing.T) { t.Skip("later") }\n' > "$gw/x_test.go"
+out="$( (guard "$gw" "$gb" .agents/artifacts/t-1) 2>&1 )"; st=$?
+check "guard: a real t.Skip in a test is still refused" "$st" 1
+has   "guard: and says why" "$out" "skipped or focused test"
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
