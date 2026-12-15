@@ -87,7 +87,7 @@ Do whichever of these apply:
   ```
 
   The container has `psql` and the Postgres client tools. For other system tools, build an image
-  `FROM ticket-to-pr-agent:2` and set `TP_IMAGE` to it.
+  `FROM ticket-to-pr-agent:3` and set `TP_IMAGE` to it.
 - **Tests need real keys** (live model calls, paid APIs): keep them out of `check.sh`. Put them in
   `scripts/check-live.sh`, and the key names in `.ticket-to-pr/secrets`. They run only through
   `local/live.sh`, after a person has reviewed the PR.
