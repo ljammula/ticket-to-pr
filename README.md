@@ -17,7 +17,7 @@ Write a ticket in markdown. An agent plans it, builds it and opens a pull reques
 
 - **Agents:** Claude Code, Codex or GitHub Copilot, on your own subscription.
 - **Stacks:** Go, Python, Node.
-- **Where:** your Mac (the agent cannot reach your keys), or GitHub Actions (Go and Python).
+- **Where:** your Mac (the agent cannot reach your keys), or GitHub Actions.
 - **Safety:** a PR opens only after the repo's gate passes. Nothing merges without you.
 
 ## Install
@@ -73,7 +73,7 @@ ticket-to-pr outside it. See [`skills/ticket-to-pr/SKILL.md`](skills/ticket-to-p
 ## Limits
 
 - The agent's PR can be wrong. The gate and the review catch a lot, not everything: you are the last check.
-- Planning and Node run on the Mac only, not on Actions.
+- Planning runs on the Mac only. Node is tested on the Mac only.
 - Copilot Free has no model picker: leave `--model` empty. Paid Copilot plans are untested.
 - If your org allows only its own actions, fork this repo into the org and point the workflows at the fork.
 

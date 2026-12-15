@@ -43,7 +43,14 @@ It never overwrites a file that exists. It:
 
 ## 2. Make `scripts/check.sh` the repo's real gate
 
-Every ticket must pass `scripts/check.sh` before its PR opens. It runs in a container with no keys.
+Every ticket must pass `scripts/check.sh` before its PR opens. It runs in a container with no keys. The kit's
+gate per stack:
+
+| Stack | `check.sh` runs |
+|---|---|
+| Go | `go mod tidy`, gofmt, go vet, golangci-lint on new code, build, tests with race and coverage, govulncheck (advisory) |
+| Python | uv, ruff on changed files, mypy if configured, pytest, pip-audit |
+| Node | the repo's lint, typecheck, build and test scripts, then the package manager's audit |
 
 | The repo | Do |
 |---|---|
