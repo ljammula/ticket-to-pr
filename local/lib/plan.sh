@@ -86,15 +86,22 @@ plan_in() {
   mkdir -p "$(dirname "$1/$3")"; rm -rf "${1:?}/$3"; mv "$1/$PLANS/$2" "$1/$3"
 }
 
-plan_next() {  # plan_next <saved> <repo> <ticket>: what the person can do with a waiting plan
-  local me; me="$HERE/run.sh"
+# plan_next <saved> <repo> <ticket> <tid>: what the person can do with a waiting plan. From the repo,
+# with the command on PATH, as `ticket-to-pr ... <tid>`; elsewhere as the full run.sh command.
+plan_next() {
+  local dir="$1/" me="$HERE/run.sh" t="$2 $3" top
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" && top="$(cd "$top" && pwd -P)"
+  if [ "$top" = "$2" ] && command -v ticket-to-pr >/dev/null; then
+    dir="${1#"$2"/}/"; me="ticket-to-pr"
+    t="$3"; [ "$(find_ticket "$2" "$4" 2>/dev/null)" != "$3" ] || t="$4"
+  fi
   [ ! -s "$1/summary.md" ] || { echo; cat "$1/summary.md"; } >&2
   cat >&2 <<EOF
 
-Read and edit the plan: $1/
-  Build it:        $me --approve $2 $3
-  Change it:       write notes in $1/feedback.md, then $me $2 $3
-  Coworker review: $me --plan-pr $2 $3   (opens a draft PR with the plan)
+Read and edit the plan: $dir
+  Build it:        $me --approve $t
+  Change it:       write feedback.md there, then $me $t
+  Coworker review: $me --plan-pr $t   (a draft PR with the plan)
 EOF
 }
 

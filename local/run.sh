@@ -140,7 +140,7 @@ find_ticket() {
   esac
 }
 
-work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
+work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when a plan is left waiting
   local agent="$1" repo="$2" ticket="$3" open_pr="$4"
   local agent_label="$agent${TP_MODEL:+ · model: $TP_MODEL}"
   local slug stamp run work home base branch tid title url net="bridge" proj="" status=0
@@ -257,7 +257,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
       || { cat "$run/pr.log" >&2; say "NOT DONE $tid: gh pr create failed (branch $pbranch is pushed)"; return 1; }
     rm -rf "$saved"   # the PR holds the plan now (gitignored here, so pulling it back is safe)
     say "PLANNED $tid: review the plan in $url, then add the $PLAN_LABEL label and run the ticket again"
-    echo "$url"
+    echo "$url"; return 2
   }
 
   # 2. the planning phase (local/lib/plan.sh). A plan that needs review waits in $saved, in your
@@ -284,7 +284,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     elif [ ! -s "$work/.ticket-plan-feedback.md" ]; then
       rm -f "$work/.ticket-plan-feedback.md"; end_run
       say "PLAN WAITING $tid: $purl has no new comments and no $PLAN_LABEL label"
-      return 0
+      return 2
     else
       session plan-revise "$(revise_prompt "$rel" "$pdir")"
       take .ticket-plan-feedback.md "$run/feedback.md"; take .ticket-plan-files "$run/plan-files"
@@ -308,7 +308,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
       (cd "$work" && gh pr comment "$ppr" --body-file "$run/comment.md" >/dev/null) \
         || { say "NOT DONE $tid: the plan is pushed but the comment failed; rerunning will read the same comments again"; return 1; }
       say "PLAN $([ "$revised" = 1 ] && echo REVISED || echo UNCHANGED) $tid: $purl"
-      return 0
+      return 2
     fi
   elif plan_waiting "$repo" "$tid"; then
     pdir="$(plan_dir "$tid")"
@@ -329,11 +329,11 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
       plan_only "$work" "$base" "$pdir" || { say "NOT DONE $tid: plan revision refused. Work kept in $run"; return 1; }
       save_plan "$work" "$pdir" "$run" "$saved"
       mv "$saved/feedback.md" "$saved/feedback-$stamp.md"
-      say "PLAN REVISED $tid from your feedback.md"; plan_next "$saved" "$repo" "$ticket"
-      return 0
+      say "PLAN REVISED $tid from your feedback.md"; plan_next "$saved" "$repo" "$ticket" "$tid"
+      return 2
     else
-      end_run; say "PLAN WAITING $tid: no feedback.md yet"; plan_next "$saved" "$repo" "$ticket"
-      return 0
+      end_run; say "PLAN WAITING $tid: no feedback.md yet"; plan_next "$saved" "$repo" "$ticket" "$tid"
+      return 2
     fi
   elif [ "$PLAN_APPROVE" = 1 ]; then
     end_run; say "NOT DONE $tid: --approve, but no plan is waiting in $saved"; return 1
@@ -357,8 +357,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
       end_run
       save_plan "$work" "$pdir" "$run" "$saved"
       say "PLAN READY $tid: it needs your review ($(echo "$risky" | paste -sd, - | sed 's/,/, /g'))"
-      plan_next "$saved" "$repo" "$ticket"
-      return 0
+      plan_next "$saved" "$repo" "$ticket" "$tid"
+      return 2
     fi
     say "plan touches no risky path: building it without a review"
   fi
@@ -562,9 +562,14 @@ main() {
   set -- "${tickets[@]}"
   agent_check
   need_docker; repo_memory "$repo"; ensure_image "$rebuild"
-  local failed=0
-  for t in "$@"; do work_ticket "$agent" "$repo" "$t" "$open_pr" || failed=$((failed + 1)); done
-  say "$(( $# - failed )) of $# tickets done"
+  local failed=0 waiting=0 rc
+  for t in "$@"; do
+    rc=0; work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
+    case "$rc" in 0) ;; 2) waiting=$((waiting + 1)) ;; *) failed=$((failed + 1)) ;; esac
+  done
+  local plans=""
+  [ "$waiting" = 0 ] || plans=", $waiting plan$([ "$waiting" = 1 ] || echo s) waiting"
+  say "$(( $# - failed - waiting )) of $# tickets done$plans"
   [ "$failed" = 0 ]
 }
 
