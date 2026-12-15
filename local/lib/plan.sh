@@ -6,8 +6,9 @@
 # run.sh --approve builds it. With --plan-pr it waits in a draft PR until someone adds the
 # plan-approved label. Other plans are built straight away.
 # The agent reads and writes the plan in .agents/artifacts/<id> (plan_dir); the runner moves it
-# to backlog/plans/<id> (PLANS) in your checkout and in every commit, so agents never write under
-# backlog/, which stays protected.
+# to backlog/plans/<id> (PLANS) in your checkout and in a plan PR, so agents never write under
+# backlog/, which stays protected. A build never commits a plan: it stays in backlog/plans/<id>/,
+# gitignored, with built.md saying where the code went.
 # Sourced by run.sh, never run.
 
 PLAN_LABEL=plan-approved
@@ -39,9 +40,10 @@ risky_files() {
 
 PLANS=backlog/plans   # where plans live in a repo: one folder per ticket id
 
-# plan_waiting <repo> <tid>: a plan is waiting for review in the checkout (there, not yet committed).
+# plan_waiting <repo> <tid>: a plan is waiting for review in the checkout (there, not committed, not built).
 plan_waiting() {
-  [ -d "$1/$PLANS/$2" ] && [ -z "$(git -C "$1" ls-files -- "$PLANS/$2" 2>/dev/null)" ]
+  [ -d "$1/$PLANS/$2" ] && [ ! -f "$1/$PLANS/$2/built.md" ] &&
+    [ -z "$(git -C "$1" ls-files -- "$PLANS/$2" 2>/dev/null)" ]
 }
 
 save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout
@@ -57,7 +59,28 @@ plan_out() {
   git -C "$1" add -f -- "$PLANS/$2"   # -f: backlog/plans is gitignored for waiting plans
 }
 
-# plan_in <work> <tid> <plan dir>: a committed plan back where the agent reads it.
+# plan_keep <work> <tid> <plan dir>: keep the plan out of the build's commit (a plan PR's copy
+# comes off its branch too).
+plan_keep() { git -C "$1" rm -rq --cached --ignore-unmatch -- "$3" "$PLANS/$2" >/dev/null; }
+
+# plan_built <work> <plan dir> <dest> <where>: the plan as built, into the checkout's
+# backlog/plans/<id> (gitignored), keeping your feedback and the summary, with built.md naming
+# where the code went, so the plan no longer counts as waiting.
+plan_built() {
+  local tmp f; tmp="$(mktemp -d)"
+  cp -R "$1/$2" "$tmp/plan"
+  for f in "$3"/feedback*.md "$3/summary.md"; do [ ! -f "$f" ] || cp "$f" "$tmp/plan/"; done
+  rm -rf "$3"; mkdir -p "$(dirname "$3")"; mv "$tmp/plan" "$3"; rmdir "$tmp"
+  printf 'Built: %s\n' "$4" > "$3/built.md"
+}
+
+plan_note() {  # plan_note <plan pr> <reviewed>: the build PR's line about its plan
+  if [ -n "$1" ]; then echo "Plan: reviewed in this PR, in its earlier commits; the build took it off the branch."
+  elif [ "$2" = 1 ]; then echo "Plan: reviewed and approved before the build; on the author's machine, not committed."
+  else echo "Plan: not reviewed (no risky path); on the author's machine, not committed."; fi
+}
+
+# plan_in <work> <tid> <plan dir>: a plan PR's plan back where the agent reads it.
 plan_in() {
   [ -d "$1/$PLANS/$2" ] || return 0
   mkdir -p "$(dirname "$1/$3")"; rm -rf "${1:?}/$3"; mv "$1/$PLANS/$2" "$1/$3"

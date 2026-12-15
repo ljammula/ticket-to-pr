@@ -88,7 +88,8 @@ Options:
 
 Every ticket is planned before any code is written. Add `plan: review` to a ticket to approve the
 plan yourself first, or `plan: skip` for a trivial change. A plan waiting for review is saved in
-`backlog/plans/<ticket id>/`, next to the ticket: edit it, then build it with `--approve`. Use `--plan-pr` instead when a coworker should
+`backlog/plans/<ticket id>/`, next to the ticket: edit it, then build it with `--approve`. Every plan
+stays there, gitignored: PRs carry code, not plans. Use `--plan-pr` instead when a coworker should
 review it. See [Plan before code](local/README.md#plan-before-code).
 
 To track tickets on a GitHub Project board, open an issue for each ticket and put

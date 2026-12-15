@@ -129,7 +129,7 @@ KIT_OWNED=(
 )
 
 # Lines the kit adds to a repo's .gitignore: the runner's scratch files, and plans waiting for
-# review in backlog/plans/ (a PR commits a plan with git add -f once it is built).
+# review in backlog/plans/ (a build never commits a plan).
 # A local kit instead lists its folder and the tickets' in .git/info/exclude (this clone only).
 if [ "$kit_mode" = local ]; then IGNORED=(/.ticket-to-pr/ /backlog/)
 else IGNORED=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out backlog/plans/); fi
