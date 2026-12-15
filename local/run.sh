@@ -24,7 +24,8 @@
 #      whose ticket says "plan: review", is saved in the repo's backlog/plans/<ticket id>/
 #      (uncommitted, gitignored) and the run stops: edit it there, then --approve builds it, or notes in its feedback.md and a plain
 #      rerun revise it. --plan-pr opens a draft PR with it instead; then PR comments revise it and
-#      the plan-approved label builds it. Other plans are built straight away; the PR carries them.
+#      the plan-approved label builds it. Other plans are built straight away. The code PR never
+#      carries a plan: it stays in backlog/plans/<ticket id>/, gitignored, marked built.
 #   3. the agent works it in a container that sees only that clone: no keys, no home folder,
 #      no host environment, no docker socket, and not the clone's .git (a scratch one stands in)
 #   4. guard: no protected path changed, no test deleted or skipped
@@ -393,16 +394,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   # 6. commit, push, PR: runs no code from the change (hooks off, host git config only).
   # Commit the tree the guard passed, not whatever the gate left behind (lockfiles, caches).
   git -C "$work" read-tree "$tree"
-  # A local kit keeps the plan out of the repo too (in the run's folder), unless it came from a plan
-  # PR: that one is on GitHub already, and the build commits it as with a committed kit.
-  if [ -n "$pdir" ] && [ -n "$kit" ] && [ -z "$ppr" ]; then
-    git -C "$work" rm -rq --cached --ignore-unmatch -- "$pdir" >/dev/null; cp -R "$work/$pdir" "$run/plan" 2>/dev/null || true
-  elif [ -n "$pdir" ]; then plan_out "$work" "$tid" "$pdir"; fi
-  # done_plan: the reviewed plan has been built. A committed plan is in the PR, so the checkout's
-  # copy goes; a local kit's moves to the run's folder (with any feedback), never just deleted.
-  done_plan() {
-    if [ -n "$kit" ] && [ -d "$saved" ]; then rm -rf "$run/plan"; mv "$saved" "$run/plan"; else rm -rf "$saved"; fi
-  }
+  [ -z "$pdir" ] || plan_keep "$work" "$tid" "$pdir"
   if [ -n "$in_repo" ]; then
     git -C "$work" show "$base:$in_repo" | sed -E 's/^status:[[:space:]]*ready/status: in-review/' > "$run/ticket.md"
     git -C "$work" update-index --add --cacheinfo "100644,$(git -C "$work" hash-object -w "$run/ticket.md"),$in_repo"
@@ -419,13 +411,13 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     touched="$(git -C "$work" diff --name-only "$base" HEAD | risky_files "$work/.ticket-to-pr/plan-paths")"
   fi
   local plan_line=""
-  [ -z "$pdir" ] || plan_line="Plan: $([ -n "$kit" ] && [ -z "$ppr" ] && echo "kept on the author's machine (not committed)" || echo "\`$PLANS/$tid/\`"), $(if [ -n "$ppr" ]; then echo "reviewed in this PR"; elif [ "$reviewed" = 1 ]; then echo "reviewed and approved before the build"; else echo "not reviewed (no risky path)"; fi)."
+  [ -z "$pdir" ] || plan_line="$(plan_note "$ppr" "$reviewed")"
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
     "Gate \`scripts/check.sh\` passed locally before this PR opened (attempt $attempt, ${mins} min, no secrets)." "$run/gate.log"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change
   pr_body "$run/body" "$run/template.md" > "$run/body.md"
   if [ "$open_pr" != 1 ]; then
-    [ "$reviewed" != 1 ] || [ -n "$ppr" ] || done_plan
+    [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "commit in $work (--no-pr)"
     say "DONE $tid in ${mins} min (no PR: --no-pr). Commit in $work, body $run/body.md"
     return 0
   fi
@@ -434,6 +426,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
       || { cat "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
     (cd "$work" && gh pr edit "$ppr" --title "$tid: $title" --body-file "$run/body.md" >/dev/null && gh pr ready "$ppr" >/dev/null) \
       || { say "NOT DONE $tid: the code is pushed to $purl but the PR could not be updated"; return 1; }
+    plan_built "$work" "$pdir" "$saved" "$purl"
     say "DONE $tid in ${mins} min: $purl"
     echo "$purl"
     return 0
@@ -442,7 +435,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     || { cat "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
   url="$(cd "$work" && gh pr create --base "$default" --head "$branch" --title "$tid: $title" --body-file "$run/body.md" 2>"$run/pr.log")" \
     || { cat "$run/pr.log" >&2; say "NOT DONE $tid: gh pr create failed (branch $branch is pushed)"; return 1; }
-  [ "$reviewed" != 1 ] || done_plan   # built: the PR carries the plan now (or the run, with a local kit)
+  [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "$url"
   say "DONE $tid in ${mins} min: $url"
   echo "$url"
 }

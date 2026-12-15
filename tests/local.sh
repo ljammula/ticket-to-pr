@@ -81,7 +81,7 @@ tk="$TMP/T-7.md"
 printf 'id: T-7\ntitle: t\n\n## How we will know\n\n## How we'"'"'ll know it worked\n\nOrders list in under 1s.\n\nCloses #7\n' > "$tk"
 echo "Added paging." > "$TMP/summary.md"; echo "Complexity: +0" > "$TMP/cx.md"; printf 'ok\n' > "$TMP/gate.log"
 built() {  # built <dir> [touched]
-  build_parts "$1" "$tk" backlog/T-7.md claude 'Plan: `backlog/plans/T-7/`, reviewed in this PR.' \
+  build_parts "$1" "$tk" backlog/T-7.md claude 'Plan: reviewed before the build.' \
     "$TMP/summary.md" "$TMP/cx.md" "${2:-}" "Gate passed (attempt 1)." "$TMP/gate.log"
 }
 built "$TMP/b1" "api/schema.sql"
@@ -90,7 +90,7 @@ want='> [!WARNING]
 
 Ticket: `backlog/T-7.md` · agent: claude
 
-Plan: `backlog/plans/T-7/`, reviewed in this PR.
+Plan: reviewed before the build.
 
 Added paging.
 
@@ -180,6 +180,27 @@ has   "pr_body, plan, template: says nothing was verified" \
   "$(printf '%s\n' "$body" | sed -n '/^## How was this tested/,/^- \[ \] Unit tests/p')" "No gate or test has run for this PR yet."
 has   "pr_body, plan, template: why it needs review, with the ticket" \
   "$(printf '%s\n' "$body" | sed -n '/^## Related issues/,/^## How/p')" "Needs review because"
+
+# --- a built plan stays out of the PR's commit: the run's folder keeps it -----------------------
+pk="$TMP/pk"; git init -q "$pk"
+mkdir -p "$pk/backlog/plans/T-7" "$pk/.agents/artifacts/t-7"
+echo old > "$pk/backlog/plans/T-7/outline.md"; git -C "$pk" add -A; git -C "$pk" commit -qm "T-7: plan"
+echo built > "$pk/.agents/artifacts/t-7/outline.md"; echo code > "$pk/main.go"; git -C "$pk" add -A
+plan_keep "$pk" T-7 .agents/artifacts/t-7
+check "plan_keep: only the code is committed, a plan PR's plan comes off the branch" \
+  "$(git -C "$pk" diff --cached --name-status HEAD | paste -sd, -)" "D	backlog/plans/T-7/outline.md,A	main.go"
+# The checkout keeps the built plan, gitignored, with your feedback; it is no longer waiting.
+co="$TMP/co"; git init -q "$co"; mkdir -p "$co/backlog/plans/T-7"
+echo "use paging" > "$co/backlog/plans/T-7/feedback.md"; echo old > "$co/backlog/plans/T-7/outline.md"
+check "plan_waiting: a saved plan waits" "$(plan_waiting "$co" T-7 && echo waiting)" waiting
+plan_built "$pk" .agents/artifacts/t-7 "$co/backlog/plans/T-7" https://example.com/pr/1
+check "plan_built: the plan as built, with your feedback" \
+  "$(cat "$co/backlog/plans/T-7/outline.md" "$co/backlog/plans/T-7/feedback.md")" "$(printf 'built\nuse paging')"
+check "plan_built: says where the code went" "$(cat "$co/backlog/plans/T-7/built.md")" "Built: https://example.com/pr/1"
+check "plan_waiting: a built plan does not wait" "$(plan_waiting "$co" T-7 && echo waiting)" ""
+has "plan_note: a plan PR's plan is in its history only" "$(plan_note 12 1)" "earlier commits"
+check "plan_note: a reviewed plan" "$(plan_note "" 1)" "Plan: reviewed and approved before the build; on the author's machine, not committed."
+check "plan_note: an unreviewed plan" "$(plan_note "" 0)" "Plan: not reviewed (no risky path); on the author's machine, not committed."
 
 # --- extra root certificates for the box (TLS-inspecting networks such as Zscaler) -------------------
 FAKE_PEM=$'-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----'

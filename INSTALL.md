@@ -52,7 +52,7 @@ What it does:
   `AGENTS.md`, `CLAUDE.md` (when Claude is in use: on Actions, or as the reviewer), `docs/engineering-standards.md`
   (in `doc/` when the repo keeps its docs there; `--docs <dir>` picks another folder, and every kit file names it), the `tdd` and `before-done` skills
   under `.claude/`, `backlog/` with the ticket template, and a few `.gitignore` lines (scratch files,
-  and `backlog/plans/` for plans waiting for review).
+  and `backlog/plans/`, where plans stay out of every commit).
 
 If the kit is already in `~/.ticket-to-pr`, `~/.ticket-to-pr/install.sh --local .` does the same.
 

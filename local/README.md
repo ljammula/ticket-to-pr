@@ -123,12 +123,14 @@ Use test keys with a spending cap: the PR's code runs with them.
 
 Every ticket gets a plan first, unless it says `plan: skip`. The agent writes only the plan:
 research questions, research, a design discussion with open questions and recommendations, and an
-outline of testable phases. It lands in `backlog/plans/<ticket id>/`, next to the ticket.
+outline of testable phases. It lands in `backlog/plans/<ticket id>/`, next to the ticket, and stays
+there: the folder is gitignored, so no PR carries a plan. After the build, `built.md` in it names the
+PR, and running the ticket again plans it afresh.
 
 | When | What happens |
 |---|---|
 | The ticket says `plan: review`, or the plan touches a path in `.ticket-to-pr/plan-paths` | The plan is saved in your checkout, not committed, and the run stops, printing what to do next. |
-| Otherwise (`plan: auto`, the default) | The code is built straight away, and the PR includes the plan. |
+| Otherwise (`plan: auto`, the default) | The code is built straight away. |
 
 In `.ticket-to-pr/plan-paths`, put one glob per line, such as `migrations/*`, `*.proto` or
 `internal/models/*`. Here `*` also matches `/`, so a line with just `*` makes every plan wait for
@@ -146,9 +148,8 @@ change it. Then:
 | Have the agent revise it | Write notes in `backlog/plans/<ticket id>/feedback.md`, then `run.sh <repo> <ticket>` |
 | Get a coworker's review | `run.sh --plan-pr <repo> <ticket>` |
 
-With `--approve`, the build follows your edited plan, and any `feedback.md` you left. The PR commits
-the plan in `backlog/plans/<ticket id>/` and says it was reviewed. After the merge, every plan stays
-in the repo next to its ticket.
+With `--approve`, the build follows your edited plan, and any `feedback.md` you left. The PR says the
+plan was reviewed. The folder then holds the plan as built, your feedback and `built.md`.
 
 ### A coworker reviews the plan
 
@@ -159,7 +160,7 @@ command again (without `--plan-pr`):
 | On the draft PR | The next run |
 |---|---|
 | New comments | Revises the plan, pushes it and comments on the PR. |
-| The `plan-approved` label | Builds the plan on the same branch. The comments count as decisions. The PR becomes ready for review. |
+| The `plan-approved` label | Builds the plan on the same branch and takes the plan files off it, so the merge brings only code. The comments count as decisions. The PR becomes ready for review. |
 | Nothing new | Says the plan is waiting, and stops. |
 | The code is already there | Says so, and stops. Merge or close the PR first. |
 
