@@ -200,7 +200,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   rel="${ticket#"$(cd "$repo" && pwd)"/}"
   if [ "$rel" != "$ticket" ] && git -C "$work" cat-file -e "$base:$rel" 2>/dev/null; then
     in_repo="$rel"
-    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$work/$rel" || { say "$rel is not status: ready"; return 1; }
+    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$work/$rel" || { say "$rel is not status: ready"; rm -rf "$run"; return 1; }
   else
     cp "$ticket" "$work/.ticket.md"; rel=".ticket.md"
   fi

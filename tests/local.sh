@@ -61,6 +61,7 @@ check "base_missing: installed base lacks nothing" "$(base_missing "$TMP/repo" H
 out="$(work_ticket claude "$TMP/repo" "$TMP/repo/backlog/T-1.md" 0 2>&1)"
 has   "work_ticket: installed base passes the preflight" "$out" "is not status: ready"
 case "$out" in *"lacks the kit"*) fail "work_ticket: installed base reports no missing files" ;; *) ok "work_ticket: installed base reports no missing files" ;; esac
+check "work_ticket: a ticket that is not ready leaves no run folder" "$(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 0
 
 # --- #24: PR bodies keep the repo's pull request template --------------------------------------
 tr_repo="$TMP/tmpl"; git init -q "$tr_repo"; echo x > "$tr_repo/x"; git -C "$tr_repo" add -A; git -C "$tr_repo" commit -qm x
