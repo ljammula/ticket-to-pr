@@ -53,9 +53,11 @@ set -euo pipefail
 . "$HERE/lib/kit.sh"
 # shellcheck source=local/lib/doctor.sh
 . "$HERE/lib/doctor.sh"
+# shellcheck source=local/lib/gomod.sh
+. "$HERE/lib/gomod.sh"
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate log]
-  local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root."
+  local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root: at most 8 lines, no headings, and do not restate the ticket."
   if [ -n "${2:-}" ]; then
     p="$p The gate (./scripts/check.sh) failed after your first attempt. The end of its log is in .ticket-gate.log. Fix the cause, run ./scripts/check.sh until it passes, and update .ticket-summary.md."
   fi
@@ -212,11 +214,16 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     cp "$work/.ticket-to-pr/compose.yml" "$run/compose.yml"
     net="$(services_up "$run/compose.yml" "$proj")"
   fi
+  # Private Go modules from the default branch's go.mod, before any agent runs.
+  local gp; gp="$(go_private)"
+  gomod_load "$work" "$run" "$net" "tp-gomod-$stamp" || {
+    [ -z "$proj" ] || services_down "$run/compose.yml" "$proj"; say "NOT DONE $tid: Go modules. Work kept in $run"; return 1; }
 
   # Agent sign-in, the only credential the agent's container gets (local/agents/<agent>.sh).
-  local AGENT_ENV=() AGENT_CMD=() env_args=() n
+  local AGENT_ENV=() AGENT_CMD=() env_args=() gate_env=(-e LINT_BASE=HEAD) n
   agent_prepare "$home" "$run"
   for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$n"); done
+  [ -z "$gp" ] || { env_args+=(-e "GOPRIVATE=$gp"); gate_env+=(-e "GOPRIVATE=$gp"); }
 
   # session <log name> <prompt>: one agent run in the box (rpi copied in when there is a plan).
   session() {
@@ -374,7 +381,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     git -C "$work" reset -q
     [ -z "$kit" ] || kit_in "$kit" "$repo" "$work" "$base"   # the kit's gate, fresh: not the agent's copy
     mkdir -p "$run/gate-home"
-    if box "tp-gate-$stamp" "$work" "$run/gate-home" "$net" "$GATE_TIMEOUT" -e LINT_BASE=HEAD -- \
+    if box "tp-gate-$stamp" "$work" "$run/gate-home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
          ./scripts/check.sh > "$run/gate.log" 2>&1; then
       gate_ok=1; break
     fi
@@ -459,8 +466,12 @@ gate_only() {  # gate_only <repo>
     proj="tp-gate-$stamp"
     net="$(services_up "$run/work/.ticket-to-pr/compose.yml" "$proj")"
   fi
-  box "tp-gate-$stamp" "$run/work" "$run/home" "$net" "$GATE_TIMEOUT" -e LINT_BASE=HEAD -- \
-    ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
+  local gp gate_env=(-e LINT_BASE=HEAD); gp="$(go_private)"
+  [ -z "$gp" ] || gate_env+=(-e "GOPRIVATE=$gp")
+  if gomod_load "$run/work" "$run" "$net" "tp-gomod-$stamp"; then
+    box "tp-gate-$stamp" "$run/work" "$run/home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
+      ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
+  else status=1; echo "Go modules could not be loaded; see $run/gomod.log" > "$run/gate.log"; fi
   [ -z "$proj" ] || services_down "$run/work/.ticket-to-pr/compose.yml" "$proj"
   tail -25 "$run/gate.log" >&2
   if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm -rf "$run/work"

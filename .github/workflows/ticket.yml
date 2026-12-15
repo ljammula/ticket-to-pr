@@ -104,7 +104,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7  # Python repos: scripts/check.sh runs on uv
       - name: The prompt, the same for every agent
         run: |
-          echo "PROMPT=Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. When done, write your summary to .ticket-summary.md in the repository root." >> "$GITHUB_ENV"
+          echo "PROMPT=Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. When done, write your summary to .ticket-summary.md in the repository root: at most 8 lines, no headings, and do not restate the ticket." >> "$GITHUB_ENV"
 
       - name: Install Claude Code
         if: env.AGENT == 'claude'

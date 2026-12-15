@@ -36,24 +36,25 @@ pr_body() {
     [ -z "$(part verify)" ] || { echo; echo "---"; part verify; }
     return 0
   fi
-  # A template: keep every line of it, and put each slot under the first heading that asks for it.
+  # A template: keep every line of it but its comments (hints for a person), and put each slot under
+  # the first heading that asks for it.
   local s="$d/.slots"; mkdir -p "$s"
   { part ticket; echo; part closes; echo; part note; } | trim > "$s/ticket"
   { part summary; echo; part cx; } | trim > "$s/summary"
   {
     if [ -n "$(part verify)" ]; then part verify; else echo "_No gate or test has run for this PR yet._"; fi
     echo; part outcome
-    if grep -qE '^[[:space:]]*[-*] \[ \]' "$t"; then
-      echo; echo "_ticket-to-pr ticks no box in this template: each one is for the reviewer to confirm._"
-    fi
   } | trim > "$s/verify"
   [ -z "$(part lead)" ] || { part lead; echo; }
   awk -v T="$s/ticket" -v S="$s/summary" -v V="$s/verify" '
     function slurp(f,   l, out) { out = ""; while ((getline l < f) > 0) out = out l "\n"; close(f); return out }
     BEGIN { txt["t"] = slurp(T); txt["s"] = slurp(S); txt["v"] = slurp(V) }
-    { sub(/\r$/, ""); print }
+    { sub(/\r$/, "") }
+    !fence && !comment && /^[ \t]*<!--/ { comment = 1 }
+    comment { if (index($0, "-->")) comment = 0; next }
+    { print }
     /^[ \t]*(```|~~~)/ { fence = !fence; next }
-    !fence && !comment && /^#+[ \t]/ {
+    !fence && /^#+[ \t]/ {
       h = tolower($0); k = ""
       if (h ~ /type of change|checklist/) k = ""
       else if (h ~ /test|verif|validat|evidence|how (was|is) (this|it) (checked|tested)/) k = "v"
@@ -61,7 +62,6 @@ pr_body() {
       else if (h ~ /summary|description|what|changes|overview|why|motivation|purpose|solution|approach/) k = "s"
       if (k != "" && !(k in used) && txt[k] != "") { used[k] = 1; printf "\n%s\n", txt[k] }
     }
-    { if (index($0, "<!--")) comment = 1; if (index($0, "-->")) comment = 0 }
     END {
       n = split("t s v", order, " ")
       for (i = 1; i <= n; i++) { k = order[i]

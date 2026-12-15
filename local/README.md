@@ -186,6 +186,15 @@ in `.ticket-to-pr/secrets`.
 The container does have network access, because the agent needs its API and package registries.
 That means it can reach services listening on your Mac.
 
+### Private Go modules
+
+The container has no Git credentials, so it cannot download a private module itself. When
+`go env GOPRIVATE` is set on your Mac and the repo has a `go.mod` at its root, each run first
+downloads what the default branch's `go.mod` needs, with your own sign-in, and loads it into the
+container's module cache. The agent and the gate get `GOPRIVATE` too. A private module the agent
+adds fails to download, and its name is never sent to a public proxy: add it on the default branch
+first. Modules stay in the runner's cache volume, which every repo's runs on this Mac share.
+
 ## Settings
 
 All optional, as environment variables:
@@ -228,6 +237,7 @@ A gate killed for lack of memory exits with code 137: raise the repo's `.ticket-
 | `live.sh` | Tests that need keys, on a PR after review. |
 | `lib/box.sh` | Settings, the image, the container and the repo's services. |
 | `lib/guard.sh` | What a change may not do: touch protected paths, delete or skip tests. |
+| `lib/gomod.sh` | Private Go modules: downloaded on your Mac, loaded into the container's cache. |
 | `lib/plan.sh` | The planning step: when a ticket gets a plan, where it waits for review, the draft PR for a coworker. |
 | `vendor/rpi/` | HumanLayer's [rpi](https://github.com/humanlayer/skills) skill (MIT), pinned in `vendor/rpi/SOURCE`. The agent plans and builds with it. |
 | `agents/<name>.sh` | One file per agent. To add one, see [`agents/README.md`](agents/README.md). |
