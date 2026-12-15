@@ -86,8 +86,9 @@ Options:
 `ticket-to-pr` comes with `get.sh --local`; the long form is
 `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`. More in [local/README.md](local/README.md#run-tickets).
 
-Every ticket is planned before any code is written. Add `plan: review` to a ticket to approve the
-plan yourself first, or `plan: skip` for a trivial change. A plan waiting for review is saved in
+Every ticket is planned before any code is written, and every plan waits for you: the run stops
+and you approve the plan (`--approve`) or ask for changes. Add `plan: auto` to a ticket to build
+its plan straight away, or `plan: skip` for a trivial change with no plan. A plan waiting for review is saved in
 `backlog/plans/<ticket id>/`, next to the ticket: edit it, then build it with `--approve`. Every plan
 stays there, gitignored: PRs carry code, not plans. Use `--plan-pr` instead when a coworker should
 review it. See [Plan before code](local/README.md#plan-before-code).

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The planning phase: before code, an agent writes a plan with HumanLayer's rpi skill (vendored in
-# local/vendor/rpi). Every ticket gets one unless it says "plan: skip". A ticket that says
-# "plan: review", or whose plan touches a path listed in the repo's .ticket-to-pr/plan-paths, waits
-# in the repo's backlog/plans/<ticket id>/ (uncommitted, gitignored) for the person at this Mac:
+# local/vendor/rpi). Every ticket gets one unless it says "plan: skip", and every plan waits in the
+# repo's backlog/plans/<ticket id>/ (uncommitted, gitignored) for the person at this Mac:
 # run.sh --approve builds it. With --plan-pr it waits in a draft PR until someone adds the
-# plan-approved label. Other plans are built straight away.
+# plan-approved label. A ticket that says "plan: auto" is built straight away, unless its plan
+# touches a path listed in the repo's .ticket-to-pr/plan-paths.
 # The agent reads and writes the plan in .agents/artifacts/<id> (plan_dir); the runner moves it
 # to backlog/plans/<id> (PLANS) in your checkout and in a plan PR, so agents never write under
 # backlog/, which stays protected. A build never commits a plan: it stays in backlog/plans/<id>/,
@@ -16,11 +16,11 @@ PLAN_MARK='<!-- ticket-to-pr'   # starts the runner's own comments, so they are 
 
 plan_dir() { printf '.agents/artifacts/%s' "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"; }  # plan_dir <tid>
 
-# plan_mode <ticket>: skip (no plan), review (always wait for a person) or auto (the default:
-# wait only when the plan touches a risky path). "true" means review, "false" and "no" mean skip.
+# plan_mode <ticket>: review (the default: wait for a person), auto (wait only when the plan touches
+# a risky path) or skip (no plan). "false" and "no" mean skip; anything else, or no field, is review.
 plan_mode() {
   case "$(field plan "$1" | sed 's/[[:space:]]*#.*//' | tr '[:upper:]' '[:lower:]')" in
-    skip|false|no) echo skip ;; review|true|yes) echo review ;; *) echo auto ;;
+    skip|false|no) echo skip ;; auto) echo auto ;; *) echo review ;;
   esac
 }
 

@@ -203,6 +203,14 @@ check "plan_waiting: a built plan does not wait" "$(plan_waiting "$co" T-7 && ec
 has "plan_note: a plan PR's plan is in its history only" "$(plan_note 12 1)" "earlier commits"
 check "plan_note: a reviewed plan" "$(plan_note "" 1)" "Plan: reviewed and approved before the build; on the author's machine, not committed."
 check "plan_note: an unreviewed plan" "$(plan_note "" 0)" "Plan: not reviewed (no risky path); on the author's machine, not committed."
+# Every plan waits for review unless the ticket says plan: auto (or skip).
+pm="$TMP/pm.md"
+for c in ":review" "review:review" "auto:auto" "AUTO # build now:auto" "skip:skip" "no:skip" "yes:review" "maybe:review"; do
+  v="${c%:*}"; want="${c##*:}"
+  if [ -n "$v" ]; then printf -- '---\nid: T-1\nplan: %s\n---\n' "$v" > "$pm"; else printf -- '---\nid: T-1\n---\n' > "$pm"; fi
+  check "plan_mode: ${v:-no plan field} is $want" "$(plan_mode "$pm")" "$want"
+done
+check "plan_mode: the ticket template waits for review" "$(plan_mode "$ROOT/template/backlog/TEMPLATE.md")" review
 
 # --- extra root certificates for the box (TLS-inspecting networks such as Zscaler) -------------------
 FAKE_PEM=$'-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----'

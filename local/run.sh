@@ -20,11 +20,11 @@
 #      the repo's local kit (.ticket-to-pr/kit/, copied in and never committed), or the one
 #      committed on that branch
 #   2. a plan, unless the ticket says "plan: skip": an agent writes one (HumanLayer's rpi,
-#      local/vendor/rpi) and no code. A plan that touches a path in .ticket-to-pr/plan-paths, or
-#      whose ticket says "plan: review", is saved in the repo's backlog/plans/<ticket id>/
+#      local/vendor/rpi) and no code. The plan is saved in the repo's backlog/plans/<ticket id>/
 #      (uncommitted, gitignored) and the run stops: edit it there, then --approve builds it, or notes in its feedback.md and a plain
 #      rerun revise it. --plan-pr opens a draft PR with it instead; then PR comments revise it and
-#      the plan-approved label builds it. Other plans are built straight away. The code PR never
+#      the plan-approved label builds it. A ticket that says "plan: auto" is built straight away,
+#      unless its plan touches a path in .ticket-to-pr/plan-paths. The code PR never
 #      carries a plan: it stays in backlog/plans/<ticket id>/, gitignored, marked built.
 #   3. the agent works it in a container that sees only that clone: no keys, no home folder,
 #      no host environment, no docker socket, and not the clone's .git (a scratch one stands in)
@@ -349,7 +349,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
       if [ -s "$run/plan-files" ]; then risky="$(risky_files "$work/.ticket-to-pr/plan-paths" < "$run/plan-files")"
       else risky="the plan lists no files (.ticket-plan-files missing)"; fi
     fi
-    [ "$(plan_mode "$ticket")" != review ] || risky="${risky:-the ticket asks for a plan review}"
+    [ "$(plan_mode "$ticket")" != review ] || risky="${risky:-every plan waits for your review unless the ticket says plan: auto}"
     if [ "$PLAN_TO_PR" = 1 ]; then
       end_run
       open_plan_pr; return
