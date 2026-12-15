@@ -21,6 +21,17 @@ colima start ticket-to-pr --cpu 4 --memory 4 --disk 60   # run.sh starts this VM
 
 Then sign in one agent: see [Sign in an agent](../README.md#sign-in-an-agent-once-per-mac).
 
+**Behind a TLS-inspecting proxy** (Zscaler, Netskope and the like), the Mac trusts the proxy's root
+certificate but the container would not: the image build fails with `curl: (60) SSL certificate
+problem`. Put that root certificate, as a PEM file ending in `.crt`, in `~/.cache/ticket-to-pr/ca/`;
+the next run rebuilds the image to trust it (TLS checks stay on). With Zscaler there is nothing to
+do: the first run finds its root in the keychain and puts it there. To export another one:
+
+```bash
+mkdir -p ~/.cache/ticket-to-pr/ca
+security find-certificate -a -c "<the root's name>" -p > ~/.cache/ticket-to-pr/ca/proxy-root.crt
+```
+
 In the repo, these optional files tell the runner more. The agent cannot change any of them.
 
 | File | What it is |
@@ -161,6 +172,7 @@ All optional, as environment variables:
 | `TP_AGENT_TIMEOUT` | `3600` | Seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | `1800` | Seconds for the gate |
 | `TP_BOX_MEMORY` | `3g` | Memory for one run, overriding `.ticket-to-pr/memory` |
+| `TP_CA_DIR` | `$TP_HOME/ca` | Extra root certificates (`*.crt`) the container trusts. An empty folder turns off the Zscaler lookup. |
 
 Memory: each container gets 3 GB, in a 4 GB VM. When a repo asks for more in
 `.ticket-to-pr/memory`, the runner restarts the VM with that much plus 1 GB for the repo's
