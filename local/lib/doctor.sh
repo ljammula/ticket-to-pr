@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# ticket-to-pr doctor: is this Mac and this repo ready to run tickets? It changes nothing: each
+# problem line says how to fix it. Sourced by run.sh, never run.
+
+DOC_FAIL=0
+good() { printf '✅ %s\n' "$*"; }
+warn() { printf '⚠️  %s\n' "$*"; }
+bad()  { printf '❌ %s\n' "$*"; DOC_FAIL=$((DOC_FAIL + 1)); }
+hint() { printf '   → %s\n' "$*"; }
+
+# doctor_kit: the kit's version, and whether origin has a newer one.
+doctor_kit() {
+  local kit="${HERE%/local}" behind
+  if ! git -C "$kit" rev-parse --git-dir >/dev/null 2>&1; then warn "kit in $kit is not a git checkout: cannot tell its version"; return; fi
+  if ! git -C "$kit" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then
+    warn "kit at $(git -C "$kit" rev-parse --short HEAD) on $(git -C "$kit" branch --show-current || echo 'no branch'), which follows no GitHub branch: cannot tell if it is current"
+  elif git -C "$kit" fetch -q 2>/dev/null && behind="$(git -C "$kit" rev-list --count 'HEAD..@{u}' 2>/dev/null)"; then
+    if [ "$behind" = 0 ]; then good "kit is current ($(git -C "$kit" rev-parse --short HEAD), $kit)"
+    else warn "kit is $behind commit(s) behind"; hint "ticket-to-pr update"; fi
+  else
+    warn "kit at $(git -C "$kit" rev-parse --short HEAD); could not compare it with GitHub"
+  fi
+}
+
+# doctor_command: the ticket-to-pr command is on PATH.
+doctor_command() {
+  if command -v ticket-to-pr >/dev/null 2>&1; then good "command ticket-to-pr on PATH"
+  else warn "command ticket-to-pr is not on PATH"; hint "bash ${HERE%/local}/get.sh --local, then the PATH line it prints"; fi
+}
+
+# doctor_docker: docker answers (the runner's VM starts itself on a run, so a stopped VM only warns).
+doctor_docker() {
+  local vm="$HOME/.colima/ticket-to-pr"
+  if [ -z "${DOCKER_HOST:-}" ] && [ -f "$vm/colima.yaml" ]; then
+    if docker -H "unix://$vm/docker.sock" info >/dev/null 2>&1; then
+      export DOCKER_HOST="unix://$vm/docker.sock"; good "runner VM is running (colima ticket-to-pr)"
+    else
+      warn "runner VM is stopped: the next run starts it (about a minute)"; hint "colima start ticket-to-pr"; return 1
+    fi
+  elif docker info >/dev/null 2>&1; then good "docker answers"
+  else bad "docker is not reachable and there is no runner VM"; hint "colima start ticket-to-pr --cpu 4 --memory 4 --disk 60"; return 1
+  fi
+}
+
+# doctor_image: the box image, and the extra root certificates it should trust. Read-only: the
+# Zscaler export that ca_dir does on a run is only reported here.
+doctor_image() {
+  local d="${TP_CA_DIR:-$TP_HOME/ca}" id have
+  if [ ! -d "$d" ] && command -v security >/dev/null 2>&1 \
+     && [ -n "$(security find-certificate -a -c "Zscaler Root CA" -p 2>/dev/null)" ]; then
+    warn "Zscaler root certificate in the keychain: the next run exports it to $d and rebuilds the image"
+  elif [ "$(ca_id "$d")" != none ]; then
+    good "extra root certificates: $(find "$d" -maxdepth 1 -name '*.crt' | wc -l | tr -d ' ') in $d"
+  fi
+  [ "${1:-1}" = 1 ] || return 0   # docker is down: the image cannot be read
+  id="$(ca_id "$d")"
+  have="$(docker image inspect -f '{{ index .Config.Labels "ticket-to-pr.ca" }}' "$IMAGE" 2>/dev/null || echo missing)"
+  [ "$have" != "<no value>" ] && [ -n "$have" ] || have=none
+  if [ "$have" = missing ]; then warn "image $IMAGE is not built: the next run builds it (a few minutes)"
+  elif [ "$have" != "$id" ]; then warn "image $IMAGE trusts other certificates than $d: the next run rebuilds it"
+  else good "image $IMAGE is built"; fi
+}
+
+# doctor_agent <name>: the agent's sign-in, as a run checks it.
+doctor_agent() {
+  local msg
+  if msg="$( (load_agent "$1" && agent_check) 2>&1 )"; then
+    good "agent $1 is signed in${TP_MODEL:+ (model $TP_MODEL)}$([ -n "${TP_AGENT:-}" ] && echo ", from TP_AGENT")"
+  else
+    bad "agent $1 is not ready: ${msg#error: }"
+  fi
+}
+
+# doctor_repo <repo>: the kit in this repo, on its default branch, and its gate.
+doctor_repo() {
+  local repo="$1" out default base missing gt
+  if [ ! -x "$repo/scripts/check.sh" ]; then
+    bad "$repo has no kit (no executable scripts/check.sh)"; hint "bash ${HERE%/local}/get.sh --local"; return
+  fi
+  out="$("${HERE%/local}/install.sh" --update --check "$repo" 2>&1)" || true   # exits 1 when stale
+  if printf '%s\n' "$out" | grep -qE '^(missing|stale) '; then
+    warn "kit files in this repo are out of date: $(printf '%s\n' "$out" | grep -E '^(missing|stale) ' | awk '{ f = ($2 == ".gitignore") ? ".gitignore lines" : $2; if (!seen[f]++) print f }' | paste -sd, - | sed 's/,/, /g')"
+    hint "ticket-to-pr update, then commit on a branch and open a PR"
+  else good "kit files in this repo are current"; fi
+  # What a run works on: origin's default branch.
+  if git -C "$repo" remote get-url origin >/dev/null 2>&1; then
+    git -C "$repo" fetch -q origin 2>/dev/null || warn "could not fetch origin: checking the last fetched state"
+    default="$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"; default="${default:-main}"
+    base="origin/$default"
+  else default="$(git -C "$repo" symbolic-ref --short HEAD)"; base=HEAD; fi
+  missing="$(base_missing "$repo" "$base" 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
+  if [ -z "$missing" ]; then good "the install is merged on $default"
+  else bad "$default lacks the kit's files ($missing): a run stops there"; hint "commit the install, open a PR, merge it into $default"; fi
+  # The gate: does it lint?
+  gt="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$repo/scripts/check.sh")"
+  if [ -n "$gt" ]; then
+    case " $gt " in
+      *" check "*|*" lint "*) good "gate runs make $gt" ;;
+      *) warn "gate runs make $gt: nothing in it lints"; hint "add the repo's lint target to MAKE_TARGETS in scripts/check.sh" ;;
+    esac
+  else
+    good "gate: scripts/check.sh"
+  fi
+}
+
+# doctor <repo or empty> <agent>: every check, then a verdict. Exit 1 when something blocks a run.
+doctor() {
+  local repo="$1" agent="$2" up=1
+  doctor_kit
+  doctor_command
+  doctor_docker || up=0
+  doctor_image "$up"
+  doctor_agent "$agent"
+  if [ -n "$repo" ]; then doctor_repo "$repo"; else warn "not in a git repo: repo checks skipped (cd into the repo)"; fi
+  echo
+  if [ "$DOC_FAIL" = 0 ]; then
+    echo "Ready.$([ -n "$repo" ] && echo " Run a ticket: ticket-to-pr T-001")"
+  else
+    echo "$DOC_FAIL problem(s) above (❌) stop a run: fix them, then run ticket-to-pr doctor again."
+    return 1
+  fi
+}
