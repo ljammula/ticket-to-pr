@@ -366,5 +366,9 @@ check "symlinked folders: the guard stages only the change" "$(git -C "$w2" diff
 check "the guard protects GNUmakefile and makefile" "$(printf 'GNUmakefile\nmakefile\nsrc/Makefile.go\n' | grep -E "$PROTECTED")" "GNUmakefile
 makefile"
 
+# --- a push URL different from the fetch URL is kept in the run's clone (proved live on swiftwren) --
+if grep -q 'remote set-url --push origin "$push_url"' "$ROOT/local/run.sh"; then ok "run.sh keeps the checkout's push URL"
+else fail "run.sh keeps the checkout's push URL"; fi
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
