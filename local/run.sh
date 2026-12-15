@@ -165,6 +165,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   [ -z "$origin" ] || git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*"
   git -C "$work" checkout -q --detach "$base"
   [ -z "$origin" ] || git -C "$work" remote set-url origin "$origin"
+  # Push where the checkout pushes: a repo may fetch over one URL (a read-only deploy key) and
+  # push over another (git remote set-url --push origin <url>).
+  local push_url; push_url="$(git -C "$repo" remote get-url --push origin 2>/dev/null || true)"
+  [ -z "$push_url" ] || [ "$push_url" = "$origin" ] || git -C "$work" remote set-url --push origin "$push_url"
   # The kit: this checkout's local kit (copied into the clone), else the one committed on $base
   # (an install that is not merged yet is not there).
   local missing kit
