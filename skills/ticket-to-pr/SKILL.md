@@ -42,9 +42,33 @@ Read the last lines of the output. Reply with one line per ticket, then what the
 | Line starts with | Tell the user |
 |---|---|
 | `DONE` | The PR link. Reviewing and merging it is theirs. |
-| `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | The plan waits in `backlog/plans/<id>/`. Show its `summary.md`. Their choices: build it (`ticket-to-pr --approve <id>`), change it (their notes go in `backlog/plans/<id>/feedback.md`, then `ticket-to-pr <id>`), or a coworker's review (`ticket-to-pr --plan-pr <id>`). |
+| `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | The plan, in the chat: see [Review a plan](#review-a-plan). |
 | `PLANNED` | A draft PR holds the plan for a coworker. Comments there revise it; the `plan-approved` label builds it on the next run. |
 | `NOT DONE` | The reason, and the run folder it names. For a failed gate, show the end of `gate.log` there. Ask whether to change the ticket and rerun, or leave it. |
 
-Write the user's notes into `feedback.md` word for word when they ask you to; that file is input
-to the runner, not code.
+## Review a plan
+
+Every plan waits for the user unless the ticket says `plan: auto` or `plan: skip`. The plan is in
+`backlog/plans/<id>/`: `summary.md`, a design discussion (`04-*`) and an outline (`05-*`). The
+user reviews it here, so bring it to them; don't just name the folder. In at most 25 lines:
+
+1. Why it waits: the reason on the `PLAN READY` line.
+2. The approach: `summary.md`, or the design discussion's desired end state, in 2 or 3 lines.
+3. Each item under `## Design Questions`: the question, its options in a few words, and which
+   one the plan picked. These are the decisions the user is there for.
+4. The outline's `## Phase` headings, one line each.
+5. The folder, for the full plan.
+
+Then ask, and do what they answer:
+
+| They say | You do |
+|---|---|
+| Approve it ("go", "build it") | `ticket-to-pr --approve <ticket>` |
+| Answers or changes, then build ("Q1 B, then build") | Write their words to `backlog/plans/<id>/feedback.md`, then `ticket-to-pr --approve <ticket>`: the build follows `feedback.md` over the plan. |
+| Changes to see first ("revise it: …") | Write their words to `feedback.md`, then `ticket-to-pr <ticket>`. The plan is revised and waits again: show it the same way. |
+| A coworker should review it | `ticket-to-pr --plan-pr <ticket>` |
+
+`<ticket>` is the same id or path the run started with, and every command keeps the options it
+started with (`--agent`, `--model`, `--no-pr`). Write the user's words into `feedback.md`
+as they said them, with the question they answer; that file is input to the runner, not code. Don't
+edit the plan's other files; the planning agent revises them.
