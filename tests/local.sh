@@ -324,6 +324,39 @@ check "dispatch: update --check" "$(stub_sub "$dr" update --check)" "update|$dr|
 check "dispatch: uninstall, repo named" "$(stub_sub "$TMP" uninstall "$dr")" "uninstall|$dr|0"
 has   "dispatch: --check alone is refused" "$(stub_sub "$dr" --check T-001)" "--check goes with update or uninstall"
 has   "dispatch: doctor takes no ticket" "$(stub_sub "$dr" doctor T-001)" "usage: ticket-to-pr doctor"
+
+# A plan left waiting is counted apart from a done ticket, and its next steps are the short command.
+cr="$(cd "$TMP" && pwd -P)/count-repo"; git init -q "$cr"; mkdir -p "$cr/scripts" "$cr/backlog"
+printf '#!/bin/sh\n' > "$cr/scripts/check.sh"; chmod +x "$cr/scripts/check.sh"
+for t in T-001-a T-002-b T-003-c; do printf -- '---\nid: %s\n---\n' "${t%-*}" > "$cr/backlog/$t.md"; done
+count_run() {  # count_run <exit status per ticket...>: main's summary line and status, with every step stubbed
+  local codes="$*"
+  ( cd "$cr" || exit 9
+    # shellcheck disable=SC2329  # called by main
+    {
+      load_agent() { :; }; agent_check() { :; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
+      work_ticket() { local c; c="${codes%% *}"; codes="${codes#* }"; return "$c"; }
+    }
+    main T-001 T-002 T-003 2>&1; echo "exit=$?" )
+}
+out="$(count_run 0 2 1)"
+has   "count: a waiting plan is not done" "$out" "1 of 3 tickets done, 1 plan waiting"
+has   "count: a failed ticket fails the run" "$out" "exit=1"
+out="$(count_run 2 2 0)"
+has   "count: plans waiting, none failed" "$out" "1 of 3 tickets done, 2 plans waiting"
+has   "count: a waiting plan does not fail the run" "$out" "exit=0"
+has   "count: no plan, no plan count" "$(count_run 0 0 0)" "3 of 3 tickets done
+exit=0"
+mkdir -p "$cr/backlog/plans/T-002" "$TMP/pathbin"; printf '#!/bin/sh\n' > "$TMP/pathbin/ticket-to-pr"; chmod +x "$TMP/pathbin/ticket-to-pr"
+out="$(cd "$cr/backlog" && PATH="$TMP/pathbin:$PATH" plan_next "$cr/backlog/plans/T-002" "$cr" "$cr/backlog/T-002-b.md" T-002 2>&1)"
+has   "plan_next: from the repo, the short command" "$out" "  Build it:        ticket-to-pr --approve T-002"
+has   "plan_next: the plan folder from the repo" "$out" "Read and edit the plan: backlog/plans/T-002/"
+has   "plan_next: change it" "$out" "  Change it:       write feedback.md there, then ticket-to-pr T-002"
+has   "plan_next: coworker" "$out" "  Coworker review: ticket-to-pr --plan-pr T-002   (a draft PR with the plan)"
+long="$(printf '%s\n' "$out" | awk 'length > 80')"
+check "plan_next: every line fits 80 columns" "$long" ""
+out="$(cd "$TMP" && PATH="$TMP/pathbin:$PATH" plan_next "$cr/backlog/plans/T-002" "$cr" "$cr/backlog/T-002-b.md" T-002 2>&1)"
+has   "plan_next: outside the repo, the full command" "$out" "Build it:        $ROOT/local/run.sh --approve $cr $cr/backlog/T-002-b.md"
 # The real uninstall and update through the command, on this repo.
 out="$(cd "$dr" && "$ROOT/local/run.sh" uninstall --check 2>&1)"
 has   "uninstall --check through the command" "$out" "would remove scripts/check.sh"
