@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# The local kit: the kit's files kept in the repo's .ticket-to-pr/kit/ (listed in .git/info/exclude,
+# never committed) instead of committed to the repo. Each run copies them into its clone, keeps
+# them out of the commit, and copies them again before the gate, so an agent cannot weaken it.
+# Sourced by run.sh, never run.
+
+LOCAL_KIT=.ticket-to-pr/kit
+# Scratch files the runner makes in a clone. A committed kit lists them in .gitignore; a local
+# kit lists them in the clone's .git/info/exclude.
+SCRATCH=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out backlog/plans/)
+# The repo's runner settings: committed with a committed kit, else this checkout's copy.
+SETTINGS=(.ticket-to-pr/compose.yml .ticket-to-pr/plan-paths)
+
+kit_dir() { [ -d "$1/$LOCAL_KIT" ] && printf '%s' "$1/$LOCAL_KIT"; }  # kit_dir <repo>: the local kit, or nothing
+
+# kit_missing <kit dir>: one line per kit file the local kit lacks; scripts/check.sh must be executable.
+kit_missing() {
+  local f
+  [ -x "$1/scripts/check.sh" ] || echo "scripts/check.sh$([ -e "$1/scripts/check.sh" ] && echo ' (not executable)')"
+  for f in $KIT_FILES; do [ -f "$1/$f" ] || echo "$f"; done
+}
+
+kit_list() { (cd "$1" && find . -type f | sed 's#^\./##' | sort); }  # kit_list <kit dir>
+
+# tracked <work> <base> <path>: the path is in the base commit.
+tracked() { git -C "$1" cat-file -e "$2:$3" 2>/dev/null; }
+
+# base_agents <work> <base>: the repo's AGENTS.md text at <base>, following a symlink in the repo
+# (AGENTS.md -> CLAUDE.md) one step, and only to a path inside it.
+base_agents() {
+  local mode target
+  mode="$(git -C "$1" ls-tree "$2" -- AGENTS.md | awk '{print $1}')"
+  if [ "$mode" = 120000 ]; then
+    target="$(git -C "$1" cat-file blob "$2:AGENTS.md")"
+    case "/$target/" in /*/../*|//*) return 0 ;; esac   # outside the repo: no text
+    git -C "$1" show "$2:${target#./}" 2>/dev/null || true
+  else git -C "$1" show "$2:AGENTS.md"; fi
+}
+
+# clear_path <work> <rel>: make <work>/<rel> safe to write from the host. The agent had the work
+# tree: a symlink there (the file, or a folder on its way) would send the write out of it. Each
+# one goes, as does anything that is not a folder where a folder must be, and the file itself.
+clear_path() {
+  local p="$1" part rest="$2"
+  while [ "${rest#*/}" != "$rest" ]; do
+    part="${rest%%/*}"; rest="${rest#*/}"; p="$p/$part"
+    if [ -L "$p" ] || { [ -e "$p" ] && [ ! -d "$p" ]; }; then rm -rf "$p"; fi
+  done
+  rm -rf "${p:?}/${rest:?}"
+  mkdir -p "$p"
+}
+
+# kit_in <kit> <repo> <work> <base>: put the kit into a clone, fresh, over anything there.
+# AGENTS.md: the repo's own (from <base>), then the kit's. A CLAUDE.md the repo has is kept.
+# What the repo does not track goes into the clone's exclude list, so git add never stages it.
+kit_in() {
+  local kit="$1" repo="$2" work="$3" base="$4" rel ex
+  ex="$(git -C "$work" rev-parse --git-path info/exclude)"; case "$ex" in /*) ;; *) ex="$work/$ex" ;; esac
+  mkdir -p "$(dirname "$ex")"; touch "$ex"
+  add_ex() { grep -qxF "$1" "$ex" || echo "$1" >> "$ex"; }
+  for rel in "${SCRATCH[@]}"; do add_ex "/$rel"; done
+  while IFS= read -r rel; do
+    if [ "$rel" = AGENTS.md ] && tracked "$work" "$base" AGENTS.md; then
+      clear_path "$work" AGENTS.md
+      { base_agents "$work" "$base"; echo; grep -v -e '^# AGENTS\.md$' -e '^Describe the repo, its layout and its commands here\.$' "$kit/AGENTS.md"; } > "$work/AGENTS.md"
+      continue
+    fi
+    [ "$rel" != CLAUDE.md ] || ! tracked "$work" "$base" CLAUDE.md || continue
+    clear_path "$work" "$rel"; cp -p "$kit/$rel" "$work/$rel"
+    tracked "$work" "$base" "$rel" || add_ex "/$rel"
+  done < <(kit_list "$kit")
+  for rel in "${SETTINGS[@]}"; do
+    tracked "$work" "$base" "$rel" || [ ! -f "$repo/$rel" ] || { clear_path "$work" "$rel"; cp "$repo/$rel" "$work/$rel"; add_ex "/$rel"; }
+  done
+}
+
+# kit_out <kit> <work> <base>: what the repo tracks back as <base> has it, before the guard reads
+# the change: kit files the repo tracks, and folders on their way that the repo tracks as symlinks
+# (.claude -> .agents), which kit_in replaced with real folders. (Untracked kit files are excluded;
+# kit_in rewrites them before the gate.)
+kit_out() {
+  local rel p part rest
+  while IFS= read -r rel; do
+    p=""; rest="$rel"
+    while [ "${rest#*/}" != "$rest" ]; do
+      part="${rest%%/*}"; rest="${rest#*/}"; p="${p:+$p/}$part"
+      if [ "$(git -C "$2" ls-tree "$3" -- "$p" | awk '{print $1}')" = 120000 ]; then
+        rm -rf "${2:?}/$p"; git -C "$2" checkout -q "$3" -- "$p"; break
+      fi
+    done
+    if tracked "$2" "$3" "$rel"; then git -C "$2" checkout -q "$3" -- "$rel"; fi
+  done < <(kit_list "$1")
+}
+
+# kit_copy <kit> <dir>: the kit into a plain copy of the checkout (the gate-only run).
+kit_copy() {
+  local rel
+  while IFS= read -r rel; do
+    [ "$rel" != AGENTS.md ] && [ "$rel" != CLAUDE.md ] || continue   # the gate does not read them
+    clear_path "$2" "$rel"; cp -p "$1/$rel" "$2/$rel"
+  done < <(kit_list "$1")
+}

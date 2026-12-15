@@ -246,12 +246,12 @@ dr="$(cd "$TMP" && pwd -P)/doc-repo"; git init -q --bare "$TMP/doc-origin.git"; 
 printf 'test:\n\ttrue\n' > "$dr/Makefile"; touch "$dr/go.mod"
 git -C "$dr" add -A; git -C "$dr" commit -qm init; git -C "$dr" remote add origin "$TMP/doc-origin.git"
 git -C "$dr" push -q origin main; git -C "$dr" remote set-head origin -a >/dev/null
-"$ROOT/install.sh" --local --review none "$dr" >/dev/null 2>&1
+"$ROOT/install.sh" --local --commit --review none "$dr" >/dev/null 2>&1
 out="$(DOC_FAIL=0; doctor_repo "$dr"; echo "fails=$DOC_FAIL")"
 has   "doctor: an install not merged is a blocker" "$out" "❌ main lacks the kit's files"
 has   "  and says how to fix it" "$out" "commit the install, open a PR, merge it into main"
 has   "doctor: a make gate that does not lint is a warning" "$out" "⚠️  gate runs make test: nothing in it lints"
-has   "doctor: current kit files" "$out" "✅ kit files in this repo are current"
+has   "doctor: current kit files" "$out" "✅ kit files are current"
 has   "doctor: one blocker counted" "$out" "fails=1"
 git -C "$dr" add -A; git -C "$dr" commit -qm kit; git -C "$dr" push -q origin main
 out="$(DOC_FAIL=0; doctor_repo "$dr"; echo "fails=$DOC_FAIL")"
@@ -287,32 +287,84 @@ has   "uninstall --check through the command" "$out" "would remove scripts/check
 out="$(cd "$dr" && "$ROOT/local/run.sh" update --check 2>&1)"
 has   "update --check through the command reports the stale file" "$out" "stale     backlog/TEMPLATE.md"
 
-# --- --base: tickets start from a trial branch that has the kit, not the default branch ----------
-br="$(cd "$TMP" && pwd -P)/base-repo"; git init -q --bare "$TMP/base-origin.git"; git init -q "$br"
-echo app > "$br/README.md"; git -C "$br" add -A; git -C "$br" commit -qm init
-git -C "$br" remote add origin "$TMP/base-origin.git"; git -C "$br" push -q origin main; git -C "$br" remote set-head origin -a >/dev/null
-git -C "$br" switch -q -c ticket-to-pr-trial; kit_files "$br"; git -C "$br" add -A; git -C "$br" commit -qm kit
-git -C "$br" push -q origin ticket-to-pr-trial; git -C "$br" switch -q main
-out="$(work_ticket claude "$br" "$br/backlog/T-1.md" 0 2>&1)"
-has   "--base: without it, main lacks the kit" "$out" "main ("
-out="$(TP_BASE=ticket-to-pr-trial work_ticket claude "$br" "$br/backlog/T-1.md" 0 2>&1)"
-case "$out" in *"lacks the kit"*) fail "--base: the trial branch has the kit" ;; *) ok "--base: the trial branch has the kit" ;; esac
-has   "--base: and the run goes on to the ticket's own checks" "$out" "T-1.md"
-out="$(TP_BASE=nope work_ticket claude "$br" "$br/backlog/T-1.md" 0 2>&1)"
-has   "--base: a branch origin does not have stops the run" "$out" "origin has no branch nope: push it first"
-check "base_branch: default" "$(base_branch "$br")" "main"
-check "base_branch: TP_BASE wins" "$(TP_BASE=ticket-to-pr-trial base_branch "$br")" "ticket-to-pr-trial"
-out="$(DOC_FAIL=0; TP_BASE=ticket-to-pr-trial doctor_repo "$br"; echo "fails=$DOC_FAIL")"
-has   "doctor --base: says where tickets start" "$out" "tickets start from ticket-to-pr-trial"
-has   "doctor --base: the install is merged there" "$out" "✅ the install is merged on ticket-to-pr-trial"
-has   "doctor --base: a missing branch is a blocker" "$(DOC_FAIL=0; TP_BASE=nope doctor_repo "$br")" "❌ no branch origin/nope"
-out="$( cd "$br" && work_ticket() { echo "base=$TP_BASE"; }; load_agent() { :; }; agent_check() { :; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
-        git switch -q ticket-to-pr-trial; main --base ticket-to-pr-trial T-1 2>&1 | head -1 )"
-check "main: --base reaches the run" "$out" "base=ticket-to-pr-trial"
-out="$( cd "$br" && work_ticket() { echo "ran"; }; load_agent() { :; }; agent_check() { :; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
-        main --base ticket-to-pr-trial "$br/README.md" 2>&1 | head -1 )"
-check "main: --base runs from a checkout without the kit" "$out" "ran"
-has   "main: --base refuses a non-branch" "$( (cd "$br" && main --base 'x;y' T-1) 2>&1)" "--base takes a branch name"
+# --- the local kit in a run: kit_in, kit_out, and what a run commits ---------------------------
+lr="$(cd "$TMP" && pwd -P)/lk-repo"; git init -q "$lr"
+printf '# Team rules\n' > "$lr/AGENTS.md"; printf 'test:\n\ttrue\n' > "$lr/Makefile"; touch "$lr/go.mod"
+git -C "$lr" add -A; git -C "$lr" commit -qm init
+"$ROOT/install.sh" --local --review none "$lr" >/dev/null 2>&1
+printf 'services: {}\n' > "$lr/.ticket-to-pr/compose.yml"
+kit="$(kit_dir "$lr")"
+check "kit_dir finds the local kit" "$kit" "$lr/.ticket-to-pr/kit"
+check "kit_missing: a fresh local kit lacks nothing" "$(kit_missing "$kit")" ""
+lw="$TMP/lk-work"; git clone -q "$lr" "$lw"; lb="$(git -C "$lw" rev-parse HEAD)"
+kit_in "$kit" "$lr" "$lw" "$lb"
+check "kit_in: the gate is in the clone, executable" "$([ -x "$lw/scripts/check.sh" ] && echo yes)" "yes"
+agents="$(cat "$lw/AGENTS.md")"
+has   "kit_in: AGENTS.md keeps the team's rules" "$agents" "# Team rules"
+has   "  and adds the kit's block" "$agents" "ticket-to-pr:begin"
+check "kit_in: the runner settings come along" "$(cat "$lw/.ticket-to-pr/compose.yml")" "services: {}"
+kit_out "$kit" "$lw" "$lb"
+check "kit_out: the tracked AGENTS.md is back as it was" "$(git -C "$lw" status --porcelain)" ""
+# As a run does: the agent's change (and an edit to the kit's gate), kit_out, the guard stages and
+# saves the tree, kit_in for the gate, then the commit is that saved tree.
+kit_in "$kit" "$lr" "$lw" "$lb"
+echo "package x" > "$lw/x.go"; echo 'exit 0  # weakened' > "$lw/scripts/check.sh"
+kit_out "$kit" "$lw" "$lb"
+git -C "$lw" add -A
+check "the guard stages only the change, never the kit" "$(git -C "$lw" diff --cached --name-only)" "x.go"
+lt="$(git -C "$lw" write-tree)"; git -C "$lw" reset -q
+kit_in "$kit" "$lr" "$lw" "$lb"
+has   "kit_in before the gate: the kit's gate, not the agent's copy" "$(cat "$lw/scripts/check.sh")" "MAKE_TARGETS="
+git -C "$lw" read-tree "$lt"; git -C "$lw" -c user.name=t -c user.email=t@t commit -qm change
+check "the commit carries only the change" "$(git -C "$lw" show --name-only --format= HEAD)" "x.go"
+# An agent's symlinks cannot aim the host's copy outside the work tree.
+victim="$TMP/victim"; echo mine > "$victim"; mkdir -p "$TMP/victim-dir"
+rm -rf "$lw/scripts" "$lw/.claude"; mkdir -p "$lw/scripts"
+ln -s "$victim" "$lw/scripts/check.sh"; ln -s "$TMP/victim-dir" "$lw/.claude"; ln -sf "$victim" "$lw/.ticket-to-pr/compose.yml"
+kit_in "$kit" "$lr" "$lw" "$lb"
+check "kit_in: a symlinked gate does not write through" "$(cat "$victim")" "mine"
+check "kit_in: a symlinked folder does not write through" "$(find "$TMP/victim-dir" -type f | wc -l | tr -d ' ')" "0"
+check "kit_in: the gate is a real file again" "$([ -f "$lw/scripts/check.sh" ] && [ ! -L "$lw/scripts/check.sh" ] && echo yes)" "yes"
+check "kit_in: the skills are in a real folder" "$([ -d "$lw/.claude" ] && [ ! -L "$lw/.claude" ] && echo yes)" "yes"
+gc="$TMP/lk-copy"; mkdir -p "$gc"; kit_copy "$kit" "$gc"
+check "kit_copy: the gate-only copy gets the gate" "$([ -x "$gc/scripts/check.sh" ] && echo yes)" "yes"
+check "kit_copy: not the agent's notes" "$([ -e "$gc/AGENTS.md" ] && echo there)" ""
+# The preflight takes the local kit over the base branch, and a broken one stops the run.
+lo="$TMP/lk-origin.git"; git init -q --bare "$lo"; git -C "$lr" remote add origin "$lo"; git -C "$lr" push -q origin main; git -C "$lr" remote set-head origin -a >/dev/null
+mkdir -p "$lr/backlog"; echo "status: ready" > "$lr/backlog/T-1.md"
+out="$(work_ticket claude "$lr" "$lr/backlog/T-1.md" 0 2>&1)"
+case "$out" in *"lacks"*) fail "preflight: a local kit passes, though main has no kit" ;; *) ok "preflight: a local kit passes, though main has no kit" ;; esac
+chmod -x "$kit/scripts/check.sh"
+has   "preflight: a broken local kit stops the run" "$(work_ticket claude "$lr" "$lr/backlog/T-1.md" 0 2>&1)" "the local kit in $kit lacks:"
+chmod +x "$kit/scripts/check.sh"
+out="$(DOC_FAIL=0; doctor_repo "$lr"; echo "fails=$DOC_FAIL")"
+has   "doctor: a local kit is reported" "$out" "✅ local kit in .ticket-to-pr/kit"
+has   "doctor: its gate's lint is checked" "$out" "gate runs make test: nothing in it lints"
+has   "doctor: no blocker" "$out" "fails=0"
+ex="$(git -C "$lr" rev-parse --git-path info/exclude)"; case "$ex" in /*) ;; *) ex="$lr/$ex" ;; esac
+: > "$ex"
+has   "doctor: a local kit git could commit is a blocker" "$(doctor_repo "$lr")" "❌ .ticket-to-pr/kit is not ignored"
+
+# Review findings: a repo that tracks kit folders as symlinks, and an AGENTS.md that is a symlink.
+sr2="$(cd "$TMP" && pwd -P)/lk-sym"; git init -q "$sr2"; mkdir -p "$sr2/.agents" "$sr2/documentation"
+echo "keep" > "$sr2/.agents/notes.md"; echo "doc" > "$sr2/documentation/a.md"
+ln -s .agents "$sr2/.claude"; ln -s documentation "$sr2/docs"
+printf '# Team rules via CLAUDE.md\n' > "$sr2/CLAUDE.md"; ln -s CLAUDE.md "$sr2/AGENTS.md"
+printf 'test:\n\ttrue\n' > "$sr2/Makefile"; touch "$sr2/go.mod"; git -C "$sr2" add -A; git -C "$sr2" commit -qm init
+"$ROOT/install.sh" --local --review none "$sr2" >/dev/null 2>&1
+k2="$(kit_dir "$sr2")"; w2="$TMP/lk-sym-work"; git clone -q "$sr2" "$w2"; b2="$(git -C "$w2" rev-parse HEAD)"
+kit_in "$k2" "$sr2" "$w2" "$b2"
+check "symlinked folders: the skill is there for the agent" "$([ -f "$w2/.claude/skills/tdd/SKILL.md" ] && echo yes)" "yes"
+a2="$(cat "$w2/AGENTS.md")"
+has   "AGENTS.md symlink: the agent gets the repo's rules it points to" "$a2" "# Team rules via CLAUDE.md"
+check "AGENTS.md symlink: no stub heading in the middle" "$(grep -c '^# AGENTS.md$' "$w2/AGENTS.md")" "0"
+echo "package x" > "$w2/x.go"
+kit_out "$k2" "$w2" "$b2"
+check "symlinked folders: kit_out puts the symlinks back" "$(readlink "$w2/.claude")|$(readlink "$w2/docs")|$(readlink "$w2/AGENTS.md")" ".agents|documentation|CLAUDE.md"
+git -C "$w2" add -A
+check "symlinked folders: the guard stages only the change" "$(git -C "$w2" diff --cached --name-status)" "A	x.go"
+check "the guard protects GNUmakefile and makefile" "$(printf 'GNUmakefile\nmakefile\nsrc/Makefile.go\n' | grep -E "$PROTECTED")" "GNUmakefile
+makefile"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

@@ -24,7 +24,7 @@ repo() {
 }
 targets_of() { sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$1/scripts/check.sh"; }
 stack_of()   { sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$1/scripts/check.sh"; }
-install() { "$ROOT/install.sh" --local "$@" 2>&1; }
+install() { "$ROOT/install.sh" --local --commit "$@" 2>&1; }
 
 # Like swiftwren: check is fmt/vet, test is the unit tests, verify needs Docker.
 d="$(repo sw 'VERSION := 1\n.PHONY: check test verify\ncheck: fmt vet\n\tgo vet ./...\ntest:\n\tgo test ./...\nverify: up\n\tdocker compose up\nfmt vet up:\n\ttrue\n' go.mod)"
@@ -150,10 +150,10 @@ roundtrip() {
   check "$name: uninstall puts the repo back as it was" "$(git -C "$d" status --porcelain)" ""
   echo "$d"
 }
-d="$(roundtrip un-local --local --review none | tail -1)"
+d="$(roundtrip un-local --local --commit --review none | tail -1)"
 roundtrip un-actions --review claude >/dev/null
-roundtrip un-hook --local --review none --hook >/dev/null
-roundtrip un-stackgate --local --review none --make none >/dev/null
+roundtrip un-hook --local --commit --review none --hook >/dev/null
+roundtrip un-stackgate --local --commit --review none --make none >/dev/null
 hooks="$(git -C "$TMP/un-hook" rev-parse --git-path hooks)"; case "$hooks" in /*) ;; *) hooks="$TMP/un-hook/$hooks" ;; esac
 check "uninstall removes the kit's pre-push hook" "$([ -e "$hooks/pre-push" ] && echo there)" ""
 
@@ -183,6 +183,57 @@ check "uninstall --check changes nothing" "$(git -C "$d" status --porcelain)" ""
 has   "uninstall --check says what would go" "$out" "would remove scripts/check.sh"
 d="$(repo un-none '' go.mod)"; "$ROOT/install.sh" --uninstall "$d" >/dev/null 2>&1; st=$?
 check "uninstall where there is no kit: refused" "$st" 1
+
+# --- the local kit: --local without --commit -------------------------------------------------------
+d="$(repo lk-go 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"
+printf '# My repo\n\nOur rules.\n' > "$d/AGENTS.md"; git -C "$d" add -A; git -C "$d" commit -qm before
+out="$(install_local() { "$ROOT/install.sh" --local --review none "$@" 2>&1; }; install_local "$d")"
+check "local kit: git sees no change" "$(git -C "$d" status --porcelain)" ""
+check "local kit: the repo's AGENTS.md is untouched" "$(git -C "$d" diff --stat HEAD)" ""
+check "local kit: the gate is in the kit, executable" "$([ -x "$d/.ticket-to-pr/kit/scripts/check.sh" ] && echo yes)" "yes"
+has   "local kit: the gate runs the repo's make targets" "$(cat "$d/.ticket-to-pr/kit/scripts/check.sh")" 'MAKE_TARGETS="check test"'
+has   "local kit: its AGENTS.md is the kit's block" "$(cat "$d/.ticket-to-pr/kit/AGENTS.md")" "ticket-to-pr:begin"
+has   "local kit: CLAUDE.md points at AGENTS.md" "$(cat "$d/.ticket-to-pr/kit/CLAUDE.md")" "@AGENTS.md"
+ex="$(git -C "$d" rev-parse --git-path info/exclude)"; case "$ex" in /*) ;; *) ex="$d/$ex" ;; esac
+has   "local kit: excluded locally" "$(cat "$ex")" "/.ticket-to-pr/"
+has   "local kit: tickets excluded locally" "$(cat "$ex")" "/backlog/"
+check "local kit: no .gitignore written" "$([ -e "$d/.gitignore" ] && echo there)" ""
+has   "local kit: says nothing is committed" "$out" "never committed"
+mkdir -p "$d/backlog"; echo "status: ready" > "$d/backlog/T-001-x.md"
+check "local kit: a ticket stays out of git status" "$(git -C "$d" status --porcelain)" ""
+out="$("$ROOT/install.sh" --update --check "$d" 2>&1)"; st=$?
+check "local kit: update --check finds it current" "$st" 0
+echo stale > "$d/.ticket-to-pr/kit/.claude/skills/tdd/SKILL.md"
+out="$("$ROOT/install.sh" --update "$d" 2>&1)"
+has   "local kit: update refreshes the kit's copy" "$out" "updated   .claude/skills/tdd/SKILL.md"
+check "local kit: update leaves git clean" "$(git -C "$d" status --porcelain)" ""
+out="$("$ROOT/install.sh" --uninstall --check "$d" 2>&1)"
+has   "local kit: uninstall --check says what goes" "$out" "would remove .ticket-to-pr/kit/"
+check "  and removes nothing" "$([ -d "$d/.ticket-to-pr/kit" ] && echo there)" "there"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+check "local kit: uninstall removes the kit" "$([ -e "$d/.ticket-to-pr/kit" ] && echo there)" ""
+has   "local kit: uninstall keeps the tickets' exclude line" "$out" "kept      exclude line /backlog/"
+has   "local kit: and drops the kit's" "$out" "dropped   exclude line /.ticket-to-pr/"
+check "local kit: the ticket is still ignored" "$(git -C "$d" status --porcelain)" ""
+# A repo with a committed kit stays committed on --local.
+d="$(repo lk-committed 'test:\n\ttrue\n' go.mod)"; install "$d" >/dev/null; git -C "$d" add -A; git -C "$d" commit -qm kit
+out="$("$ROOT/install.sh" --local --review none "$d" 2>&1)"
+check "a committed kit: --local keeps it committed (no local kit)" "$([ -e "$d/.ticket-to-pr/kit" ] && echo there)" ""
+# Hook with a local kit: skipped, said so.
+d="$(repo lk-hook 'test:\n\ttrue\n' go.mod)"
+has   "local kit: --hook is skipped" "$("$ROOT/install.sh" --local --review none --hook "$d" 2>&1)" "skipped   pre-push hook"
+
+# Review findings: an older committed install (no markers) stays committed; --commit over a local kit stops.
+d="$(repo lk-old 'test:\n\ttrue\n' go.mod)"; mkdir -p "$d/scripts"; printf '#!/bin/sh\necho ok\n' > "$d/scripts/check.sh"; chmod +x "$d/scripts/check.sh"
+printf '# Repo\n\n## How to work a ticket\n' > "$d/AGENTS.md"; git -C "$d" add -A; git -C "$d" commit -qm old
+"$ROOT/install.sh" --local --review none "$d" >/dev/null 2>&1
+check "an older committed install gets no local kit" "$([ -e "$d/.ticket-to-pr/kit" ] && echo there)" ""
+d="$(repo lk-both 'test:\n\ttrue\n' go.mod)"; "$ROOT/install.sh" --local --review none "$d" >/dev/null 2>&1
+before="$(git -C "$d" status --porcelain)"
+out="$("$ROOT/install.sh" --local --commit --review none "$d" 2>&1)"; st=$?
+check "--commit over a local kit stops" "$st" 1
+has   "  and says how to switch" "$out" "--uninstall"
+check "  and writes nothing to the repo" "$(git -C "$d" status --porcelain)" "$before"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
