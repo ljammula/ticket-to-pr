@@ -18,10 +18,10 @@ gomod_fetch() {
   cache="$(go env GOMODCACHE)/cache/download"
   (cd "$1" && go mod download -json) > "$3.json" 2> "$3" || {
     jq -r 'select(.Error) | "\(.Path)@\(.Version): \(.Error)"' "$3.json" >> "$3" 2>/dev/null; return 1; }
-  jq -r '.Info, .GoMod, .Zip | select(. != null and . != "")' "$3.json" | while IFS= read -r f; do
+  while IFS= read -r f; do
     case "$f" in "$cache"/*) ;; *) continue ;; esac
-    mkdir -p "$2/$(dirname "${f#"$cache"/}")"; cp "$f" "$2/${f#"$cache"/}"
-  done
+    mkdir -p "$2/$(dirname "${f#"$cache"/}")" && cp "$f" "$2/${f#"$cache"/}" || return 1
+  done < <(jq -r '.Info, .GoMod, .Zip | select(. != null and . != "")' "$3.json")
 }
 
 # gomod_load <work> <run> <net> <name>: the private-module step before the agent and the gate.
@@ -30,7 +30,7 @@ gomod_load() {
   local work="$1" run="$2" gp; gp="$(go_private)"
   [ -n "$gp" ] && [ -f "$work/go.mod" ] || return 0
   rm -rf "${work:?}/$GOMOD_DIR"
-  gomod_fetch "$work" "$work/$GOMOD_DIR" "$run/gomod.log" || {
+  gomod_fetch "$work" "$work/$GOMOD_DIR" "$run/gomod.log" || { rm -rf "${work:?}/$GOMOD_DIR"
     tail -5 "$run/gomod.log" >&2; say "could not download the Go modules on this Mac (GOPRIVATE=$gp); log $run/gomod.log"; return 1; }
   mkdir -p "$run/gomod-home"
   # Only the copied files: no other proxy, so nothing is asked of a public one.

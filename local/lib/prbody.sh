@@ -51,7 +51,11 @@ pr_body() {
     BEGIN { txt["t"] = slurp(T); txt["s"] = slurp(S); txt["v"] = slurp(V) }
     { sub(/\r$/, "") }
     !fence && !comment && /^[ \t]*<!--/ { comment = 1 }
-    comment { if (index($0, "-->")) comment = 0; next }
+    comment {
+      if (!index($0, "-->")) next
+      comment = 0; $0 = substr($0, index($0, "-->") + 3)
+      if ($0 !~ /[^ \t]/) next
+    }
     { print }
     /^[ \t]*(```|~~~)/ { fence = !fence; next }
     !fence && /^#+[ \t]/ {
