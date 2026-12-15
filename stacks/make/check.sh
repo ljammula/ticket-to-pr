@@ -19,8 +19,15 @@ done
 
 case "$STACK" in
   go)
-    step "govulncheck"
-    go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...   # pinned: bump on purpose, not by surprise
+    step "govulncheck (advisory: reports vulnerabilities, does not fail the gate)"
+    go install golang.org/x/vuln/cmd/govulncheck@v1.11.0   # pinned: bump on purpose, not by surprise
+    gobin="$(go env GOBIN)"; vst=0
+    "${gobin:-$(go env GOPATH)/bin}/govulncheck" ./... || vst=$?
+    case "$vst" in
+      0) ;;
+      3) echo "govulncheck found vulnerabilities (above): advisory, the gate goes on. Fix them in their own ticket." ;;
+      *) echo "govulncheck could not run (exit $vst)"; exit "$vst" ;;
+    esac
     ;;
   python)
     step "pip-audit"

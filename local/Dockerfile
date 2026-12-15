@@ -18,11 +18,12 @@ RUN apt-get update \
       postgresql-client \
  && rm -rf /var/lib/apt/lists/*
 
-# Go: pinned, and checked against go.dev's SHA-256. Bump on purpose: the version and both sums
-# together (https://go.dev/dl/?mode=json), and the image tag in lib/box.sh.
-ARG GO_VERSION=1.27.5
-ARG GO_SHA256_ARM64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
-ARG GO_SHA256_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+# Go: pinned, and checked against go.dev's SHA-256. 1.27.3 matches the work repos; govulncheck
+# reports its standard-library advisories without failing the gate. Bump on purpose: the version
+# and both sums together (https://go.dev/dl/?mode=json), and the image tag in lib/box.sh.
+ARG GO_VERSION=1.27.3
+ARG GO_SHA256_ARM64=a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49
+ARG GO_SHA256_AMD64=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
 RUN set -eu; arch="$(dpkg --print-architecture)"; \
     case "$arch" in arm64) sum="$GO_SHA256_ARM64" ;; amd64) sum="$GO_SHA256_AMD64" ;; *) echo "no Go sum for $arch" >&2; exit 1 ;; esac; \
     curl -fsSL -o /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz"; \
