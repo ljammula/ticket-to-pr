@@ -74,25 +74,36 @@ doctor_agent() {
 # doctor_repo <repo>: the kit in this repo, on its default branch, and its gate.
 doctor_repo() {
   local repo="$1" out default base missing gt
-  if [ ! -x "$repo/scripts/check.sh" ]; then
-    bad "$repo has no kit (no executable scripts/check.sh)"; hint "bash ${HERE%/local}/get.sh --local"; return
-  fi
-  out="$("${HERE%/local}/install.sh" --update --check "$repo" 2>&1)" || true   # exits 1 when stale
-  if printf '%s\n' "$out" | grep -qE '^(missing|stale) '; then
-    warn "kit files in this repo are out of date: $(printf '%s\n' "$out" | grep -E '^(missing|stale) ' | awk '{ f = ($2 == ".gitignore") ? ".gitignore lines" : $2; if (!seen[f]++) print f }' | paste -sd, - | sed 's/,/, /g')"
-    hint "ticket-to-pr update, then commit on a branch and open a PR"
-  else good "kit files in this repo are current"; fi
-  # What a run works on: origin's default branch.
+  # What a run works on: origin's default branch, or the --base branch. The kit must be there.
+  default="$(base_branch "$repo")"
   if git -C "$repo" remote get-url origin >/dev/null 2>&1; then
     git -C "$repo" fetch -q origin 2>/dev/null || warn "could not fetch origin: checking the last fetched state"
-    default="$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"; default="${default:-main}"
     base="origin/$default"
-  else default="$(git -C "$repo" symbolic-ref --short HEAD)"; base=HEAD; fi
+  else base="$default"; fi
+  if ! git -C "$repo" rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1; then
+    bad "no branch $base: tickets start there"; hint "push it, or drop --base / TP_BASE"; return
+  fi
+  [ -z "${TP_BASE:-}" ] || good "tickets start from $default and open PRs against it (TP_BASE / --base)"
   missing="$(base_missing "$repo" "$base" 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
   if [ -z "$missing" ]; then good "the install is merged on $default"
-  else bad "$default lacks the kit's files ($missing): a run stops there"; hint "commit the install, open a PR, merge it into $default"; fi
-  # The gate: does it lint?
-  gt="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$repo/scripts/check.sh")"
+  else
+    bad "$default lacks the kit's files ($missing): a run stops there"
+    if [ -x "$repo/scripts/check.sh" ]; then hint "commit the install, open a PR, merge it into $default"
+    else hint "bash ${HERE%/local}/get.sh --local, then merge the install into $default"; fi
+  fi
+  # This checkout's kit files, when it has them (update works on the checkout).
+  if [ -x "$repo/scripts/check.sh" ]; then
+    out="$("${HERE%/local}/install.sh" --update --check "$repo" 2>&1)" || true   # exits 1 when stale
+    if printf '%s\n' "$out" | grep -qE '^(missing|stale) '; then
+      warn "kit files in this repo are out of date: $(printf '%s\n' "$out" | grep -E '^(missing|stale) ' | awk '{ f = ($2 == ".gitignore") ? ".gitignore lines" : $2; if (!seen[f]++) print f }' | paste -sd, - | sed 's/,/, /g')"
+      hint "ticket-to-pr update, then commit on a branch and open a PR"
+    else good "kit files in this repo are current"; fi
+  fi
+  # The gate tickets get (or, before the install is merged, the one about to be): does it lint?
+  if [ -z "$missing" ]; then gt="$(git -C "$repo" show "$base:scripts/check.sh" 2>/dev/null)"
+  elif [ -x "$repo/scripts/check.sh" ]; then gt="$(cat "$repo/scripts/check.sh")"
+  else return 0; fi
+  gt="$(printf '%s\n' "$gt" | sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p')"
   if [ -n "$gt" ]; then
     case " $gt " in
       *" check "*|*" lint "*) good "gate runs make $gt" ;;

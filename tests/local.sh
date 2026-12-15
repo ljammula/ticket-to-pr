@@ -259,7 +259,8 @@ has   "doctor: a merged install passes" "$out" "✅ the install is merged on mai
 has   "  with no blocker" "$out" "fails=0"
 echo "stale" > "$dr/backlog/TEMPLATE.md"
 has   "doctor: stale kit files point to update" "$(doctor_repo "$dr")" "ticket-to-pr update"
-out="$(DOC_FAIL=0; doctor_repo "$TMP/doc-origin.git" 2>&1; echo "fails=$DOC_FAIL")"
+nk="$TMP/no-kit"; git init -q "$nk"; echo x > "$nk/a"; git -C "$nk" add -A; git -C "$nk" commit -qm init
+out="$(DOC_FAIL=0; doctor_repo "$nk" 2>&1; echo "fails=$DOC_FAIL")"
 has   "doctor: a repo with no kit is a blocker" "$out" "fails=1"
 
 # Dispatch, with the subcommands stubbed: which one, for which repo, with --check?
@@ -285,6 +286,33 @@ out="$(cd "$dr" && "$ROOT/local/run.sh" uninstall --check 2>&1)"
 has   "uninstall --check through the command" "$out" "would remove scripts/check.sh"
 out="$(cd "$dr" && "$ROOT/local/run.sh" update --check 2>&1)"
 has   "update --check through the command reports the stale file" "$out" "stale     backlog/TEMPLATE.md"
+
+# --- --base: tickets start from a trial branch that has the kit, not the default branch ----------
+br="$(cd "$TMP" && pwd -P)/base-repo"; git init -q --bare "$TMP/base-origin.git"; git init -q "$br"
+echo app > "$br/README.md"; git -C "$br" add -A; git -C "$br" commit -qm init
+git -C "$br" remote add origin "$TMP/base-origin.git"; git -C "$br" push -q origin main; git -C "$br" remote set-head origin -a >/dev/null
+git -C "$br" switch -q -c ticket-to-pr-trial; kit_files "$br"; git -C "$br" add -A; git -C "$br" commit -qm kit
+git -C "$br" push -q origin ticket-to-pr-trial; git -C "$br" switch -q main
+out="$(work_ticket claude "$br" "$br/backlog/T-1.md" 0 2>&1)"
+has   "--base: without it, main lacks the kit" "$out" "main ("
+out="$(TP_BASE=ticket-to-pr-trial work_ticket claude "$br" "$br/backlog/T-1.md" 0 2>&1)"
+case "$out" in *"lacks the kit"*) fail "--base: the trial branch has the kit" ;; *) ok "--base: the trial branch has the kit" ;; esac
+has   "--base: and the run goes on to the ticket's own checks" "$out" "T-1.md"
+out="$(TP_BASE=nope work_ticket claude "$br" "$br/backlog/T-1.md" 0 2>&1)"
+has   "--base: a branch origin does not have stops the run" "$out" "origin has no branch nope: push it first"
+check "base_branch: default" "$(base_branch "$br")" "main"
+check "base_branch: TP_BASE wins" "$(TP_BASE=ticket-to-pr-trial base_branch "$br")" "ticket-to-pr-trial"
+out="$(DOC_FAIL=0; TP_BASE=ticket-to-pr-trial doctor_repo "$br"; echo "fails=$DOC_FAIL")"
+has   "doctor --base: says where tickets start" "$out" "tickets start from ticket-to-pr-trial"
+has   "doctor --base: the install is merged there" "$out" "✅ the install is merged on ticket-to-pr-trial"
+has   "doctor --base: a missing branch is a blocker" "$(DOC_FAIL=0; TP_BASE=nope doctor_repo "$br")" "❌ no branch origin/nope"
+out="$( cd "$br" && work_ticket() { echo "base=$TP_BASE"; }; load_agent() { :; }; agent_check() { :; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
+        git switch -q ticket-to-pr-trial; main --base ticket-to-pr-trial T-1 2>&1 | head -1 )"
+check "main: --base reaches the run" "$out" "base=ticket-to-pr-trial"
+out="$( cd "$br" && work_ticket() { echo "ran"; }; load_agent() { :; }; agent_check() { :; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
+        main --base ticket-to-pr-trial "$br/README.md" 2>&1 | head -1 )"
+check "main: --base runs from a checkout without the kit" "$out" "ran"
+has   "main: --base refuses a non-branch" "$( (cd "$br" && main --base 'x;y' T-1) 2>&1)" "--base takes a branch name"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
