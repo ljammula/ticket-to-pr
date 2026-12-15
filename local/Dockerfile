@@ -2,6 +2,15 @@
 # run.sh builds it on first use; rebuild with ./local/run.sh --rebuild.
 FROM node:24-bookworm
 
+# Extra root certificates, for networks that inspect TLS (Zscaler and the like): run.sh copies the
+# .crt files in ~/.cache/ticket-to-pr/ca/ here (none on most machines). Every tool below, and the
+# agents and gates later, trust them through the system bundle.
+COPY ca/ /usr/local/share/ca-certificates/extra/
+RUN update-ca-certificates >/dev/null
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
+    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
+    GIT_SSL_CAINFO=/etc/ssl/certs/ca-certificates.crt UV_NATIVE_TLS=1
+
 ARG GOLANGCI_LINT_VERSION=v2.14.0
 
 RUN apt-get update \

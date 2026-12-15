@@ -181,5 +181,29 @@ has   "pr_body, plan, template: says nothing was verified" \
 has   "pr_body, plan, template: why it needs review, with the ticket" \
   "$(printf '%s\n' "$body" | sed -n '/^## Related issues/,/^## How/p')" "Needs review because"
 
+# --- extra root certificates for the box (TLS-inspecting networks such as Zscaler) -------------------
+FAKE_PEM=$'-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----'
+security() { [ "$*" = "find-certificate -a -c Zscaler Root CA -p" ] && printf '%s\n' "$FAKE_PEM"; }
+d="$( (TP_CA_DIR="$TMP/ca1"; ca_dir) 2>/dev/null)"
+check "ca_dir: a Zscaler root in the keychain is exported" "$(cat "$TMP/ca1/zscaler-root.crt" 2>/dev/null)" "$FAKE_PEM"
+check "ca_dir: prints the folder" "$d" "$TMP/ca1"
+security() { return 1; }
+( TP_CA_DIR="$TMP/ca2"; ca_dir ) >/dev/null 2>&1
+check "ca_dir: no Zscaler root, no folder made" "$([ -e "$TMP/ca2" ] && echo made)" ""
+mkdir -p "$TMP/ca3"; security() { printf '%s\n' "$FAKE_PEM"; }
+( TP_CA_DIR="$TMP/ca3"; ca_dir ) >/dev/null 2>&1
+check "ca_dir: an existing folder is the person's choice, left as is" "$(find "$TMP/ca3" -type f | wc -l | tr -d ' ')" 0
+unset -f security
+check "ca_id: no certificates" "$(ca_id "$TMP/ca3")" none
+check "ca_id: a missing folder" "$(ca_id "$TMP/nope")" none
+id1="$(ca_id "$TMP/ca1")"; echo extra > "$TMP/ca1/other.txt"
+check "ca_id: only .crt files count" "$(ca_id "$TMP/ca1")" "$id1"
+echo "$FAKE_PEM" > "$TMP/ca1/b.crt"
+case "$(ca_id "$TMP/ca1")" in none|"$id1") fail "ca_id: changes when a certificate is added" ;; *) ok "ca_id: changes when a certificate is added" ;; esac
+build_context "$TMP/ctx" "$TMP/ca1"
+check "build_context: the Dockerfile and only the .crt files" "$(cd "$TMP/ctx" && find . -type f | LC_ALL=C sort | paste -sd, -)" "./Dockerfile,./ca/b.crt,./ca/zscaler-root.crt"
+build_context "$TMP/ctx2" "$TMP/nope"
+check "build_context: no certificates, an empty ca/ for the Dockerfile's COPY" "$([ -d "$TMP/ctx2/ca" ] && find "$TMP/ctx2/ca" -type f | wc -l | tr -d ' ')" 0
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

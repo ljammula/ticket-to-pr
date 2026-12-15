@@ -51,10 +51,46 @@ repo_memory() {
   colima start ticket-to-pr --memory "$need" >/dev/null 2>&1 || die "colima start ticket-to-pr --memory $need failed: run it yourself to see why"
 }
 
+# ca_dir: extra root certificates for the box, one .crt each (TP_CA_DIR, default $TP_HOME/ca).
+# On a Mac behind Zscaler, the first run fills it from the keychain: the Mac trusts that root,
+# the box would not, and every download in it would fail TLS.
+ca_dir() {
+  local d="${TP_CA_DIR:-$TP_HOME/ca}"
+  if [ ! -d "$d" ] && command -v security >/dev/null 2>&1; then
+    local pem; pem="$(security find-certificate -a -c "Zscaler Root CA" -p 2>/dev/null || true)"
+    if [ -n "$pem" ]; then
+      mkdir -p "$d"; printf '%s\n' "$pem" > "$d/zscaler-root.crt"
+      say "found Zscaler's root certificate in the keychain: the box will trust it ($d)"
+    fi
+  fi
+  printf '%s' "$d"
+}
+
+# ca_id <dir>: one word naming the certificates in <dir>: "none", or a hash of them.
+ca_id() {
+  local f
+  f="$(find "$1" -maxdepth 1 -name '*.crt' -type f 2>/dev/null | sort)"
+  if [ -z "$f" ]; then echo none; return; fi
+  # shellcheck disable=SC2086  # one path per line, no spaces: the folder is the kit's own
+  cat $f | shasum -a 256 | cut -c1-16
+}
+
+# build_context <dir> <ca dir>: the image's build folder: the Dockerfile and the certificates.
+build_context() {
+  mkdir -p "$1/ca"; cp "$HERE/Dockerfile" "$1/"
+  find "$2" -maxdepth 1 -name '*.crt' -type f -exec cp {} "$1/ca/" \; 2>/dev/null || true
+}
+
 ensure_image() {
-  if [ "${1:-0}" = 1 ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    say "building $IMAGE (first run takes a few minutes)"
-    docker build -q -t "$IMAGE" "$HERE" >/dev/null
+  local ca id have
+  ca="$(ca_dir)"; id="$(ca_id "$ca")"
+  have="$(docker image inspect -f '{{ index .Config.Labels "ticket-to-pr.ca" }}' "$IMAGE" 2>/dev/null || echo missing)"
+  [ -n "$have" ] && [ "$have" != "<no value>" ] || have=none   # an image from before the label: no extra certificates
+  if [ "${1:-0}" = 1 ] || [ "$have" = missing ] || [ "$have" != "$id" ]; then
+    say "building $IMAGE (first run takes a few minutes)$([ "$id" = none ] || echo "; trusting the certificates in $ca")"
+    local ctx; ctx="$(mktemp -d)"; build_context "$ctx" "$ca"
+    docker build -q --label "ticket-to-pr.ca=$id" -t "$IMAGE" "$ctx" >/dev/null || { rm -rf "$ctx"; die "building $IMAGE failed"; }
+    rm -rf "$ctx"
   fi
   ensure_cache "$BOX_CACHE"
   # Docker mounts an empty folder when the VM does not share a path: check that it does.
