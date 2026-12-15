@@ -5,7 +5,7 @@
 #   ticket-to-pr T-001 [T-002...]          work these tickets (an id finds backlog/<id>-*.md)
 #   ticket-to-pr --approve T-001           build a plan you have reviewed
 #   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
-#   ticket-to-pr --gate-only               run the repo's scripts/check.sh in the box, as tickets do
+#   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (working tree as it is, compose services up); for installs
 #   ticket-to-pr doctor                    is this Mac and this repo ready? changes nothing
 #   ticket-to-pr update [--check]          update the kit, then this repo's kit files (install.sh --update)
@@ -16,7 +16,9 @@
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
 # For each ticket:
-#   1. a fresh clone of <repo-dir> at its default branch (origin's, after a fetch)
+#   1. a fresh clone of <repo-dir> at its default branch (origin's, after a fetch), with the kit:
+#      the repo's local kit (.ticket-to-pr/kit/, copied in and never committed), or the one
+#      committed on that branch
 #   2. a plan, unless the ticket says "plan: skip": an agent writes one (HumanLayer's rpi,
 #      local/vendor/rpi) and no code. A plan that touches a path in .ticket-to-pr/plan-paths, or
 #      whose ticket says "plan: review", is saved in the repo's backlog/plans/<ticket id>/
@@ -519,7 +521,7 @@ main() {
       --approve) PLAN_APPROVE=1; shift ;;
       --plan-pr) PLAN_TO_PR=1; shift ;;
       --gate-only) gate=1; shift ;;
-      -h|--help) sed -n '2,39p' "$0"; exit 0 ;;
+      -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
       -*) die "unknown option $1" ;;
       *) break ;;
     esac
