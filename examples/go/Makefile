@@ -1,12 +1,7 @@
 .PHONY: check test verify
 
-# Format and vet.
-check:
-	@test -z "$$(gofmt -s -l .)" || { gofmt -s -l .; echo "not gofmt -s clean"; exit 1; }
-	go vet ./...
-
-test:
-	go test -race ./...
+# The everyday targets live in mk/, as in many Go repos.
+include mk/*.mk
 
 # Integration tests: need Docker, so not part of the gate.
 verify:

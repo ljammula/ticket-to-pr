@@ -12,7 +12,8 @@
 #   gate: make <targets> | kit <stack>   what scripts/check.sh runs
 #   stack: go | python | node | none     the stack install.sh detects
 #   docs: <dir>                          where the engineering standards go
-#   template: <path> | none              the PR template the runner finds
+#   template: <path> | none              the PR template the runner finds (and fills, keeping every line)
+# Every key is required.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,16 +45,19 @@ for name in "${names[@]}"; do
   repo="$TMP/$name"; origin="$TMP/$name.git"
   mkdir -p "$repo"; cp -R "$ex/." "$repo/"; rm -f "$repo/expect"
   git init -q --bare "$origin"
-  git -C "$repo" init -q && git -C "$repo" add -A && git -C "$repo" commit -qm example
+  # An empty first commit, so the gate's lint (which reads only what changed) sees every file.
+  git -C "$repo" init -q && git -C "$repo" commit -q --allow-empty -m root && root="$(git -C "$repo" rev-parse HEAD)"
+  git -C "$repo" add -A && git -C "$repo" commit -qm example
   git -C "$repo" remote add origin "$origin" && git -C "$repo" push -q origin main && git -C "$repo" remote set-head origin -a >/dev/null
 
   out="$("$ROOT/install.sh" --local --review none "$repo" 2>&1)"; st=$?
   check "$name: install.sh succeeds" "$st" 0
   [ "$st" = 0 ] || { printf '%s\n' "$out" | tail -5; continue; }
 
-  while IFS= read -r line; do
+  seen=" "
+  while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue ;; esac
-    key="${line%%:*}"; want="${line#*: }"
+    key="${line%%:*}"; want="${line#*: }"; seen="$seen$key "
     case "$key" in
       gate)
         case "$want" in
@@ -65,15 +69,35 @@ for name in "${names[@]}"; do
       stack)
         got="$(printf '%s\n' "$out" | sed -n 's/^stack     \([a-z]*\).*/\1/p')"
         [ "$got" != mixed ] || got=none
-        check "$name: stack $want" "$got" "$want" ;;
+        check "$name: stack $want" "$got" "$want"
+        # A make gate runs the audit its STACK line names.
+        if grep -q '^STACK=' "$repo/scripts/check.sh"; then
+          got="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$repo/scripts/check.sh")"
+          check "$name: the gate audits for $want" "${got:-none}" "$want"
+        fi ;;
       docs)
-        check "$name: standards in $want/" "$([ -f "$repo/$want/engineering-standards.md" ] && echo yes)" yes ;;
+        check "$name: standards in $want/" "$([ -f "$repo/$want/engineering-standards.md" ] && echo yes)" yes
+        check "$name: AGENTS.md names $want/" "$(grep -c "\`$want/engineering-standards.md\`" "$repo/AGENTS.md")" \
+          "$(grep -c "\`docs/engineering-standards.md\`" "$ROOT/template/AGENTS-ticket-section.md")" ;;
       template)
         got="$(pr_template "$repo" HEAD)"
-        check "$name: PR template $want" "${got:-none}" "$want" ;;
+        check "$name: PR template $want" "${got:-none}" "$want"
+        if [ -n "$got" ]; then   # the runner keeps every line of it and places its own parts
+          parts="$TMP/$name-parts"; mkdir -p "$parts"
+          echo "SUMMARY-MARK" > "$parts/summary"; echo "TICKET-MARK" > "$parts/ticket"; echo "GATE-MARK" > "$parts/verify"
+          template_at "$repo" HEAD > "$TMP/$name-template.md"
+          body="$(pr_body "$parts" "$TMP/$name-template.md")"
+          lost=""; while IFS= read -r l; do case "$body" in *"$l"*) ;; *) lost="$l" ;; esac; done < "$TMP/$name-template.md"
+          check "$name: a PR body keeps every template line" "$lost" ""
+          check "$name: a PR body places summary, ticket and gate under the template's headings" \
+            "$(printf '%s\n' "$body" | grep -c -e '^SUMMARY-MARK$' -e '^TICKET-MARK$' -e '^GATE-MARK$')/$(printf '%s\n' "$body" | grep -c '^## ticket-to-pr$')" "3/0"
+        fi ;;
       *) fail "$name: unknown key '$key' in expect" ;;
     esac
   done < "$ex/expect"
+  for key in gate stack docs template; do
+    case "$seen" in *" $key "*) ;; *) fail "$name: expect has no $key line" ;; esac
+  done
 
   # Merge the install, as a person would: then the runner's preflight finds every kit file.
   git -C "$repo" add -A && git -C "$repo" commit -qm "install the kit" && git -C "$repo" push -q origin main
@@ -82,10 +106,10 @@ for name in "${names[@]}"; do
 
   case "$mode" in
     native)
-      gate="$(cd "$repo" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
+      gate="$(cd "$repo" && LINT_BASE="$root" ./scripts/check.sh 2>&1)"; st=$?
       check "$name: the gate passes" "$st" 0
       [ "$st" = 0 ] || printf '%s\n' "$gate" | tail -20 ;;
-    box)
+    box)   # as installs run it: the box lints only uncommitted changes, so lint is checked natively
       "$ROOT/local/run.sh" --gate-only "$repo" >/dev/null 2>&1; st=$?
       check "$name: the gate passes in the box" "$st" 0 ;;
   esac

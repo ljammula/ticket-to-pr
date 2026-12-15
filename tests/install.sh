@@ -123,5 +123,18 @@ done
 check "guard leaves doc/notes.md alone" "$(echo doc/notes.md | grep -cE "$PROTECTED")" 0
 check "guard patterns match in ticket.yml" "$(sed -n "s/^  PROTECTED: '\(.*\)'$/\1/p" "$ROOT/.github/workflows/ticket.yml")" "$PROTECTED"
 
+# --- Makefile lookup: make's file order, and included files ----------------------------------------
+d="$(repo gnu 'build:\n\ttrue\n' go.mod)"; printf 'check:\n\ttrue\ntest:\n\ttrue\n' > "$d/GNUmakefile"
+install "$d" >/dev/null
+check "GNUmakefile wins over Makefile, as in make" "$(targets_of "$d")" "check test"
+# shellcheck disable=SC2016  # $(SHARED) is make syntax, kept literal
+d="$(repo inc 'include mk/*.mk\n-include local.mk\ninclude $(SHARED)/x.mk\nverify:\n\ttrue\n' go.mod)"
+mkdir -p "$d/mk"; printf 'check:\n\ttrue\n' > "$d/mk/lint.mk"; printf 'test:\n\ttrue\n' > "$d/mk/test.mk"
+install "$d" >/dev/null
+check "targets in included files (a glob; a missing -include and a variable path are skipped)" "$(targets_of "$d")" "check test"
+d="$(repo loop 'include a.mk\n' go.mod)"; printf 'include Makefile\ntest:\n\ttrue\n' > "$d/a.mk"
+install "$d" >/dev/null
+check "an include loop ends" "$(targets_of "$d")" "test"
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

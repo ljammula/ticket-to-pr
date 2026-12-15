@@ -56,6 +56,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 tpl="$here/template"
 git -C "$target" rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repo: $target" >&2; exit 1; }  # a worktree has a .git file, not a folder
 
+gen="$(mktemp -d)"; trap 'rm -rf "$gen"' EXIT   # files install.sh writes before copying them
+
 # The docs folder: --docs, else where the standards already are (an update), else doc/ when the
 # repo uses it, else docs/. The template says docs/; a copy of it says the repo's folder.
 if [ -z "$docs" ]; then
@@ -68,7 +70,7 @@ docs="${docs%/}"
 case "/$docs/" in */../*|*/./*|//) echo "--docs takes a folder inside the repo, such as doc or docs" >&2; exit 2 ;; esac
 case "$docs" in /*|*[!A-Za-z0-9_./-]*) echo "--docs takes a folder inside the repo, such as doc or docs" >&2; exit 2 ;; esac
 if [ "$docs" != docs ]; then
-  rendered="$(mktemp -d)"; trap 'rm -rf "$rendered"' EXIT
+  rendered="$gen/template"; mkdir -p "$rendered"
   cp -R "$tpl/." "$rendered/"
   mv "$rendered/docs" "$rendered/.docs"; mkdir -p "$(dirname "$rendered/$docs")"; mv "$rendered/.docs" "$rendered/$docs"
   find "$rendered" -type f -exec sed -i.bak -e "s#docs/engineering-standards\.md#$docs/engineering-standards.md#g" \
@@ -112,13 +114,31 @@ detect_stack() {
   esac
 }
 
+# make_files <repo> <makefile>: it and the files it includes (include, -include, sinclude), a few
+# levels deep. Paths with make variables are skipped: reading them would mean running make.
+make_files() {
+  local repo="$1" files=("$2") i=0 w g ws
+  while [ "$i" -lt "${#files[@]}" ] && [ "$i" -lt 50 ]; do
+    echo "${files[$i]}"
+    read -ra ws <<< "$(sed -nE 's/^[[:space:]]*(-|s)?include[[:space:]]+//p' "${files[$i]}" | sed 's/#.*//' | tr '\n' ' ')"
+    for w in ${ws[@]+"${ws[@]}"}; do
+      case "$w" in *'$'*|/*|*..*) continue ;; esac
+      for g in "$repo"/$w; do   # unquoted $w: a glob such as mk/*.mk, as make reads it
+        [ -f "$g" ] || continue
+        case " ${files[*]} " in *" $g "*) ;; *) files+=("$g") ;; esac
+      done
+    done
+    i=$((i + 1))
+  done
+}
+
 # make_targets <repo>: the gate's make targets from the top-level Makefile, as the --make default
 # picks them; nothing when there is no Makefile or no such target. Reads the file, runs no make.
 make_targets() {
   local mf="" t have out=""
-  for t in GNUmakefile makefile Makefile; do [ -f "$1/$t" ] && mf="$1/$t"; done
+  for t in GNUmakefile makefile Makefile; do [ -f "$1/$t" ] && { mf="$1/$t"; break; }; done  # make's own order
   [ -n "$mf" ] || return 0
-  have=" $(grep -hoE '^[A-Za-z0-9][A-Za-z0-9_./ -]*:([^=]|$)' "$mf" | sed 's/:.*//' | tr '\n' ' ') "
+  have=" $(make_files "$1" "$mf" | while read -r f; do grep -hoE '^[A-Za-z0-9][A-Za-z0-9_./ -]*:([^=]|$)' "$f"; done | sed 's/:.*//' | tr '\n' ' ') "
   has() { case "$have" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
   if has check; then out="check"; elif has lint; then out="lint"; fi
   has test && out="${out:+$out }test"
@@ -207,7 +227,7 @@ copy() {  # copy <relative path>
   local rel="$1" src="$tpl/$1" dst="$target/$1"
   if [ "$rel" = scripts/check.sh ]; then  # the gate: the repo's make targets, or the kit's for the stack
     if [ -n "$targets" ]; then
-      src="$(mktemp)"; sed -e "s|@TARGETS@|$targets|" -e "s|@STACK@|$stack|" "$here/stacks/make/check.sh" > "$src"
+      src="$gen/check.sh"; sed -e "s|@TARGETS@|$targets|" -e "s|@STACK@|$stack|" "$here/stacks/make/check.sh" > "$src"
     else src="$here/stacks/$stack/check.sh"; fi
   fi
   if [ -e "$dst" ]; then
