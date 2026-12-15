@@ -7,6 +7,16 @@ Follow these steps yourself, or hand them to your coding agent:
 
 The steps are written so an agent can follow them exactly.
 
+**Local or committed.** With `--local`, the kit is *local* by default. Its files go in the repo's
+`.ticket-to-pr/kit/`, which git ignores through `.git/info/exclude`:
+- every path below (`scripts/check.sh`, `AGENTS.md`, …) is then inside that folder;
+- there is no branch and no install PR;
+- `.gitignore` is not touched, and the pre-push hook is skipped.
+
+Add `--commit` to put the files in the repo instead, to merge and share with the team. That's the
+layout this guide describes, and GitHub Actions always uses it. A repo that already has a
+committed kit keeps it.
+
 ## Before you start
 
 - The repo is a git checkout, its default branch is clean, and you can push a branch to it.
@@ -31,6 +41,7 @@ For GitHub Actions, leave out `--local`. Useful options:
 - `--review claude|copilot|codex|none` picks who reviews PRs (step 5). A person at a terminal is
   asked; an agent gets the default.
 - `--hook` adds a git pre-push hook that runs the gate.
+- `--commit` (with `--local`) puts the kit in the repo, to commit and share, instead of a local kit.
 
 What it does:
 

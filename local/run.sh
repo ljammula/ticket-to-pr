@@ -11,9 +11,7 @@
 #   ticket-to-pr update [--check]          update the kit, then this repo's kit files (install.sh --update)
 #   ticket-to-pr uninstall [--check]       take the kit out of this repo (install.sh --uninstall)
 #   options: --agent <name> --model <model> --no-pr --rebuild
-#            --base <branch>  start from that branch and open PRs against it (e.g. a trial branch
-#                             with the kit merged), instead of the default branch
-#   defaults: TP_AGENT (else claude), TP_MODEL and TP_BASE, e.g. in your shell profile
+#   defaults: TP_AGENT (else claude) and TP_MODEL, e.g. in your shell profile
 #
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
@@ -48,6 +46,8 @@ set -euo pipefail
 . "$HERE/lib/plan.sh"
 # shellcheck source=local/lib/prbody.sh
 . "$HERE/lib/prbody.sh"
+# shellcheck source=local/lib/kit.sh
+. "$HERE/lib/kit.sh"
 # shellcheck source=local/lib/doctor.sh
 . "$HERE/lib/doctor.sh"
 
@@ -101,11 +101,11 @@ build_parts() {
   } > "$d/verify"
 }
 
-# base_branch <repo>: the branch tickets start from and open PRs against: TP_BASE (--base), else
-# origin's default branch, else (no origin) the checked-out branch.
+# base_branch <repo>: the branch tickets start from and open PRs against: origin's default
+# branch, else (no origin) the checked-out branch.
 base_branch() {
-  local b="${TP_BASE:-}"
-  if [ -z "$b" ] && git -C "$1" remote get-url origin >/dev/null 2>&1; then
+  local b=""
+  if git -C "$1" remote get-url origin >/dev/null 2>&1; then
     b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"; b="${b:-main}"
   fi
   printf '%s' "${b:-$(git -C "$1" symbolic-ref --short HEAD)}"
@@ -163,13 +163,25 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   [ -z "$origin" ] || git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*"
   git -C "$work" checkout -q --detach "$base"
   [ -z "$origin" ] || git -C "$work" remote set-url origin "$origin"
-  # The run works on $base, not on the checkout: an install that is not merged yet is not there.
-  local missing
-  missing="$(base_missing "$work" "$base")"
-  if [ -n "$missing" ]; then
+  # The kit: this checkout's local kit (copied into the clone), else the one committed on $base
+  # (an install that is not merged yet is not there).
+  local missing kit
+  kit="$(kit_dir "$repo")" || true
+  if [ -n "$kit" ]; then
+    missing="$(kit_missing "$kit")"
+    if [ -n "$missing" ]; then
+      say "NOT DONE $ticket: the local kit in $kit lacks:"
+      say "$(printf '%s\n' "$missing" | sed 's/^/  - /')"
+      say "  Run: ticket-to-pr update"
+      rm -rf "$run"; return 1
+    fi
+    kit_in "$kit" "$repo" "$work" "$base"; kit_out "$kit" "$work" "$base"
+  else missing="$(base_missing "$work" "$base")"; fi
+  if [ -z "$kit" ] && [ -n "$missing" ]; then
     say "NOT DONE $ticket: $default ($(git -C "$work" rev-parse --short "$base")) lacks the kit's files:"
     say "$(printf '%s\n' "$missing" | sed 's/^/  - /')"
-    say "  Commit them and merge them into $default${origin:+ on origin}, then run the ticket again."
+    say "  Commit them and merge them into $default${origin:+ on origin}, then run the ticket again,"
+    say "  or keep the kit out of the repo: bash ${HERE%/local}/get.sh --local (a local kit)."
     rm -rf "$run"; return 1
   fi
 
@@ -203,9 +215,11 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   session() {
     agent_command "$2"
     [ -z "$pdir" ] || rpi_in "$work"
+    [ -z "$kit" ] || kit_in "$kit" "$repo" "$work" "$base"
     box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
       "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || say "agent exited non-zero ($1); see $run/$1.log"
     rpi_out "$work"
+    [ -z "$kit" ] || kit_out "$kit" "$work" "$base"
   }
   # Hand the agent's sign-in back (a refresh inside the box would otherwise log this Mac out),
   # take it out of the box's home, and stop the services.
@@ -351,6 +365,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     if ! guard "$work" "$base" "$pdir"; then why="guard"; break; fi
     tree="$(git -C "$work" write-tree)"   # the guarded change: exactly this is committed
     git -C "$work" reset -q
+    [ -z "$kit" ] || kit_in "$kit" "$repo" "$work" "$base"   # the kit's gate, fresh: not the agent's copy
     mkdir -p "$run/gate-home"
     if box "tp-gate-$stamp" "$work" "$run/gate-home" "$net" "$GATE_TIMEOUT" -e LINT_BASE=HEAD -- \
          ./scripts/check.sh > "$run/gate.log" 2>&1; then
@@ -372,7 +387,16 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   # 6. commit, push, PR: runs no code from the change (hooks off, host git config only).
   # Commit the tree the guard passed, not whatever the gate left behind (lockfiles, caches).
   git -C "$work" read-tree "$tree"
-  [ -z "$pdir" ] || plan_out "$work" "$tid" "$pdir"
+  # A local kit keeps the plan out of the repo too (in the run's folder), unless it came from a plan
+  # PR: that one is on GitHub already, and the build commits it as with a committed kit.
+  if [ -n "$pdir" ] && [ -n "$kit" ] && [ -z "$ppr" ]; then
+    git -C "$work" rm -rq --cached --ignore-unmatch -- "$pdir" >/dev/null; cp -R "$work/$pdir" "$run/plan" 2>/dev/null || true
+  elif [ -n "$pdir" ]; then plan_out "$work" "$tid" "$pdir"; fi
+  # done_plan: the reviewed plan has been built. A committed plan is in the PR, so the checkout's
+  # copy goes; a local kit's moves to the run's folder (with any feedback), never just deleted.
+  done_plan() {
+    if [ -n "$kit" ] && [ -d "$saved" ]; then rm -rf "$run/plan"; mv "$saved" "$run/plan"; else rm -rf "$saved"; fi
+  }
   if [ -n "$in_repo" ]; then
     git -C "$work" show "$base:$in_repo" | sed -E 's/^status:[[:space:]]*ready/status: in-review/' > "$run/ticket.md"
     git -C "$work" update-index --add --cacheinfo "100644,$(git -C "$work" hash-object -w "$run/ticket.md"),$in_repo"
@@ -389,13 +413,13 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     touched="$(git -C "$work" diff --name-only "$base" HEAD | risky_files "$work/.ticket-to-pr/plan-paths")"
   fi
   local plan_line=""
-  [ -z "$pdir" ] || plan_line="Plan: \`$PLANS/$tid/\`, $(if [ -n "$ppr" ]; then echo "reviewed in this PR"; elif [ "$reviewed" = 1 ]; then echo "reviewed and approved before the build"; else echo "not reviewed (no risky path)"; fi)."
+  [ -z "$pdir" ] || plan_line="Plan: $([ -n "$kit" ] && [ -z "$ppr" ] && echo "kept on the author's machine (not committed)" || echo "\`$PLANS/$tid/\`"), $(if [ -n "$ppr" ]; then echo "reviewed in this PR"; elif [ "$reviewed" = 1 ]; then echo "reviewed and approved before the build"; else echo "not reviewed (no risky path)"; fi)."
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
     "Gate \`scripts/check.sh\` passed locally before this PR opened (attempt $attempt, ${mins} min, no secrets)." "$run/gate.log"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change
   pr_body "$run/body" "$run/template.md" > "$run/body.md"
   if [ "$open_pr" != 1 ]; then
-    [ "$reviewed" != 1 ] || [ -n "$ppr" ] || rm -rf "$saved"
+    [ "$reviewed" != 1 ] || [ -n "$ppr" ] || done_plan
     say "DONE $tid in ${mins} min (no PR: --no-pr). Commit in $work, body $run/body.md"
     return 0
   fi
@@ -412,7 +436,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
     || { cat "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
   url="$(cd "$work" && gh pr create --base "$default" --head "$branch" --title "$tid: $title" --body-file "$run/body.md" 2>"$run/pr.log")" \
     || { cat "$run/pr.log" >&2; say "NOT DONE $tid: gh pr create failed (branch $branch is pushed)"; return 1; }
-  [ "$reviewed" != 1 ] || rm -rf "$saved"   # built: the PR carries the plan now
+  [ "$reviewed" != 1 ] || done_plan   # built: the PR carries the plan now (or the run, with a local kit)
   say "DONE $tid in ${mins} min: $url"
   echo "$url"
 }
@@ -430,6 +454,8 @@ gate_only() {  # gate_only <repo>
     git clone -q --no-checkout "$repo" "$run/gitcopy" && mv "$run/gitcopy/.git" "$run/work/.git" && rm -rf "$run/gitcopy"
     git -C "$run/work" reset -q   # index = HEAD; the working tree stays as it is
   fi
+  local kit; kit="$(kit_dir "$repo")" || true
+  [ -z "$kit" ] || kit_copy "$kit" "$run/work"
   if [ -f "$run/work/.ticket-to-pr/compose.yml" ]; then
     proj="tp-gate-$stamp"
     net="$(services_up "$run/work/.ticket-to-pr/compose.yml" "$proj")"
@@ -486,7 +512,6 @@ main() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1; shift ;;
-      --base) TP_BASE="$2"; shift 2 ;;
       --agent) agent="$2"; shift 2 ;;
       --model) TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
@@ -494,14 +519,12 @@ main() {
       --approve) PLAN_APPROVE=1; shift ;;
       --plan-pr) PLAN_TO_PR=1; shift ;;
       --gate-only) gate=1; shift ;;
-      -h|--help) sed -n '2,41p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,39p' "$0"; exit 0 ;;
       -*) die "unknown option $1" ;;
       *) break ;;
     esac
   done
   [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || die "--check goes with update or uninstall"
-  case "${TP_BASE:-}" in *[!A-Za-z0-9._/-]*|-*) die "--base takes a branch name, such as ticket-to-pr-trial" ;; esac
-  export TP_BASE="${TP_BASE:-}"
   local repo
   if [ -n "$sub" ]; then
     if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift; else repo="$(repo_here 2>/dev/null)" || repo=""; fi
@@ -513,7 +536,7 @@ main() {
   else repo="$(repo_here)" || exit 1; fi
   if [ "$gate" = 1 ]; then
     [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [<repo-dir>]"
-    [ -x "$repo/scripts/check.sh" ] || die "$repo has no executable scripts/check.sh: run install.sh first"
+    [ -x "$repo/scripts/check.sh" ] || [ -n "$(kit_dir "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
     need_docker; repo_memory "$repo"; ensure_image "$rebuild"; gate_only "$repo"; return
   fi
   [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
@@ -523,8 +546,7 @@ main() {
   TP_MODEL="${TP_MODEL:-}"
   case "$TP_MODEL" in *[!A-Za-z0-9._:/-]*) die "--model takes a model name such as sonnet or gpt-5.6-luna" ;; esac
   export TP_MODEL
-  # With --base the checkout may be a branch without the kit: the preflight checks the base branch.
-  [ -n "$TP_BASE" ] || [ -x "$repo/scripts/check.sh" ] || die "$repo has no executable scripts/check.sh: install the kit first"
+  [ -x "$repo/scripts/check.sh" ] || [ -n "$(kit_dir "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
   local tickets=() t
   for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
   set -- "${tickets[@]}"

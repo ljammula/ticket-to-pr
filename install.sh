@@ -5,7 +5,9 @@
 #   --make "<targets>"|none  the gate runs these make targets, then the stack's dependency audit.
 #            Default: when the repo has a Makefile, `check` (or `lint`) and `test`, or else `verify`
 #            or `ci`; none = the kit's own gate for the stack
-#   --local  for local/run.sh only: no GitHub Actions workflows
+#   --local  for local/run.sh only: no GitHub Actions workflows. The kit goes in .ticket-to-pr/kit/,
+#            ignored by git and never committed (a local kit), unless --commit
+#   --commit with --local: put the kit in the repo, to commit and share it (the Actions install always does)
 #   --force  replace the workflow stubs (only those)
 #   --hook   add a git pre-push hook that runs scripts/check.sh before every push
 #   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
@@ -20,12 +22,12 @@
 #   --review claude|copilot|codex|none  who reviews PRs (several: copilot,codex). Default claude,
 #            none with --local. All use AGENTS.md's Code Review Rules; only claude adds a workflow.
 # Run from anywhere:
-#   ./install.sh [--local] [--stack go|python|node] [--make "<targets>"|none] [--docs <dir>] [--review claude|copilot|codex|none] [--hook] [--force] /path/to/repo
+#   ./install.sh [--local [--commit]] [--stack go|python|node] [--make "<targets>"|none] [--docs <dir>] [--review claude|copilot|codex|none] [--hook] [--force] /path/to/repo
 #   ./install.sh --update [--check] /path/to/repo
 #   ./install.sh --uninstall [--check] /path/to/repo
 set -euo pipefail
 
-force=0; hook=0; update=0; uninstall=0; check=0; stack=""; local_only=0; review=""; make_arg="auto"; docs=""
+force=0; commit_kit=0; hook=0; update=0; uninstall=0; check=0; stack=""; local_only=0; review=""; make_arg="auto"; docs=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) force=1; shift ;;
@@ -35,10 +37,11 @@ while [ $# -gt 0 ]; do
     --check) check=1; shift ;;
     --stack) stack="${2:-}"; shift 2 ;;
     --local) local_only=1; shift ;;
+    --commit) commit_kit=1; shift ;;
     --review) review="${2:-}"; shift 2 ;;
     --make) make_arg="${2:-}"; shift 2 ;;
     --docs) docs="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -65,10 +68,38 @@ git -C "$target" rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repo: 
 
 gen="$(mktemp -d)"; trap 'rm -rf "$gen"' EXIT   # files install.sh writes before copying them
 
+# committed_kit: the repo already has a committed kit: its AGENTS.md block (or the older unmarked
+# ticket section), or a scripts/check.sh git tracks.
+committed_kit() {
+  grep -q -e 'ticket-to-pr:begin' -e '^## How to work a ticket' "$target/AGENTS.md" 2>/dev/null \
+    || [ -n "$(git -C "$target" ls-files -- scripts/check.sh 2>/dev/null)" ]
+}
+# Where the kit goes. A local kit (the default with --local) lives in .ticket-to-pr/kit/, listed in
+# .git/info/exclude: nothing is committed, and the runner copies it into each ticket's clone.
+# A committed kit (--commit, the Actions install, or a repo that already has one) goes in the repo.
+if [ "$update$uninstall" != 00 ]; then
+  [ -d "$target/.ticket-to-pr/kit" ] && kit_mode=local || kit_mode=commit
+elif [ "$local_only" = 1 ] && [ "$commit_kit" = 0 ] && ! committed_kit; then
+  kit_mode=local
+else kit_mode=commit; fi
+# One kit at a time: the runner, update and uninstall would follow the local one and leave a
+# committed one to go stale.
+if [ "$kit_mode" = commit ] && [ "$update$uninstall" = 00 ] && [ -d "$target/.ticket-to-pr/kit" ]; then
+  echo "this repo has a local kit (.ticket-to-pr/kit/): to commit the kit instead, first" >&2
+  echo "  $0 --uninstall $target   (removes only the local kit; your tickets stay)" >&2
+  echo "then install again with --commit (and copy over any edits you made to the local kit's files)." >&2
+  exit 1
+fi
+if [ "$kit_mode" = local ]; then
+  dest="$target/.ticket-to-pr/kit"
+  ign_file="$(git -C "$target" rev-parse --git-path info/exclude)"; case "$ign_file" in /*) ;; *) ign_file="$target/$ign_file" ;; esac
+  ign_label=exclude
+else dest="$target"; ign_file="$target/.gitignore"; ign_label=.gitignore; fi
+
 # The docs folder: --docs, else where the standards already are (an update), else doc/ when the
 # repo uses it, else docs/. The template says docs/; a copy of it says the repo's folder.
 if [ -z "$docs" ]; then
-  found="$(cd "$target" && find . -maxdepth 3 -name engineering-standards.md -not -path './node_modules/*' -not -path './vendor/*' 2>/dev/null | sort | head -1)"
+  found="$(cd "$dest" 2>/dev/null && find . -maxdepth 3 -name engineering-standards.md -not -path './node_modules/*' -not -path './vendor/*' 2>/dev/null | sort | head -1)" || found=""
   if [ -n "$found" ]; then docs="$(dirname "${found#./}")"
   elif [ -d "$target/doc" ] && [ ! -d "$target/docs" ]; then docs=doc
   else docs=docs; fi
@@ -84,6 +115,7 @@ if [ "$docs" != docs ]; then
     -e "s#docs/design-guide#$docs/design-guide#g" {} + && find "$rendered" -name '*.bak' -delete
   tpl="$rendered"
 fi
+[ "$kit_mode" != local ] || echo "kit       .ticket-to-pr/kit/, a local kit: the paths below are inside it, ignored by git"
 echo "docs      $docs/ (the standards: $docs/engineering-standards.md)"
 
 # Files the kit owns: the same in every repo, so --update may replace them. Everything else
@@ -98,14 +130,16 @@ KIT_OWNED=(
 
 # Lines the kit adds to a repo's .gitignore: the runner's scratch files, and plans waiting for
 # review in backlog/plans/ (a PR commits a plan with git add -f once it is built).
-IGNORED=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out backlog/plans/)
+# A local kit instead lists its folder and the tickets' in .git/info/exclude (this clone only).
+if [ "$kit_mode" = local ]; then IGNORED=(/.ticket-to-pr/ /backlog/)
+else IGNORED=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out backlog/plans/); fi
 ignore_lines() {  # ignore_lines <check 0|1>: add the missing lines, or report them; 1 if any were missing
   local line missing=0
-  [ "$1" = 1 ] || touch "$target/.gitignore"
+  [ "$1" = 1 ] || { mkdir -p "$(dirname "$ign_file")"; touch "$ign_file"; }
   for line in "${IGNORED[@]}"; do
-    grep -qxF "$line" "$target/.gitignore" 2>/dev/null && continue
+    grep -qxF "$line" "$ign_file" 2>/dev/null && continue
     missing=1
-    if [ "$1" = 1 ]; then echo "missing   .gitignore line $line"; else echo "$line" >> "$target/.gitignore"; echo "ignored   $line"; fi
+    if [ "$1" = 1 ]; then echo "missing   $ign_label line $line"; else echo "$line" >> "$ign_file"; echo "ignored   $line ($ign_label)"; fi
   done
   return "$missing"
 }
@@ -154,10 +188,10 @@ make_targets() {
 }
 
 if [ "$update" = 1 ]; then
-  [ -f "$target/scripts/check.sh" ] || { echo "no kit in $target: run install.sh without --update first" >&2; exit 1; }
+  [ -f "$dest/scripts/check.sh" ] || { echo "no kit in $target: run install.sh without --update first" >&2; exit 1; }
   changed=0
   for rel in "${KIT_OWNED[@]}"; do
-    src="$tpl/$rel"; dst="$target/$rel"
+    src="$tpl/$rel"; dst="$dest/$rel"
     if [ ! -e "$dst" ]; then
       changed=1
       if [ "$check" = 1 ]; then echo "missing   $rel"; else mkdir -p "$(dirname "$dst")"; cp "$src" "$dst"; echo "added     $rel"; fi
@@ -169,15 +203,15 @@ if [ "$update" = 1 ]; then
     fi
   done
   ignore_lines "$check" || changed=1
-  if grep -q 'ticket-to-pr:begin' "$target/AGENTS.md" 2>/dev/null; then
+  if grep -q 'ticket-to-pr:begin' "$dest/AGENTS.md" 2>/dev/null; then
     tmp="$(mktemp)"
     awk -v blk="$tpl/AGENTS-ticket-section.md" '
       /ticket-to-pr:begin/ { while ((getline l < blk) > 0) if (l ~ /ticket-to-pr:begin/ || inblk) { inblk = 1; print l; if (l ~ /ticket-to-pr:end/) inblk = 0 }; skip = 1; next }
       /ticket-to-pr:end/ { skip = 0; next }
-      !skip { print }' "$target/AGENTS.md" > "$tmp"
-    if cmp -s "$tmp" "$target/AGENTS.md"; then echo "current   AGENTS.md ticket-to-pr block"; rm -f "$tmp"
+      !skip { print }' "$dest/AGENTS.md" > "$tmp"
+    if cmp -s "$tmp" "$dest/AGENTS.md"; then echo "current   AGENTS.md ticket-to-pr block"; rm -f "$tmp"
     elif [ "$check" = 1 ]; then echo "stale     AGENTS.md ticket-to-pr block"; rm -f "$tmp"; changed=1
-    else mv "$tmp" "$target/AGENTS.md"; echo "updated   AGENTS.md ticket-to-pr block"; changed=1; fi
+    else mv "$tmp" "$dest/AGENTS.md"; echo "updated   AGENTS.md ticket-to-pr block"; changed=1; fi
   else
     echo "differs   AGENTS.md (no ticket-to-pr block markers; update its ticket section by hand)"
   fi
@@ -188,10 +222,10 @@ if [ "$update" = 1 ]; then
     src="$tpl/$rel"
     case "$rel" in
       scripts/check.sh) [ -n "$st" ] || continue; src="$here/stacks/$st/check.sh"
-                        ! grep -q '^MAKE_TARGETS=' "$target/$rel" 2>/dev/null || continue ;;  # a make gate is the repo's own
+                        ! grep -q '^MAKE_TARGETS=' "$dest/$rel" 2>/dev/null || continue ;;  # a make gate is the repo's own
       .golangci.yml) [ "$st" = go ] || continue ;;
     esac
-    if [ -e "$target/$rel" ] && ! cmp -s "$src" "$target/$rel"; then
+    if [ -e "$dest/$rel" ] && ! cmp -s "$src" "$dest/$rel"; then
       echo "differs   $rel (tuned per repo; compare with ${src#"$here"/} by hand)"
     fi
   done
@@ -209,46 +243,62 @@ if [ "$update" = 1 ]; then
   exit 0
 fi
 
+# A local kit goes whole: it is the kit's folder, never committed. Your tickets, plans and runner
+# settings in .ticket-to-pr/ and backlog/ stay, and stay ignored while anything is left there.
+if [ "$uninstall" = 1 ] && [ "$kit_mode" = local ]; then
+  if [ "$check" = 1 ]; then echo "would remove .ticket-to-pr/kit/ (the local kit, with any edits to its files)"
+  else rm -rf "$target/.ticket-to-pr/kit"; echo "removed   .ticket-to-pr/kit/ (the local kit)"; rmdir "$target/.ticket-to-pr" 2>/dev/null || true; fi
+  for line in "${IGNORED[@]}"; do
+    grep -qxF "$line" "$ign_file" 2>/dev/null || continue
+    dir="$target/${line//\//}"
+    if [ -n "$(find "$dir" -mindepth 1 -maxdepth 1 ! -name kit 2>/dev/null | head -1)" ]; then echo "kept      $ign_label line $line (${line#/} has your files)"; continue; fi
+    if [ "$check" = 1 ]; then echo "would drop $ign_label line $line"
+    else grep -vxF "$line" "$ign_file" > "$gen/exclude" || true; cp "$gen/exclude" "$ign_file"; echo "dropped   $ign_label line $line"; fi
+  done
+  echo; [ "$check" = 1 ] && echo "Nothing changed (--check)." || echo "Done. Nothing was committed, so there is nothing to commit."
+  exit 0
+fi
+
 if [ "$uninstall" = 1 ]; then
-  [ -f "$target/scripts/check.sh" ] || grep -q 'ticket-to-pr:begin' "$target/AGENTS.md" 2>/dev/null \
+  [ -f "$dest/scripts/check.sh" ] || grep -q 'ticket-to-pr:begin' "$dest/AGENTS.md" 2>/dev/null \
     || { echo "no kit in $target (no scripts/check.sh, no ticket-to-pr block in AGENTS.md)" >&2; exit 1; }
   kept=0
   gone() {  # gone <rel>: remove a file the kit put there, or say it would
-    if [ "$check" = 1 ]; then echo "would remove $1"; else rm -f "$target/$1"; echo "removed   $1"; fi
+    if [ "$check" = 1 ]; then echo "would remove $1"; else rm -f "$dest/$1"; echo "removed   $1"; fi
   }
   drop() {  # drop <rel> <the kit's copy>...: remove <rel> when it matches one of them, else keep it
     local rel="$1" want; shift
-    [ -e "$target/$rel" ] || return 0
+    [ -e "$dest/$rel" ] || return 0
     for want in "$@"; do
-      if [ -f "$want" ] && cmp -s "$want" "$target/$rel"; then gone "$rel"; return 0; fi
+      if [ -f "$want" ] && cmp -s "$want" "$dest/$rel"; then gone "$rel"; return 0; fi
     done
     echo "kept      $rel (not the kit's copy: yours, or edited since install; remove it by hand if you want)"; kept=1
   }
   # The template's files (workflow stubs, skills, standards, backlog template, settings, lint config).
   while read -r rel; do drop "$rel" "$tpl/$rel"; done < <(cd "$tpl" && find . -type f ! -name AGENTS-ticket-section.md | sed 's#^\./##' | sort)
   # The gate: a stack's, or a make gate as install.sh wrote it (rebuilt from its own two lines).
-  if [ -f "$target/scripts/check.sh" ]; then
-    gt="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$target/scripts/check.sh")"
-    gs="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$target/scripts/check.sh")"
+  if [ -f "$dest/scripts/check.sh" ]; then
+    gt="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$dest/scripts/check.sh")"
+    gs="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$dest/scripts/check.sh")"
     sed -e "s|@TARGETS@|$gt|" -e "s|@STACK@|$gs|" "$here/stacks/make/check.sh" > "$gen/make-check.sh"
     drop scripts/check.sh "$here"/stacks/go/check.sh "$here"/stacks/python/check.sh "$here"/stacks/node/check.sh "$gen/make-check.sh"
   fi
   echo '@AGENTS.md' > "$gen/CLAUDE.md"; drop CLAUDE.md "$gen/CLAUDE.md"
   # AGENTS.md: take out the kit's block (and the blank line before it); the file goes too when only
   # the stub install.sh wrote is left.
-  if grep -q 'ticket-to-pr:begin' "$target/AGENTS.md" 2>/dev/null; then
+  if grep -q 'ticket-to-pr:begin' "$dest/AGENTS.md" 2>/dev/null; then
     awk '{ line[NR] = $0 } END {
            for (i = 1; i <= NR; i++) {
              if (line[i] ~ /ticket-to-pr:begin/) { if (n && out[n] == "") n--; skip = 1 }
              if (!skip) out[++n] = line[i]
              if (line[i] ~ /ticket-to-pr:end/) skip = 0
            }
-           for (i = 1; i <= n; i++) print out[i] }' "$target/AGENTS.md" > "$gen/AGENTS.md"
+           for (i = 1; i <= n; i++) print out[i] }' "$dest/AGENTS.md" > "$gen/AGENTS.md"
     printf '# AGENTS.md\n\nDescribe the repo, its layout and its commands here.\n' > "$gen/stub.md"
     if cmp -s "$gen/AGENTS.md" "$gen/stub.md" || [ ! -s "$gen/AGENTS.md" ]; then gone AGENTS.md
     elif [ "$check" = 1 ]; then echo "would edit AGENTS.md (take out the ticket-to-pr block)"
-    else cp "$gen/AGENTS.md" "$target/AGENTS.md"; echo "edited    AGENTS.md (took out the ticket-to-pr block)"; fi
-  elif grep -q '^## How to work a ticket' "$target/AGENTS.md" 2>/dev/null; then
+    else cp "$gen/AGENTS.md" "$dest/AGENTS.md"; echo "edited    AGENTS.md (took out the ticket-to-pr block)"; fi
+  elif grep -q '^## How to work a ticket' "$dest/AGENTS.md" 2>/dev/null; then
     echo "kept      AGENTS.md (an old ticket section with no markers: take it out by hand)"; kept=1
   fi
   # .gitignore: the kit's lines.
@@ -268,7 +318,7 @@ if [ "$uninstall" = 1 ]; then
   # Folders the kit made, when they are empty now (rmdir removes nothing else).
   if [ "$check" = 0 ]; then
     for dir in .claude/skills/tdd .claude/skills/before-done .claude/skills .claude .github/workflows .github scripts "$docs" backlog; do
-      rmdir "$target/$dir" 2>/dev/null || true
+      rmdir "$dest/$dir" 2>/dev/null || true
     done
   fi
   # What is the repo's own and stays.
@@ -305,7 +355,7 @@ if [ -n "$targets" ]; then
 else echo "gate      the kit's $stack gate (stacks/$stack/check.sh)"; fi
 
 copy() {  # copy <relative path>
-  local rel="$1" src="$tpl/$1" dst="$target/$1"
+  local rel="$1" src="$tpl/$1" dst="$dest/$1"
   if [ "$rel" = scripts/check.sh ]; then  # the gate: the repo's make targets, or the kit's for the stack
     if [ -n "$targets" ]; then
       src="$gen/check.sh"; sed -e "s|@TARGETS@|$targets|" -e "s|@STACK@|$stack|" "$here/stacks/make/check.sh" > "$src"
@@ -331,28 +381,31 @@ copy() {  # copy <relative path>
   copy "$rel"
 done
 copy scripts/check.sh
-chmod +x "$target/scripts/check.sh"
+chmod +x "$dest/scripts/check.sh"
 
-if [ ! -f "$target/AGENTS.md" ]; then
-  printf '# AGENTS.md\n\nDescribe the repo, its layout and its commands here.\n' > "$target/AGENTS.md"
-  echo "added     AGENTS.md (fill in the repo description)"
+if [ ! -f "$dest/AGENTS.md" ]; then
+  printf '# AGENTS.md\n\nDescribe the repo, its layout and its commands here.\n' > "$dest/AGENTS.md"
+  if [ "$kit_mode" = local ] && [ -f "$target/AGENTS.md" ]; then echo "added     AGENTS.md (the agent reads the repo's AGENTS.md, then this)"
+  else echo "added     AGENTS.md (fill in the repo description)"; fi
 fi
-if grep -q 'ticket-to-pr:begin' "$target/AGENTS.md"; then
+if grep -q 'ticket-to-pr:begin' "$dest/AGENTS.md"; then
   echo "kept      AGENTS.md ticket-to-pr block (exists; --update refreshes it)"
-elif grep -q '^## How to work a ticket' "$target/AGENTS.md"; then
+elif grep -q '^## How to work a ticket' "$dest/AGENTS.md"; then
   echo "kept      AGENTS.md ticket section (old, unmarked: replace it with template/AGENTS-ticket-section.md by hand)"
 else
-  cat "$tpl/AGENTS-ticket-section.md" >> "$target/AGENTS.md"; echo "appended  AGENTS.md ticket section"
+  cat "$tpl/AGENTS-ticket-section.md" >> "$dest/AGENTS.md"; echo "appended  AGENTS.md ticket section"
 fi
 # CLAUDE.md points Claude Code at AGENTS.md; other agents read AGENTS.md themselves. Added when
 # Claude is in use: on Actions (the @claude workflow) or as a reviewer.
-if [ -f "$target/CLAUDE.md" ]; then :
-elif [ "$local_only" = 0 ] || reviews claude; then echo '@AGENTS.md' > "$target/CLAUDE.md"; echo "added     CLAUDE.md"
+if [ -f "$dest/CLAUDE.md" ]; then :
+elif [ "$local_only" = 0 ] || [ "$kit_mode" = local ] || reviews claude; then echo '@AGENTS.md' > "$dest/CLAUDE.md"; echo "added     CLAUDE.md"
 else echo "skipped   CLAUDE.md (Claude not in use; if someone uses Claude Code here: echo @AGENTS.md > CLAUDE.md)"; fi
 
 ignore_lines 0 || true
 
-if [ "$hook" = 1 ]; then
+if [ "$hook" = 1 ] && [ "$kit_mode" = local ]; then
+  echo "skipped   pre-push hook (a local kit has no gate in the repo: ticket-to-pr --gate-only runs it)"
+elif [ "$hook" = 1 ]; then
   hooks="$(git -C "$target" rev-parse --git-path hooks)"
   case "$hooks" in /*) ;; *) hooks="$target/$hooks" ;; esac
   if [ -e "$hooks/pre-push" ]; then
@@ -382,6 +435,27 @@ fi
 if reviews codex; then
   echo "  codex:   connect the repo to Codex (chatgpt.com/codex), then in Codex settings > Code review turn on"
   echo "           code review for the repo and Automatic review. One-off: comment '@codex review' on a PR."
+fi
+
+if [ "$kit_mode" = local ]; then
+cat <<MSG
+
+Local kit: in .ticket-to-pr/kit/, ignored by git (.git/info/exclude), never committed. Each
+ticket's clone gets a copy; its PR carries only the change. Tickets go in backlog/ (also ignored):
+copy .ticket-to-pr/kit/backlog/TEMPLATE.md.
+
+Next, in this order:
+  1. .ticket-to-pr/kit/scripts/check.sh: $(if [ -n "$targets" ]; then echo "it runs make $targets. Check those are the repo's full
+     lint and unit tests (change MAKE_TARGETS if not)."; else echo "if the repo already has a full check (a CI job), make check.sh run
+     that instead. See INSTALL.md."; fi)
+  2. Optional: .ticket-to-pr/compose.yml for local services the tests need (no keys).
+  3. Prove it: ticket-to-pr --gate-only, until it prints GATE PASSED.
+  4. .ticket-to-pr/kit/AGENTS.md: the agent reads the repo's own AGENTS.md (if any), then this one.
+     Describe the repo there if the repo has no AGENTS.md of its own.
+  5. Run tickets, from the repo: ticket-to-pr T-001   (and ticket-to-pr doctor, any time)
+To share the kit with the team instead, reinstall with --commit and merge it (INSTALL.md).
+MSG
+exit 0
 fi
 
 if [ "$local_only" = 1 ]; then

@@ -51,7 +51,7 @@ for name in "${names[@]}"; do
   example="$(git -C "$repo" rev-parse HEAD)"
   git -C "$repo" remote add origin "$origin" && git -C "$repo" push -q origin main && git -C "$repo" remote set-head origin -a >/dev/null
 
-  out="$("$ROOT/install.sh" --local --review none "$repo" 2>&1)"; st=$?
+  out="$("$ROOT/install.sh" --local --commit --review none "$repo" 2>&1)"; st=$?
   check "$name: install.sh succeeds" "$st" 0
   [ "$st" = 0 ] || { printf '%s\n' "$out" | tail -5; continue; }
 
@@ -116,8 +116,29 @@ for name in "${names[@]}"; do
   esac
 
   # Uninstall: the kit's files go and the repo's own files are as they were (gate output ignored).
+  cp "$repo/scripts/check.sh" "$TMP/$name-gate"
   "$ROOT/install.sh" --uninstall "$repo" >/dev/null 2>&1
   check "$name: uninstall puts the example back" "$(git -C "$repo" diff --name-only "$example" | paste -sd, -)" ""
+
+  # The local kit (the default with --local): the same gate, and nothing for git to see.
+  git -C "$repo" reset -q --hard "$example"; git -C "$repo" clean -qfdx
+  "$ROOT/install.sh" --local --review none "$repo" >/dev/null 2>&1
+  check "$name: local kit: git sees nothing" "$(git -C "$repo" status --porcelain)" ""
+  check "$name: local kit: complete" "$(kit_missing "$repo/.ticket-to-pr/kit")" ""
+  check "$name: local kit: the same gate as a committed install" \
+    "$(cmp -s "$TMP/$name-gate" "$repo/.ticket-to-pr/kit/scripts/check.sh" && echo same)" same
+  case "$mode" in
+    native)
+      cp -R "$repo" "$TMP/$name-lk"; kit_copy "$repo/.ticket-to-pr/kit" "$TMP/$name-lk"
+      gate="$(cd "$TMP/$name-lk" && LINT_BASE="$root" ./scripts/check.sh 2>&1)"; st=$?
+      check "$name: local kit: the gate passes" "$st" 0
+      [ "$st" = 0 ] || printf '%s\n' "$gate" | tail -20 ;;
+    box)
+      "$ROOT/local/run.sh" --gate-only "$repo" >/dev/null 2>&1; st=$?
+      check "$name: local kit: the gate passes in the box" "$st" 0 ;;
+  esac
+  "$ROOT/install.sh" --uninstall "$repo" >/dev/null 2>&1
+  check "$name: local kit: uninstall leaves nothing" "$(git -C "$repo" status --porcelain --ignored)" ""
 done
 
 echo

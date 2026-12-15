@@ -23,6 +23,8 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `install.sh` | Install (`--local`, `--stack`), refresh (`--update`), health check (`--update --check`) | people and agents |
 | `local/run.sh`, `local/live.sh`, `local/lib/`, `local/agents/` | The local runner (the Mac is the main runner) | `run.sh` |
 | `local/lib/prbody.sh` | PR bodies: the runner's parts, poured into the repo's PR template when it has one | `run.sh` |
+| `local/lib/kit.sh` | The local kit: a repo's ignored `.ticket-to-pr/kit/`, copied into each clone and kept out of the commit | `run.sh` |
+| `local/lib/doctor.sh` | `ticket-to-pr doctor`: read-only checks of the Mac and the repo, each with its fix | `run.sh` |
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions and of install.sh's gate choice | `lint.yml`, you |
 | `examples/<name>/` | Tiny example repos, one per shape the kit must handle, each with an `expect` file | `tests/examples.sh` |
 | `tests/examples.sh` | Installs the kit into a copy of each example, checks `expect`, runs the gate (`--box`: in the runner's container) | `lint.yml`, you |

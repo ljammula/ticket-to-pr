@@ -23,17 +23,24 @@ curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh |
 Leave out `--local` to run tickets on GitHub Actions instead of your Mac.
 
 This puts the kit in `~/.ticket-to-pr`. On a Mac with `--local`, it also installs what the runner
-needs (colima, docker, jq, gh) and creates its VM, skipping anything you already have. Then it
-adds the kit's files to the repo. It never overwrites a file.
+needs (colima, docker, jq, gh) and creates its VM, skipping anything you already have.
+
+With `--local`, the kit's files for this repo go in `.ticket-to-pr/kit/`, which git ignores (through
+`.git/info/exclude`, which is never committed). Nothing is added to the repo and there is no
+install PR. Each ticket's clone gets a copy of the kit, and the PR carries only the change. Your
+tickets go in `backlog/`, which is ignored too.
 
 Then finish the setup:
 
-1. **Make `scripts/check.sh` the repo's real check.** If the repo already has one (`make verify`,
-   a CI job), call it from there.
-2. **Prove it works:** `ticket-to-pr --gate-only` and repeat until it prints
-   `GATE PASSED`.
-3. **Describe the repo** at the top of `AGENTS.md`: what it does, its layout, its commands.
-4. **Open a PR** with these changes and merge it.
+1. **Make `.ticket-to-pr/kit/scripts/check.sh` the repo's real check.** If the repo already has
+   one (`make verify`, a CI job), call it from there. The install picks the repo's make targets
+   when it has them.
+2. **Prove it works:** `ticket-to-pr --gate-only` and repeat until it prints `GATE PASSED`.
+3. **Check it:** `ticket-to-pr doctor`.
+
+To share the kit with your team, so everyone runs the same reviewed gate and the PR reviewer
+reads the kit's review rules, add `--commit`: the kit's files then go in the repo, and you merge
+them through a PR. GitHub Actions always works this way.
 
 On GitHub Actions, you also set a few secrets and turn on branch protection. The install prints
 the list.
@@ -56,8 +63,8 @@ Pick one:
 
 ## Run a ticket
 
-1. Copy `backlog/TEMPLATE.md` to `backlog/T-001-short-name.md`. Fill it in, set `status: ready`
-   and merge it.
+1. Copy `.ticket-to-pr/kit/backlog/TEMPLATE.md` to `backlog/T-001-short-name.md`, fill it in
+   and set `status: ready`. (With a committed kit: copy `backlog/TEMPLATE.md` and merge the ticket.)
 2. Run it:
 
    ```bash
