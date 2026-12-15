@@ -294,6 +294,18 @@ nk="$TMP/no-kit"; git init -q "$nk"; echo x > "$nk/a"; git -C "$nk" add -A; git 
 out="$(DOC_FAIL=0; doctor_repo "$nk" 2>&1; echo "fails=$DOC_FAIL")"
 has   "doctor: a repo with no kit is a blocker" "$out" "fails=1"
 
+# In an agent's sandbox (Codex workspace-write) the runner's socket refuses with "permission denied",
+# the keychain reads as empty and GitHub is unreachable: doctor names the sandbox and stops there.
+sbx="$TMP/sbx"; mkdir -p "$sbx/.colima/ticket-to-pr"; : > "$sbx/.colima/ticket-to-pr/colima.yaml"; : > "$sbx/.colima/ticket-to-pr/docker.sock"
+out="$( (HOME="$sbx"; DOCKER_HOST=""; docker() { echo "permission denied while trying to connect to the docker API at unix://$HOME/.colima/ticket-to-pr/docker.sock" >&2; return 1; }
+         DOC_FAIL=0; doctor "" claude; echo "exit=$?") 2>&1)"
+has   "doctor: a sandbox is named as the cause" "$out" "❌ this terminal's sandbox blocks ticket-to-pr"
+has   "doctor: and says how to get out of it" "$out" "--sandbox danger-full-access"
+case "$out" in *"no Claude token"*|*"VM is stopped"*) fail "doctor: no false token or VM finding in a sandbox" ;; *) ok "doctor: no false token or VM finding in a sandbox" ;; esac
+has   "doctor: a sandbox blocks a run" "$out" "exit=1"
+out="$( (HOME="$sbx"; DOCKER_HOST=""; docker() { return 1; }; DOC_FAIL=0; doctor_sandboxed && echo sandboxed) 2>&1)"
+check "doctor: a stopped VM is not a sandbox" "$out" ""
+
 # Dispatch, with the subcommands stubbed: which one, for which repo, with --check?
 stub_sub() {  # stub_sub <dir> <args...>
   local dir="$1"; shift

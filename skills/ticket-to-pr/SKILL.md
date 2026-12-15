@@ -20,7 +20,8 @@ that work yourself skips those checks.
 
 ## Run
 
-1. In the repo's root: `ticket-to-pr doctor`. On a ❌, show its fix and stop. No
+1. In the repo's root: `ticket-to-pr doctor`. On a ❌, show its fix and stop. If it names your
+   terminal's sandbox, ticket-to-pr has to run outside it: ask the user to approve that. No
    `ticket-to-pr` command at all: the setup is
    `curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local`;
    offer it, do not run it.

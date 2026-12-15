@@ -28,6 +28,16 @@ doctor_command() {
   else warn "command ticket-to-pr is not on PATH"; hint "bash ${HERE%/local}/get.sh --local, then the PATH line it prints"; fi
 }
 
+# doctor_sandboxed: this terminal is an agent's sandbox (Codex's workspace-write, for one): the
+# runner's socket is there but refuses with "permission denied". There the keychain also reads as
+# empty and GitHub is unreachable, so the other checks would report a missing token and a stopped VM.
+doctor_sandboxed() {
+  local sock="$HOME/.colima/ticket-to-pr/docker.sock" err
+  [ -z "${DOCKER_HOST:-}" ] && [ -e "$sock" ] || return 1
+  err="$(docker -H "unix://$sock" info 2>&1 >/dev/null)" && return 1
+  grep -qi 'permission denied' <<< "$err"
+}
+
 # doctor_docker: docker answers (the runner's VM starts itself on a run, so a stopped VM only warns).
 doctor_docker() {
   local vm="$HOME/.colima/ticket-to-pr"
@@ -130,6 +140,11 @@ doctor_repo() {
 # doctor <repo or empty> <agent>: every check, then a verdict. Exit 1 when something blocks a run.
 doctor() {
   local repo="$1" agent="$2" up=1
+  if doctor_sandboxed; then
+    bad "this terminal's sandbox blocks ticket-to-pr: from here it cannot reach the runner's VM, the keychain or GitHub"
+    hint "run ticket-to-pr outside the sandbox: in Codex, approve the command when asked, or start Codex with --sandbox danger-full-access"
+    echo; echo "The other checks are skipped: in the sandbox they would all fail."; return 1
+  fi
   doctor_kit
   doctor_command
   doctor_docker || up=0
