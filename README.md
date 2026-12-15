@@ -152,7 +152,7 @@ stay. Nothing is committed: review the diff and open a PR.
 From a Mac (the local runner), when no repo uses it any more:
 
 ```bash
-docker rmi ticket-to-pr-agent:2; docker volume rm tp-cache tp-live-cache   # the image and tool caches
+docker rmi ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm tp-cache tp-live-cache   # the image and tool caches
 colima delete ticket-to-pr                                                 # the runner's VM
 rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr ~/.local/bin/ticket-to-pr      # run logs, certificates, the kit, the command
 security delete-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN   # once per key you saved
