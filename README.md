@@ -66,8 +66,10 @@ builds without waiting. See [Plan before code](local/README.md#plan-before-code)
 
 **From your agent's terminal.** `get.sh --local` links the `ticket-to-pr` skill into `~/.claude/skills`,
 `~/.codex/skills` and `~/.copilot/skills`, for the agents you have. Say "run T-003 with ticket-to-pr": the agent
-starts the run and reports the PR, the waiting plan or the failure. It never does the ticket's work, approves a
-plan only when you say so, and otherwise works as usual. Codex's default sandbox blocks the runner: run
+starts the run and reports the PR or the failure. A waiting plan comes to you in the chat: the approach, each
+design question with its pick, the phases. Answer there ("go", "Q1 B, then build", "revise: ..."); the agent turns
+that into `--approve` or `feedback.md`. It never does the ticket's work, approves a plan only when you say so,
+and otherwise works as usual. Codex's default sandbox blocks the runner; `ticket-to-pr doctor` says so: run
 ticket-to-pr outside it. See [`skills/ticket-to-pr/SKILL.md`](skills/ticket-to-pr/SKILL.md).
 
 ## Limits
