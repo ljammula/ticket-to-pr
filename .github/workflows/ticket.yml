@@ -230,7 +230,8 @@ jobs:
           [ -z "$bad" ] || { echo "::error::the agent changed protected paths: $bad"; exit 1; }
           deleted="$(git diff --cached --name-only --diff-filter=D | grep -E "$TEST_FILE" || true)"
           [ -z "$deleted" ] || { echo "::error::the agent deleted tests: $deleted"; exit 1; }
-          if git diff --cached -U0 | grep -E '^\+' | grep -E "$SKIP_ADDED"; then
+          # Code only, as local/lib/guard.sh: a plan or a doc may quote the rule ("no t.Skip").
+          if git diff --cached -U0 -- . ':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst' | grep -E '^\+' | grep -E "$SKIP_ADDED"; then
             echo "::error::the agent added a skipped or focused test"; exit 1
           fi
 
