@@ -56,6 +56,24 @@ ticket-to-pr --gate-only                    # just run the gate
 A ticket is its id (`T-001`) or its file. Set your usual agent and model once, in `~/.zshrc`:
 `export TP_AGENT=copilot` and `export TP_MODEL=<name>`; `--agent` and `--model` still win.
 
+### Trying it before the kit is on the default branch
+
+Tickets start from origin's default branch, which must have the kit merged. To try the kit first
+without touching it, merge the install into a branch of its own and point tickets at it:
+
+```bash
+git switch -c ticket-to-pr-trial      # from the default branch
+bash ~/.ticket-to-pr/get.sh --local   # install the kit; commit it
+git push -u origin ticket-to-pr-trial
+export TP_BASE=ticket-to-pr-trial     # or --base ticket-to-pr-trial on each run
+ticket-to-pr doctor
+ticket-to-pr T-001                    # its PR targets ticket-to-pr-trial
+```
+
+Every PR then targets the trial branch, so `main` is untouched. Merging ticket PRs into the trial
+branch keeps it moving. When the trial ends, open one PR from the trial branch to the default
+branch with the kit and the work you keep, or delete the branch. Then `unset TP_BASE`.
+
 `ticket-to-pr` is a two-line command that `get.sh --local` puts in `~/.local/bin`; it runs
 `~/.ticket-to-pr/local/run.sh`. Without it, or from another folder, the long form works:
 `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`. To add the command to an older
@@ -64,6 +82,7 @@ install, run `bash ~/.ticket-to-pr/get.sh --local` in the repo (it changes nothi
 | Option | What it does |
 |---|---|
 | `--agent claude\|codex\|copilot` | Which agent works the ticket. Default: `TP_AGENT`, else `claude`. |
+| `--base <branch>` | Start from that branch and open the PR against it, instead of the default branch. Default: `TP_BASE`. For a trial before the kit is on `main`; see below. |
 | `--model <name>` | The agent's model. Default: the agent's own. A name the agent doesn't offer fails the ticket. |
 | `--no-pr` | Stop after the commit, without pushing. |
 | `--approve` | Build a plan you have reviewed. See [Review a plan](#review-a-plan). |

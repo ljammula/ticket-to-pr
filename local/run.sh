@@ -11,7 +11,9 @@
 #   ticket-to-pr update [--check]          update the kit, then this repo's kit files (install.sh --update)
 #   ticket-to-pr uninstall [--check]       take the kit out of this repo (install.sh --uninstall)
 #   options: --agent <name> --model <model> --no-pr --rebuild
-#   defaults: TP_AGENT (else claude) and TP_MODEL, e.g. in your shell profile
+#            --base <branch>  start from that branch and open PRs against it (e.g. a trial branch
+#                             with the kit merged), instead of the default branch
+#   defaults: TP_AGENT (else claude), TP_MODEL and TP_BASE, e.g. in your shell profile
 #
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
@@ -99,6 +101,16 @@ build_parts() {
   } > "$d/verify"
 }
 
+# base_branch <repo>: the branch tickets start from and open PRs against: TP_BASE (--base), else
+# origin's default branch, else (no origin) the checked-out branch.
+base_branch() {
+  local b="${TP_BASE:-}"
+  if [ -z "$b" ] && git -C "$1" remote get-url origin >/dev/null 2>&1; then
+    b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"; b="${b:-main}"
+  fi
+  printf '%s' "${b:-$(git -C "$1" symbolic-ref --short HEAD)}"
+}
+
 # repo_here: the git repo of the current folder.
 repo_here() {
   git rev-parse --show-toplevel 2>/dev/null || { say "error: not in a git repo: cd into the repo, or name it first"; return 1; }
@@ -139,11 +151,13 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
   origin="$(git -C "$repo" remote get-url origin 2>/dev/null || true)"
   if [ -n "$origin" ]; then
     git -C "$repo" fetch -q origin
-    default="$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"
-    default="${default:-main}"
-    base="$(git -C "$repo" rev-parse "origin/$default")"
+    default="$(base_branch "$repo")"
+    base="$(git -C "$repo" rev-parse -q --verify "origin/$default^{commit}")" \
+      || { say "NOT DONE $ticket: origin has no branch $default: push it first"; rm -rf "$run"; return 1; }
   else
-    default="$(git -C "$repo" symbolic-ref --short HEAD)"; base="$(git -C "$repo" rev-parse HEAD)"
+    default="$(base_branch "$repo")"
+    base="$(git -C "$repo" rev-parse -q --verify "$default^{commit}")" \
+      || { say "NOT DONE $ticket: no branch $default"; rm -rf "$run"; return 1; }
   fi
   git clone -q --no-hardlinks "$repo" "$work"
   [ -z "$origin" ] || git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*"
@@ -472,6 +486,7 @@ main() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1; shift ;;
+      --base) TP_BASE="$2"; shift 2 ;;
       --agent) agent="$2"; shift 2 ;;
       --model) TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
@@ -479,12 +494,14 @@ main() {
       --approve) PLAN_APPROVE=1; shift ;;
       --plan-pr) PLAN_TO_PR=1; shift ;;
       --gate-only) gate=1; shift ;;
-      -h|--help) sed -n '2,39p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,41p' "$0"; exit 0 ;;
       -*) die "unknown option $1" ;;
       *) break ;;
     esac
   done
   [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || die "--check goes with update or uninstall"
+  case "${TP_BASE:-}" in *[!A-Za-z0-9._/-]*|-*) die "--base takes a branch name, such as ticket-to-pr-trial" ;; esac
+  export TP_BASE="${TP_BASE:-}"
   local repo
   if [ -n "$sub" ]; then
     if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift; else repo="$(repo_here 2>/dev/null)" || repo=""; fi
@@ -506,7 +523,8 @@ main() {
   TP_MODEL="${TP_MODEL:-}"
   case "$TP_MODEL" in *[!A-Za-z0-9._:/-]*) die "--model takes a model name such as sonnet or gpt-5.6-luna" ;; esac
   export TP_MODEL
-  [ -x "$repo/scripts/check.sh" ] || die "$repo has no executable scripts/check.sh: install the kit first"
+  # With --base the checkout may be a branch without the kit: the preflight checks the base branch.
+  [ -n "$TP_BASE" ] || [ -x "$repo/scripts/check.sh" ] || die "$repo has no executable scripts/check.sh: install the kit first"
   local tickets=() t
   for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
   set -- "${tickets[@]}"
