@@ -205,5 +205,41 @@ check "build_context: the Dockerfile and only the .crt files" "$(cd "$TMP/ctx" &
 build_context "$TMP/ctx2" "$TMP/nope"
 check "build_context: no certificates, an empty ca/ for the Dockerfile's COPY" "$([ -d "$TMP/ctx2/ca" ] && find "$TMP/ctx2/ca" -type f | wc -l | tr -d ' ')" 0
 
+# --- the short command: repo from the current folder, tickets by id, TP_AGENT ----------------------
+sr="$(cd "$TMP" && pwd -P)/short"; git init -q "$sr"; mkdir -p "$sr/backlog" "$sr/scripts" "$sr/sub"
+printf '#!/bin/sh\n' > "$sr/scripts/check.sh"; chmod +x "$sr/scripts/check.sh"
+for f in T-001-remove-list T-002-add-x T-0021-other; do echo "id: ${f%%-[a-z]*}" > "$sr/backlog/$f.md"; done
+echo x > "$sr/notes.md"
+check "find_ticket: an id" "$(find_ticket "$sr" T-001)" "$sr/backlog/T-001-remove-list.md"
+check "find_ticket: an id in lower case" "$(find_ticket "$sr" t-001)" "$sr/backlog/T-001-remove-list.md"
+check "find_ticket: T-002 is not T-0021" "$(find_ticket "$sr" T-002)" "$sr/backlog/T-002-add-x.md"
+check "find_ticket: a path from the repo" "$(find_ticket "$sr" backlog/T-002-add-x.md)" "$sr/backlog/T-002-add-x.md"
+check "find_ticket: a path from here" "$(cd "$sr/backlog" && find_ticket "$sr" T-001-remove-list.md)" "$sr/backlog/T-001-remove-list.md"
+check "find_ticket: a path through a symlinked folder (macOS /var) is the repo's" "$(find_ticket "$sr" "$TMP/short/backlog/T-002-add-x.md")" "$sr/backlog/T-002-add-x.md"
+check "find_ticket: unknown id fails" "$(find_ticket "$sr" T-999 >/dev/null 2>&1; echo $?)" 1
+has   "find_ticket: says where it looked" "$(find_ticket "$sr" T-999 2>&1)" "no ticket T-999 in $sr/backlog/"
+echo "id: T-001" > "$sr/backlog/T-001-again.md"
+has   "find_ticket: an id with two files is refused" "$(find_ticket "$sr" T-001 2>&1)" "T-001 matches several tickets"
+rm "$sr/backlog/T-001-again.md"
+
+# main, with everything after the argument checks stubbed: what would it work, where, with whom?
+stub_main() {  # stub_main <dir to run in> <args...>: prints agent|repo|tickets
+  local dir="$1"; shift
+  ( cd "$dir" || exit 9
+    load_agent() { :; }; agent_check() { :; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
+    work_ticket() { printf '%s|%s|%s\n' "$1" "$2" "${3#"$2"/}"; }
+    gate_only() { printf 'gate|%s\n' "$1"; }
+    main "$@" 2>&1 | grep -v 'tickets done' )
+}
+check "main: repo from the current folder, ticket by id" "$(stub_main "$sr/sub" T-001)" "claude|$sr|backlog/T-001-remove-list.md"
+check "main: several ids" "$(stub_main "$sr" T-001 T-002 | wc -l | tr -d ' ')" 2
+check "main: TP_AGENT is the default agent" "$(TP_AGENT=copilot stub_main "$sr" T-002)" "copilot|$sr|backlog/T-002-add-x.md"
+check "main: --agent beats TP_AGENT" "$(TP_AGENT=copilot stub_main "$sr" --agent codex T-002)" "codex|$sr|backlog/T-002-add-x.md"
+check "main: the long form still works" "$(stub_main "$TMP" "$sr" "$sr/backlog/T-002-add-x.md")" "claude|$sr|backlog/T-002-add-x.md"
+check "main: --gate-only in the repo" "$(stub_main "$sr/sub" --gate-only)" "gate|$sr"
+has   "main: outside a repo, says to cd in" "$(stub_main "$TMP" T-001)" "not in a git repo"
+has   "main: an unknown ticket stops before any work" "$(stub_main "$sr" T-001 T-999)" "no ticket T-999"
+case "$(stub_main "$sr" T-001 T-999)" in *"claude|"*) fail "main: no ticket worked when one is unknown" ;; *) ok "main: no ticket worked when one is unknown" ;; esac
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

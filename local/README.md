@@ -44,16 +44,26 @@ In the repo, these optional files tell the runner more. The agent cannot change 
 
 ## Run tickets
 
+From inside the repo:
+
 ```bash
-~/.ticket-to-pr/local/run.sh /path/to/repo backlog/T-001-thing.md                 # Claude, its default model
-~/.ticket-to-pr/local/run.sh --agent codex /path/to/repo backlog/T-00*.md         # several tickets, in turn
-~/.ticket-to-pr/local/run.sh --agent claude --model sonnet /path/to/repo T-002.md # pick the model
-~/.ticket-to-pr/local/run.sh --gate-only /path/to/repo                            # just run the gate
+ticket-to-pr T-001                          # the ticket backlog/T-001-*.md; Claude, its default model
+ticket-to-pr T-001 T-002 T-003              # several tickets, in turn
+ticket-to-pr --agent codex --model gpt-5.6-luna T-002   # pick the agent and model
+ticket-to-pr --gate-only                    # just run the gate
 ```
+
+A ticket is its id (`T-001`) or its file. Set your usual agent and model once, in `~/.zshrc`:
+`export TP_AGENT=copilot` and `export TP_MODEL=<name>`; `--agent` and `--model` still win.
+
+`ticket-to-pr` is a two-line command that `get.sh --local` puts in `~/.local/bin`; it runs
+`~/.ticket-to-pr/local/run.sh`. Without it, or from another folder, the long form works:
+`~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`. To add the command to an older
+install, run `bash ~/.ticket-to-pr/get.sh --local` in the repo (it changes nothing that exists).
 
 | Option | What it does |
 |---|---|
-| `--agent claude\|codex\|copilot` | Which agent works the ticket. Default: `claude`. |
+| `--agent claude\|codex\|copilot` | Which agent works the ticket. Default: `TP_AGENT`, else `claude`. |
 | `--model <name>` | The agent's model. Default: the agent's own. A name the agent doesn't offer fails the ticket. |
 | `--no-pr` | Stop after the commit, without pushing. |
 | `--approve` | Build a plan you have reviewed. See [Review a plan](#review-a-plan). |
