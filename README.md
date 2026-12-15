@@ -15,6 +15,8 @@ Write a ticket in markdown. An agent plans it, builds it and opens a pull reques
 +----------------------------+      +------------------------------------+
 ```
 
+![A real run on a sample Go repo: the plan waits, then --approve builds it](docs/demo/demo.gif)
+
 - **Agents:** Claude Code, Codex or GitHub Copilot, on your own subscription.
 - **Stacks:** Go, Python, Node.
 - **Where:** your Mac (the agent cannot reach your keys), or GitHub Actions.
