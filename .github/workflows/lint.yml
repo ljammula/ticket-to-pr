@@ -24,3 +24,16 @@ jobs:
           shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh tests/*.sh
       - name: runner tests
         run: bash tests/local.sh && bash tests/install.sh
+
+  examples:
+    # Installs the kit into each example repo (examples/) and runs the gate it installs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable   # the newest patch: the gate audits the standard library too
+      - uses: astral-sh/setup-uv@v7
+      - name: examples
+        run: bash tests/examples.sh
