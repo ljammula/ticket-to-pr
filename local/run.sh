@@ -7,6 +7,9 @@
 #   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
 #   ticket-to-pr --gate-only               run the repo's scripts/check.sh in the box, as tickets do
 #                                          (working tree as it is, compose services up); for installs
+#   ticket-to-pr doctor                    is this Mac and this repo ready? changes nothing
+#   ticket-to-pr update [--check]          update the kit, then this repo's kit files (install.sh --update)
+#   ticket-to-pr uninstall [--check]       take the kit out of this repo (install.sh --uninstall)
 #   options: --agent <name> --model <model> --no-pr --rebuild
 #   defaults: TP_AGENT (else claude) and TP_MODEL, e.g. in your shell profile
 #
@@ -43,6 +46,8 @@ set -euo pipefail
 . "$HERE/lib/plan.sh"
 # shellcheck source=local/lib/prbody.sh
 . "$HERE/lib/prbody.sh"
+# shellcheck source=local/lib/doctor.sh
+. "$HERE/lib/doctor.sh"
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate log]
   local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root."
@@ -424,6 +429,30 @@ gate_only() {  # gate_only <repo>
   return "$status"
 }
 
+# The subcommands: sub_<name> <repo or empty> <agent> <check 0|1>.
+sub_doctor() { doctor "$1" "$2"; }
+sub_uninstall() {
+  [ -n "$1" ] || die "not in a git repo: cd into the repo to uninstall from, or name it"
+  local c=(); [ "$3" = 0 ] || c=(--check)
+  exec "${HERE%/local}/install.sh" --uninstall ${c[@]+"${c[@]}"} "$1"
+}
+sub_update() {
+  local kit="${HERE%/local}" behind
+  if ! git -C "$kit" rev-parse --git-dir >/dev/null 2>&1; then say "kit in $kit is not a git checkout: not updated"
+  elif [ -n "$(git -C "$kit" status --porcelain)" ]; then say "kit in $kit has local changes: not updated"
+  elif ! git -C "$kit" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then say "kit in $kit follows no GitHub branch: not updated"
+  elif ! git -C "$kit" fetch -q; then say "could not reach GitHub: kit not updated"
+  else
+    behind="$(git -C "$kit" rev-list --count 'HEAD..@{u}' 2>/dev/null || echo 0)"
+    if [ "$behind" = 0 ]; then say "kit is current ($(git -C "$kit" rev-parse --short HEAD))"
+    elif [ "$3" = 1 ]; then say "kit is $behind commit(s) behind: ticket-to-pr update takes them"
+    else git -C "$kit" merge -q --ff-only '@{u}' && say "kit updated to $(git -C "$kit" rev-parse --short HEAD)"; fi
+  fi
+  if [ -z "$1" ]; then say "not in a git repo: only the kit was checked"; return 0; fi
+  local c=(); [ "$3" = 0 ] || c=(--check)
+  exec "$kit/install.sh" --update ${c[@]+"${c[@]}"} "$1"
+}
+
 # load_agent <name>: source local/agents/<name>.sh and check it defines the contract.
 load_agent() {
   local f="$HERE/agents/$1.sh" fn
@@ -437,10 +466,12 @@ load_agent() {
 }
 
 main() {
-  local agent="${TP_AGENT:-claude}" open_pr=1 rebuild=0 gate=0
+  local agent="${TP_AGENT:-claude}" open_pr=1 rebuild=0 gate=0 sub="" check=0
   PLAN_APPROVE=0; PLAN_TO_PR=0
+  case "${1:-}" in update|uninstall|doctor) sub="$1"; shift ;; esac
   while [ $# -gt 0 ]; do
     case "$1" in
+      --check) check=1; shift ;;
       --agent) agent="$2"; shift 2 ;;
       --model) TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
@@ -448,13 +479,19 @@ main() {
       --approve) PLAN_APPROVE=1; shift ;;
       --plan-pr) PLAN_TO_PR=1; shift ;;
       --gate-only) gate=1; shift ;;
-      -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,39p' "$0"; exit 0 ;;
       -*) die "unknown option $1" ;;
       *) break ;;
     esac
   done
-  # The repo: named first, or the one this folder is in.
+  [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || die "--check goes with update or uninstall"
   local repo
+  if [ -n "$sub" ]; then
+    if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift; else repo="$(repo_here 2>/dev/null)" || repo=""; fi
+    [ $# = 0 ] || die "usage: ticket-to-pr $sub$([ "$sub" = doctor ] || echo ' [--check]') [<repo-dir>]"
+    sub_"$sub" "$repo" "$agent" "$check"; return
+  fi
+  # The repo: named first, or the one this folder is in.
   if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift
   else repo="$(repo_here)" || exit 1; fi
   if [ "$gate" = 1 ]; then

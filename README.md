@@ -104,15 +104,18 @@ You can pick more than one: `--review copilot,codex`. To change later, add or de
 
 ## Keep a repo up to date
 
+From inside the repo:
+
 ```bash
-~/.ticket-to-pr/install.sh --update --check /path/to/repo   # what is out of date? (changes nothing)
-~/.ticket-to-pr/install.sh --update /path/to/repo           # update it
+ticket-to-pr doctor           # is this Mac and this repo ready? changes nothing; says how to fix each problem
+ticket-to-pr update --check   # what is out of date? (changes nothing)
+ticket-to-pr update           # update the kit, then this repo's kit files
 ```
 
 This updates only the files every repo shares: the standards, the agent skills and the ticket
 template. It never touches the files a repo tunes for itself, such as `scripts/check.sh` and
-`AGENTS.md`. To update the kit itself, run the install command again or
-`git -C ~/.ticket-to-pr pull`.
+`AGENTS.md`. Without the command: `git -C ~/.ticket-to-pr pull`, then
+`~/.ticket-to-pr/install.sh --update /path/to/repo`.
 
 On Actions, the workflows update on their own through the `@v2` tag. A repo still on `@v1` moves
 by changing `@v1` to `@v2` in `.github/workflows/ticket.yml` and copying the `agent` and `model`
@@ -127,9 +130,11 @@ before every push.
 From a repo:
 
 ```bash
-~/.ticket-to-pr/install.sh --uninstall --check /path/to/repo   # what would go (changes nothing)
-~/.ticket-to-pr/install.sh --uninstall /path/to/repo           # take the kit out
+ticket-to-pr uninstall --check   # what would go (changes nothing)
+ticket-to-pr uninstall           # take the kit out of this repo
 ```
+
+(Without the command: `~/.ticket-to-pr/install.sh --uninstall [--check] /path/to/repo`.)
 
 It removes the files the kit added that are still the kit's copy, the ticket-to-pr block in
 `AGENTS.md` (and `AGENTS.md` itself if only the kit's stub is left), `CLAUDE.md` if it is the kit's

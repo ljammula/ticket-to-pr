@@ -241,5 +241,50 @@ has   "main: outside a repo, says to cd in" "$(stub_main "$TMP" T-001)" "not in 
 has   "main: an unknown ticket stops before any work" "$(stub_main "$sr" T-001 T-999)" "no ticket T-999"
 case "$(stub_main "$sr" T-001 T-999)" in *"claude|"*) fail "main: no ticket worked when one is unknown" ;; *) ok "main: no ticket worked when one is unknown" ;; esac
 
+# --- subcommands: doctor (repo part), update, uninstall --------------------------------------------
+dr="$(cd "$TMP" && pwd -P)/doc-repo"; git init -q --bare "$TMP/doc-origin.git"; git init -q "$dr"
+printf 'test:\n\ttrue\n' > "$dr/Makefile"; touch "$dr/go.mod"
+git -C "$dr" add -A; git -C "$dr" commit -qm init; git -C "$dr" remote add origin "$TMP/doc-origin.git"
+git -C "$dr" push -q origin main; git -C "$dr" remote set-head origin -a >/dev/null
+"$ROOT/install.sh" --local --review none "$dr" >/dev/null 2>&1
+out="$(DOC_FAIL=0; doctor_repo "$dr"; echo "fails=$DOC_FAIL")"
+has   "doctor: an install not merged is a blocker" "$out" "❌ main lacks the kit's files"
+has   "  and says how to fix it" "$out" "commit the install, open a PR, merge it into main"
+has   "doctor: a make gate that does not lint is a warning" "$out" "⚠️  gate runs make test: nothing in it lints"
+has   "doctor: current kit files" "$out" "✅ kit files in this repo are current"
+has   "doctor: one blocker counted" "$out" "fails=1"
+git -C "$dr" add -A; git -C "$dr" commit -qm kit; git -C "$dr" push -q origin main
+out="$(DOC_FAIL=0; doctor_repo "$dr"; echo "fails=$DOC_FAIL")"
+has   "doctor: a merged install passes" "$out" "✅ the install is merged on main"
+has   "  with no blocker" "$out" "fails=0"
+echo "stale" > "$dr/backlog/TEMPLATE.md"
+has   "doctor: stale kit files point to update" "$(doctor_repo "$dr")" "ticket-to-pr update"
+out="$(DOC_FAIL=0; doctor_repo "$TMP/doc-origin.git" 2>&1; echo "fails=$DOC_FAIL")"
+has   "doctor: a repo with no kit is a blocker" "$out" "fails=1"
+
+# Dispatch, with the subcommands stubbed: which one, for which repo, with --check?
+stub_sub() {  # stub_sub <dir> <args...>
+  local dir="$1"; shift
+  ( cd "$dir" || exit 9
+    # shellcheck disable=SC2329  # called by main as sub_"$sub"
+    {
+      sub_doctor() { echo "doctor|$1|$2"; }
+      sub_update() { echo "update|$1|$3"; }
+      sub_uninstall() { echo "uninstall|$1|$3"; }
+    }
+    main "$@" 2>&1 )
+}
+check "dispatch: doctor in the repo, TP_AGENT" "$(TP_AGENT=copilot stub_sub "$dr/backlog" doctor)" "doctor|$dr|copilot"
+check "dispatch: doctor outside a repo still runs" "$(stub_sub "$TMP" doctor)" "doctor||claude"
+check "dispatch: update --check" "$(stub_sub "$dr" update --check)" "update|$dr|1"
+check "dispatch: uninstall, repo named" "$(stub_sub "$TMP" uninstall "$dr")" "uninstall|$dr|0"
+has   "dispatch: --check alone is refused" "$(stub_sub "$dr" --check T-001)" "--check goes with update or uninstall"
+has   "dispatch: doctor takes no ticket" "$(stub_sub "$dr" doctor T-001)" "usage: ticket-to-pr doctor"
+# The real uninstall and update through the command, on this repo.
+out="$(cd "$dr" && "$ROOT/local/run.sh" uninstall --check 2>&1)"
+has   "uninstall --check through the command" "$out" "would remove scripts/check.sh"
+out="$(cd "$dr" && "$ROOT/local/run.sh" update --check 2>&1)"
+has   "update --check through the command reports the stale file" "$out" "stale     backlog/TEMPLATE.md"
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
