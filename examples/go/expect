@@ -1,0 +1,5 @@
+# What install.sh and the runner should find here; tests/examples.sh checks each line.
+gate: make check test
+stack: go
+docs: doc
+template: .github/pull_request_template.md

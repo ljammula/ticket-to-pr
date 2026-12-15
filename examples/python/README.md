@@ -1,0 +1,10 @@
+# Example: Python, no Makefile
+
+A tiny Python repo for testing the kit: `tests/examples.sh` installs the kit into a copy of it and
+runs the gate. It has the plain shape:
+
+- no `Makefile`, so the gate is the kit's own (`stacks/python/check.sh`: ruff, pytest, pip-audit)
+- no pull request template, so PRs use the runner's own layout
+- no docs folder, so the standards go in `docs/`
+
+No third-party dependencies (pytest comes from the gate).

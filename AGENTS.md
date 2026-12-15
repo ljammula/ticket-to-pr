@@ -24,6 +24,8 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `local/run.sh`, `local/live.sh`, `local/lib/`, `local/agents/` | The local runner (the Mac is the main runner) | `run.sh` |
 | `local/lib/prbody.sh` | PR bodies: the runner's parts, poured into the repo's PR template when it has one | `run.sh` |
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions and of install.sh's gate choice | `lint.yml`, you |
+| `examples/<name>/` | Tiny example repos, one per shape the kit must handle, each with an `expect` file | `tests/examples.sh` |
+| `tests/examples.sh` | Installs the kit into a copy of each example, checks `expect`, runs the gate (`--box`: in the runner's container) | `lint.yml`, you |
 | `local/agents/<name>.sh` | One file per agent; the contract is in `local/agents/README.md` | `run.sh --agent` |
 | `local/Dockerfile` | The box image; changing it needs `run.sh --rebuild` on every Mac | `run.sh` |
 
@@ -51,9 +53,15 @@ actionlint .github/workflows/*.yml template/.github/workflows/*.yml
 bash -n get.sh install.sh local/*.sh stacks/*/check.sh tests/*.sh
 shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh tests/*.sh
 bash tests/local.sh && bash tests/install.sh   # offline: no docker, no agent
+bash tests/examples.sh   # each example: install, expect, gate (needs go and uv; --no-gate skips the gate)
 ```
 
-CI runs the same (`lint.yml`). Then prove it on a sandbox before release:
+CI runs the same (`lint.yml`).
+
+A change that touches how the kit reads a repo (install, the gate, the runner's checks) gets an
+example when no example has that shape yet: add `examples/<name>/` with the repo's files, a
+README saying which shape it covers, and an `expect` file (keys in `tests/examples.sh`). Keep
+examples tiny and free of third-party dependencies, so the gate's audit does not go stale. Then prove it on a sandbox before release:
 
 - Local runner: `local/run.sh --agent <agent> --no-pr <sandbox clone> <ticket.md>`, on
   `ljammula/ticket-to-pr-sandbox` (Go) and `ljammula/ticket-to-pr-sandbox-py` (Python).

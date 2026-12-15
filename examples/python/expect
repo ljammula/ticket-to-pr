@@ -1,0 +1,5 @@
+# What install.sh and the runner should find here; tests/examples.sh checks each line.
+gate: kit python
+stack: python
+docs: docs
+template: none
