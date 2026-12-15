@@ -6,8 +6,8 @@ One markdown file per ticket, named `T-<number>-<short-name>.md`. Start from `TE
 `ready` tickets run.
 
 **Plan:** every ticket is planned before any code is written. Plans live in `plans/<ticket id>/`,
-gitignored: PRs carry code, not plans. `plan: review` stops there for you to read and edit the
-plan; the run prints how to build it. `built.md` in the folder names the PR that built it. `plan: skip` is for trivial changes.
+gitignored: PRs carry code, not plans. Every plan stops there for you to read and edit;
+the run prints how to build it. `plan: auto` builds without waiting. `built.md` in the folder names the PR that built it. `plan: skip` is for trivial changes.
 
 **Run one:**
 

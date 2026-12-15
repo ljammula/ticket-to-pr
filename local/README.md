@@ -129,12 +129,13 @@ PR, and running the ticket again plans it afresh.
 
 | When | What happens |
 |---|---|
-| The ticket says `plan: review`, or the plan touches a path in `.ticket-to-pr/plan-paths` | The plan is saved in your checkout, not committed, and the run stops, printing what to do next. |
-| Otherwise (`plan: auto`, the default) | The code is built straight away. |
+| No `plan:` field, or `plan: review` (the default) | The plan is saved in your checkout, not committed, and the run stops, printing what to do next. |
+| `plan: auto` | The code is built straight away, unless the plan touches a path in `.ticket-to-pr/plan-paths`: then it waits as above. |
+| `plan: skip` | No plan: the code is built straight away. |
 
 In `.ticket-to-pr/plan-paths`, put one glob per line, such as `migrations/*`, `*.proto` or
-`internal/models/*`. Here `*` also matches `/`, so a line with just `*` makes every plan wait for
-review.
+`internal/models/*`, for the `plan: auto` tickets. Here `*` also matches `/`, so a line with just
+`*` makes those wait too.
 
 ### Review a plan
 

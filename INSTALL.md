@@ -97,8 +97,8 @@ Do whichever of these apply:
   137 (out of memory), put the memory it needs in `.ticket-to-pr/memory`, such as `6g`. The runner
   grows its VM to fit.
 - **Some paths are risky to change** (schema, migrations, protos, money, auth): list them in
-  `.ticket-to-pr/plan-paths`, one glob per line. A ticket whose plan touches one waits for your
-  review before any code is written.
+  `.ticket-to-pr/plan-paths`, one glob per line. Every plan waits for your review by default; these
+  paths make a `plan: auto` ticket wait too.
 
 ## 3. Prove the gate passes
 
