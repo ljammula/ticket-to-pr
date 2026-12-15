@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Work markdown tickets on this Mac, one at a time, and open a PR for each that passes the gate.
+# get.sh --local installs it as the command ticket-to-pr. From inside the repo:
 #
-#   local/run.sh [--agent <name>] [--model <model>] [--no-pr] [--rebuild] <repo-dir> <ticket.md>...
-#   local/run.sh --approve <repo-dir> <ticket.md>...   build a plan you have reviewed
-#   local/run.sh --plan-pr <repo-dir> <ticket.md>...   put the plan in a draft PR, for a coworker
-#   local/run.sh --gate-only <repo-dir>    run the repo's scripts/check.sh in the box, as tickets do
+#   ticket-to-pr T-001 [T-002...]          work these tickets (an id finds backlog/<id>-*.md)
+#   ticket-to-pr --approve T-001           build a plan you have reviewed
+#   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
+#   ticket-to-pr --gate-only               run the repo's scripts/check.sh in the box, as tickets do
 #                                          (working tree as it is, compose services up); for installs
+#   options: --agent <name> --model <model> --no-pr --rebuild
+#   defaults: TP_AGENT (else claude) and TP_MODEL, e.g. in your shell profile
+#
+# Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
 # For each ticket:
 #   1. a fresh clone of <repo-dir> at its default branch (origin's, after a fetch)
@@ -87,6 +92,30 @@ build_parts() {
     echo "Tests that need keys have not run: after review, \`local/live.sh <repo> <PR>\`."
     echo; echo '<details><summary>Gate log (end)</summary>'; echo; echo '```'; tail -40 "${10}"; echo '```'; echo '</details>'
   } > "$d/verify"
+}
+
+# repo_here: the git repo of the current folder.
+repo_here() {
+  git rev-parse --show-toplevel 2>/dev/null || { say "error: not in a git repo: cd into the repo, or name it first"; return 1; }
+}
+
+# find_ticket <repo> <arg>: the ticket file <arg> names, as an absolute path: a file (from here or
+# from the repo), or an id such as T-001 for backlog/T-001-*.md.
+find_ticket() {
+  local repo="$1" arg="$2" up m found=()
+  if [ -f "$arg" ]; then (cd "$(dirname "$arg")" && printf '%s/%s\n' "$(pwd -P)" "$(basename "$arg")"); return; fi
+  if [ -f "$repo/$arg" ]; then printf '%s/%s\n' "$repo" "$arg"; return; fi
+  case "$arg" in */*|*.md|'') say "error: no ticket file $arg"; return 1 ;; esac
+  up="$(printf '%s' "$arg" | tr '[:lower:]' '[:upper:]')"
+  for m in "$repo/backlog/$arg.md" "$repo/backlog/$arg"-*.md "$repo/backlog/$up.md" "$repo/backlog/$up"-*.md; do
+    [ -f "$m" ] || continue
+    case " ${found[*]-} " in *" $m "*) ;; *) found+=("$m") ;; esac
+  done
+  case "${#found[@]}" in
+    1) printf '%s\n' "${found[0]}" ;;
+    0) say "error: no ticket $arg in $repo/backlog/ (give its id, such as T-001, or its file)"; return 1 ;;
+    *) say "error: $arg matches several tickets: ${found[*]#"$repo"/}"; return 1 ;;
+  esac
 }
 
 work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>
@@ -408,7 +437,7 @@ load_agent() {
 }
 
 main() {
-  local agent=claude open_pr=1 rebuild=0 gate=0
+  local agent="${TP_AGENT:-claude}" open_pr=1 rebuild=0 gate=0
   PLAN_APPROVE=0; PLAN_TO_PR=0
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -419,29 +448,34 @@ main() {
       --approve) PLAN_APPROVE=1; shift ;;
       --plan-pr) PLAN_TO_PR=1; shift ;;
       --gate-only) gate=1; shift ;;
-      -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
       -*) die "unknown option $1" ;;
       *) break ;;
     esac
   done
+  # The repo: named first, or the one this folder is in.
+  local repo
+  if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift
+  else repo="$(repo_here)" || exit 1; fi
   if [ "$gate" = 1 ]; then
-    [ $# = 1 ] || die "usage: run.sh --gate-only <repo-dir>"
-    [ -x "$1/scripts/check.sh" ] || die "$1 has no executable scripts/check.sh: run install.sh first"
-    need_docker; repo_memory "$1"; ensure_image "$rebuild"; gate_only "$(cd "$1" && pwd)"; return
+    [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [<repo-dir>]"
+    [ -x "$repo/scripts/check.sh" ] || die "$repo has no executable scripts/check.sh: run install.sh first"
+    need_docker; repo_memory "$repo"; ensure_image "$rebuild"; gate_only "$repo"; return
   fi
-  [ $# -ge 2 ] || die "usage: run.sh [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr] <repo-dir> <ticket.md>... | run.sh --gate-only <repo-dir>"
+  [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
   [ "$PLAN_TO_PR$open_pr" != 10 ] || die "--plan-pr opens a PR: drop --no-pr"
   load_agent "$agent"
   TP_MODEL="${TP_MODEL:-}"
   case "$TP_MODEL" in *[!A-Za-z0-9._:/-]*) die "--model takes a model name such as sonnet or gpt-5.6-luna" ;; esac
   export TP_MODEL
-  local repo; repo="$(cd "$1" && pwd)"; shift
   [ -x "$repo/scripts/check.sh" ] || die "$repo has no executable scripts/check.sh: install the kit first"
-  for t in "$@"; do [ -f "$t" ] || die "no ticket file $t"; done
+  local tickets=() t
+  for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
+  set -- "${tickets[@]}"
   agent_check
   need_docker; repo_memory "$repo"; ensure_image "$rebuild"
-  local t failed=0
+  local failed=0
   for t in "$@"; do work_ticket "$agent" "$repo" "$t" "$open_pr" || failed=$((failed + 1)); done
   say "$(( $# - failed )) of $# tickets done"
   [ "$failed" = 0 ]

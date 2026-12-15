@@ -396,7 +396,7 @@ Next, in this order:
   3. Prove it in the box: $here/local/run.sh --gate-only <repo>, until it prints GATE PASSED.
   4. AGENTS.md: describe the repo, its layout and its conventions above the ticket section.
   5. Commit on a branch, open a PR, merge it.
-  6. Run tickets: $here/local/run.sh <repo> <ticket.md>... (see $here/local/README.md)
+  6. Run tickets, from the repo: ticket-to-pr T-001 (or $here/local/run.sh <repo> T-001; see $here/local/README.md)
 MSG
 exit 0
 fi

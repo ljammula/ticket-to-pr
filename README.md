@@ -30,7 +30,7 @@ Then finish the setup:
 
 1. **Make `scripts/check.sh` the repo's real check.** If the repo already has one (`make verify`,
    a CI job), call it from there.
-2. **Prove it works:** `~/.ticket-to-pr/local/run.sh --gate-only .` and repeat until it prints
+2. **Prove it works:** `ticket-to-pr --gate-only` and repeat until it prints
    `GATE PASSED`.
 3. **Describe the repo** at the top of `AGENTS.md`: what it does, its layout, its commands.
 4. **Open a PR** with these changes and merge it.
@@ -61,7 +61,8 @@ Pick one:
 2. Run it:
 
    ```bash
-   ~/.ticket-to-pr/local/run.sh --agent claude /path/to/repo backlog/T-001-short-name.md
+   cd /path/to/repo
+   ticket-to-pr T-001
    ```
 
    On GitHub Actions: **Actions → Ticket to PR → Run workflow**, or
@@ -70,10 +71,13 @@ Pick one:
 
 Options:
 
-- `--agent claude|codex|copilot`. The default is `claude`.
+- `--agent claude|codex|copilot`. The default is `claude`, or `TP_AGENT` if you set it.
 - `--model <name>` picks the model, such as `sonnet` or `gpt-5.6-luna`. Leave it out for the
   agent's default. On Actions, use the **model** field.
 - `--no-pr` stops after the commit, without pushing.
+
+`ticket-to-pr` comes with `get.sh --local`; the long form is
+`~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`. More in [local/README.md](local/README.md#run-tickets).
 
 Every ticket is planned before any code is written. Add `plan: review` to a ticket to approve the
 plan yourself first, or `plan: skip` for a trivial change. A plan waiting for review is saved in
@@ -138,7 +142,7 @@ From a Mac (the local runner), when no repo uses it any more:
 ```bash
 docker rmi ticket-to-pr-agent:2; docker volume rm tp-cache tp-live-cache   # the image and tool caches
 colima delete ticket-to-pr                                                 # the runner's VM
-rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr                                # run logs, certificates, the kit
+rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr ~/.local/bin/ticket-to-pr      # run logs, certificates, the kit, the command
 security delete-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN   # once per key you saved
 ```
 

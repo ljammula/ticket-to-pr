@@ -47,6 +47,21 @@ if [ "$local_only" = 1 ] && [ "$(uname -s)" = Darwin ]; then
   fi
 fi
 
+# The command ticket-to-pr: a two-line script that runs the kit's local/run.sh. A file someone
+# else put there is left alone.
+if [ "$local_only" = 1 ]; then
+  bin="${TICKET_TO_PR_BIN:-$HOME/.local/bin}"; cmd="$bin/ticket-to-pr"
+  if [ -e "$cmd" ] && ! grep -q 'added by ticket-to-pr' "$cmd" 2>/dev/null; then
+    say "kept $cmd (not ours); run tickets with $kit/local/run.sh"
+  else
+    mkdir -p "$bin"
+    printf '#!/bin/sh\n# The ticket-to-pr command (added by ticket-to-pr get.sh). Delete this file to remove it.\nexec "%s/local/run.sh" "$@"\n' "$kit" > "$cmd"
+    chmod +x "$cmd"; say "command: ticket-to-pr ($cmd)"
+    case ":$PATH:" in *":$bin:"*) ;;
+      *) say "add it to your PATH, then open a new terminal: echo 'export PATH=\"$bin:\$PATH\"' >> ~/.zshrc" ;; esac
+  fi
+fi
+
 # 3. Install into the repo: the current folder unless the last argument is a folder.
 args=("$@")
 last="${args[*]: -1}"; prev="${args[*]: -2:1}"
