@@ -118,6 +118,32 @@ To check a repo before you push: `./scripts/check.sh` runs the same gate as CI.
 `SKIP_INTEGRATION=1` skips integration tests for a quick pass. Install with `--hook` to run it
 before every push.
 
+## Uninstall
+
+From a repo:
+
+```bash
+~/.ticket-to-pr/install.sh --uninstall --check /path/to/repo   # what would go (changes nothing)
+~/.ticket-to-pr/install.sh --uninstall /path/to/repo           # take the kit out
+```
+
+It removes the files the kit added that are still the kit's copy, the ticket-to-pr block in
+`AGENTS.md` (and `AGENTS.md` itself if only the kit's stub is left), `CLAUDE.md` if it is the kit's
+one line, the kit's `.gitignore` lines and its pre-push hook. Files you edited, such as a tuned
+`scripts/check.sh`, stay and are listed. Your tickets, plans and `.ticket-to-pr/` settings always
+stay. Nothing is committed: review the diff and open a PR.
+
+From a Mac (the local runner), when no repo uses it any more:
+
+```bash
+docker rmi ticket-to-pr-agent:2; docker volume rm tp-cache tp-live-cache   # the image and tool caches
+colima delete ticket-to-pr                                                 # the runner's VM
+rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr                                # run logs, certificates, the kit
+security delete-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN   # once per key you saved
+```
+
+The brew tools (colima, docker, gh, jq) stay: other things may use them.
+
 ## Limits
 
 - The agent's PR can be wrong. The gate and the review catch a lot, not everything: you are the

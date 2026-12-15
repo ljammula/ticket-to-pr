@@ -48,6 +48,7 @@ for name in "${names[@]}"; do
   # An empty first commit, so the gate's lint (which reads only what changed) sees every file.
   git -C "$repo" init -q && git -C "$repo" commit -q --allow-empty -m root && root="$(git -C "$repo" rev-parse HEAD)"
   git -C "$repo" add -A && git -C "$repo" commit -qm example
+  example="$(git -C "$repo" rev-parse HEAD)"
   git -C "$repo" remote add origin "$origin" && git -C "$repo" push -q origin main && git -C "$repo" remote set-head origin -a >/dev/null
 
   out="$("$ROOT/install.sh" --local --review none "$repo" 2>&1)"; st=$?
@@ -113,6 +114,10 @@ for name in "${names[@]}"; do
       "$ROOT/local/run.sh" --gate-only "$repo" >/dev/null 2>&1; st=$?
       check "$name: the gate passes in the box" "$st" 0 ;;
   esac
+
+  # Uninstall: the kit's files go and the repo's own files are as they were (gate output ignored).
+  "$ROOT/install.sh" --uninstall "$repo" >/dev/null 2>&1
+  check "$name: uninstall puts the example back" "$(git -C "$repo" diff --name-only "$example" | paste -sd, -)" ""
 done
 
 echo
