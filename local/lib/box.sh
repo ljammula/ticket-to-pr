@@ -36,7 +36,9 @@ need_docker() {
 #   colima stop ticket-to-pr && colima start ticket-to-pr --memory 4
 repo_memory() {
   local f="$1/.ticket-to-pr/memory" want
-  if [ -z "${TP_BOX_MEMORY:-}" ] && [ -f "$f" ]; then
+  if [ -n "${TP_BOX_MEMORY:-}" ]; then
+    case "$BOX_MEMORY" in [1-9]g|[1-9][0-9]g) ;; *) die "TP_BOX_MEMORY must be a size in GB such as 6g, not '$BOX_MEMORY'" ;; esac
+  elif [ -f "$f" ]; then
     want="$(tr -d ' \n' < "$f" | tr '[:upper:]' '[:lower:]')"
     case "$want" in [1-9]g|[1-9][0-9]g) BOX_MEMORY="$want" ;; *) die "$f must hold a size in GB such as 6g, not '$want'" ;; esac
   fi
