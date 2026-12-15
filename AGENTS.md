@@ -19,6 +19,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `template/` | What `install.sh` copies into every repo: workflow stubs, skills, standards, ticket template | `install.sh` |
 | `stacks/<stack>/check.sh` | The gate per stack (`go`, `python`, `node`), copied to the repo's `scripts/check.sh` | `install.sh --stack` |
 | `stacks/make/check.sh` | The gate for a repo with a Makefile: its make targets, then the stack's audit | `install.sh --make` |
+| `skills/ticket-to-pr/SKILL.md` | The skill an agent in a person's terminal uses to start runs and report them, never doing the work itself | `get.sh --local` links it |
 | `get.sh` | The one-command install: fetches the kit to `~/.ticket-to-pr`, with `--local` on a Mac brews the runner's tools and makes its VM, then runs `install.sh` on the current folder | `curl … \| bash` |
 | `install.sh` | Install (`--local`, `--stack`), refresh (`--update`), health check (`--update --check`) | people and agents |
 | `local/run.sh`, `local/live.sh`, `local/lib/`, `local/agents/` | The local runner (the Mac is the main runner) | `run.sh` |

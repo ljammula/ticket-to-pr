@@ -92,6 +92,15 @@ plan yourself first, or `plan: skip` for a trivial change. A plan waiting for re
 stays there, gitignored: PRs carry code, not plans. Use `--plan-pr` instead when a coworker should
 review it. See [Plan before code](local/README.md#plan-before-code).
 
+### From your agent's terminal
+
+`get.sh --local` also adds a `ticket-to-pr` skill for Claude Code, Codex and Copilot CLI (links
+in `~/.claude/skills`, `~/.codex/skills` and `~/.copilot/skills`, for the agents you have). Ask
+by name, for example "run T-003 with ticket-to-pr", and the agent starts the run, waits, and
+reports the PR, the plan waiting for you, or why it failed. It doesn't do the ticket's work itself, and
+it approves a plan only when you tell it to. Without the words "ticket-to-pr", your agent works as
+usual. The skill is [`skills/ticket-to-pr/SKILL.md`](skills/ticket-to-pr/SKILL.md).
+
 To track tickets on a GitHub Project board, open an issue for each ticket and put
 `Closes #<issue>` in it. The merge moves the card to Done.
 
@@ -156,6 +165,7 @@ From a Mac (the local runner), when no repo uses it any more:
 docker rmi ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm tp-cache tp-live-cache   # the image and tool caches
 colima delete ticket-to-pr                                                 # the runner's VM
 rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr ~/.local/bin/ticket-to-pr      # run logs, certificates, the kit, the command
+rm -f ~/.claude/skills/ticket-to-pr ~/.codex/skills/ticket-to-pr ~/.copilot/skills/ticket-to-pr   # the skill links
 security delete-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN   # once per key you saved
 ```
 

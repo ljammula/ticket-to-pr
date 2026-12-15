@@ -60,6 +60,15 @@ if [ "$local_only" = 1 ]; then
     case ":$PATH:" in *":$bin:"*) ;;
       *) say "add it to your PATH, then open a new terminal: echo 'export PATH=\"$bin:\$PATH\"' >> ~/.zshrc" ;; esac
   fi
+  # The ticket-to-pr skill, for the agents this Mac has (Claude Code, Codex, Copilot CLI): a link to
+  # the kit's copy, so updates reach it. Anything already at that name is left alone.
+  for home in "$HOME/.claude" "$HOME/.codex" "$HOME/.copilot"; do
+    [ -d "$home" ] || continue
+    link="$home/skills/ticket-to-pr"
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$kit/skills/ticket-to-pr" ]; then continue; fi
+    if [ -e "$link" ] || [ -L "$link" ]; then say "kept $link (not ours)"; continue; fi
+    mkdir -p "$home/skills"; ln -s "$kit/skills/ticket-to-pr" "$link"; say "skill: $link"
+  done
 fi
 
 # 3. Install into the repo: the current folder unless the last argument is a folder.
