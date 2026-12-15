@@ -3,7 +3,7 @@
 Follow these steps yourself, or hand them to your coding agent:
 
 > Install ticket-to-pr on `<path to repo>` by following
-> https://github.com/ljammula/ticket-to-pr/blob/main/INSTALL.md. Open a PR with the result; do not merge it.
+> https://github.com/ljammula/ticket-to-pr/blob/main/INSTALL.md. Tell me what you set up; if you used --commit, open a PR and do not merge it.
 
 The steps are written so an agent can follow them exactly.
 

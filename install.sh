@@ -41,7 +41,7 @@ while [ $# -gt 0 ]; do
     --review) review="${2:-}"; shift 2 ;;
     --make) make_arg="${2:-}"; shift 2 ;;
     --docs) docs="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
