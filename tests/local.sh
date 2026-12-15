@@ -442,7 +442,7 @@ mkdir -p "$gm/work/.ticket-gomod/x"; GO_FAIL=0
 cp() { return 1; }
 gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 >/dev/null 2>&1; st=$?; unset -f cp
 check "gomod_load: a failed copy stops the run and leaves no copy in the clone" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "1,"
-unset -f go box; . "$ROOT/local/lib/box.sh"
+unset -f go box
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
