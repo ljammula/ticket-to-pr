@@ -47,7 +47,9 @@ What it does:
 
 - Puts the kit in `~/.ticket-to-pr`, or updates it. Set `TICKET_TO_PR_HOME` to use another folder.
 - With `--local` on a Mac: installs colima, docker, docker-compose, jq and gh if they are missing,
-  and creates the runner's VM (`colima start ticket-to-pr`).
+  and creates the runner's VM (`colima start ticket-to-pr`). It also adds the command
+  `ticket-to-pr`, and links the `ticket-to-pr` skill into `~/.claude/skills`, `~/.codex/skills`
+  and `~/.copilot/skills` for the agents that are there (never replacing a folder of that name).
 - Adds these files to the repo, without overwriting any that exist: `scripts/check.sh` (the gate),
   `AGENTS.md`, `CLAUDE.md` (when Claude is in use: on Actions, or as the reviewer), `docs/engineering-standards.md`
   (in `doc/` when the repo keeps its docs there; `--docs <dir>` picks another folder, and every kit file names it), the `tdd` and `before-done` skills
