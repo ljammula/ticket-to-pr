@@ -24,6 +24,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `local/run.sh`, `local/live.sh`, `local/lib/`, `local/agents/` | The local runner (the Mac is the main runner) | `run.sh` |
 | `local/lib/prbody.sh` | PR bodies: the runner's parts, poured into the repo's PR template when it has one | `run.sh` |
 | `local/lib/kit.sh` | The local kit: a repo's ignored `.ticket-to-pr/kit/`, copied into each clone and kept out of the commit | `run.sh` |
+| `local/lib/gomod.sh` | Private Go modules: this Mac downloads what the default branch's `go.mod` needs and a box loads it into the box's cache; no credential enters a box | `run.sh` |
 | `local/lib/doctor.sh` | `ticket-to-pr doctor`: read-only checks of the Mac and the repo, each with its fix | `run.sh` |
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions and of install.sh's gate choice | `lint.yml`, you |
 | `examples/<name>/` | Tiny example repos, one per shape the kit must handle, each with an `expect` file | `tests/examples.sh` |

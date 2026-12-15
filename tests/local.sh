@@ -119,6 +119,7 @@ check "pr_body, built, no template: the runner's own layout" "$( (set -e; pr_bod
 cat > "$TMP/tmpl.md" <<'T'
 ## Summary
 <!-- What does this change? -->
+<!-- a hint -->Keep this line
 
 ## Type of change
 - [ ] Bug fix
@@ -138,8 +139,10 @@ cat > "$TMP/tmpl.md" <<'T'
 - [ ] Docs updated
 T
 body="$( (set -e; pr_body "$TMP/b1" "$TMP/tmpl.md") )"
-missing_line=""; while IFS= read -r l; do case "$body" in *"$l"*) ;; *) missing_line="$l" ;; esac; done < "$TMP/tmpl.md"
-check "pr_body, template: every template line kept" "$missing_line" ""
+missing_line=""; while IFS= read -r l; do case "$body" in *"$l"*) ;; *) missing_line="$l" ;; esac; done < <(sed '/^<!--/,/-->/d' "$TMP/tmpl.md")
+check "pr_body, template: every template line outside comments kept" "$missing_line" ""
+has   "pr_body, template: text after a comment on its line kept" "$body" "Keep this line"
+check "pr_body, template: the template's comments (hints for a person) dropped" "$(printf '%s\n' "$body" | grep -c -e '<!--' -e '-->' -e 'in a comment')" 0
 check "pr_body, template: the warning comes first" "$(printf '%s\n' "$body" | head -1)" "> [!WARNING]"
 check "pr_body, template: summary under Summary" "$(printf '%s\n' "$body" | grep -A2 '^## Summary$' | sed -n 3p)" "Added paging."
 check "pr_body, template: ticket and Closes under Related issues" \
@@ -147,7 +150,6 @@ check "pr_body, template: ticket and Closes under Related issues" \
 has   "pr_body, template: gate result under How was this tested" \
   "$(printf '%s\n' "$body" | sed -n '/^## How was this tested/,/^- \[ \] Unit tests/p')" "Gate passed (attempt 1)."
 has   "pr_body, template: says tests that need keys have not run" "$body" "Tests that need keys have not run"
-has   "pr_body, template: says the boxes are the reviewer's" "$body" "ticks no box in this template"
 check "pr_body, template: nothing under Type of change" "$(printf '%s\n' "$body" | sed -n '/^## Type of change/{n;p;}')" "- [ ] Bug fix"
 check "pr_body, template: fenced and commented headings untouched" \
   "$(printf '%s\n' "$body" | grep -c '^Added paging.$')" 1
@@ -404,6 +406,43 @@ printf 'package x\n\nimport "testing"\n\nfunc TestY(t *testing.T) { t.Skip("late
 out="$( (guard "$gw" "$gb" .agents/artifacts/t-1) 2>&1 )"; st=$?
 check "guard: a real t.Skip in a test is still refused" "$st" 1
 has   "guard: and says why" "$out" "skipped or focused test"
+
+# --- private Go modules: fetched on this Mac, loaded into the box's cache (no credential in the box) ----
+gm="$TMP/gm"; mkdir -p "$gm/work" "$gm/cache/cache/download/example.com/priv/@v" "$gm/run"
+printf 'module example.com/app\n' > "$gm/work/go.mod"
+for x in info mod zip; do echo "$x" > "$gm/cache/cache/download/example.com/priv/@v/v1.0.0.$x"; done
+GP=""; GO_FAIL=0
+go() {
+  case "$*" in
+    "env GOPRIVATE") echo "$GP" ;;
+    "env GOMODCACHE") echo "$gm/cache" ;;
+    "mod download -json")
+      d="$gm/cache/cache/download/example.com/priv/@v"
+      if [ "$GO_FAIL" = 1 ]; then printf '{"Path":"example.com/priv","Version":"v1.0.0","Error":"terminal prompts disabled"}\n'; return 1; fi
+      printf '{"Path":"example.com/priv","Version":"v1.0.0","Info":"%s","GoMod":"%s","Zip":"%s"}\n' "$d/v1.0.0.info" "$d/v1.0.0.mod" "$d/v1.0.0.zip"
+      printf '{"Path":"example.com/other","Version":"v2.0.0","GoMod":"/etc/hosts"}\n' ;;
+  esac
+}
+box() { echo "box $*" >> "$gm/box.log"; find "$2/$GOMOD_DIR" -type f | sed "s#^$2/##" | sort > "$gm/seen"; }
+gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 2>/dev/null; st=$?
+check "gomod_load: no GOPRIVATE, no box" "$st,$([ -f "$gm/box.log" ] && echo box)" "0,"
+GP='example.com/*'
+gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 2>/dev/null; st=$?
+check "gomod_load: the box sees the module's files in the proxy layout, nothing from outside the cache" "$(paste -sd, - < "$gm/seen")" \
+  ".ticket-gomod/example.com/priv/@v/v1.0.0.info,.ticket-gomod/example.com/priv/@v/v1.0.0.mod,.ticket-gomod/example.com/priv/@v/v1.0.0.zip"
+check "gomod_load: the box reads only the copied files, with GOPRIVATE kept off the sum database" "$(cat "$gm/box.log")" \
+  "box tp-gomod-1 $gm/work $gm/run/gomod-home bridge 600 -e GOPROXY=file:///work/.ticket-gomod -e GONOSUMDB=example.com/* -e GOTOOLCHAIN=local -- go mod download"
+check "gomod_load: the copy is gone before the agent runs" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "0,"
+GO_FAIL=1
+out="$(gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 2>&1)"; st=$?
+check "gomod_load: a failed download stops the run" "$st" 1
+has   "gomod_load: and names the module" "$out" "example.com/priv@v1.0.0: terminal prompts disabled"
+mkdir -p "$gm/work/.ticket-gomod/x"; GO_FAIL=0
+# shellcheck disable=SC2032  # a stub for this one call, not for find
+cp() { return 1; }
+gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 >/dev/null 2>&1; st=$?; unset -f cp
+check "gomod_load: a failed copy stops the run and leaves no copy in the clone" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "1,"
+unset -f go box
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

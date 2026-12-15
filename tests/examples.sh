@@ -83,13 +83,13 @@ for name in "${names[@]}"; do
       template)
         got="$(pr_template "$repo" HEAD)"
         check "$name: PR template $want" "${got:-none}" "$want"
-        if [ -n "$got" ]; then   # the runner keeps every line of it and places its own parts
+        if [ -n "$got" ]; then   # the runner keeps every line but comments and places its own parts
           parts="$TMP/$name-parts"; mkdir -p "$parts"
           echo "SUMMARY-MARK" > "$parts/summary"; echo "TICKET-MARK" > "$parts/ticket"; echo "GATE-MARK" > "$parts/verify"
           template_at "$repo" HEAD > "$TMP/$name-template.md"
           body="$(pr_body "$parts" "$TMP/$name-template.md")"
-          lost=""; while IFS= read -r l; do case "$body" in *"$l"*) ;; *) lost="$l" ;; esac; done < "$TMP/$name-template.md"
-          check "$name: a PR body keeps every template line" "$lost" ""
+          lost=""; while IFS= read -r l; do case "$body" in *"$l"*) ;; *) lost="$l" ;; esac; done < <(sed '/^[[:space:]]*<!--/,/-->/d' "$TMP/$name-template.md")
+          check "$name: a PR body keeps every template line but its comments" "$lost" ""
           check "$name: a PR body places summary, ticket and gate under the template's headings" \
             "$(printf '%s\n' "$body" | grep -c -e '^SUMMARY-MARK$' -e '^TICKET-MARK$' -e '^GATE-MARK$')/$(printf '%s\n' "$body" | grep -c '^## ticket-to-pr$')" "3/0"
         fi ;;
