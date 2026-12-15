@@ -10,7 +10,11 @@
 #   --hook   add a git pre-push hook that runs scripts/check.sh before every push
 #   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
 #            that already has the kit; files a repo tunes for itself are never touched
-#   --check  with --update: change nothing, report what is stale, exit 1 if anything is
+#   --check  with --update: change nothing, report what is stale, exit 1 if anything is;
+#            with --uninstall: change nothing, say what would go
+#   --uninstall  take the kit out of a repo: removes the files it added that are unchanged, its
+#            AGENTS.md block, .gitignore lines and pre-push hook; keeps and lists anything edited,
+#            and never touches tickets, plans or .ticket-to-pr/ settings. Commits nothing
 #   --docs <dir>  the repo's docs folder, for the engineering standards (default: where they already
 #            are, else doc/ when the repo has doc/ and no docs/, else docs/)
 #   --review claude|copilot|codex|none  who reviews PRs (several: copilot,codex). Default claude,
@@ -18,31 +22,34 @@
 # Run from anywhere:
 #   ./install.sh [--local] [--stack go|python|node] [--make "<targets>"|none] [--docs <dir>] [--review claude|copilot|codex|none] [--hook] [--force] /path/to/repo
 #   ./install.sh --update [--check] /path/to/repo
+#   ./install.sh --uninstall [--check] /path/to/repo
 set -euo pipefail
 
-force=0; hook=0; update=0; check=0; stack=""; local_only=0; review=""; make_arg="auto"; docs=""
+force=0; hook=0; update=0; uninstall=0; check=0; stack=""; local_only=0; review=""; make_arg="auto"; docs=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) force=1; shift ;;
     --hook) hook=1; shift ;;
     --update) update=1; shift ;;
+    --uninstall) uninstall=1; shift ;;
     --check) check=1; shift ;;
     --stack) stack="${2:-}"; shift 2 ;;
     --local) local_only=1; shift ;;
     --review) review="${2:-}"; shift 2 ;;
     --make) make_arg="${2:-}"; shift 2 ;;
     --docs) docs="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
   esac
 done
 target="${1:?usage: install.sh [--local] [--stack go|python|node] [--hook] [--force] /path/to/repo | install.sh --update [--check] /path/to/repo}"
-[ "$check" = 0 ] || [ "$update" = 1 ] || { echo "--check goes with --update" >&2; exit 2; }
+[ "$check" = 0 ] || [ "$update" = 1 ] || [ "$uninstall" = 1 ] || { echo "--check goes with --update or --uninstall" >&2; exit 2; }
+[ "$update$uninstall" != 11 ] || { echo "--update or --uninstall: pick one" >&2; exit 2; }
 if [ -z "$review" ]; then
   [ "$local_only" = 1 ] && review=none || review=claude
   # A person at a terminal is asked; an agent or a script gets the default (pass --review to choose).
-  if [ "$update" = 0 ] && [ -t 0 ] && [ -t 1 ]; then
+  if [ "$update$uninstall" = 00 ] && [ -t 0 ] && [ -t 1 ]; then
     printf 'Who reviews PRs? claude, copilot, codex, none, or several (copilot,codex) [%s]: ' "$review"
     read -r answer || answer=""
     [ -z "$answer" ] || review="$(printf '%s' "$answer" | tr -d ' ' | tr '[:upper:]' '[:lower:]')"
@@ -199,6 +206,80 @@ if [ "$update" = 1 ]; then
   elif [ "$changed" = 1 ]; then
     echo; echo "Review with git diff, then commit on a branch and open a PR."
   fi
+  exit 0
+fi
+
+if [ "$uninstall" = 1 ]; then
+  [ -f "$target/scripts/check.sh" ] || grep -q 'ticket-to-pr:begin' "$target/AGENTS.md" 2>/dev/null \
+    || { echo "no kit in $target (no scripts/check.sh, no ticket-to-pr block in AGENTS.md)" >&2; exit 1; }
+  kept=0
+  gone() {  # gone <rel>: remove a file the kit put there, or say it would
+    if [ "$check" = 1 ]; then echo "would remove $1"; else rm -f "$target/$1"; echo "removed   $1"; fi
+  }
+  drop() {  # drop <rel> <the kit's copy>...: remove <rel> when it matches one of them, else keep it
+    local rel="$1" want; shift
+    [ -e "$target/$rel" ] || return 0
+    for want in "$@"; do
+      if [ -f "$want" ] && cmp -s "$want" "$target/$rel"; then gone "$rel"; return 0; fi
+    done
+    echo "kept      $rel (not the kit's copy: yours, or edited since install; remove it by hand if you want)"; kept=1
+  }
+  # The template's files (workflow stubs, skills, standards, backlog template, settings, lint config).
+  while read -r rel; do drop "$rel" "$tpl/$rel"; done < <(cd "$tpl" && find . -type f ! -name AGENTS-ticket-section.md | sed 's#^\./##' | sort)
+  # The gate: a stack's, or a make gate as install.sh wrote it (rebuilt from its own two lines).
+  if [ -f "$target/scripts/check.sh" ]; then
+    gt="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$target/scripts/check.sh")"
+    gs="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$target/scripts/check.sh")"
+    sed -e "s|@TARGETS@|$gt|" -e "s|@STACK@|$gs|" "$here/stacks/make/check.sh" > "$gen/make-check.sh"
+    drop scripts/check.sh "$here"/stacks/go/check.sh "$here"/stacks/python/check.sh "$here"/stacks/node/check.sh "$gen/make-check.sh"
+  fi
+  echo '@AGENTS.md' > "$gen/CLAUDE.md"; drop CLAUDE.md "$gen/CLAUDE.md"
+  # AGENTS.md: take out the kit's block (and the blank line before it); the file goes too when only
+  # the stub install.sh wrote is left.
+  if grep -q 'ticket-to-pr:begin' "$target/AGENTS.md" 2>/dev/null; then
+    awk '{ line[NR] = $0 } END {
+           for (i = 1; i <= NR; i++) {
+             if (line[i] ~ /ticket-to-pr:begin/) { if (n && out[n] == "") n--; skip = 1 }
+             if (!skip) out[++n] = line[i]
+             if (line[i] ~ /ticket-to-pr:end/) skip = 0
+           }
+           for (i = 1; i <= n; i++) print out[i] }' "$target/AGENTS.md" > "$gen/AGENTS.md"
+    printf '# AGENTS.md\n\nDescribe the repo, its layout and its commands here.\n' > "$gen/stub.md"
+    if cmp -s "$gen/AGENTS.md" "$gen/stub.md" || [ ! -s "$gen/AGENTS.md" ]; then gone AGENTS.md
+    elif [ "$check" = 1 ]; then echo "would edit AGENTS.md (take out the ticket-to-pr block)"
+    else cp "$gen/AGENTS.md" "$target/AGENTS.md"; echo "edited    AGENTS.md (took out the ticket-to-pr block)"; fi
+  elif grep -q '^## How to work a ticket' "$target/AGENTS.md" 2>/dev/null; then
+    echo "kept      AGENTS.md (an old ticket section with no markers: take it out by hand)"; kept=1
+  fi
+  # .gitignore: the kit's lines.
+  if [ -f "$target/.gitignore" ]; then
+    for line in "${IGNORED[@]}"; do
+      grep -qxF "$line" "$target/.gitignore" || continue
+      if [ "$check" = 1 ]; then echo "would drop .gitignore line $line"
+      else grep -vxF "$line" "$target/.gitignore" > "$gen/gitignore" || true; cp "$gen/gitignore" "$target/.gitignore"; echo "dropped   .gitignore line $line"; fi
+    done
+    [ "$check" = 1 ] || [ -s "$target/.gitignore" ] || { rm -f "$target/.gitignore"; echo "removed   .gitignore (empty)"; }
+  fi
+  # The pre-push hook, when it is the one --hook added.
+  hooks="$(git -C "$target" rev-parse --git-path hooks)"; case "$hooks" in /*) ;; *) hooks="$target/$hooks" ;; esac
+  if grep -q 'Added by ticket-to-pr' "$hooks/pre-push" 2>/dev/null; then
+    if [ "$check" = 1 ]; then echo "would remove the pre-push hook"; else rm -f "$hooks/pre-push"; echo "removed   pre-push hook"; fi
+  fi
+  # Folders the kit made, when they are empty now (rmdir removes nothing else).
+  if [ "$check" = 0 ]; then
+    for dir in .claude/skills/tdd .claude/skills/before-done .claude/skills .claude .github/workflows .github scripts "$docs" backlog; do
+      rmdir "$target/$dir" 2>/dev/null || true
+    done
+  fi
+  # What is the repo's own and stays.
+  for rel in .ticket-to-pr scripts/check-live.sh; do
+    [ ! -e "$target/$rel" ] || echo "kept      $rel (your runner settings: remove by hand if you are done with them)"
+  done
+  if [ -d "$target/backlog" ]; then echo "kept      backlog/ (your tickets and plans)"; fi
+  echo
+  if [ "$check" = 1 ]; then echo "Nothing changed (--check)."
+  else echo "Review with git status and git diff, then commit on a branch and open a PR."; fi
+  [ "$kept" = 0 ] || echo "Some files stayed because they differ from the kit's copy: see 'kept' above."
   exit 0
 fi
 

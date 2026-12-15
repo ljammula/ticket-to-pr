@@ -136,5 +136,53 @@ d="$(repo loop 'include a.mk\n' go.mod)"; printf 'include Makefile\ntest:\n\ttru
 install "$d" >/dev/null
 check "an include loop ends" "$(targets_of "$d")" "test"
 
+# --- uninstall: install, then uninstall, leaves the repo as it was -------------------------------
+# roundtrip <name> <install options...>: a repo with its own AGENTS.md text and .gitignore line,
+# committed; install; uninstall; then the working tree must equal that commit.
+roundtrip() {
+  local name="$1"; shift
+  local d; d="$(repo "$name" 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"
+  printf '# My repo\n\nOur rules.\n' > "$d/AGENTS.md"; printf 'bin/\n' > "$d/.gitignore"; mkdir -p "$d/doc"; echo x > "$d/doc/README.md"
+  git -C "$d" add -A && git -C "$d" commit -qm before
+  "$ROOT/install.sh" "$@" "$d" >/dev/null 2>&1
+  [ -n "$(git -C "$d" status --porcelain)" ] || { fail "$name: install changed nothing"; return; }
+  out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+  check "$name: uninstall puts the repo back as it was" "$(git -C "$d" status --porcelain)" ""
+  echo "$d"
+}
+d="$(roundtrip un-local --local --review none | tail -1)"
+roundtrip un-actions --review claude >/dev/null
+roundtrip un-hook --local --review none --hook >/dev/null
+roundtrip un-stackgate --local --review none --make none >/dev/null
+hooks="$(git -C "$TMP/un-hook" rev-parse --git-path hooks)"; case "$hooks" in /*) ;; *) hooks="$TMP/un-hook/$hooks" ;; esac
+check "uninstall removes the kit's pre-push hook" "$([ -e "$hooks/pre-push" ] && echo there)" ""
+
+# A repo with no AGENTS.md before: the kit's stub goes with the block.
+d="$(repo un-stub '' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
+install "$d" >/dev/null; "$ROOT/install.sh" --uninstall "$d" >/dev/null 2>&1
+check "uninstall removes an AGENTS.md that was only the kit's stub" "$(git -C "$d" status --porcelain)" ""
+
+# Edited files stay, and are named; the person's tickets and settings stay.
+d="$(repo un-edit 'check:\n\ttrue\n' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
+install "$d" >/dev/null
+echo "# my tweak" >> "$d/scripts/check.sh"; echo "more" >> "$d/.claude/skills/tdd/SKILL.md"
+mkdir -p "$d/.ticket-to-pr"; echo 6g > "$d/.ticket-to-pr/memory"; printf 'id: T-1\n' > "$d/backlog/T-001-x.md"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+has   "uninstall keeps an edited gate and says so" "$out" "kept      scripts/check.sh"
+has   "uninstall keeps an edited skill" "$out" "kept      .claude/skills/tdd/SKILL.md"
+check "  the edited gate is still there" "$(tail -1 "$d/scripts/check.sh")" "# my tweak"
+check "uninstall keeps .ticket-to-pr/ settings" "$(cat "$d/.ticket-to-pr/memory")" "6g"
+check "uninstall keeps tickets" "$([ -f "$d/backlog/T-001-x.md" ] && echo yes)" "yes"
+check "  but removes the kit's ticket template" "$([ -e "$d/backlog/TEMPLATE.md" ] && echo there)" ""
+
+# --check changes nothing.
+d="$(repo un-check 'test:\n\ttrue\n' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
+install "$d" >/dev/null; git -C "$d" add -A; git -C "$d" commit -qm installed
+out="$("$ROOT/install.sh" --uninstall --check "$d" 2>&1)"
+check "uninstall --check changes nothing" "$(git -C "$d" status --porcelain)" ""
+has   "uninstall --check says what would go" "$out" "would remove scripts/check.sh"
+d="$(repo un-none '' go.mod)"; "$ROOT/install.sh" --uninstall "$d" >/dev/null 2>&1; st=$?
+check "uninstall where there is no kit: refused" "$st" 1
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
