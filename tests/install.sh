@@ -94,7 +94,7 @@ out="$(install "$d")"
 check "default docs/: the standards there" "$([ -f "$d/docs/engineering-standards.md" ] && echo yes)" "yes"
 has   "says which docs folder" "$out" "docs      docs/"
 
-d="$(repo office '' go.mod)"; mkdir -p "$d/doc"; touch "$d/doc/README.md"
+d="$(repo docdir '' go.mod)"; mkdir -p "$d/doc"; touch "$d/doc/README.md"
 out="$("$ROOT/install.sh" --review none "$d" 2>&1)"
 check "a repo with doc/ and no docs/: the standards in doc/" "$([ -f "$d/doc/engineering-standards.md" ] && echo yes)" "yes"
 check "  and no docs/ folder made" "$([ -e "$d/docs" ] && echo made)" ""
