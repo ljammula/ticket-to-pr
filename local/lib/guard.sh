@@ -6,7 +6,7 @@
 PROTECTED='^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|(GNU)?[Mm]akefile$)|(^|/)(engineering-standards\.md|design-guide/.*|\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
 TEST_FILE='(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?)$'
 DOC_FILES=(':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst')   # not checked for skip markers
-SKIP_ADDED='\bt\.Skip|pytest\.mark\.skip|unittest\.skip|\b(it|test|describe)\.(skip|only)\(|\bx(it|describe)\('
+SKIP_ADDED='\b[tb]\.Skip|\bT\(\)\.Skip|pytest\.mark\.skip|unittest\.skip|\b(it|test|describe)\.(skip|only)(\(|\.each)|\bx(it|describe)\('
 
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, deleted or skipped
 # tests. The plan dir is staged even where gitignored, and is checked like the rest, but a change
