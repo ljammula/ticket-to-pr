@@ -375,12 +375,12 @@ touch "$pr/runs/old-a/work/ro"; chmod 444 "$pr/runs/old-a/work/ro"; chmod 555 "$
 touch -t 202001010000 "$pr/runs/old-a"
 out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune --days 7 --check 2>&1)"
 has   "prune --check lists the old run" "$out" "old-a"
-check "prune --check removes nothing" "$(ls "$pr/runs" | wc -l | tr -d ' ')" 2
+check "prune --check removes nothing" "$(find "$pr/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 2
 for bad in "" "--days abc" "--days 0"; do
   # shellcheck disable=SC2086
   out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune $bad 2>&1)"; rc=$?
   has   "prune '$bad' is a usage error" "$out" "usage: ticket-to-pr prune --days N"
-  check "prune '$bad' fails and removes nothing" "$rc $(ls "$pr/runs" | wc -l | tr -d ' ')" "1 2"
+  check "prune '$bad' fails and removes nothing" "$rc $(find "$pr/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" "1 2"
 done
 out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune --days 7 2>&1)"
 has   "prune says what it removed" "$out" "old-a"
