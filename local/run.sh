@@ -63,11 +63,12 @@ set -euo pipefail
 . "$HERE/lib/redbase.sh"
 BOX_CACHE=""   # each box's cache is named where it runs: a ticket's agent its own (agent_cache), the gate its own
 
-agent_prompt() {  # agent_prompt <ticket path in /work> [gate log]
+agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stopped the first attempt]
   local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root: at most 8 lines, no headings, and do not restate the ticket."
-  if [ -n "${2:-}" ]; then
-    p="$p The gate (./scripts/check.sh) failed after your first attempt. The end of its log is in .ticket-gate.log. Fix the cause, run ./scripts/check.sh until it passes, and update .ticket-summary.md."
-  fi
+  case "${2:-}" in
+    gate) p="$p The gate (./scripts/check.sh) failed after your first attempt. The end of its log is in .ticket-gate.log. Fix the cause, run ./scripts/check.sh until it passes, and update .ticket-summary.md." ;;
+    guard) p="$p The runner's guard refused your first attempt before the gate ran; its reasons are in .ticket-gate.log. Change your work so that none of them holds (never by skipping, deleting or weakening tests, or by editing protected paths), run ./scripts/check.sh until it passes, and update .ticket-summary.md." ;;
+  esac
   printf '%s' "$p"
 }
 
@@ -90,14 +91,16 @@ base_missing() {
   for f in $KIT_FILES; do git -C "$1" cat-file -e "$2:$f" 2>/dev/null || echo "$f"; done
 }
 
-# build_parts <dir> <ticket> <in_repo> <agent> <plan line> <summary> <complexity> <touched> <gate line> <gate log> [warnings, one a line]:
+# build_parts <dir> <ticket> <in_repo> <agent> <plan line> <summary> <complexity> <touched> <gate line> <gate log> [warnings, one a line] [diffs file]:
 # the parts of a built ticket's PR body (local/lib/prbody.sh). The runner's facts come first (the
-# warnings, already safe to show, then the gate line); the agent's own words only after, as text.
+# warnings, already safe to show, and the diffs the guard named, from show_diffs; then the gate
+# line); the agent's own words only after, as text.
 build_parts() {
   local d="$1" ticket="$2" in_repo="$3" agent="$4" plan_line="$5" summary="$6" cx="$7" touched="$8" l
   mkdir -p "$d"
   { [ -z "$touched" ] || { echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(echo "$touched" | paste -sd, - | sed 's/,/, /g' | defuse)"; echo; }
     [ -z "${11:-}" ] || { echo "> [!WARNING]"; while IFS= read -r l; do echo "> $l"; done <<<"${11}"; echo; }
+    [ ! -s "${12:-}" ] || { cat "${12}"; echo; }
     echo "$9"; } > "$d/lead"
   {
     if [ -n "$in_repo" ]; then echo "Ticket: \`$in_repo\` · agent: $agent"
@@ -122,19 +125,21 @@ build_parts() {
 rm_tree() { [ ! -e "$1" ] || { chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"; }; }
 
 # checkout_tree <src> <base> <tree> <dir>: a fresh <dir> holding exactly <tree> (what the run commits)
-# in a git repo whose HEAD and index are <base>, as the gate expects (LINT_BASE=HEAD). Nothing git
-# ignores in <src> comes along: an agent's planted .venv, or a module in a gitignored build/ folder,
-# would otherwise pass a gate on files the PR does not carry.
+# in a git repo whose HEAD is <base> (LINT_BASE=HEAD) and whose index is <tree>, as if staged: a repo
+# check that lists files with git ls-files or git diff --cached sees the files the change adds, and
+# git diff is empty. Nothing git ignores in <src> comes along: an agent's planted .venv, or a module
+# in a gitignored build/ folder, would otherwise pass a gate on files the PR does not carry.
 checkout_tree() {
   local src="$1" base="$2" tree="$3" dir="$4" ex
   rm_tree "$dir"
-  { git clone -q --no-checkout "$src" "$dir" && git -C "$dir" update-ref --no-deref HEAD "$base" &&
-    git -C "$dir" read-tree "$base"; } >/dev/null 2>&1 || return 1
+  { git clone -q --no-checkout "$src" "$dir" && git -C "$dir" update-ref --no-deref HEAD "$base"; } >/dev/null 2>&1 || return 1
   # The files come from <src>'s objects, through an index of their own (<src>'s is not touched).
   local st=0
   GIT_INDEX_FILE="$dir.index" git -C "$src" read-tree "$tree" &&
     GIT_INDEX_FILE="$dir.index" git -C "$src" checkout-index -a --prefix="$dir/" || st=1
   rm -f "$dir.index"; [ "$st" = 0 ] || return 1
+  git -C "$dir" read-tree "$tree" >/dev/null 2>&1 || return 1
+  git -C "$dir" update-index -q --refresh >/dev/null 2>&1 || true   # the files' stat data: git diff stays cheap
   # <src>'s ignore list (the runner's scratch files, a local kit), so the gate's new files are the change's.
   ex="$(git -C "$src" rev-parse --git-path info/exclude)"; case "$ex" in /*) ;; *) ex="$src/$ex" ;; esac
   [ ! -f "$ex" ] || { mkdir -p "$dir/.git/info" && cp "$ex" "$dir/.git/info/exclude"; }
@@ -159,17 +164,26 @@ refused_since() {
   tail -n +"$(( $2 + 1 ))" "$1" | jq -r 'select(.decision == "deny") | (.host // .target // "-")' 2>/dev/null | safe_hosts
 }
 
+# A failure the gate judged in its log: a stack gate's verdict on the change, or a test that ran and
+# failed. One of these is the change's to fix, whatever else went wrong while the gate ran.
+JUDGED='fails with this change|failing tests with this change|new with this change|^new since the base|^new [A-Za-z-]+ (issues|errors)|^not gofmt|^--- FAIL: |^FAILED |^=+ .*[0-9]+ failed|^ *Tests:? +[0-9]+ failed'
+
 # gate_infra <status> <run> <log lines before the gate>: why a failed gate could not judge the change,
-# or nothing: its time limit, its memory, or hosts the network lock refused while it ran. The agent
-# cannot fix these, so they cost it no second attempt.
+# or nothing: its time limit, its memory (BOX_OOM, from box), or hosts the network lock refused while
+# it ran, unless its log ($run/gate.log) shows a judged failure. The agent cannot fix these, so they
+# cost it no second attempt.
 gate_infra() {
   local why="" hosts
-  case "$1" in
+  if [ "${BOX_OOM:-0}" = 1 ]; then
+    why="a process in the box was killed for memory (exit $1): raise TP_BOX_MEMORY (now $BOX_MEMORY), or ask in .ticket-to-pr/memory"
+  else case "$1" in
     124) why="it ran past its time limit (TP_GATE_TIMEOUT=${GATE_TIMEOUT}s)" ;;
     137) why="it was killed (exit 137): out of memory (TP_BOX_MEMORY or .ticket-to-pr/memory, now $BOX_MEMORY), or past its time limit" ;;
-  esac
+  esac; fi
   hosts="$(refused_since "$2/egress/log.jsonl" "$3")"
-  [ -z "$hosts" ] || why="${why:+$why; }the network lock refused $hosts (if the gate needs them: .ticket-to-pr/allow-hosts, or $TP_HOME/allow-hosts)"
+  if [ -n "$hosts" ] && { [ -n "$why" ] || ! grep -qE "$JUDGED" "$2/gate.log" 2>/dev/null; }; then
+    why="${why:+$why; }the network lock refused $hosts (if the gate needs them: .ticket-to-pr/allow-hosts, or $TP_HOME/allow-hosts)"
+  fi
   printf '%s' "$why"
 }
 
@@ -501,47 +515,62 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     say "plan touches no risky path: building it without a review"
   fi
 
-  # 3-5. the build, guard and gate, with one retry
-  local attempt gate_ok=0 why="" tree="" infra="" gl
+  # 3-5. the build, guard and gate, with one retry: a guard refusal or a gate failure gives the agent
+  # the reasons and one more try; a gate that could not judge the change (infra) does not.
+  local attempt gate_ok=0 why="" tree="" infra="" gl retry="" first=""
+  local TP_GUARD_SHOW; export TP_GUARD_SHOW   # guard.sh lists there the changed files a reviewer should read
   for attempt in 1 2; do
-    local log_tail="" prompt gs=0 gc lines0
+    local prompt gs=0 gc lines0 refused=""
     # clear_path first: the agent had /work, and a link there would aim the host's write elsewhere.
-    [ "$attempt" = 1 ] || { clear_path "$work" .ticket-gate.log; tail -150 "$run/gate.log" > "$work/.ticket-gate.log"; log_tail=1; }
-    prompt="$(agent_prompt "$rel" "$log_tail")"
+    [ -z "$retry" ] || { clear_path "$work" .ticket-gate.log; tail -150 "$retry" > "$work/.ticket-gate.log"; }
+    prompt="$(agent_prompt "$rel" "${retry:+$why}")"
     [ -z "$pdir" ] || prompt="$prompt$(build_with_plan "$pdir")"
     session "agent-$attempt" "$prompt"
     rm -f "$work/.ticket-gate.log" "$work/.ticket-plan-files"
     take .ticket-summary.md "$run/summary.md"
     mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
     [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
+    why=""; TP_GUARD_SHOW="$run/guard-show-$attempt"; : > "$TP_GUARD_SHOW"
     # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
     if no_change "$work" "$base" "$pdir"; then why="no-change"; break; fi
-    if ! guard "$work" "$base" "$pdir"; then why="guard"; break; fi
-    tree="$(git -C "$work" write-tree)"   # the guarded change: exactly this is committed
+    # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
+    guard "$work" "$base" "$pdir" > "$run/guard-$attempt.log" 2>&1 || refused=1
+    if [ -z "$refused" ]; then
+      tree="$(git -C "$work" write-tree)"   # the guarded change: exactly this is committed
+      gl="$(gitlinks "$work" "$base" "$tree")"
+      [ -z "$gl" ] || { refused=1; echo "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)" > "$run/guard-$attempt.log"; }
+    fi
     git -C "$work" reset -q
-    gl="$(gitlinks "$work" "$base" "$tree")"
-    if [ -n "$gl" ]; then say "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)"; why="guard"; break; fi
-    # The gate judges a fresh checkout of exactly that tree, never the work folder (what git ignores
-    # there would pass a gate the PR does not carry), with a fresh home and cache volume each time.
-    if ! checkout_tree "$work" "$base" "$tree" "$run/gate-tree"; then say "could not check out the change for the gate"; why="checkout"; break; fi
-    [ -z "$kit" ] || kit_in "$kit" "$repo" "$run/gate-tree" "$base"   # the kit's gate, fresh: not the agent's copy
-    rm_tree "$run/gate-home"; mkdir -p "$run/gate-home"
-    gc="$(gate_cache "$stamp-g$attempt")"
-    gate_cache_fresh "$GATE_CACHE" "$gc" >/dev/null 2>&1 || { infra="no cache volume for the gate"; why="infra"; break; }
-    [ "$EGRESS" != on ] || egress_allow "$run" gate
-    lines0="$(cat "$run/egress/log.jsonl" 2>/dev/null | wc -l | tr -d ' ')"
-    BOX_CACHE="$gc" box "tp-gate-$stamp" "$run/gate-tree" "$run/gate-home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
-      ./scripts/check.sh > "$run/gate.log" 2>&1 || gs=$?
-    cache_drop "$gc"; rm_tree "$run/gate-tree"
-    if [ "$gs" = 0 ]; then gate_ok=1; break; fi
-    # Not the change's fault (time, memory, a host the lock refused): no second attempt.
-    infra="$(gate_infra "$gs" "$run" "${lines0:-0}")"
-    if [ -n "$infra" ]; then why="infra"; say "gate failed (attempt $attempt), not for the change: $infra; log $run/gate.log"; break; fi
-    why="gate"; say "gate failed (attempt $attempt); log $run/gate.log"
+    if [ -n "$refused" ]; then
+      why="guard"; retry="$run/guard-$attempt.log"
+      say "guard refused the change (attempt $attempt):"; sed 's/^/  /' "$retry" >&2
+    else
+      rm -f "$run/guard-$attempt.log"
+      # The gate judges a fresh checkout of exactly that tree, never the work folder (what git ignores
+      # there would pass a gate the PR does not carry), with a fresh home and cache volume each time.
+      if ! checkout_tree "$work" "$base" "$tree" "$run/gate-tree"; then say "could not check out the change for the gate"; why="checkout"; break; fi
+      [ -z "$kit" ] || kit_in "$kit" "$repo" "$run/gate-tree" "$base"   # the kit's gate, fresh: not the agent's copy
+      rm_tree "$run/gate-home"; mkdir -p "$run/gate-home"
+      gc="$(gate_cache "$stamp-g$attempt")"
+      gate_cache_fresh "$GATE_CACHE" "$gc" >/dev/null 2>&1 || { infra="no cache volume for the gate"; why="infra"; break; }
+      [ "$EGRESS" != on ] || egress_allow "$run" gate
+      lines0="$(cat "$run/egress/log.jsonl" 2>/dev/null | wc -l | tr -d ' ')"
+      BOX_CACHE="$gc" box "tp-gate-$stamp" "$run/gate-tree" "$run/gate-home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
+        ./scripts/check.sh > "$run/gate.log" 2>&1 || gs=$?
+      cache_drop "$gc"; rm_tree "$run/gate-tree"
+      if [ "$gs" = 0 ]; then gate_ok=1; break; fi
+      # Not the change's fault (time, memory, a host the lock refused): no second attempt.
+      infra="$(gate_infra "$gs" "$run" "${lines0:-0}")"
+      if [ -n "$infra" ]; then why="infra"; say "gate failed (attempt $attempt), not for the change: $infra; log $run/gate.log"; break; fi
+      why="gate"; retry="$run/gate.log"; say "gate failed (attempt $attempt); log $run/gate.log"
+    fi
+    [ "$attempt" = 1 ] || break
+    first="$why"   # which layer stopped the first attempt (result.tsv)
     [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
     [ ! -f "$run/summary.md" ] || { clear_path "$work" .ticket-summary.md; cp "$run/summary.md" "$work/.ticket-summary.md"; }
     mv "$run/.feedback.tmp" "$work/.ticket-plan-feedback.md" 2>/dev/null || true
   done
+  [ -n "$first" ] || first="$([ "$gate_ok" = 1 ] && echo pass || echo "$why")"
   # Red on base (local/lib/redbase.sh): the change's tests, run on the base commit, must fail.
   local red="" red_v=ok ttype
   ttype="$(field type "$ticket")"
@@ -559,8 +588,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local secs=$(( $(date +%s) - t0 )) mins
   mins=$(( (secs + 59) / 60 ))
   # minutes (rounded up) stays for eval/score.sh; seconds, last, is the exact time.
-  printf 'ticket\t%s\nagent\t%s\nresult\t%s\nattempts\t%s\nminutes\t%s\nred_on_base\t%s\nseconds\t%s\n' \
-    "$tid" "$agent" "$([ "$gate_ok" = 1 ] && echo "${red_v/ok/pass}" || echo "fail:$why")" "$attempt" "$mins" "${red:-n/a}" "$secs" > "$run/result.tsv"
+  # first_attempt: what the first attempt ended in (pass, guard, gate, infra, no-change, checkout).
+  printf 'ticket\t%s\nagent\t%s\nresult\t%s\nattempts\t%s\nfirst_attempt\t%s\nminutes\t%s\nred_on_base\t%s\nseconds\t%s\n' \
+    "$tid" "$agent" "$([ "$gate_ok" = 1 ] && echo "${red_v/ok/pass}" || echo "fail:$why")" "$attempt" "$first" "$mins" "${red:-n/a}" "$secs" > "$run/result.tsv"
   if [ "$why" = no-change ]; then
     say "NO CHANGE $tid after ${mins} min: the agent changed no file, so there is no PR.$([ -s "$run/summary.md" ] && echo " Its summary (perhaps the answer to a question):")"
     [ ! -s "$run/summary.md" ] || sed 's/^/  /' "$run/summary.md" >&2
@@ -572,7 +602,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     return 1
   fi
   if [ "$gate_ok" != 1 ]; then
-    say "NOT DONE $tid after ${mins} min: $why failed. Work kept in $run"
+    say "NOT DONE $tid after ${mins} min: $why failed$([ "$attempt" = 1 ] || echo " (the first attempt: $first)"). Work kept in $run"
     return 1
   fi
   if [ "$red_v" = block ]; then
@@ -590,10 +620,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   fi
   git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: $title"
   git -C "$work" checkout -q -- . 2>/dev/null || true
-  # Complexity of the changed files before and after (local/lib/complexity.py), in a box: no keys.
-  mkdir -p "$run/cx-home"; cp "$HERE/lib/complexity.py" "$run/cx-home/"
-  BOX_CACHE="" box "tp-cx-$stamp" "$work" "$run/cx-home" none 600 -- python3 /home/agent/complexity.py "$base" \
-    > "$run/complexity.md" 2>"$run/complexity.log" || true
+  # Complexity (local/lib/complexity.py) is measured on Actions only: its tools (gocyclo, radon) are
+  # fetched when it runs, and a box here has no network after the gate. Said once, for Go or Python.
+  rm -f "$run/complexity.md"
+  if git -C "$work" diff --name-only "$base" HEAD | grep -qE '\.(go|py)$'; then echo "_Complexity: not measured by the local runner._" > "$run/complexity.md"; fi
   # Risky paths changed without a reviewed plan: say so first, so the reviewer reads the code.
   local touched=""
   if [ "$reviewed" != 1 ] && [ -s "$work/.ticket-to-pr/plan-paths" ]; then
@@ -619,8 +649,11 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   if [ "$EGRESS" != on ]; then net_line=" Network: open (TP_EGRESS=off)."
   elif [ "$AGENT_OUTSIDE" = 1 ]; then net_line=" Network: the agent phase ran outside the box, on the author's machine, with no lock; the allowlist applied to the gates only ($reach)."
   else net_line=" Network: allowlist only ($reach)."; fi
+  # The diffs of the files the guard named for a reviewer to read (test data, golden files, test setup).
+  show_diffs "$work" "$base" "$tree" "$TP_GUARD_SHOW" > "$run/guard-show.md"
+  local tries="attempt $attempt"; [ "$attempt" = 1 ] || tries="attempt 2, after the $first stopped the first"
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
-    "Gate \`scripts/check.sh\` passed locally before this PR opened (attempt $attempt, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn"
+    "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change
   pr_body "$run/body" "$run/template.md" > "$run/body.md"
   if [ "$open_pr" != 1 ]; then
@@ -665,6 +698,11 @@ gate_only() {  # gate_only <repo>
   for f in compose.yml allow-hosts; do
     [ -e "$run/work/.ticket-to-pr/$f" ] || [ ! -f "$repo/.ticket-to-pr/$f" ] || { mkdir -p "$run/work/.ticket-to-pr"; cp "$repo/.ticket-to-pr/$f" "$run/work/.ticket-to-pr/$f"; }
   done
+  # What the runner copied in is not a change: ignored, so with nothing changed the gate judges everything.
+  mkdir -p "$run/work/.git/info"
+  { [ -z "$kit" ] || kit_list "$kit"; printf '%s\n' .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts; } | while IFS= read -r f; do
+    [ ! -e "$run/work/$f" ] || git -C "$run/work" cat-file -e "$base:$f" 2>/dev/null || echo "/$f"
+  done >> "$run/work/.git/info/exclude"
   # The same network as a ticket's gate (local/lib/egress.sh): the gate phase's allowlist, through
   # TP_UPSTREAM_PROXY when set. Proving the gate on another network proves less.
   local EGRESS_ENV=()

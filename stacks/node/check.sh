@@ -35,12 +35,51 @@ ts_errors() {
          if (ts && s !~ /error TS[0-9]+:/) continue; if (s ~ /^[ \t]*$/) continue
          sub(/\([0-9]+,[0-9]+\): /, ": ", s); sub(/:[0-9]+:[0-9]+ - /, ": ", s); print s } }'
 }
-# base_tree: a copy of the base commit in $tmp/base (node_modules linked in), made once, through a
-# scratch index (the repo's own index is not touched).
+# base_tree: the base commit checked out in $tmp/base (node_modules linked in), made once: a git
+# checkout (a --shared clone reads this repo's objects and writes nothing to it), so a script that
+# runs git sees the base as it sees the change. Where git cannot clone (a shallow checkout), a
+# plain copy through a scratch index.
 base_tree() {
   [ ! -d "$tmp/base" ] || return 0
-  GIT_INDEX_FILE="$tmp/index" git read-tree "$base" && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$tmp/b/" \
-    && { [ ! -d node_modules ] || ln -s "$PWD/node_modules" "$tmp/b/node_modules"; } && mv "$tmp/b" "$tmp/base"
+  rm -rf "$tmp/b"
+  if { git clone -q --shared --no-checkout "$(git rev-parse --show-toplevel)" "$tmp/b" \
+       && git -C "$tmp/b" checkout -q --detach "$base"; } >/dev/null 2>&1; then
+    echo node_modules >> "$tmp/b/.git/info/exclude"   # the link below is not the base's
+  else
+    rm -rf "$tmp/b"
+    GIT_INDEX_FILE="$tmp/index" git read-tree "$base" && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$tmp/b/" || return 1
+  fi
+  [ ! -d node_modules ] || ln -s "$PWD/node_modules" "$tmp/b/node_modules"
+  mv "$tmp/b" "$tmp/base"
+}
+# snapshot <dir>: the tree a commit of <dir> would hold (git add -A, through a scratch index).
+snapshot() { rm -f "$tmp/snap.index"; GIT_INDEX_FILE="$tmp/snap.index" git -C "$1" add -A . && GIT_INDEX_FILE="$tmp/snap.index" git -C "$1" write-tree; }
+# format_script: the repo's format check: a script that only checks (format:check and the like, or
+# one that runs prettier --check), else the format script, which may write.
+format_script() {
+  node -e 'const s = require("./package.json").scripts || {}
+    const checks = ["format:check", "check:format", "check-format", "format-check", "fmt:check", "check:fmt", "lint:format", "prettier:check", "prettier-check"]
+    let n = checks.find(k => s[k])
+    n = n || Object.keys(s).find(k => /format|fmt|prettier|style/i.test(k) && /\bprettier\b[^&|;]*(--check|--list-different|\s-[cl]\b)/.test(s[k]))
+    n = n || ["format", "fmt", "prettier"].find(k => s[k])
+    if (n) console.log(n)'
+}
+# format_run <dir> <script>: run the format script in <dir>; the files it rewrote go to
+# $tmp/fmt-files and are put back as they were (the gate judges the change as it is). Fails when
+# the script fails or rewrites a file.
+format_run() {
+  local d="$1" sc="$2" t1 t2 st=0 s f
+  : > "$tmp/fmt-files"
+  t1="$(snapshot "$d" 2>/dev/null)" || t1=""   # a base copy with no git: the exit status alone
+  (cd "$d" && $pm run "$sc") || st=$?
+  if [ -n "$t1" ] && t2="$(snapshot "$d")"; then
+    git -C "$d" diff --no-renames --name-status "$t1" "$t2" > "$tmp/fmt-diff"
+    while IFS=$'\t' read -r s f; do
+      echo "$f" >> "$tmp/fmt-files"
+      if [ "$s" = A ]; then rm -f "$d/$f"; else git -C "$d" cat-file blob "$t1:$f" > "$d/$f"; fi
+    done < "$tmp/fmt-diff"
+  fi
+  [ "$st" = 0 ] && [ ! -s "$tmp/fmt-files" ]
 }
 is_base() { [ "$(git rev-parse HEAD)" = "$base" ] && [ -z "$(git status --porcelain)" ]; }
 # was_red <command...>: the command fails on the base too, so its failure is old, not this
@@ -103,6 +142,23 @@ elif ! $pm run lint; then
     note "OLD FAILURE, NOT JUDGED: the lint script fails on the base too; eslint on the changed files (new errors only) stands in. Fix it in its own ticket."
     step "eslint (errors new in the changed files: stands in for the lint script)"; eslint_new
   else note "OLD FAILURE, NOT JUDGED: the lint script fails on the base too, and with no node_modules/.bin/eslint nothing stands in: this change is not linted"; fi
+fi
+
+step "format (the repo's format check; a failure counts only if the base passes it)"
+fsc="$(format_script)"
+if [ -z "$fsc" ]; then echo "no format script"
+elif format_run . "$fsc"; then echo "$pm run $fsc: passes, rewrites nothing"
+else
+  [ ! -s "$tmp/fmt-files" ] || { echo "$pm run $fsc rewrites these files (run it and commit them):"; cat "$tmp/fmt-files"; }
+  cp "$tmp/fmt-files" "$tmp/fmt-now"
+  if [ -z "$base" ]; then exit 1
+  elif is_base; then note "OLD FAILURE, NOT JUDGED: $pm run $fsc fails on the base. Fix it in its own ticket."
+  elif base_tree && ! format_run "$tmp/base" "$fsc" > "$tmp/fmt-base.log" 2>&1; then
+    new="$(new_issues "$tmp/fmt-files" "$tmp/fmt-now")"   # files it rewrites now and not on the base
+    if [ -n "$new" ]; then echo "files $pm run $fsc rewrites with this change and not on the base:"; echo "$new"; exit 1; fi
+    note "OLD FAILURE, NOT JUDGED: $pm run $fsc fails on the base too$([ ! -s "$tmp/fmt-now" ] || echo ", and rewrites no file the base leaves alone"). Fix it in its own ticket."
+  else echo "$pm run $fsc passes on the base and fails with this change"; exit 1
+  fi
 fi
 
 step "typecheck (errors new since the base)"

@@ -89,7 +89,9 @@ ticket-to-pr outside it. See [`skills/ticket-to-pr/SKILL.md`](skills/ticket-to-p
 **Locked network and red on base.** The agent's container reaches only package registries, the repo's
 `.ticket-to-pr/allow-hosts` (public hosts; a host on your machine or network only from your own
 `$TP_HOME/allow-hosts`) and its own model API, through a logging proxy; the gate's, only the first two. After
-the gate, the change's tests must fail on the base commit, or the PR carries a warning. See
+the gate, the change's tests must fail on the base commit, or the PR carries a warning. Prove the lock on your
+machine with `bash tests/egress-live.sh`: its last line must start `0 failed` (checks that cannot apply there,
+such as Colima's host name under Docker Desktop, are listed as not applicable). See
 [What the agent can reach](local/README.md#what-the-agent-can-reach).
 
 **Is it worth it on your repos?** `eval/` mines tasks from a repo's own history and scores the runner against a
@@ -98,7 +100,11 @@ bare agent on hidden tests: [eval/README.md](eval/README.md).
 ## Limits
 
 - The agent's PR can be wrong. The gate and the review catch a lot, not everything: you are the last check.
-- Planning runs on the Mac only. Node is tested on the Mac only.
+- Planning runs on the Mac only.
+- Not yet run on a Mac: this version (the locked network, compose services, red on base, the doctor's checks,
+  `tests/egress-live.sh`) has run only on Linux with native Docker 29 and under bash 5 and 3.2. Under Colima or
+  Docker Desktop the network may behave differently: run `bash tests/egress-live.sh` there first. The Node
+  gate was tested on a Mac only, with earlier versions, before the network lock.
 - Copilot Free has no model picker: leave `--model` empty. Paid Copilot plans are untested.
 - If your org allows only its own actions, fork this repo into the org and point the workflows at the fork.
 

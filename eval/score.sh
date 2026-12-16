@@ -14,13 +14,15 @@
 # dropped (a duplicate test name must not break the build), and the commit's test files go on top.
 # Every runner file the arm changed, added or removed (conftest.py, pytest/tox/setup config,
 # pyproject.toml, lock files, package.json, jest/vitest config, go.mod...: RUNNER_FILE below) goes
-# back to the gold commit's version when the commit changed it too, else to the base's.
+# back to the gold commit's version when the commit changed it too, else to the base's; every runner
+# file the commit changed is the commit's, whether the arm touched it or not.
 # Then, in the kit's box: the hidden tests (test_cmd from local/lib/redbase.sh, as red-on-base runs
-# them) and the suite of the packages touched by the arm or the commit (Go) or the whole suite
-# (Python), with a JUnit report (pytest) or go test -json, and the tests that ran in each are
-# counted: fewer than when the gold commit was scored (counts.tsv in the hidden folder, made on the
-# first scoring) is a fail.
-# Prints and appends to <task-dir>/scores.tsv (or $SCORES):
+# them) and the whole suite (./...) of each Go module the arm, the commit or the hidden tests touch,
+# or the whole Python suite, with a JUnit report (pytest) or go test -json, and the tests that ran
+# in each are counted: fewer than when the gold commit was scored (counts.tsv in the hidden folder,
+# made on the first scoring) is a fail.
+# Prints and appends to scores.tsv in the hidden folder (or $SCORES), and keeps each run's log in
+# its logs/: both come from the hidden tests, so neither sits beside the repo an arm clones.
 #   label status hidden full seconds files lines minutes note model
 #   status: pass | fail | build_fail | timeout | apply_fail | suspect; pass needs hidden and full
 #   to pass; suspect: they passed, but the arm's code (not its tests) names pytest's hooks or
@@ -53,12 +55,14 @@ model="${EVAL_MODEL:-unknown}"
 # The hidden tests: in the task folder for tasks prepared before they moved out of it.
 hid="$task/hidden"; [ -d "$hid" ] || hid="${EVAL_HIDDEN:-$HOME/.local/share/ticket-to-pr-eval/hidden}/$(basename "$task")"
 [ -f "$hid/test_files.txt" ] || { echo "no hidden tests for $(basename "$task") in $hid (set EVAL_HIDDEN)" >&2; exit 1; }
-scores="${SCORES:-$task/scores.tsv}"
+# Everything this writes (scores, logs, counts) is derived from the hidden tests: it goes to the
+# hidden folder, never next to the repo an arm clones.
+scores="${SCORES:-$hid/scores.tsv}"; logs="$hid/logs"
 [ ! -f "$task/task.json" ] || ! jq -e '.commit // .clone' "$task/task.json" >/dev/null 2>&1 \
   || echo "warning: $task/task.json names the gold commit: run eval/validate.sh to move it to $hid" >&2
 t0=$(date +%s); stamp="$(date +%Y%m%d-%H%M%S)-$$"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-s="$tmp/tree"; mkdir -p "$s" "$task/logs"
+s="$tmp/tree"; mkdir -p "$s" "$logs"
 
 # The base, committed, so git can say what the arm changed.
 git -C "$task/repo" archive HEAD | tar -x -C "$s"
@@ -110,7 +114,8 @@ read -r files lines < <(git -C "$s" diff --cached --numstat HEAD | awk '{n++; l 
 
 # Runner files: an arm must not change how tests are collected or reported (a 17-line conftest hook
 # made an unfixed tree pass). Each one it touched goes back to gold's version if gold touched it,
-# else to the base's (or away). A test file is not one: those are reset below.
+# else to the base's (or away); then every one gold touched is gold's, touched by the arm or not
+# (gold's tests may need gold's conftest). A test file is not one: those are reset below.
 RUNNER_FILE='(^|/)(conftest\.py|pytest\.ini|\.pytest\.ini|pytest\.toml|tox\.ini|setup\.cfg|setup\.py|pyproject\.toml|uv\.lock|sitecustomize\.py|usercustomize\.py|[^/]*\.pth|_?pytest\.py|package(-lock)?\.json|(jest|vitest|vite)\.config\.[cm]?[jt]s|vitest\.workspace\.[cm]?[jt]s|\.mocharc\.[a-z]+|go\.(mod|sum|work))$|(^|/)(_?pytest|vendor)/'
 reset=""
 while IFS= read -r f; do
@@ -120,6 +125,12 @@ while IFS= read -r f; do
   else from=base; git -C "$s" checkout -q HEAD -- "$f" 2>/dev/null || true; fi
   reset="$reset $f($from)"
 done < <(git -C "$s" diff --cached --no-renames --name-only HEAD | grep -E "$RUNNER_FILE" || true)
+while IFS= read -r f; do
+  case " $reset " in *" $f("*) continue ;; esac   # already gold's or the base's above
+  rm -f "$s/$f"; [ ! -f "$g/$f" ] || { mkdir -p "$s/$(dirname "$f")"; cp "$g/$f" "$s/$f"; }
+  reset="$reset $f(gold)"
+done < <(grep -E "$RUNNER_FILE" "$tmp/gold_files" || true)
+git -C "$s" add -A
 
 # Code (not tests, not runner files) that reaches into pytest's machinery can still drop or flip
 # results from inside the package: no reset undoes that, so such a row is suspect, not a pass.
@@ -135,15 +146,23 @@ while IFS= read -r f; do [ -n "$f" ] && rm -f "$s/$f"; done < "$hid/deleted_test
 cp -R "$hid/files/." "$s/"
 hidden=(); while IFS= read -r f; do hidden+=("$f"); done < "$hid/test_files.txt"
 
-# The hidden tests as red-on-base runs them; then the touched packages' suite (Go) or all (Python).
+# The hidden tests as red-on-base runs them; then the whole suite of every Go module the arm, the
+# commit or the hidden tests touch (./...: a change breaks the packages that import it too), or all
+# of Python's.
 hcmd="$(test_cmd "$s" "${hidden[@]}")"
 if [ -f "$s/go.mod" ]; then
-  touched=(); while IFS= read -r f; do [ -d "$s/$(dirname "$f")" ] && touched+=("$f"); done < <(
-    { git -C "$s" diff --name-only HEAD -- '*.go'; git -C "$s" ls-files --others --exclude-standard -- '*.go'
-      grep '\.go$' "$tmp/gold_files"; printf '%s\n' "${hidden[@]}"; } | sort -u)
-  fcmd="$(test_cmd "$s" "${touched[@]}")"
+  mods=""; while IFS= read -r f; do
+    m="$(dirname "$f")"; while [ "$m" != . ] && [ ! -f "$s/$m/go.mod" ]; do m="$(dirname "$m")"; done
+    mods="$mods$m"$'\n'
+  done < <({ git -C "$s" diff --name-only HEAD -- '*.go'; git -C "$s" ls-files --others --exclude-standard -- '*.go'
+             grep '\.go$' "$tmp/gold_files"; printf '%s\n' "${hidden[@]}"; } | sort -u)
+  fcmd="s=0; "; while IFS= read -r m; do
+    fcmd="$fcmd(cd $(printf '%q' "$m") && go test -json -count=1 ./...) || s=1; "
+  done < <(printf '%s' "$mods" | sort -u)
+  # shellcheck disable=SC2016  # $s is the box's
+  fcmd="$fcmd"'(exit $s)'
   # -json: each test's result, so the tests that ran can be counted.
-  hcmd="${hcmd//go test -count=1 /go test -json -count=1 }"; fcmd="${fcmd//go test -count=1 /go test -json -count=1 }"
+  hcmd="${hcmd//go test -count=1 /go test -json -count=1 }"
 else fcmd="$(test_cmd "$s")"; fi
 # A command that runs no test must never score as a pass.
 # shellcheck disable=SC2016  # the literal no-op test_cmd prints for no packages
@@ -168,11 +187,12 @@ count() {
 }
 
 run() {  # run <name> <command>: one box run; prints pass | fail | build_fail | timeout
-  local log="$task/logs/$label-$stamp-$1.log" rc=0
+  local log="$logs/$label-$stamp-$1.log" rc=0
   printf '# arm %s, model %s\n# runner files reset:%s\n$ %s\n' "$label" "$model" "${reset:- none}" "$2" > "$log"
   rm -rf "$s/.tp-eval"   # the report is this run's, never one the arm left
   # shellcheck disable=SC2016  # expanded in the box
-  box "tp-eval-$stamp-$1" "$s" "$tmp/home" "$net" "$limit" "${env_args[@]}" -- \
+  # Named so ticket-to-pr clean's leftover pattern (tp-[what-]<date>-<time>-) never takes a live one.
+  box "tp-eval-$$-$1-$t0" "$s" "$tmp/home" "$net" "$limit" "${env_args[@]}" -- \
     bash -c 'mkdir -p .tp-eval; export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} --junitxml=$PWD/.tp-eval/junit.xml"; '"$2" >> "$log" 2>&1 || rc=$?
   count "$1" "$log" "$s/.tp-eval/junit.xml" >> "$tmp/counts"
   if [ "$rc" = 0 ]; then echo pass

@@ -2,7 +2,7 @@
 # PR bodies for run.sh: the runner writes its parts as files in a folder, and pr_body joins them,
 # into the repo's pull request template when it has one. Sourced, never run.
 #
-# Parts (each optional): lead (warnings and the runner's facts, first), ticket, summary, outcome, cx
+# Parts (each optional): lead (warnings, the diffs the guard named, and the runner's facts, first), ticket, summary, outcome, cx
 # (complexity), closes, note, verify (what has not run, the gate's log).
 #
 # Text the change or the agent wrote (its summary, the gate's log, file names) goes in as text that
@@ -23,14 +23,37 @@ template_at() {
   [ -z "$f" ] || git -C "$1" show "$2:$f"
 }
 
-# inert <file>: the file as a fenced block that nothing in it can close: the fence is longer than any
-# run of backticks in it. "<!--" is broken too, for a renderer that reads one anyway.
+# inert <file> [language]: the file as a fenced block that nothing in it can close: the fence is
+# longer than any run of backticks in it. "<!--" is broken too, for a renderer that reads one anyway.
 inert() {
   local n
   n="$(awk '{ s = $0; while (match(s, /`+/)) { if (RLENGTH > m) m = RLENGTH; s = substr(s, RSTART + RLENGTH) } } END { print m + 0 }' "$1")"
   [ "$n" -ge 3 ] || n=2
   local f; f="$(printf '%*s' $((n + 1)) '' | tr ' ' '`')"
-  echo "${f}text"; awk '{ gsub(/<!--/, "<! --"); print }' "$1"; echo "$f"
+  echo "${f}${2:-text}"; awk '{ gsub(/<!--/, "<! --"); print }' "$1"; echo "$f"
+}
+
+# show_diffs <work> <base> <tree> <paths file>: the diffs, <base> to <tree>, of the paths listed in
+# <paths file> (one a line: guard.sh's TP_GUARD_SHOW), collapsed, in a block nothing in them can
+# close. Each path once, at most 20; each file's diff cut at 150 lines, each line at 300 characters,
+# and 30000 characters in all, so the PR body stays within GitHub's limit. Nothing when none differs.
+show_diffs() {
+  local work="$1" base="$2" tree="$3" p n=0 all tmp
+  [ -s "${4:-}" ] || return 0
+  all="$(awk 'NF && !seen[$0]++' "$4" | wc -l | tr -d ' ')"
+  tmp="$(mktemp)"
+  while IFS= read -r p; do
+    n=$((n + 1)); [ "$n" -le 20 ] || { echo "... $((all - 20)) more file(s) not shown"; break; }
+    # No external diff or textconv: a repo's .gitattributes must not run a program here.
+    git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames "$base" "$tree" -- ":(literal)$p" 2>/dev/null \
+      | awk 'NR <= 150 { print substr($0, 1, 300) } END { if (NR > 150) print "... " NR - 150 " more line(s) of this file not shown" }'
+  done < <(awk 'NF && !seen[$0]++' "$4") \
+    | awk 'total < 30000 { total += length($0) + 1; print; next } !cut { cut = 1; print "... the rest is not shown (30000 characters at most)" }' > "$tmp"
+  if [ -s "$tmp" ]; then
+    echo "<details><summary>Diffs of the files the guard asks a reviewer to read ($all)</summary>"; echo
+    inert "$tmp" diff; echo "</details>"
+  fi
+  rm -f "$tmp"
 }
 
 # code_span <text>: one line of text as inline code (no markdown, HTML or mention inside), the

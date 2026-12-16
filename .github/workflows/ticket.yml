@@ -43,16 +43,6 @@ on:
       TICKET_BOT_TOKEN:
         required: true
 
-env:
-  # Paths the agent may not change; AGENTS.md lists the same paths for the agent.
-  # Test files and skip markers of Go, Python and Node: same patterns as local/lib/guard.sh.
-  TEST_FILE: '(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?|(^|/)__tests__/[^/]*\.[cm]?[jt]sx?|(Test|Tests|IT|TestCase)\.(java|kt)|(^|/)src/test/.*\.(java|kt|scala|groovy))$'
-  SKIP_ADDED: '\bt\.Skip|pytest\.(mark\.(skip|xfail)|skip\(|xfail\(|(skip|xfail)\.Exception)|unittest\.(skip|expectedFailure)|@expectedFailure|\.skipTest\(|\bSkipTest\b|\b(Skipped|XFailed)\(|\b(it|test|describe|context|suite)(\.concurrent)?\.(skip|only|todo)\b|@(Disabled[A-Za-z]*|Ignore)\b|(^|[^.[:alnum:]_])[xf](it|test|describe|context)\([[:space:]]*[''"`]'
-  # pytest hooks and plugins that can change outcomes or collection; importorskip outside a new test.
-  PYTEST_HOOK: '^(def[[:space:]]+)?pytest_(runtest_[a-z_]*|collect[a-z_]*|pycollect_[a-z_]*|ignore_collect|report_(teststatus|to_serializable|from_serializable)|make_[a-z_]*|pyfunc_call|terminal_summary|sessionfinish|cmdline_[a-z_]*|load_initial_conftests)\b|specname[[:space:]]*=[[:space:]]*.pytest_|^pytest_plugins[[:space:]]*\+?=|PYTEST_PLUGINS|\bpytest11\b'
-  IMPORTORSKIP: '\bimportorskip\b'
-  PROTECTED: '^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|(GNU)?[Mm]akefile$)|(^|/)(engineering-standards\.md|design-guide/.*|\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
-
 jobs:
   agent:
     runs-on: ubuntu-latest
@@ -225,30 +215,29 @@ jobs:
           path: ${{ runner.temp }}/change
 
       - name: Apply the change and guard it
+        # The local runner's guard (local/lib/guard.sh), from this kit at kit-ref: one set of rules.
+        env:
+          KIT_REF: ${{ inputs.kit-ref }}
+          BASE_SHA: ${{ needs.agent.outputs.base_sha }}
         run: |
           git apply --index --binary "$RUNNER_TEMP/change/change.patch"
-          changed="$(git diff --cached --no-renames --name-only)"
-          echo "$changed"
-          bad="$(echo "$changed" | grep -E "$PROTECTED" || true)"
-          [ -z "$bad" ] || { echo "::error::the agent changed protected paths: $bad"; exit 1; }
-          deleted="$(git diff --cached --no-renames --name-only --diff-filter=D | grep -E "$TEST_FILE" || true)"
-          [ -z "$deleted" ] || { echo "::error::the agent deleted tests: $deleted"; exit 1; }
-          # Code only, as local/lib/guard.sh: a plan or a doc may quote the rule ("no t.Skip").
-          if git diff --cached -U0 -- . ':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst' | grep -E '^\+' | grep -E "$SKIP_ADDED"; then
-            echo "::error::the agent added a skipped or focused test"; exit 1
-          fi
-          # Trimmed added lines of a diff, without file headers.
-          added() { grep -E '^\+' | grep -vE '^\+\+\+ ' | cut -c2- | sed -E 's/^[[:space:]]+//'; }
-          new_tests=(); while IFS= read -r f; do new_tests+=(":(exclude,literal)$f"); done \
-            < <(git diff --cached --no-renames --name-only --diff-filter=A | grep -E "$TEST_FILE" || true)
-          if git diff --cached -U0 -- . ':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst' "${new_tests[@]}" | added | grep -E "$IMPORTORSKIP"; then
-            echo "::error::the agent added pytest.importorskip outside a new test file"; exit 1
-          fi
-          if git diff --cached -U0 -- '*.py' '*.toml' '*.cfg' '*.ini' | added | grep -E "$PYTEST_HOOK"; then
-            echo "::error::the agent added a pytest hook or plugin that can change test outcomes or collection"; exit 1
-          fi
-          bad="$(git diff --cached --no-renames --raw | awk '$2 == "160000"' || true)"
-          [ -z "$bad" ] || { echo "::error::the agent added or changed a submodule (gitlink): $bad"; exit 1; }
+          git diff --cached --no-renames --name-status "$BASE_SHA"
+          curl -fsSL "https://raw.githubusercontent.com/ljammula/ticket-to-pr/${KIT_REF}/local/lib/guard.sh" -o "$RUNNER_TEMP/guard.sh"
+          say() { echo "::error::$*"; }
+          # shellcheck source=/dev/null
+          . "$RUNNER_TEMP/guard.sh"
+          if ! guard "$PWD" "$BASE_SHA"; then exit 1; fi
+          # What it lets through but a reviewer should see: for the PR body, with the diffs it names.
+          mkdir -p "$RUNNER_TEMP/guard"; : > "$RUNNER_TEMP/guard/show.txt"
+          TP_GUARD_SHOW="$RUNNER_TEMP/guard/show.txt" guard_warnings "$PWD" "$BASE_SHA" > "$RUNNER_TEMP/guard/warnings.txt" || true
+          while IFS= read -r f; do git diff --cached --no-renames "$BASE_SHA" -- "$f"; done < "$RUNNER_TEMP/guard/show.txt" \
+            | head -c 30000 > "$RUNNER_TEMP/guard/show.diff" || true   # head may cut a diff short
+          [ ! -s "$RUNNER_TEMP/guard/warnings.txt" ] || { echo "::warning::the guard names $(wc -l < "$RUNNER_TEMP/guard/warnings.txt") thing(s) to check"; cat "$RUNNER_TEMP/guard/warnings.txt"; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: guard
+          path: ${{ runner.temp }}/guard
+          if-no-files-found: ignore
 
       - uses: actions/setup-go@v7
         with:
@@ -314,6 +303,11 @@ jobs:
         with:
           name: complexity
           path: ${{ runner.temp }}/complexity
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: guard
+          path: ${{ runner.temp }}/guard
 
       - name: Commit, push, open the PR
         # Runs no code from the change: apply, commit (hooks off), push, open the PR.
@@ -331,6 +325,17 @@ jobs:
             echo "Ticket: \`${TICKET}\` · agent: ${AGENT}${MODEL:+ · model: ${MODEL}}"
             echo
             if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
+            # What the guard let through but a reviewer should check, then the diffs it names. They
+            # name the change's files: no HTML, no @mention, and the diffs as an indented code block.
+            gw="$RUNNER_TEMP/guard/warnings.txt"
+            if [ -s "$gw" ]; then
+              echo; echo "**Check these** (the guard let them through):"; echo
+              sed -e 's/</\&lt;/g' -e "s/@/@$(printf '\342\200\213')/g" -e 's/^/- /' "$gw"
+              if [ -s "$RUNNER_TEMP/guard/show.diff" ]; then
+                echo; echo "<details><summary>The diffs of those files</summary>"; echo
+                sed 's/^/    /' "$RUNNER_TEMP/guard/show.diff"; echo; echo "</details>"
+              fi
+            fi
             # The ticket's "How we'll know it worked" section: what to check after the merge.
             done_when="$(awk '/^## /{on = ($0 ~ /^## How we.ll know it worked/); next} on' "$TICKET" | sed '/./,$!d')"
             [ -z "$done_when" ] || { echo; echo "**How we'll know it worked** (check after merge):"; echo; echo "$done_when"; }

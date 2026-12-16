@@ -40,14 +40,55 @@ mod_of() {
     [ "$d" != . ] || return 0; d="$(dirname "$d")"
   done
 }
-# go_modules: the modules the gate judges: the root one and each one the change touches. A nested
-# go.mod is a module of its own that `./...` from the root skips. With nothing changed, or no
-# base, every module.
+# go_modules: the modules the gate judges: the root one, each one the change touches, and each one
+# that builds from this checkout against one whose Go code the change touches (with_users). A nested go.mod is a module of
+# its own that `./...` from the root skips. With nothing changed, or no base, every module.
 go_modules() {
-  local f
+  local f ts
+  [ -n "$base" ] && [ "$untouched" != 1 ] || { git ls-files -co --exclude-standard -- go.mod '*/go.mod' | while IFS= read -r f; do mod_of "$f"; done | sort -u; return; }
+  ts="$(touched)"
   { [ ! -f go.mod ] || echo .
-    if [ -z "$base" ] || [ "$untouched" = 1 ]; then git ls-files -co --exclude-standard -- go.mod '*/go.mod'; else touched; fi \
-      | while IFS= read -r f; do mod_of "$f"; done; } | sort -u
+    printf '%s\n' "$ts" | while IFS= read -r f; do [ -z "$f" ] || mod_of "$f"; done
+    # a module's users can break only through its Go code or go.mod, not its README
+    printf '%s\n' "$ts" | { grep -E '(\.go|/go\.(mod|sum)|^go\.(mod|sum))$' || true; } | while IFS= read -r f; do mod_of "$f"; done | sort -u | with_users; } | sort -u
+}
+# rel_dir <dir> <path>: <path>, relative to <dir>, as a directory of this repo ("." for the root), or nothing.
+rel_dir() {
+  local top d; top="$(pwd -P)"; d="$(cd "$1" 2>/dev/null && cd "$2" 2>/dev/null && pwd -P)" || return 0
+  case "$d" in "$top") echo . ;; "$top"/*) echo "${d#"$top"/}" ;; esac
+}
+# local_paths <file> <directive>: the paths of a go.mod's `replace ... => ./path` (directive replace)
+# or a go.work's `use ./path` (directive use), single or in a ( ) block.
+local_paths() {
+  awk -v d="$2" '{ sub(/\/\/.*/, "") }
+       $1 == d && $2 == "(" { b = 1; next } b && $1 == ")" { b = 0; next }
+       (b || $1 == d) { s = $0; if (d == "replace") { if (s !~ /=>/) next; sub(/.*=>[ \t]*/, "", s) } else if (!b) sub(/^[ \t]*use[ \t]+/, "", s)
+                        sub(/^[ \t]+/, "", s); sub(/[ \t].*/, "", s); gsub(/"/, "", s); if (s ~ /^\.\.?(\/|$)/) print s }' "$1"
+}
+# with_users: the module directories on stdin, and every other module of the repo that builds
+# against one of them from this checkout: its go.mod replaces it with a local path, or a go.work
+# uses both. Breaking an API in the root breaks such a module too (zap's exp/: replace => ../).
+with_users() {
+  local set=" " m g p ms all works grew=1
+  while IFS= read -r m; do [ -z "$m" ] || set="$set$m "; done
+  all="$(git ls-files -co --exclude-standard -- go.mod '*/go.mod' | while IFS= read -r g; do mod_of "$g"; done | sort -u)"
+  works="$(git ls-files -co --exclude-standard -- go.work '*/go.work')"
+  while [ "$grew" = 1 ]; do
+    grew=0
+    for m in $all; do
+      case "$set" in *" $m "*) continue ;; esac
+      for p in $(local_paths "$m/go.mod" replace); do
+        case "$set" in *" $(rel_dir "$m" "$p") "*) set="$set$m "; grew=1; break ;; esac
+      done
+    done
+    for g in $works; do
+      ms=""; for p in $(local_paths "$g" use); do ms="$ms $(rel_dir "$(dirname "$g")" "$p")"; done
+      for p in $ms; do case "$set" in *" $p "*) ;; *) continue ;; esac
+        for m in $ms; do case "$set" in *" $m "*) ;; *) [ ! -f "$m/go.mod" ] || { set="$set$m "; grew=1; } ;; esac; done; break
+      done
+    done
+  done
+  for m in $set; do echo "$m"; done | sort -u
 }
 in_mod() { echo "-- module $1"; }
 # pkgs_of <module>: the changed packages of <module>, as ./dir patterns.
@@ -71,12 +112,19 @@ gofmt_new() {
   [ -z "$old" ] || note "gofmt not judged for files already not gofmt -s clean on the base:$old"
   [ -z "$bad" ] || { echo "not gofmt -s clean (gofmt -s -w these):"; printf '%s' "$bad"; return 1; }
 }
-# base_tree: a copy of the base commit in $tmp/base, made once, through a scratch index (the
-# repo's own index is not touched).
+# base_tree: the base commit checked out in $tmp/base, made once: a git checkout (a --shared clone
+# reads this repo's objects and writes nothing to it), so a check that runs git (git diff, git
+# ls-files) sees the base as it sees the change. Where git cannot clone (a shallow checkout), a
+# plain copy through a scratch index.
 base_tree() {
   [ ! -d "$tmp/base" ] || return 0
-  GIT_INDEX_FILE="$tmp/index" git read-tree "$base" && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$tmp/b/" \
-    && mv "$tmp/b" "$tmp/base"
+  rm -rf "$tmp/b"
+  if ! { git clone -q --shared --no-checkout "$(git rev-parse --show-toplevel)" "$tmp/b" \
+         && git -C "$tmp/b" checkout -q --detach "$base"; } >/dev/null 2>&1; then
+    rm -rf "$tmp/b"
+    GIT_INDEX_FILE="$tmp/index" git read-tree "$base" && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$tmp/b/" || return 1
+  fi
+  mv "$tmp/b" "$tmp/base"
 }
 # was_red <module> <command...>: the command fails in <module> on the base too, so its failure is
 # old, not this change's. A clean checkout of the base is the base: no second run.
@@ -111,6 +159,78 @@ compared() {
   [ "$wst" != 0 ] || { echo "'$*' in module $m passes on the base and fails with this change"; return 1; }
   note "OLD FAILURE, NOT JUDGED: '$*' in module $m fails on the base too, with nothing new. Fix it in its own ticket."
 }
+# gotest_text: `go test -json` on stdin, shown as plain `go test` shows it: each package's own lines
+# (ok, FAIL, coverage, build errors, a TestMain's output) and the output of each test that failed.
+gotest_text() {
+  awk 'BEGIN { U["003c"] = "<"; U["003e"] = ">"; U["0026"] = "&"; U["001b"] = "\033" }
+       function str(k,   i, s, o, c) {   # the JSON string field k of this line, unescaped
+         i = index($0, "\"" k "\":\""); if (!i) return ""; s = substr($0, i + length(k) + 4); o = ""
+         while (match(s, /["\\]/)) {
+           o = o substr(s, 1, RSTART - 1); c = substr(s, RSTART, 2); s = substr(s, RSTART + 2)
+           if (c ~ /^"/) return o
+           c = substr(c, 2)
+           if (c == "n") o = o "\n"; else if (c == "t") o = o "\t"; else if (c == "r") o = o ""
+           else if (c == "u") { o = o ((substr(s, 1, 4) in U) ? U[substr(s, 1, 4)] : "?"); s = substr(s, 5) }
+           else o = o c
+         }
+         return o s }
+       { a = str("Action"); t = str("Test"); o = str("Output"); k = str("Package") " " t
+         if (t == "") { if (o != "" && o != "PASS\n" && o !~ /^coverage: .*of statements/) { printf "%s", o; fflush() }; next }
+         if (o != "" && o !~ /^=== (RUN|PAUSE|CONT|NAME)/) out[k] = out[k] o
+         if (a == "fail") { printf "%s", out[k]; fflush() }
+         if (a == "pass" || a == "fail" || a == "skip") delete out[k] }'
+}
+# ran_tests <import path>: the top-level tests `go test -json` on stdin started in that package.
+ran_tests() { grep -F '"Action":"run"' | grep -F "\"Package\":\"$1\"," | sed -n 's/.*"Test":"\([^"/]*\)".*/\1/p' | sort -u; }
+# test_names <file>...: the Test functions the files define (func TestXxx(t *testing.T)).
+test_names() {
+  [ $# = 0 ] || grep -hoE '^func Test[A-Za-z0-9_]*\([A-Za-z0-9_]+ \*testing\.T\)' "$@" 2>/dev/null \
+    | sed 's/^func //; s/(.*//' | grep -v '^Test[a-z]' | sort -u || true
+}
+# built_tests <module dir> <./pkg>: the Test functions of the package's test files that this build compiles.
+built_tests() {
+  local fs=() f
+  while IFS= read -r f; do [ -z "$f" ] || fs+=("$f"); done <<< "$(cd "$1" && go list -e \
+    -f '{{range .TestGoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}' "$2" 2>/dev/null)"
+  test_names ${fs[@]+"${fs[@]}"}
+}
+# test_pkgs_of <module>: the packages of <module> (./dir patterns) whose test files the change
+# added, edited or deleted, that still exist.
+test_pkgs_of() {
+  local f
+  touched | grep '_test\.go$' | while IFS= read -r f; do
+    [ "$(mod_of "$f")" = "$1" ] || continue
+    f="$(dirname "$f")"; [ -d "$f" ] || continue; [ "$1" = . ] || f="${f#"$1"/}"; [ "$f" != "$1" ] || f=.
+    if [ "$f" = . ]; then echo .; else echo "./$f"; fi
+  done | sort -u
+}
+# hidden_tests <module> <go test -json output>: in each package whose test files the change touched,
+# the tests its test files define (for this build, on the base or with the change) that the change
+# still has must have run: a TestMain that skips m.Run, or a build tag, passes with none run
+# ("ok pkg 1.0s"). Tests that did not run on the base either are old, not judged.
+hidden_tests() {
+  local m="$1" json="$2" p ip want miss old n bad=0
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    ip="$(cd "$m" && go list -e -f '{{.ImportPath}}' "$p" 2>/dev/null || true)"; [ -n "$ip" ] || continue
+    want="$( { built_tests "$m" "$p"; [ -z "$base" ] || ! base_tree || [ ! -d "$tmp/base/$m/$p" ] || built_tests "$tmp/base/$m" "$p"; } | sort -u)"
+    want="$(comm -12 <(printf '%s\n' "$want") <(test_names "$m/$p"/*_test.go))"   # deleted tests are not owed
+    miss="$(comm -23 <(printf '%s\n' "$want") <(ran_tests "$ip" < "$json") | grep . || true)"
+    [ -n "$miss" ] || continue
+    old=""
+    if [ -n "$base" ] && base_tree && [ -d "$tmp/base/$m/$p" ]; then   # did they run on the base?
+      (cd "$tmp/base/$m" && go test -json -count=1 -run "^($(paste -sd'|' - <<< "$miss"))\$" "$p") > "$tmp/base-tests.json" 2>/dev/null || true
+      old="$(comm -12 <(printf '%s\n' "$miss") <(built_tests "$tmp/base/$m" "$p") | comm -23 - <(ran_tests "$ip" < "$tmp/base-tests.json") | grep . || true)"
+      miss="$(comm -23 <(printf '%s\n' "$miss") <(printf '%s\n' "$old") | grep . || true)"
+    fi
+    [ -z "$old" ] || note "tests in $ip that did not run on the base either (not judged): $(tr '\n' ' ' <<< "$old")"
+    [ -n "$miss" ] || continue
+    n="$(grep -c . <<< "$miss")"; bad=1
+    echo "$n test(s) in $ip did not run, though its test files define them: $(tr '\n' ' ' <<< "$miss" | cut -c1-300)"
+    echo "  'go test' passed without running them: a TestMain that does not call m.Run, or a build tag, may hide them."
+  done <<< "$(test_pkgs_of "$m")"
+  return "$bad"
+}
 lint_flags=(--max-issues-per-linter=0 --max-same-issues=0 --output.text.print-issued-lines=false --output.text.colors=false --show-stats=false)
 # unused_new <module>: code the change left unused anywhere in the packages it touched. Issues on
 # lines the change did not edit (a helper whose last caller it removed) escape --new-from-rev.
@@ -139,14 +259,21 @@ lint_report() {
 # before any step, as steps may add files (coverage.out).
 untouched=0; [ -z "$base" ] || [ -n "$(touched)" ] || untouched=1
 
-mods=(); while IFS= read -r m; do [ -z "$m" ] || mods+=("$m"); done <<< "$(go_modules)"
+# has_go <module>: the module holds Go files of its own (zap's assets/ holds none: go test fails there).
+has_go() { local f; [ -n "$(git ls-files -co --exclude-standard -- "$1/*.go" | while IFS= read -r f; do [ "$(mod_of "$f")" != "$1" ] || { echo y; break; }; done)" ]; }
+mods=(); empty=" "
+while IFS= read -r m; do
+  [ -n "$m" ] || continue
+  if has_go "$m"; then mods+=("$m"); else empty="$empty$m "; echo "module $m has no Go files of its own: nothing to build or test there"; fi
+done <<< "$(go_modules)"
 [ "${#mods[@]}" != 0 ] || { echo "no go.mod at the root or near the changed files: nothing to build"; exit 1; }
 echo "Go modules judged: ${mods[*]}"
 others=""
 while IFS= read -r f; do
-  m="$(mod_of "$f")"; case " ${mods[*]} $others " in *" $m "*) ;; *) others="$others $m" ;; esac
+  m="$(mod_of "$f")"; case " ${mods[*]} $others$empty" in *" $m "*) ;; *) has_go "$m" && others="$others $m" ;; esac
 done <<< "$(git ls-files -co --exclude-standard -- go.mod '*/go.mod')"
-[ -z "${others# }" ] || echo "modules the change does not touch, not run:$others"
+# Named in the PR: a module left out is one nobody checked against this change.
+[ -z "${others# }" ] || note "Go modules not judged (the change does not touch them, and they do not build against one it touches):$others"
 
 step "go mod tidy (no diff)"
 for m in "${mods[@]}"; do in_mod "$m"; judged "$m" go mod tidy -diff; done
@@ -162,21 +289,25 @@ else
   gofmt_new
 
   step "golangci-lint (issues new since the base)"
-  for m in "${mods[@]}"; do in_mod "$m"; (cd "$m" && golangci-lint run ${base:+--new-from-rev="$base"} ./...); done
+  # `|| exit`: bash 3.2 (macOS, a pre-push hook) ignores set -e for a failed (cd && cmd)
+  for m in "${mods[@]}"; do in_mod "$m"; (cd "$m" && golangci-lint run ${base:+--new-from-rev="$base"} ./...) || exit 1; done
 
   step "unused code in the changed packages (whole packages, new since the base)"
   for m in "${mods[@]}"; do in_mod "$m"; unused_new "$m"; done
 fi
 
 step "go build"
-for m in "${mods[@]}"; do in_mod "$m"; (cd "$m" && go build ./...); done
+for m in "${mods[@]}"; do in_mod "$m"; (cd "$m" && go build ./...) || exit 1; done
 
-step "go test -race with coverage (each module >= ${COVERAGE_MIN}%)"
+step "go test -race with coverage (each module >= ${COVERAGE_MIN}%; the tests of touched test files must run)"
 i=0
 for m in "${mods[@]}"; do
   in_mod "$m"; i=$((i + 1))
   cov="$PWD/coverage.out"; [ "$m" = . ] || cov="$tmp/coverage-$i.out"   # the root's stays where it was
-  (cd "$m" && go test -race -covermode=atomic -coverprofile="$cov" ./...)
+  # -json: which tests ran (hidden_tests); shown as plain go test output.
+  set +e; (cd "$m" && go test -json -race -covermode=atomic -coverprofile="$cov" ./...) | tee "$tmp/test.json" | gotest_text
+  st="${PIPESTATUS[0]}"; set -e; [ "$st" = 0 ] || { echo "go test failed in module $m"; exit "$st"; }
+  hidden_tests "$m" "$tmp/test.json" || exit 1
   total="$(cd "$m" && go tool cover -func="$cov" | awk '/^total:/ {sub("%","",$3); print $3}')"
   echo "total coverage in module $m: ${total}%"
   awk -v t="$total" -v m="$COVERAGE_MIN" 'BEGIN { exit !(t >= m) }' \

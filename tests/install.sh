@@ -162,12 +162,43 @@ for f in docs/engineering-standards.md doc/engineering-standards.md doc/design-g
   check "guard protects $f" "$(echo "$f" | grep -cE "$PROTECTED")" 1
 done
 check "guard leaves doc/notes.md alone" "$(echo doc/notes.md | grep -cE "$PROTECTED")" 0
-check "guard patterns match in ticket.yml" "$(sed -n "s/^  PROTECTED: '\(.*\)'$/\1/p" "$ROOT/.github/workflows/ticket.yml")" "$PROTECTED"
-# The test-file, skip and pytest-hook patterns too (YAML doubles a single quote inside '...').
-for v in TEST_FILE SKIP_ADDED PYTEST_HOOK IMPORTORSKIP; do
-  check "guard $v matches in ticket.yml" "$(sed -n "s/^  $v: '\(.*\)'$/\1/p" "$ROOT/.github/workflows/ticket.yml" | sed "s/''/'/g")" \
-    "$(bash -c ". '$ROOT/local/lib/guard.sh'; printf '%s' \"\$$v\"")"
-done
+
+# --- the Actions guard is local/lib/guard.sh itself (sec3 #5) -----------------------------------
+# The gate job's guard step from ticket.yml, run as Actions runs it (bash -eo pipefail), with this
+# checkout standing in for the kit at kit-ref: the cases only the local guard used to refuse.
+WF="$ROOT/.github/workflows/ticket.yml"
+check "ticket.yml keeps no copy of the guard's patterns" "$(grep -cE '^  (PROTECTED|TEST_FILE|SKIP_ADDED|PYTEST_HOOK|IMPORTORSKIP):' "$WF")" 0
+WF_GUARD="$(awk '/^      - name: Apply the change and guard it$/ { on = 1; next }
+                 on && /^        run: \|$/ { r = 1; next } r && /^          / { print substr($0, 11); next } r && !/^$/ { exit }' "$WF")"
+# shellcheck disable=SC2016  # the step's own text
+has "the guard step fetches local/lib/guard.sh at kit-ref" "$WF_GUARD" 'ticket-to-pr/${KIT_REF}/local/lib/guard.sh'
+WF_GUARD="${WF_GUARD//https:\/\/raw.githubusercontent.com\/ljammula\/ticket-to-pr\/\$\{KIT_REF\}/file://$ROOT}"
+# wfcase <name> <want status> <change>: a repo, the change as the agent job packages it, the step.
+wfcase() {
+  local d t st; d="$(mktemp -d "$TMP/wf.XXXXXX")"; t="$d.run"; mkdir -p "$t/change"; git init -q "$d"
+  mkdir -p "$d/pkg" "$d/tests"; printf 'package pkg\nfunc F() int { return 1 }\n' > "$d/pkg/f.go"
+  printf 'package pkg\nimport "testing"\nfunc TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\n' > "$d/pkg/f_test.go"
+  printf 'def test_a():\n    assert 1\n' > "$d/tests/test_a.py"; printf '[project]\nname="x"\n' > "$d/pyproject.toml"
+  git -C "$d" add -A; git -C "$d" commit -qm base
+  (cd "$d" && echo '// x' >> pkg/f.go && eval "$3") && git -C "$d" add -A && git -C "$d" diff --cached --binary HEAD > "$t/change/change.patch"
+  git -C "$d" reset -q --hard; git -C "$d" clean -qfd
+  (cd "$d" && RUNNER_TEMP="$t" BASE_SHA="$(git rev-parse HEAD)" KIT_REF=test bash -eo pipefail -c "$WF_GUARD") > "$t/out" 2>&1; st=$?
+  check "Actions guard: $1" "$st" "$2"
+  [ "$st" = "$2" ] || sed 's/^/    /' "$t/out"
+  WF_OUT="$t"
+}
+wfcase "a plain change passes"                          0 ':'
+wfcase "a new symlink is refused"                       1 'ln -s /etc/passwd pkg/data'
+wfcase "a .gitattributes is refused"                    1 "echo '*.go -diff' > .gitattributes"
+wfcase "a .gitmodules is refused"                       1 "printf '[submodule \"x\"]\n\tpath = x\n' > .gitmodules"
+wfcase "a build constraint on a Go test is refused"     1 "printf '//go:build never\n\n' | cat - pkg/f_test.go > x && mv x pkg/f_test.go"
+wfcase "an early return in an existing test is refused" 1 "printf 'def test_a():\n    return\n    assert 1\n' > tests/test_a.py"
+wfcase "addopts = \"--deselect ...\" is refused"       1 "printf '[tool.pytest.ini_options]\naddopts = \"--deselect tests/test_a.py::test_a\"\n' >> pyproject.toml"
+wfcase "a deleted test is refused"                      1 'git rm -q pkg/f_test.go'
+wfcase "a moved test passes"                            0 'git mv tests/test_a.py tests/test_b.py'
+check "Actions guard: the move is named for the PR" "$(cat "$WF_OUT/guard/warnings.txt")" "tests moved: tests/test_a.py -> tests/test_b.py (1 test(s))"
+wfcase "a conftest edit passes, its diff kept for the PR" 0 "printf 'import pytest\n' > tests/conftest.py"
+has "Actions guard: the conftest diff" "$(cat "$WF_OUT/guard/show.diff")" "+import pytest"
 
 # --- Makefile lookup: make's file order, and included files ----------------------------------------
 d="$(repo gnu 'build:\n\ttrue\n' go.mod)"; printf 'check:\n\ttrue\ntest:\n\ttrue\n' > "$d/GNUmakefile"

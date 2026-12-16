@@ -23,14 +23,18 @@ changed_tests() {
 CODE_FILE='\.(go|py|pyi|pyx|pxd|[cm]?[jt]sx?|java|kt|kts|scala|groovy|rs|rb|php|c|h|cc|cpp|hpp|cs|swift|vue|svelte|sh)$|(^|/)(go\.(mod|sum|work)|package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-(lock|workspace)\.yaml|bun\.lockb?|pyproject\.toml|setup\.cfg|requirements[^/]*\.txt|uv\.lock|poetry\.lock|Pipfile(\.lock)?|Cargo\.(toml|lock)|tsconfig[^/]*\.json|\.babelrc|babel\.config\.[^/]*|[^/]*\.config\.[cm]?[jt]s|pytest\.ini|tox\.ini|\.npmrc|\.yarnrc(\.yml)?|\.(python|node)-version|\.nvmrc|\.tool-versions)$|^\.ticket-to-pr/'
 
 # red_tree <work> <base> <tree> <dir> <test files>: the base commit in <dir>, with the change's test
-# files and the non-code files it adds.
+# files, the non-code files it adds, and the test infrastructure it adds or changes: conftest.py
+# and code in a test folder (tests/helpers.py; test_kind, local/lib/guard.sh). Never the code
+# under test: without a new fixture, a new test fails on base for want of the fixture.
 red_tree() {
   local work="$1" base="$2" tree="$3" dir="$4" files="$5" f
   git -C "$work" archive "$base" | tar -x -C "$dir"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     mkdir -p "$dir/$(dirname "$f")"; git -C "$work" show "$tree:$f" > "$dir/$f"
-  done < <(printf '%s\n' "$files"; git -C "$work" diff --no-renames --name-only --diff-filter=A "$base" "$tree" | grep -vE "$TEST_FILE|$CODE_FILE")
+  done < <(printf '%s\n' "$files"; git -C "$work" diff --no-renames --name-only --diff-filter=A "$base" "$tree" | grep -vE "$TEST_FILE|$CODE_FILE"
+           git -C "$work" diff --no-renames --name-only --diff-filter=AM "$base" "$tree" | while IFS= read -r f; do
+             case "$f" in (conftest.py|*/conftest.py) echo "$f" ;; (*) [ "$(test_kind "$f")" != helper ] || echo "$f" ;; esac; done)
 }
 
 # go_test_cmd <dir> <red: 0|1> <files...>: go test on the files' packages, run from each file's

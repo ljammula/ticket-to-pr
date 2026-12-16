@@ -609,7 +609,10 @@ check "checkout_tree: the tree's files, as committed" "$(cat "$ct/g/a.py" "$ct/g
 new"
 check "checkout_tree: a file the change deletes is gone" "$([ -e "$ct/g/gone.py" ] && echo there)" ""
 check "checkout_tree: HEAD is the base (LINT_BASE=HEAD)" "$(git -C "$ct/g" rev-parse HEAD)" "$ctb"
-check "checkout_tree: the change shows against HEAD" "$(git -C "$ct/g" status --porcelain | sort | paste -sd, -)" " D gone.py, M a.py,?? b.py"
+check "checkout_tree: the change is staged against HEAD, new files too" "$(git -C "$ct/g" status --porcelain | sort | paste -sd, -)" "A  b.py,D  gone.py,M  a.py"
+check "checkout_tree: git ls-files lists a file the change adds" "$(git -C "$ct/g" ls-files | paste -sd, -)" ".gitignore,a.py,b.py"
+check "checkout_tree: git diff (the work tree against the index) is empty" "$(git -C "$ct/g" diff --name-only)" ""
+check "checkout_tree: git diff HEAD names the change" "$(git -C "$ct/g" diff --name-only HEAD | paste -sd, -)" "a.py,b.py,gone.py"
 has   "checkout_tree: the source's ignore list comes along" "$(cat "$ct/g/.git/info/exclude")" "/.ticket-summary.md"
 check "checkout_tree: the source's index is untouched" "$(git -C "$ct/src" diff --cached --name-only)" ""
 check "gitlinks: none" "$(gitlinks "$ct/src" "$ctb" "$ctt")" ""
@@ -651,6 +654,16 @@ check "gate_infra: a test failure is the change's" "$(gate_infra 1 "$gt" 3)" ""
 has   "gate_infra: a timeout is not" "$(gate_infra 124 "$gt" 3)" "past its time limit"
 has   "gate_infra: nor a kill for memory" "$(gate_infra 137 "$gt" 3)" "out of memory"
 check "gate_infra: hosts refused while the gate ran, not before" "$(gate_infra 1 "$gt" 1 | grep -o '`[^`]*`' | paste -sd, -)" '`telemetry.example.com`'
+printf 'go: downloading x\nmake test passes on the base and fails with this change\n' > "$gt/gate.log"
+check "gate_infra: a refused host does not hide a failure the gate judged" "$(gate_infra 2 "$gt" 1)" ""
+printf -- '--- FAIL: TestLevel (0.00s)\n' > "$gt/gate.log"
+check "gate_infra: nor a test that ran and failed" "$(gate_infra 1 "$gt" 1)" ""
+has   "gate_infra: a timeout still names the refused hosts" "$(gate_infra 124 "$gt" 1)" "refused \`telemetry.example.com\`"
+rm -f "$gt/gate.log"
+has   "gate_infra: a process the box killed for memory, whatever the exit code" "$(BOX_OOM=1 BOX_MEMORY=300m gate_infra 2 "$gt" 3)" "killed for memory (exit 2): raise TP_BOX_MEMORY (now 300m)"
+check "mem_bytes: k, m and g in any case, and plain bytes" "$(for v in 300m 300M 2g 4096k 1048576 0300m; do mem_bytes "$v"; done | paste -sd, -)" \
+  "314572800,314572800,2147483648,4194304,1048576,314572800"
+check "mem_bytes: anything else fails" "$(for v in 1.5g 3t g 0 '' -1m; do mem_bytes "$v" || echo no; done | paste -sd, -)" "no,no,no,no,no,no"
 
 # --- review 2: caches per run, and an interrupted run leaves nothing behind -------------------------
 check "agent_cache: a run's own volume by default" "$(agent_cache 20260101-1)" tp-cache-20260101-1
@@ -714,7 +727,7 @@ box() {
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "stubbed ticket: done" "$st" 0
 check "stubbed ticket: every box, its folder and cache" "$(cut -d'|' -f1-4 "$dk/box" | sed -E 's/[0-9]{8}-[0-9]{6}-[0-9]+/S/g' | paste -sd' ' -)" \
-  "tp-agent-S|work|tp-cache-S| tp-gate-S|gate-tree|tp-gate-cache-S-g1| tp-agent-S|work|tp-cache-S|planted tp-gate-S|gate-tree|tp-gate-cache-S-g2| tp-red-S-t-2|redbase|tp-gate-cache-S-red| finish tp-cx-S|work||planted"
+  "tp-agent-S|work|tp-cache-S| tp-gate-S|gate-tree|tp-gate-cache-S-g1| tp-agent-S|work|tp-cache-S|planted tp-gate-S|gate-tree|tp-gate-cache-S-g2| tp-red-S-t-2|redbase|tp-gate-cache-S-red| finish"
 wrun="$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-2' | tail -1)"
 check "stubbed ticket: the commit has the change, not the ignored .venv" "$(git -C "$wrun/work" show --name-only --format= HEAD | sort | paste -sd, -)" "backlog/T-2.md,test_x.py,x.py"
 check "stubbed ticket: no gate checkout left" "$([ -e "$wrun/gate-tree" ] && echo left)" ""
@@ -725,17 +738,54 @@ check "out-of-memory gate: not done" "$st" 1
 check "out-of-memory gate: no second attempt" "$(grep -c '^tp-agent' "$dk/box")" 1
 has   "out-of-memory gate: the cause, not the agent's" "$out" "the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory"
 check "out-of-memory gate: recorded as infra" "$(awk -F'\t' '$1 == "result" { print $2 }' "$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-2' | sort | tail -1)/result.tsv")" "fail:infra"
+lastrun() { find "$TP_HOME/runs" -maxdepth 1 -name '*-t-2' | sort | tail -1; }
+tsv() { awk -F'\t' -v k="$1" '$1 == k { print $2 }' "$(lastrun)/result.tsv"; }
+check "out-of-memory gate: the first attempt ended in infra" "$(tsv first_attempt)" infra
+# A guard refusal gets the same one retry as a failed gate, with the guard's reasons for the agent.
+GUARD_RC="1 0"; GATE_RC="0"; : > "$dk/box"
+# shellcheck disable=SC2329  # called by work_ticket
+guard() {
+  git -C "$1" add -A; echo test_x.py >> "$TP_GUARD_SHOW"
+  local r="${GUARD_RC%% *}"; GUARD_RC="${GUARD_RC#* }"; [ "$r" = 0 ] || echo "the agent added a skipped or focused test"; return "$r"
+}
+box() {
+  echo "$1|$(cat "$2/.ticket-gate.log" 2>/dev/null)" >> "$dk/box"
+  case "$1" in
+    tp-agent-*) echo 'X = 1' > "$2/x.py"; printf 'def test_x():\n    assert 1 == 1  # ```<!-- @team\n' > "$2/test_x.py" ;;
+    tp-gate-*) local r="${GATE_RC%% *}"; GATE_RC="${GATE_RC#* }"; return "$r" ;;
+  esac
+}
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+check "guard refusal: retried, then done" "$st,$(tsv result),$(tsv attempts),$(tsv first_attempt)" "0,warn,2,guard"
+check "guard refusal: the second attempt read the guard's reason" "$(grep '^tp-agent' "$dk/box" | sed -n 2p)" "tp-agent-$(basename "$(lastrun)" | cut -d- -f1-3)|the agent added a skipped or focused test"
+has   "guard refusal: the retry prompt points at the guard's reasons" "$(agent_prompt t.md guard)" "guard refused your first attempt before the gate ran; its reasons are in .ticket-gate.log"
+has   "gate failure: the retry prompt points at the gate's log" "$(agent_prompt t.md gate)" "The gate (./scripts/check.sh) failed after your first attempt"
+check "guard refusal: its reasons kept for attempt 1 only" "$(cat "$(lastrun)/guard-1.log"),$([ -e "$(lastrun)/guard-2.log" ] && echo kept)" "the agent added a skipped or focused test,"
+has   "guard refusal: the PR says which layer stopped the first attempt" "$(cat "$(lastrun)/body.md")" "(attempt 2, after the guard stopped the first,"
+body="$(cat "$(lastrun)/body.md")"
+check "Python changed: complexity said once as not measured" "$(grep -c 'Complexity: not measured' "$(lastrun)/body.md")" 1
+has   "TP_GUARD_SHOW: the named file's diff in the PR, collapsed" "$body" "<details><summary>Diffs of the files the guard asks a reviewer to read (1)</summary>"
+check "TP_GUARD_SHOW: in a fence its backticks cannot close, before the gate's line" \
+  "$(printf '%s\n' "$body" | grep -n -e '^````diff$' -e '^Gate `scripts' | cut -d: -f2 | cut -c1-8 | paste -sd, -)" '````diff,Gate `sc'
+has   "TP_GUARD_SHOW: no HTML comment opens" "$(printf '%s\n' "$body" | grep '^+    assert')" "<! -- @team"
+GUARD_RC="1 1"; : > "$dk/box"
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+check "guard refusal twice: not done, two attempts, no gate run" "$st,$(tsv result),$(tsv attempts),$(tsv first_attempt),$(grep -c '^tp-gate' "$dk/box")" "1,fail:guard,2,guard,0"
+has   "guard refusal twice: says so" "$out" "guard failed (the first attempt: guard)"
+unset -f guard; . "$ROOT/local/lib/guard.sh"
 # --gate-only on a local-kit repo: the kit's gate, your compose.yml, never your ignored .env.
-echo SECRET=1 > "$lr/.env"; echo /.env >> "$(git -C "$lr" rev-parse --absolute-git-dir)/info/exclude"; echo 'y = 2' > "$lr/new.py"
+echo SECRET=1 > "$lr/.env"; printf '/.env\n/.ticket-to-pr/\n/backlog/\n' >> "$(git -C "$lr" rev-parse --absolute-git-dir)/info/exclude"; echo 'y = 2' > "$lr/new.py"
 # shellcheck disable=SC2329  # called by gate_only
 {
 compose_up() { echo "services $1" >> "$dk/box"; printf 'net'; }
-box() { echo "$1|$([ -x "$2/scripts/check.sh" ] && echo gate)|$([ -f "$2/new.py" ] && echo new)|$([ -e "$2/.env" ] && echo env)|$([ -f "$2/.ticket-to-pr/compose.yml" ] && echo compose)" >> "$dk/box"; }
+box() { echo "$1|$([ -x "$2/scripts/check.sh" ] && echo gate)|$([ -f "$2/new.py" ] && echo new)|$([ -e "$2/.env" ] && echo env)|$([ -f "$2/.ticket-to-pr/compose.yml" ] && echo compose)|$(git -C "$2" status --porcelain | paste -sd, -)" >> "$dk/box"; }
 }
 : > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
-check "gate-only: passes, the gate run on the would-be commit with the kit and compose.yml, no .env" \
-  "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|gate|new||compose"
-rm -f "$lr/.env" "$lr/new.py"; unset -f compose_up
+check "gate-only: passes, the gate run on the would-be commit with the kit and compose.yml, no .env; only new.py is a change" \
+  "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|gate|new||compose|A  new.py"
+rm -f "$lr/new.py"; : > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
+check "gate-only: nothing changed, so git sees no change (the kit's files are not one)" "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f6)" "0|"
+rm -f "$lr/.env"; unset -f compose_up
 unset -f docker box agent_check agent_prepare agent_finish agent_command
 
 # --- review 2: ticket-to-pr clean removes old run folders ------------------------------------------

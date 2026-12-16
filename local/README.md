@@ -59,15 +59,20 @@ NOT DONE T-001 after 9 min: the gate could not judge the change, not the agent's
 NO CHANGE T-001 after 2 min: the agent changed no file, so there is no PR. Its summary (perhaps the answer to a question):
 ```
 
-A ticket that is really a question ends in `NO CHANGE`, with the agent's summary printed under it. A gate that
-ran past `TP_GATE_TIMEOUT` (124), was killed for memory (137) or hit a host the network lock refused is not the
-agent's to fix: the run stops there, names the cause, and spends no second attempt. Each run's `result.tsv`
-records its time in `minutes` (rounded up) and, last, in `seconds`. Ctrl-C, a closed terminal or `kill` stops a
+A ticket that is really a question ends in `NO CHANGE`, with the agent's summary printed under it. When the
+guard refuses a change or the gate fails it, the agent gets the reasons (the guard's, or the end of the gate's
+log) and one more attempt. A gate that ran past `TP_GATE_TIMEOUT` (124), had a process killed for memory (the
+box's own count, whatever the exit code) or hit a host the network lock refused is not the agent's to fix: the
+run stops there, names the cause, and spends no second attempt. A refused host does not excuse a failure the
+gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
+is the change's. Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
+`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and, last, in `seconds`. Ctrl-C, a closed terminal or `kill` stops a
 run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is handed back, and the
 work folder stays.
 
 **What the gate judges.** Each gate run, and red on base, gets a fresh checkout of exactly the tree the PR will
-commit (HEAD at the base commit, so lint judges only the change), a fresh home and a fresh cache volume. Files
+commit (HEAD at the base commit, so lint judges only the change; the index holds the change, as if staged, so a
+repo check that lists files with `git ls-files` sees the files it adds), a fresh home and a fresh cache volume. Files
 git ignores in the agent's folder (a `.venv`, a module under an ignored `build/`) never reach the gate, and a
 nested git repo the agent adds stops the ticket: the commit would carry neither.
 
@@ -79,14 +84,16 @@ change, and the gate is copied in fresh before it runs, so the agent cannot weak
 agent starts and names the missing files. There, a ticket merged in `backlog/` is set to `in-review` by its PR.
 
 **PR bodies.** The runner's facts come first: warnings (red on base, what the guard let through, each
-`TP-NOTE:` line the stack's gate printed), then the gate's result and the hosts the network lock let through and
+`TP-NOTE:` line the stack's gate printed), the diffs of the files the guard asks a reviewer to read (test data,
+golden files, test setup; collapsed and cut to size), then the gate's result and the hosts the network lock let through and
 refused, by name. The agent's summary follows as quoted text in a code block, so nothing in it (an HTML comment,
 `Fixes #N`, an @mention) can hide the rest or act; the gate log's end is shown the same way. If the default
 branch has a PR template (`.github/`, the root or `docs/`), the body uses it with
 its HTML comments dropped and no checkbox ticked, after the runner's facts: the agent's summary under the heading about
 a summary or description, the ticket and `Closes #N` under the issue or context, the gate's result and the
 ticket's outcome under testing or verification, the rest in a `## ticket-to-pr` section. With no template the
-body is the runner's own layout.
+body is the runner's own layout. Complexity is not measured here (its tools are fetched when it runs, and the
+box has no network then); the Actions workflow measures it.
 
 ### Tests that need keys
 
@@ -183,8 +190,9 @@ lets the box reach a private host (a model server on your LAN or this Mac, such 
 the only case where a private address or plain HTTP is allowed, so it counts only in your own
 `~/.cache/ticket-to-pr/allow-hosts` (`$TP_HOME/allow-hosts`, same format, both phases); the repo's file may not
 add one, and the run says so when it drops one. `ticket-to-pr doctor` lists each phase's hosts. Behind a
-corporate proxy, set `TP_UPSTREAM_PROXY=host:port`. Prove it on your machine: `bash tests/egress-live.sh` (26
-escape and reach checks, this machine's listening ports and a compose service included). `TP_EGRESS=off` brings
+corporate proxy, set `TP_UPSTREAM_PROXY=host:port`. Prove it on your machine: `bash tests/egress-live.sh` (escape and
+reach checks, this machine's listening ports, the real host behind Docker Desktop or Colima and a compose service
+included; its last line must start `0 failed`, and probes that don't exist on this machine are listed as n/a). `TP_EGRESS=off` brings
 back the old open network, and the PR says so. With `--agent external` the agent works outside the box, so only
 the gates are locked, and the PR says that.
 
@@ -208,8 +216,8 @@ passes without the change does not test it. The result is one of:
   a block: the PR says it was not judged.
 
 Chore, docs and refactor tickets are not judged. `red (new API)` shows the test needs the new code, not that it
-asserts anything. The base tree gets the change's test files plus any data files it adds (fixtures, snapshots),
-so a test that only reads its own new fixture comes out `green`, not `red`; code and build files stay at base.
+asserts anything. The base tree gets the change's test files, any data files it adds (fixtures, snapshots) and its added or
+changed `conftest.py` and test-folder helpers, so a test that only reads its own new fixture comes out `green`, not `red`; code and build files stay at base.
 Go runs from the nearest `go.mod`, with only the tests the changed files define; Python runs `pytest` on the
 files; Node runs the repo's package manager (from its lockfile; `npm install` with none) and `npm test`; or
 `.ticket-to-pr/test-cmd` (the test files are appended as arguments).
@@ -237,7 +245,7 @@ Environment variables, all optional:
 | `TP_IMAGE` | `ticket-to-pr-agent:6` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_AGENT_TIMEOUT` | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | `1800` | seconds for the gate |
-| `TP_BOX_MEMORY` | `3g` | memory for one run; overrides `.ticket-to-pr/memory` |
+| `TP_BOX_MEMORY` | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; overrides `.ticket-to-pr/memory` |
 | `TP_CA_DIR` | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
 | `TP_EGRESS` | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
 | `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
@@ -247,4 +255,11 @@ Environment variables, all optional:
 
 Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner restarts the VM with that plus 1 GB
 for services (about a minute). It never shrinks it; to shrink, run `colima stop ticket-to-pr`, then
-`colima start ticket-to-pr --memory 4`. A gate killed for memory exits 137.
+`colima start ticket-to-pr --memory 4`. When the kernel kills a process in the gate's box for memory, the run
+says so and names `TP_BOX_MEMORY`, whatever exit code the gate passed on.
+
+**What fresh caches cost.** With `TP_GATE_CACHE=run` every gate attempt and red on base download the
+repo's dependencies again: on uber-go/zap about 490 MB and 85 s per gate run, against 5 s with a warm cache.
+`TP_GATE_CACHE=shared` (and `TP_AGENT_CACHE=shared` for the agent) buys that time back, but then each run
+trusts whatever earlier runs' tests or agents left in the volume: one hostile ticket can plant code that later
+tickets, in any repo, run. Keep `run` unless every ticket and repo on this Mac is trusted.

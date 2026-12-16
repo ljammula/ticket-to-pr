@@ -14,7 +14,9 @@
 #                         clone, commit, base, subject, files). EVAL_HIDDEN defaults to
 #                         ~/.local/share/ticket-to-pr-eval/hidden; score.sh and validate.sh look there.
 #   <out-dir>/ticket.md   the backlog ticket (also in repo/backlog/)
-#   <out-dir>/task.json   id, type, title and ticket only: nothing that names the gold commit
+#   <out-dir>/task.json   id, type, title, ticket and base only: nothing that names the gold commit
+#   Nothing derived from the hidden tests or the gold commit is ever written to <out-dir>: score.sh
+#   and validate.sh write their scores, logs and counts to the hidden folder.
 #
 # task.json is a line from eval/mine.py plus the ticket, which a person writes from the gold diff
 # as a user-facing issue (behaviour, public names the hidden tests call, acceptance criteria; no
@@ -38,7 +40,7 @@ hid="${EVAL_HIDDEN:-$HOME/.local/share/ticket-to-pr-eval/hidden}/$(basename "$ou
 mkdir -p "$hid/files"; chmod 700 "$hid"
 # Clone, commit, base, subject and file list lead to the answer: they stay with the hidden tests.
 cp "$task_json" "$hid/task.json"
-jq '{id, type, title, ticket} | with_entries(select(.value != null))' "$task_json" > "$out/task.json"
+jq '{id, type, title, ticket, base} | with_entries(select(.value != null))' "$task_json" > "$out/task.json"
 
 # The test rule is the kit's own (guard.sh), so the eval and the guard agree on what a test is.
 # shellcheck source=local/lib/guard.sh

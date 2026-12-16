@@ -27,7 +27,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `local/lib/gomod.sh` | Private Go modules: the Mac downloads what the default branch's `go.mod` needs and the container loads it into its cache; no credential enters the container | `run.sh` |
 | `local/agents/<name>.sh` | One file per agent; the contract is in [`local/agents/README.md`](local/agents/README.md) | `run.sh --agent` |
 | `local/Dockerfile` | The container image; changing it needs `run.sh --rebuild` on every Mac | `run.sh` |
-| `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions and of install.sh's gate choice | `lint.yml`, you |
+| `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions, of install.sh's gate choice and of the Actions guard step | `lint.yml`, you |
 | `tests/gates.sh` | The guard's refusals and warnings and red on base, on throwaway repos (`--live`: red on base in the container) | `lint.yml`, you |
 | `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `lint.yml`, you |
 | `local/lib/redbase.sh` | Red on base: the change's tests must fail on the base commit | `run.sh` |
@@ -38,14 +38,18 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 
 - Repos call the workflows at `@v2`; `v1` is frozen. A change reaches every repo when the `v2`
   tag moves, so nothing moves `v2` without the proof below.
-- The guard patterns (protected paths, test files, skip markers, pytest hooks and plugins,
-  `importorskip`) exist twice: `local/lib/guard.sh` and `env:` in `.github/workflows/ticket.yml`;
-  `tests/install.sh` checks they match. Change both together. Both guards refuse protected paths,
-  deleted tests, skip markers, pytest hooks that change outcomes or collection, pytest plugins
-  (`pytest11`, `pytest_plugins`), `importorskip` outside a new test file, and gitlinks. Only the
-  local guard also refuses `.gitattributes`, `.gitmodules`, new symlinks, runner settings that drop
-  tests, build constraints on Go tests and an existing test made to return first, and prints
-  `guard_warnings` (changed test lines, hooks, runner config, lockfiles); the Actions guard does not.
+- There is one guard: `local/lib/guard.sh`. The local runner sources it; the gate job of
+  `.github/workflows/ticket.yml` fetches it at `kit-ref` and runs the same `guard` and
+  `guard_warnings`, and `tests/install.sh` runs that step on refusal cases. It refuses protected
+  paths, `.gitattributes`, `.gitmodules`, symlinks and gitlinks; a test file or code in a test folder
+  deleted (unless its tests moved to another changed test file); unconditional skips and focused
+  tests; runner settings and pytest hooks or plugins that drop or relabel tests; `importorskip`
+  outside a new test file; build constraints on existing Go tests; an existing test made to return
+  first; a TestMain that no longer runs the tests. `guard_warnings` names the rest for the PR:
+  conditional skips in new tests, moved or changed test lines, TestMain, conftest and other test
+  setup, test helpers, changed expected output (golden, snapshot, test data), lockfiles; the files
+  a reviewer should read go to `TP_GUARD_SHOW` and their diffs onto the PR. A refusal is not final
+  locally: the agent gets one retry with the guard's reasons in `.ticket-gate.log`, as for a gate failure.
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and
   only `publish` holds `TICKET_BOT_TOKEN`; locally the container holds only the agent's own sign-in.
   Keep it that way.

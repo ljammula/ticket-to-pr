@@ -52,6 +52,48 @@ doctor_docker() {
   fi
 }
 
+# doctor_host <repo or empty> <docker up 1|0>: the bash running this, Docker's runtime and memory
+# against what a box needs (repo_memory, local/lib/box.sh), and the disk the run folders take.
+doctor_host() {
+  local os name mem ver rt want="${BOX_MEMORY:-3g}" f="$1/.ticket-to-pr/memory" m need have n=0 kb=0
+  good "bash $BASH_VERSION ($BASH)"
+  if [ -n "$1" ] && [ -z "${TP_BOX_MEMORY:-}" ] && [ -f "$f" ]; then
+    m="$(tr -d ' \n' < "$f" | tr '[:upper:]' '[:lower:]')"
+    case "$m" in [1-9]g|[1-9][0-9]g) want="$m" ;; esac
+  fi
+  if [ "${2:-1}" = 1 ]; then
+    IFS='|' read -r os name mem ver <<< "$(docker info --format '{{.OperatingSystem}}|{{.Name}}|{{.MemTotal}}|{{.ServerVersion}}' 2>/dev/null)"
+    case "$os|$name|${DOCKER_HOST:-}" in
+      *"Docker Desktop"*) rt="Docker Desktop" ;;
+      *colima*) rt="Colima" ;;
+      *) if [ "$(uname)" = Linux ]; then rt="native (Linux)"; else rt="${os:-unknown}"; fi ;;
+    esac
+    case "$mem" in ''|*[!0-9]*) mem=0 ;; esac
+    have=$(( (mem + 536870912) / 1073741824 ))   # rounded, as repo_memory does
+    case "$want" in [1-9]g|[1-9][0-9]g) need=$(( ${want%g} + 1 )) ;; *) need=0 ;; esac   # a size repo_memory cannot read: no compare
+    if [ "$have" -ge "$need" ]; then
+      good "docker: $rt${ver:+ $ver}, $have GB of memory (a box takes $want, plus 1 GB for the repo's services)"
+    else
+      case "${DOCKER_HOST:-}" in
+        *"/.colima/ticket-to-pr/"*) warn "docker: $rt, $have GB of memory; a box takes $want plus 1 GB: the next run restarts the runner's VM with $need GB (about a minute)" ;;
+        *) bad "docker: $rt, $have GB of memory; a run needs $need GB (a box takes $want, plus 1 GB for the repo's services)"
+           case "$rt" in
+             "Docker Desktop") hint "Docker Desktop > Settings > Resources > Memory: $need GB or more, or set TP_BOX_MEMORY lower" ;;
+             Colima) hint "colima stop && colima start --memory $need, or set TP_BOX_MEMORY lower" ;;
+             *) hint "set TP_BOX_MEMORY lower than $want (or a smaller .ticket-to-pr/memory)" ;;
+           esac ;;
+      esac
+    fi
+  fi
+  # A run never removes its own folder, and each holds a full clone of the repo.
+  if [ -d "$TP_HOME/runs" ]; then
+    n="$(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
+    kb="$(du -sk "$TP_HOME/runs" 2>/dev/null | awk '{ print $1 }')"
+  fi
+  good "run folders: $n in $TP_HOME/runs, $(( ${kb:-0} / 1024 )) MB"
+  hint "each run keeps its folder, a full clone of the repo, until ticket-to-pr clean removes those older than 14 days (--older-than 3d for sooner)"
+}
+
 # doctor_image: the box image, and the extra root certificates it should trust. Read-only: the
 # Zscaler export that ca_dir does on a run is only reported here.
 doctor_image() {
@@ -232,6 +274,7 @@ doctor() {
   doctor_command
   doctor_docker || up=0
   doctor_image "$up"
+  doctor_host "$repo" "$up"
   [ "$up" = 0 ] || doctor_leftovers
   doctor_agent "$agent"
   if [ -n "$repo" ]; then doctor_repo "$repo"; else warn "not in a git repo: repo checks skipped (cd into the repo)"; fi

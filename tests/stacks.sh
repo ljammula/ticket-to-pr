@@ -3,6 +3,8 @@
 # gate run with LINT_BASE=HEAD as the runner runs it. Offline by default (the make gate with a
 # test runner made of shell); --live also runs the Go, Node, Python and make gates in the box
 # (docker, the image TP_IMAGE, and a network that reaches the Go, npm and PyPI registries).
+# STACKS_WHERE=host runs the live gates on this machine instead (its go, golangci-lint, node and uv),
+# as a pre-push hook does: the way to try them under the Mac's bash 3.2.
 #   bash tests/stacks.sh [--live]
 set -uo pipefail
 
@@ -37,7 +39,7 @@ run_gate() {
   chmod +x "$d/scripts/check.sh"
   (cd "$d" && "$5" base) && git -C "$d" add -A && git -C "$d" commit -qm base
   (cd "$d" && "$5" change)
-  if [ "${6:-box}" = host ]; then (cd "$d" && LINT_BASE=HEAD ./scripts/check.sh) > "$d.log" 2>&1 || st=1
+  if [ "${6:-${STACKS_WHERE:-box}}" = host ]; then (cd "$d" && LINT_BASE=HEAD ./scripts/check.sh) > "$d.log" 2>&1 || st=1
   else mkdir -p "$d.home"; box "tp-stacks-$$-$5" "$d" "$d.home" bridge 1200 -e LINT_BASE=HEAD -- ./scripts/check.sh > "$d.log" 2>&1 || st=1; fi
   echo "$st" > "$d.st"
 }
@@ -67,6 +69,9 @@ mk_blind() { if [ "$1" = base ]; then printf 'test:\n\t@echo something went wron
 mk_green() { if [ "$1" = base ]; then sh_runner; printf 'add\n' > tests.txt; : > broken.txt
   else printf 'add\nmul\n' > tests.txt; fi; }
 mk_clean() { if [ "$1" = base ]; then mk_same base; fi; }   # nothing changed: --gate-only
+# A target that runs git: the base copy is a git checkout, so it passes there as it would on main.
+mk_git() { if [ "$1" = base ]; then printf 'test:\n\t@git ls-files --error-unmatch ok.txt >/dev/null && grep -qx ok ok.txt\n' > Makefile; echo ok > ok.txt
+  else echo broken > ok.txt; fi; }
 
 gate "make, no stack: red base, same failing tests: passes"      0 "TP-NOTE: OLD FAILURE, NOT JUDGED: make test" make: mk_same host
 gate "  ... and names the comparison"                            0 "no new failing test" make: mk_same host
@@ -75,6 +80,7 @@ gate "make, no stack: renumbered TAP output is not a new failure" 0 "no new fail
 gate "make, no stack: red base naming no tests: fails, says why"  1 "cannot tell whether this change adds failures" make: mk_blind host
 gate "make, no stack: green base, still green: passes"           0 "ALL CHECKS PASSED" make: mk_green host
 gate "make, no stack: --gate-only on a red base: passes"         0 "TP-NOTE: OLD FAILURE, NOT JUDGED: make test" make: mk_clean host
+gate "make: a target that runs git passes on the base copy (a git checkout)" 1 "make test passes on the base and fails with this change" make: mk_git host
 
 # --- live: the stack gates in the box --------------------------------------------------------
 if [ "${1:-}" = --live ]; then
@@ -112,6 +118,26 @@ if [ "${1:-}" = --live ]; then
     else printf 'package sub\n\nimport "os"\n\n// Rm removes x.\nfunc Rm() { os.Remove("x") }\n' > sub/rm.go; fi; }
   gate "Go: a new lint issue in a nested module fails"       1 "Error return value of \`os.Remove\` is not checked" go go_sub_lint
   mk_go_sub() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n\texit 1\n' > Makefile; else go_sub_test change; fi; }
+  # A module that builds against the root through `replace ... => ../`: a change to the root alone
+  # breaks it, so it is judged; a module that does not is named as not judged.
+  go_users() { go_two; printf 'package root\n\n// Name is a name.\nfunc Name() string { return "root" }\n' > name.go
+    mkdir -p user other; printf 'module ex.com/user\n\ngo 1.22\n\nrequire ex.com/root v0.0.0\n\nreplace ex.com/root => ../\n' > user/go.mod
+    printf 'package user\n\nimport "ex.com/root"\n\n// Hello greets.\nfunc Hello() string { return "hi " + root.Name() }\n' > user/user.go
+    gomod other other/go.mod; printf 'package other\n\n// X is x.\nfunc X() int { return 1 }\n' > other/other.go
+    mkdir -p assets; gomod assets assets/go.mod; echo data > assets/a.txt; }   # a module with no Go files
+  go_rename() { if [ "$1" = base ]; then go_users; else sed -i.o 's/func Name()/func Title()/' name.go && rm name.go.o; fi; }
+  gate "Go: renaming in the root breaks a module that replaces it: fails" 1 "in module user" go go_rename
+  gate "  ... and names the modules not judged"            1 "TP-NOTE: Go modules not judged (the change does not touch them, and they do not build against one it touches): other" go go_rename
+  go_users_clean() { [ "$1" != base ] || go_users; }
+  gate "Go: --gate-only judges every module, one with no Go files aside" 0 "Go modules judged: . other sub user" go go_users_clean
+  # A TestMain that does not call m.Run: go test says ok with no test run.
+  go_testmain() { if [ "$1" = base ]; then go_two
+    else printf 'package root\n\nimport "testing"\n\nfunc TestMain(m *testing.M) {}\n' > main_test.go; fi; }
+  gate "Go: a TestMain that runs no test fails"            1 "1 test(s) in ex.com/root did not run" go go_testmain
+  mk_go_testmain() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n' > Makefile; else go_testmain change; fi; }
+  gate "make (Go): a TestMain that runs no test fails"     1 "1 test(s) in ex.com/root did not run" make:go mk_go_testmain
+  go_tag() { if [ "$1" = base ]; then go_two; else printf '//go:build never\n\n%s\n' "$(cat sub/sub_test.go)" > sub/sub_test.go; fi; }
+  gate "Go: a build tag that hides a test fails"           1 "1 test(s) in ex.com/sub did not run" go go_tag
   gate "make (Go): the stand-in tests run in a nested module" 1 "two is not three" make:go mk_go_sub
   gate "  ... and say they stood in"                          1 "TP-NOTE: go test -race in each judged module ran instead" make:go mk_go_sub
 
@@ -130,6 +156,17 @@ if [ "${1:-}" = --live ]; then
     else printf '// legacy\n// values\nexport const legacy: number = "old debt";\n' > src/legacy.ts; fi; }
   gate "Node: a new tsc error on a base already red fails"   1 "error TS2322: Type 'number' is not assignable to type 'string'" node ts_new
   gate "Node: an old tsc error that moved is not new"        0 "TP-NOTE: OLD FAILURE, NOT JUDGED: typecheck fails on the base too" node ts_moved
+
+  # Node: the format script, run in the box; a writing one fails when it rewrites a file.
+  fmt_base() { printf '{ "name": "f", "version": "1.0.0", "type": "module",\n  "scripts": { "format": "node fmt.js", "test": "node --test" } }\n' > package.json
+    printf 'import fs from "node:fs";\nfor (const f of ["a.js"]) fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/  +/g, " "));\n' > fmt.js
+    printf 'export const a = 1;\n' > a.js; echo node_modules > .gitignore; }
+  fmt_writes() { if [ "$1" = base ]; then fmt_base; else printf 'export const  a = 2;\n' > a.js; fi; }
+  gate "Node: a format script that rewrites a changed file fails" 1 $'rewrites these files (run it and commit them):\na.js' node fmt_writes
+  fmt_kept() { [ "$(cat "$TMP/fmt_writes/a.js")" = 'export const  a = 2;' ]; }
+  if fmt_kept; then ok "  ... and puts the file back as the change had it"; else fail "  ... and puts the file back as the change had it"; fi
+  fmt_old() { if [ "$1" = base ]; then fmt_base; printf 'export const  a = 1;\n' > a.js; else echo 'export const b = 2;' > b.js; fi; }
+  gate "Node: a format script already red on the base: a TP-NOTE" 0 "TP-NOTE: OLD FAILURE, NOT JUDGED: npm run format fails on the base too" node fmt_old
 
   # make with Node: a red `make test` on the base compares node --test's failing tests.
   mk_node() {
@@ -153,6 +190,9 @@ if [ "${1:-}" = --live ]; then
   py_clean() { [ "$1" != base ] || py_f811 base; }
   gate "Python: an old F811 whose 'from line N' moved is not new" 0 "1 issue(s) the base already had" python py_f811
   gate "Python: --gate-only counts the whole repo's ruff issues" 0 "the repo has 1 ruff issue(s)" python py_clean
+  py_deselect() { if [ "$1" = base ]; then py_f811 base; printf '\n\ndef test_g():\n    assert p.f() == 2\n' >> tests/test_f.py
+    else printf 'def pytest_collection_modifyitems(config, items):\n    del items[1:]\n' > conftest.py; fi; }
+  gate "Python: a conftest that deselects a test the base runs fails" 1 "1 test(s) the base collects did not run with this change" python py_deselect
 fi
 
 downgrades

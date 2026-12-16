@@ -42,7 +42,9 @@ repo_memory() {
     want="$(tr -d ' \n' < "$f" | tr '[:upper:]' '[:lower:]')"
     case "$want" in [1-9]g|[1-9][0-9]g) BOX_MEMORY="$want" ;; *) die "$f must hold a size in GB such as 6g, not '$want'" ;; esac
   fi
-  local need=$(( ${BOX_MEMORY%g} + 1 )) have
+  local bytes need have
+  bytes="$(mem_bytes "$BOX_MEMORY")" || die "TP_BOX_MEMORY must be a size such as 3g or 512m (k, m or g, or plain bytes), not '$BOX_MEMORY'"
+  need=$(( (bytes + 1073741823) / 1073741824 + 1 ))   # GB, rounded up, plus 1 for the services
   have="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
   have=$(( (have + 536870912) / 1073741824 ))   # bytes to GB, rounded
   [ "$have" -lt "$need" ] || return 0
@@ -51,6 +53,19 @@ repo_memory() {
   say "this repo needs $need GB; the runner's VM has $have GB: restarting it bigger (about a minute)"
   colima stop ticket-to-pr >/dev/null 2>&1 || true
   colima start ticket-to-pr --memory "$need" >/dev/null 2>&1 || die "colima start ticket-to-pr --memory $need failed: run it yourself to see why"
+}
+
+# mem_bytes <size>: a memory size as docker takes it (plain bytes, or a whole number with k, m or g,
+# any case, an optional b after) in bytes; fails on anything else.
+mem_bytes() {
+  local v n u
+  v="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"; n="${v%%[!0-9]*}"; u="${v#"$n"}"
+  case "$n" in ''|????????????????*) return 1 ;; esac   # digits first; at most 15 of them
+  n=$(( 10#$n )); [ "$n" -gt 0 ] || return 1   # 0300m is 300, not octal; 0 would mean no limit
+  case "$u" in
+    ''|b) echo "$n" ;; k|kb) echo $(( n * 1024 )) ;; m|mb) echo $(( n * 1048576 )) ;; g|gb) echo $(( n * 1073741824 )) ;;
+    *) return 1 ;;
+  esac
 }
 
 # ca_dir: extra root certificates for the box, one .crt each (TP_CA_DIR, default $TP_HOME/ca).
@@ -138,7 +153,12 @@ cache_drop() { case "$1" in tp-cache-*|tp-gate-cache-*) docker volume rm -f "$1"
 # box <name> <workdir> <home> <network> <timeout> [docker args...] -- <command...>
 # A container that sees only <workdir> at /work and <home>. The clone's own .git is masked by a
 # throwaway copy taken at the base commit, so nothing the box does to git reaches this Mac's git.
-# BOX_CACHE names the volume at /cache; empty, the box gets none.
+# BOX_CACHE names the volume at /cache; empty, the box gets none. Sets BOX_OOM to 1 when the kernel
+# killed a process in the box for memory: a test killed so exits with its runner's code, not 137.
+BOX_OOM=0
+# Run in the box after the command: the box's count of such kills (cgroup v2, else v1) into $HOME.
+# shellcheck disable=SC2016  # expanded in the box, not here
+OOM_PROBE='"$@"; s=$?; k="$(sed -n "s/^oom_kill //p" /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null | head -1)"; rm -rf "$HOME/.tp-oom"; echo "${k:-0}" > "$HOME/.tp-oom"; exit "$s"'
 box() {
   local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
   local scratch="$home.git" ids="$home.ids"
@@ -160,8 +180,13 @@ box() {
     -v "$ids/passwd:/etc/passwd:ro" -v "$ids/group:/etc/group:ro" \
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
     ${extra[@]+"${extra[@]}"} \
-    "$IMAGE" timeout --kill-after=30 "$limit" "$@" || status=$?
+    "$IMAGE" sh -c "$OOM_PROBE" sh timeout --kill-after=30 "$limit" "$@" || status=$?
   rm -rf "$scratch" "$ids"
+  BOX_OOM=0
+  if [ -f "$home/.tp-oom" ] && [ ! -L "$home/.tp-oom" ]; then
+    case "$(head -c 20 "$home/.tp-oom")" in ''|0|*[!0-9]*) ;; *) BOX_OOM=1 ;; esac
+  fi
+  rm -f "$home/.tp-oom"
   return $status
 }
 

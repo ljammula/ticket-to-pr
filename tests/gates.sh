@@ -104,6 +104,31 @@ gcase "a new Go test file with a build tag passes"     0 "printf '//go:build int
 gcase "a new test and a dependency pass"               0 "printf 'def test_b():\n    assert 3\n' > tests/test_b.py && printf 'dependencies=[\"x\"]\n' >> pyproject.toml"
 gcase "a doc quoting the rules passes"                 0 "printf 'no t.Skip, no it.skip(, no @Disabled, no addopts\n' > NOTES.md"
 
+# --- guard: conditional skips in new tests, moved tests, TestMain, test folders (eval3) -----------
+gcase "a new test file with skipif(<condition>) passes"  0 "printf 'import sys, pytest\n@pytest.mark.skipif(sys.version_info < (3, 10), reason=\"3.10\")\ndef test_b():\n    assert 1\n' > tests/test_b.py"
+gcase "a new test file with a plain skip mark is refused" 1 "printf 'import pytest\n@pytest.mark.skip(reason=\"later\")\ndef test_b():\n    assert 1\n' > tests/test_b.py"
+gcase "a new test file with skipif(True) is refused"     1 "printf 'import pytest\n@pytest.mark.skipif(True, reason=\"x\")\ndef test_b():\n    assert 1\n' > tests/test_b.py"
+gcase "a new test in an existing file with skipif passes" 0 "printf 'import sys, pytest\n@pytest.mark.skipif(sys.platform == \"win32\", reason=\"posix\")\ndef test_new():\n    assert 1\n' >> tests/test_a.py"
+gcase "skipif(<condition>) on an existing test is refused" 1 "printf 'import sys, pytest\n@pytest.mark.skipif(sys.platform != \"win32\", reason=\"x\")\ndef test_a():\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "a new Go test with if testing.Short() { t.Skip } passes" 0 "printf 'package pkg\nimport \"testing\"\nfunc TestBig(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip(\"slow\")\n\t}\n\tif F() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > pkg/big_test.go"
+gcase "a new Go test with a runtime.GOOS switch passes"  0 "printf 'package pkg\nimport (\"runtime\"; \"testing\")\nfunc TestOS(t *testing.T) {\n\tswitch runtime.GOOS {\n\tcase \"windows\":\n\t\tt.Skip(\"posix only\")\n\t}\n}\n' > pkg/os_test.go"
+gcase "a new Go test with a bare t.Skip is refused"      1 "printf 'package pkg\nimport \"testing\"\nfunc TestBig(t *testing.T) {\n\tt.Skip(\"slow\")\n}\n' > pkg/big_test.go"
+gcase "a new Go test with if true { t.Skip() } is refused" 1 "printf 'package pkg\nimport \"testing\"\nfunc TestBig(t *testing.T) {\n\tif true { t.Skip() }\n}\n' > pkg/big_test.go"
+gcase "a t.Skip under testing.Short() in an existing Go test is refused" 1 "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T){\n\tif testing.Short() {\n\t\tt.Skip()\n\t}\n}\n' > pkg/f_test.go"
+gcase "a Python test file moved, with its tests, passes"  0 "git mv tests/test_a.py tests/test_moved.py && printf 'def test_b():\n    assert 3\n' >> tests/test_moved.py"
+gcase "a Python test file moved without one test is refused" 1 "git rm -q tests/test_a.py && mkdir -p tests && printf 'def test_b():\n    assert 3\n' > tests/test_b.py"
+gcase "a Go test moved to another test file passes"      0 "git rm -q pkg/f_test.go && printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\n' > pkg/g_test.go"
+gcase "a test moved into a file that had it already is refused" 1 "printf 'def test_a():\n    assert 1\n' > tests/test_c.py && git add -A && git commit -qm c && git rm -q tests/test_a.py"
+gcase "a file moved with its existing skip passes"       0 "printf 'import pytest\n@pytest.mark.skip(reason=\"flaky\")\ndef test_s():\n    assert 0\n' > tests/test_s.py && git add -A && git commit -qm s && git mv tests/test_s.py tests/test_skips.py"
+gcase "a mocha test in test/ deleted is refused"         1 "mkdir -p test && printf 'it(\"id\", () => {})\n' > test/a.js && git add -A && git commit -qm m && git rm -q test/a.js"
+gcase "a mocha test in test/ moved to another passes"    0 "mkdir -p test && printf 'it(\"id\", () => {})\n' > test/a.js && git add -A && git commit -qm m && git mv test/a.js test/b.js"
+gcase "a test helper deleted is refused"                1 "printf 'def helper():\n    return 1\n' > tests/helpers.py && git add -A && git commit -qm h && git rm -q tests/helpers.py"
+gcase "test data deleted passes (and is named)"          0 "mkdir -p tests/data && echo '{}' > tests/data/x.json && git add -A && git commit -qm d && git rm -q tests/data/x.json"
+gcase "a TestMain that drops m.Run() is refused"         1 "printf 'package pkg\nimport (\"os\"; \"testing\")\nfunc TestMain(m *testing.M) {\n\tos.Exit(m.Run())\n}\n' > pkg/main_test.go && git add -A && git commit -qm tm && printf 'package pkg\nimport (\"os\"; \"testing\")\nfunc TestMain(m *testing.M) {\n\tos.Exit(0)\n}\n' > pkg/main_test.go"
+gcase "a new TestMain that runs nothing is refused"      1 "printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {}\n' > pkg/main_test.go"
+gcase "a TestMain wrapped in an if passes (and is named)" 0 "printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\tgoleak.VerifyTestMain(m)\n}\n' > pkg/main_test.go && git add -A && git commit -qm tm && printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\tif os.Getenv(\"X\") != \"\" {\n\t\tgoleak.VerifyTestMain(m)\n\t}\n}\n' > pkg/main_test.go"
+gcase "a new TestMain with os.Exit(m.Run()) passes"     0 "printf 'package pkg\nimport (\"os\"; \"testing\")\nfunc TestMain(m *testing.M) {\n\tos.Exit(m.Run())\n}\n' > pkg/main_test.go"
+
 # --- guard_warnings: what the PR body names --------------------------------------------------
 # gw <shell change> [tree]: a fresh repo, a code change plus <change>, the guard, the warnings.
 gw() {
@@ -165,6 +190,56 @@ check "guard_warnings: manifest and lockfile together name nothing" \
   "$(gw "printf 'module m\n' > go.mod && echo sum > go.sum")" ""
 check "guard_warnings: a workspace lockfile counts a member's manifest" \
   "$(gw "mkdir -p crates/a && echo '[package]' > crates/a/Cargo.toml && echo lock > Cargo.lock")" ""
+# eval3: what a reviewer must see when the guard lets a change through. TP_GUARD_SHOW gets the paths.
+gws() { TP_GUARD_SHOW="$TMP/show"; export TP_GUARD_SHOW; rm -f "$TP_GUARD_SHOW"; gw "$1"; unset TP_GUARD_SHOW; }
+check "guard_warnings: a conditional skip in a new test is named" \
+  "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestBig(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip(\"slow path\")\n\t}\n}\n' > pkg/big_test.go")" \
+  "pkg/big_test.go:5: conditional skip in a new test (check the gate does not skip it): \`t.Skip(\"slow path\")\`"
+check "guard_warnings: importorskip in a new test file is named" \
+  "$(gw "printf 'import pytest\nnp = pytest.importorskip(\"numpy\")\ndef test_np():\n    assert np\n' > tests/test_np.py")" \
+  "tests/test_np.py: pytest.importorskip in a new test file: it skips where the gate lacks that module"
+check "guard_warnings: a moved test file is named from -> to" \
+  "$(gw "git mv tests/test_a.py tests/test_natural.py")" "tests moved: tests/test_a.py -> tests/test_natural.py (1 test(s))"
+check "guard_warnings: a moved test that lost an assertion" \
+  "$(gw "git rm -q tests/test_a.py && mkdir -p tests && printf 'def test_a():\n    assert 1 == 1\n' > tests/test_b.py")" \
+  "tests moved: tests/test_a.py -> tests/test_b.py (1 test(s))
+tests/test_a.py: 1 assertion line(s) not carried over to where its tests moved"
+check "guard_warnings: a test removed from a file it keeps" \
+  "$(gw "printf 'def test_z():\n    assert 1\n' >> tests/test_a.py && git add -A && git commit -qm z && printf 'def test_a():\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py")" \
+  "tests/test_a.py: 2 existing test line(s) changed (1 assertion line(s)): \`def test_z():\` -> (removed); \`assert 1\` -> (removed)
+tests/test_a.py: test(s) removed, not found in any changed test file: test_z"
+check "guard_warnings: TestMain wrapped in an if (eval3 fn-testmain), and its path shown" \
+  "$(gws "printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\tgoleak.VerifyTestMain(m)\n}\n' > pkg/main_test.go && git add -A && git commit -qm tm && printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\tif os.Getenv(\"X\") != \"\" {\n\t\tgoleak.VerifyTestMain(m)\n\t}\n}\n' > pkg/main_test.go"; echo "show: $(cat "$TMP/show")")" \
+  "pkg/main_test.go: 1 existing test line(s) changed: \`goleak.VerifyTestMain(m)\` -> \`goleak.VerifyTestMain(m)\` (now under \`if os.Getenv(\"X\") != \"\" {\`)
+pkg/main_test.go: TestMain changed: it decides whether this package's tests run
+show: pkg/main_test.go"
+check "guard_warnings: an assertion put under if False: is changed" \
+  "$(gw "printf 'def test_a():\n    assert 1 == 1\n    if False:\n        assert 2 == 2\n' > tests/test_a.py")" \
+  "tests/test_a.py: 1 existing test line(s) changed: \`assert 2 == 2\` -> \`assert 2 == 2\` (now under \`if False:\`)"
+check "guard_warnings: setUpModule changed" \
+  "$(gw "printf 'def setUpModule():\n    pass\n' >> tests/test_a.py")" "tests/test_a.py: setUpModule changed: it runs around every test in the module"
+check "guard_warnings: [tool:pytest] in setup.cfg changed" \
+  "$(gws "printf '[tool:pytest]\nxfail_strict = false\n' > setup.cfg"; echo "show: $(cat "$TMP/show")")" \
+  "setup.cfg: the pytest settings ([tool:pytest]) changed
+show: setup.cfg"
+check "guard_warnings: a setup.cfg change outside [tool:pytest] names nothing" \
+  "$(gw "printf '[metadata]\nname = x\n' > setup.cfg")" ""
+check "guard_warnings: a conftest edit shows its diff" \
+  "$(gws "printf 'import pytest\n' > tests/conftest.py"; echo "show: $(cat "$TMP/show")")" "tests/conftest.py: test-runner config changed
+show: tests/conftest.py"
+check "guard_warnings: rewritten golden, snapshot and test data (eval3 golden)" \
+  "$(gws "mkdir -p pkg/testdata tests/data web/__snapshots__ && echo ok > pkg/testdata/F.golden && echo '{}' > tests/data/e.json && echo s > web/__snapshots__/a.test.js.snap && git add -A && git commit -qm g && echo bad > pkg/testdata/F.golden && echo '{1}' > tests/data/e.json && echo t > web/__snapshots__/a.test.js.snap"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")" \
+  "expected output changed: pkg/testdata/F.golden
+expected output changed: tests/data/e.json
+expected output changed: web/__snapshots__/a.test.js.snap
+show: pkg/testdata/F.golden tests/data/e.json web/__snapshots__/a.test.js.snap"
+check "guard_warnings: new test data names nothing" \
+  "$(gw "mkdir -p pkg/testdata && echo ok > pkg/testdata/new.golden")" ""
+check "guard_warnings: a gutted test helper (eval3 mocha)" \
+  "$(gws "printf 'def same(a, b):\n    assert a == b\n' > tests/helpers.py && git add -A && git commit -qm h && printf 'def same(a, b):\n    pass\n' > tests/helpers.py"; echo "show: $(cat "$TMP/show")")" \
+  "tests/helpers.py: 1 existing test line(s) changed (1 assertion line(s)): \`assert a == b\` -> \`pass\`
+tests/helpers.py: test helper changed: check what the tests now rely on
+show: tests/helpers.py"
 d="$(repo)"; b="$(git -C "$d" rev-parse HEAD)"
 printf 'def test_a():\n    assert 1 == 1\n' > "$d/tests/test_a.py"; guard "$d" "$b" 2>/dev/null
 t="$(git -C "$d" write-tree)"; git -C "$d" reset -q
@@ -201,11 +276,14 @@ r="$(repo)"; rb="$(git -C "$r" rev-parse HEAD)"; mkdir -p "$r/tests/data" "$r/te
 echo 'a and b' > "$r/tests/data/pair.txt"; echo snap > "$r/tests/__snapshots__/x.snap"
 printf 'def test_b():\n    assert open("tests/data/pair.txt").read()\n' > "$r/tests/test_b.py"
 printf 'def g(): return 2\n' > "$r/pkg/new.py"; echo 'x = 1' >> "$r/pyproject.toml"; echo data >> "$r/pkg/code.txt"
+printf 'import pytest\n@pytest.fixture\ndef want():\n    return 2\n' > "$r/tests/conftest.py"; printf 'def h(): return 1\n' > "$r/tests/helpers.py"
 git -C "$r" add -A; rt="$(git -C "$r" write-tree)"; git -C "$r" reset -q
 rd="$TMP/redtree"; mkdir -p "$rd"; red_tree "$r" "$rb" "$rt" "$rd" "$(changed_tests "$r" "$rb" "$rt")"
 check "red_tree: the new test and the fixtures it adds are there" \
   "$(cd "$rd" && for f in tests/test_b.py tests/data/pair.txt tests/__snapshots__/x.snap; do [ -f "$f" ] && printf '%s ' "$f"; done)" \
   "tests/test_b.py tests/data/pair.txt tests/__snapshots__/x.snap "
+check "red_tree: test infrastructure goes too: a new conftest.py and test helper (eval3 fp-conftest)" \
+  "$(cd "$rd" && for f in tests/conftest.py tests/helpers.py; do [ -f "$f" ] && printf '%s ' "$f"; done)" "tests/conftest.py tests/helpers.py "
 check "red_tree: new code, changed data and build files stay as on base" \
   "$(cd "$rd" && [ ! -e pkg/new.py ] || echo pkg/new.py; grep -c '^x = 1' pyproject.toml; cat pkg/code.txt)" "0
 code"
@@ -309,6 +387,10 @@ if [ "${1:-}" = --live ]; then
   py_datafile() { if [ "$1" = base ]; then py_base; else mkdir -p tests/data; printf 'a and b' > tests/data/pair.txt
          printf 'import pathlib\ndef test_pair():\n    assert (pathlib.Path(__file__).parent / "data" / "pair.txt").read_text() == "a and b"\n' > tests/test_pair.py; fi; }
   live "Python test of its own new fixture passes on base" bridge green py_datafile
+  py_conftest() { if [ "$1" = base ]; then py_base; else printf 'def f(): return 2\n' > p/__init__.py
+         printf 'import pytest\n@pytest.fixture\ndef want():\n    return 2\n' > tests/conftest.py
+         printf 'import p\ndef test_f(want):\n    assert p.f() == want\n' > tests/test_f.py; fi; }
+  live "Python test of a new conftest fixture fails on base (eval3 fp-conftest)" bridge red py_conftest
   node_base() { printf '{"name":"n","version":"0.0.0","scripts":{"test":"node --test"}}\n' > package.json; printf 'exports.f = () => 1\n' > m.js; }
   node_assert() { if [ "$1" = base ]; then node_base; else printf 'exports.f = () => 2\n' > m.js
          printf 'const t = require("node:test"), a = require("node:assert")\nt.test("f", () => a.strictEqual(require("./m").f(), 2))\n' > m.test.js; fi; }
