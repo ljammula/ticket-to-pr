@@ -50,9 +50,10 @@ plan_waiting() {
 # writes into it: only plain files and folders stay (a link could aim a later copy or cat at
 # ~/.ssh), no .git in any case (a planted repo or gitfile copied into your checkout would run its
 # hooks or fsmonitor there on your next git command), and the folder must really be inside <work>.
-# Fails when it is not.
+# Fails when it is not, or when a folder in it holds HEAD and refs (any case): git takes one with
+# objects too for a bare repository, which a plan never needs (that folder is removed).
 plain_tree() {
-  local d="$1/$2" real top
+  local d="$1/$2" real top bad
   [ -e "$d" ] || [ -L "$d" ] || return 0
   real="$(cd "$d" 2>/dev/null && pwd -P)" && top="$(cd "$1" && pwd -P)" || real=""
   case "$real" in "$top"/*) ;; *) say "the plan folder $2 leads outside the work tree"; return 1 ;; esac
@@ -60,6 +61,11 @@ plain_tree() {
   find "$d" -mindepth 1 -iname .git -prune -exec rm -rf {} +
   [ -z "$(find "$d" -mindepth 1 \( -iname .git -o ! -type f ! -type d \) -print | head -1)" ] \
     || { say "the plan folder $2 still holds a link or a .git"; return 1; }
+  bad="$( (cd "$1" && find "$2" \( -iname head -o -iname refs \) -print) | awk '{ k = tolower($0); sub(/.*\//, "", k); d = $0; sub(/\/[^\/]*$/, "", d); has[d, k] = 1; dirs[d] = 1 }
+    END { for (d in dirs) if (has[d, "head"] && has[d, "refs"]) print d }')"
+  [ -n "$bad" ] || return 0
+  printf '%s\n' "$bad" | while IFS= read -r real; do rm -rf "${1:?}/$real"; done
+  say "the plan folder $2 held a folder git takes for a repository (HEAD, refs): $(printf '%s\n' "$bad" | head -1)"; return 1
 }
 
 save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout

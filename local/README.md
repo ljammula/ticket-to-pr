@@ -76,6 +76,8 @@ box's home (nothing the box wrote is ever copied back to this Mac: if Codex refr
 box, the run says so, and `codex login` signs this Mac in again), and the work folder stays. A nested `.git` the
 box left in the work folder (where your `git status` would run its config) is removed after each box, even from a
 folder it made read-only; if one cannot be removed, the ticket stops, nothing is pushed, and the work folder goes.
+So does a folder git takes for a bare repository with no `.git` at all (`HEAD`, `refs` and `objects`, any case),
+unless it is the repo's own, unchanged; a plan folder holding one is not copied to `backlog/plans/`.
 
 **What the gate judges.** Each gate run, and red on base, gets a fresh checkout of exactly the tree the PR will
 commit (HEAD at the base commit, so lint judges only the change; the index holds the change, as if staged, so a
@@ -100,7 +102,8 @@ agent starts and names the missing files. There, a ticket merged in `backlog/` i
 **PR bodies.** The runner's facts come first: warnings (red on base, what the guard let through, each
 `TP-NOTE:` line the stack's gate printed), the diffs of the files the guard asks a reviewer to read (test data,
 golden files, test setup, dev-tool files that run commands on your machine when you open or check out the branch:
-`.vscode/`, `.devcontainer/`, `.husky/`, `.envrc`, `.pre-commit-config.yaml`, `mise.toml`, `.tool-versions`;
+`.vscode/`, `.idea/`, `.devcontainer/`, `.husky/`, `.mvn/`, `.envrc`, `.pre-commit-config.yaml`, `mise.toml`,
+`.tool-versions`, `.npmrc`, `.yarnrc*`, `.cargo/config*`, `.gitpod.yml`; Go code outside the tests that imports `testing`;
 collapsed and cut to size), then the gate's result and the hosts the network lock let through and
 refused, by name. The agent's summary follows as quoted text in a code block, so nothing in it (an HTML comment,
 `Fixes #N`, an @mention) can hide the rest or act; the gate log's end is shown the same way. If the default
@@ -188,7 +191,8 @@ Keys reach a container only through `live.sh`, after you read the diff. The clon
 run folder, outside the work folder the box and the repo's services see; the work folder holds only a gitfile,
 which the runner writes again after each box (removing any `.git` the box made deeper in the folder, such as
 a nested repo at a submodule's path), and the host's git runs with hooks, `core.fsmonitor`, the untracked
-cache and submodule status off. A remote URL's `user:token@` never reaches the box's copy.
+cache and submodule status off, and uses a bare repository only when named (`safe.bareRepository=explicit`).
+Set that in your own git too: `git config --global safe.bareRepository explicit` (INSTALL.md). A remote URL's `user:token@` never reaches the box's copy.
 
 ### The network lock
 

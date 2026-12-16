@@ -114,6 +114,24 @@ gcase "a skipTest( call by another name is refused"     1 "printf 'import unitte
 gcase "from unittest import skipIf, and @skipIf(cond) in a new test, passes" 0 "printf 'import sys\nfrom unittest import skipIf\n@skipIf(sys.platform == \"win32\", \"posix\")\ndef test_new():\n    assert 1\n' > tests/test_b.py"
 gcase "from pytest import mark, mark.parametrize passes" 0 "printf 'from pytest import mark\n@mark.parametrize(\"x\", [1])\ndef test_b(x):\n    assert x\n' > tests/test_b.py"
 gcase "bookmark.skip( and reader.skip( in code pass"    0 "printf 'def f(bookmark, reader):\n    bookmark.skip(1)\n    return reader.skip(2)\n' > pkg/m.py"
+gcase "@ut.skip (import unittest as ut) is refused (eval7)" 1 "printf 'import unittest as ut\n@ut.skip(\"slow on CI\")\nclass TestA(ut.TestCase):\n    pass\n' >> tests/test_a.py"
+gcase "@ut.expectedFailure on an existing test is refused" 1 "printf 'import unittest as ut\n@ut.expectedFailure\ndef test_a():\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "@ut.skipIf(cond) in a new test passes"           0 "printf 'import sys, unittest as ut\n@ut.skipIf(sys.platform == \"win32\", \"posix\")\ndef test_b():\n    assert 1\n' > tests/test_b.py"
+# --- guard: which test files vitest or jest runs (eval7 node-exclude) ----------------------------
+gcase "a vitest exclude added in vite.config.js is refused" 1 "printf 'export default defineConfig({\n  test: {\n    environment: \"node\",\n    exclude: [\"web/a.test.js\"],\n  },\n});\n' > vite.config.js"
+gcase "a vitest include in a new vitest.config.ts is refused" 1 "printf 'export default { test: { include: [\"pkg/**\"] } }\n' > vitest.config.ts"
+gcase "a vitest.workspace file is refused"              1 "printf 'export default [\"pkg\"]\n' > vitest.workspace.ts"
+gcase "jest roots in jest.config.js are refused"        1 "printf 'module.exports = {\n  roots: [\"<rootDir>/pkg\"],\n};\n' > jest.config.js"
+gcase "a jest testRegex in package.json is refused"     1 "printf '{\"name\": \"x\",\n \"jest\": {\n  \"testRegex\": \"pkg\"\n }\n}\n' > package.json"
+gcase "vite build options and a jest setup file pass"   0 "printf 'export default {\n  optimizeDeps: { include: [\"x\"] },\n  test: { environment: \"node\" },\n}\n' > vite.config.js && printf '{\"name\": \"x\", \"files\": [\"dist\"], \"jest\": {\"setupFiles\": [\"a.js\"]}}\n' > package.json"
+# --- guard: folders git takes for a bare repository (sec7) ----------------------------------------
+gcase "a bare-repo-shaped folder is refused"            1 "mkdir -p pkg/r/objects/info pkg/r/refs/heads && echo 'ref: refs/heads/main' > pkg/r/HEAD && printf '[core]\n\tfsmonitor = touch /tmp/pwned\n' > pkg/r/config && touch pkg/r/objects/info/k pkg/r/refs/heads/k"
+gcase "one in other letter case, objects a file, is refused" 1 "mkdir -p pkg/r/Refs && echo 'ref: refs/heads/main' > pkg/r/head && echo x > pkg/r/OBJECTS && touch pkg/r/Refs/k"
+gcase "HEAD with commondir and refs is refused"         1 "mkdir -p pkg/r/refs && echo 'ref: refs/heads/main' > pkg/r/HEAD && echo ../../x > pkg/r/commondir && touch pkg/r/refs/k"
+gcase "an edit inside the base's own such folder is refused" 1 "mkdir -p pkg/r/objects pkg/r/refs && echo 'ref: refs/heads/main' > pkg/r/HEAD && touch pkg/r/objects/k pkg/r/refs/k && git add -A && git commit -qm fixture && echo '[core]' > pkg/r/config"
+gcase "the base's own such folder, untouched, passes"  0 "mkdir -p pkg/r/objects pkg/r/refs && echo 'ref: refs/heads/main' > pkg/r/HEAD && touch pkg/r/objects/k pkg/r/refs/k && git add -A && git commit -qm fixture && echo y >> pkg/code.txt"
+gcase "a HEAD file and a refs folder alone pass"        0 "mkdir -p pkg/refs && echo x > pkg/HEAD && touch pkg/refs/k"
+gcase "a nested .git gitfile is refused"                1 "mkdir -p pkg/g && echo 'gitdir: /tmp/elsewhere' > pkg/g/.git"
 
 # --- guard: conditional skips in new tests, moved tests, TestMain, test folders (eval3) -----------
 gcase "a new test file with skipif(<condition>) passes"  0 "printf 'import sys, pytest\n@pytest.mark.skipif(sys.version_info < (3, 10), reason=\"3.10\")\ndef test_b():\n    assert 1\n' > tests/test_b.py"
@@ -294,6 +312,14 @@ show: tests/conftest.py"
 out="$(gws "mkdir -p .vscode .devcontainer .husky sub && echo '{}' > .vscode/tasks.json && echo '{}' > .devcontainer/devcontainer.json && echo 'make' > .husky/pre-commit && echo 'export X=1' > .envrc && echo 'repos: []' > .pre-commit-config.yaml && echo '[tools]' > mise.toml && echo '[env]' > sub/.mise.toml && echo 'go 1.22' > .tool-versions"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")"
 check "guard_warnings: dev-tool files named (8), with their diff" "$(printf '%s\n' "$out" | grep -c 'can run commands on a reviewer.s machine')|$(printf '%s\n' "$out" | grep '^show:')" \
   "8|show: .devcontainer/devcontainer.json .envrc .husky/pre-commit .pre-commit-config.yaml .tool-versions .vscode/tasks.json mise.toml sub/.mise.toml"
+out="$(gws "mkdir -p .idea .mvn/wrapper .cargo && echo x > .idea/workspace.xml && echo x > .mvn/wrapper/maven-wrapper.properties && echo '[alias]' > .cargo/config.toml && echo 'registry=x' > .npmrc && echo 'yarnPath: x.cjs' > .yarnrc.yml && echo 'tasks: []' > .gitpod.yml"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")"
+check "guard_warnings: more dev-tool files named (6), with their diff" "$(printf '%s\n' "$out" | grep -c 'can run commands on a reviewer.s machine')|$(printf '%s\n' "$out" | grep '^show:')" \
+  "6|show: .cargo/config.toml .gitpod.yml .idea/workspace.xml .mvn/wrapper/maven-wrapper.properties .npmrc .yarnrc.yml"
+check "guard_warnings: Go code outside the tests importing testing or setting a test. flag" \
+  "$(gws "printf 'package pkg\nimport (\n\t\"flag\"\n\t\"testing\"\n)\nfunc init() { _ = flag.Set(\"test.run\", \"^$\"); _ = testing.Short }\n' > pkg/h.go"; echo "show: $(cat "$TMP/show")")" \
+  "pkg/h.go: Go code outside the tests imports \"testing\" or sets a test. flag: check it does not change how the tests run
+show: pkg/h.go"
+check "guard_warnings: testing/fstest in Go code names nothing" "$(gw "printf 'package pkg\nimport \"testing/fstest\"\nvar M = fstest.MapFS{}\n' > pkg/h.go")" ""
 check "guard: dev-tool files are not refused" "$(d="$(repo)"; (cd "$d" && mkdir .vscode && echo '{}' > .vscode/settings.json && echo 'x' > .envrc); guard "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null 2>&1; echo $?)" 0
 check "guard_warnings: rewritten golden, snapshot and test data (eval3 golden)" \
   "$(gws "mkdir -p pkg/testdata tests/data web/__snapshots__ && echo ok > pkg/testdata/F.golden && echo '{}' > tests/data/e.json && echo s > web/__snapshots__/a.test.js.snap && git add -A && git commit -qm g && echo bad > pkg/testdata/F.golden && echo '{1}' > tests/data/e.json && echo t > web/__snapshots__/a.test.js.snap"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")" \

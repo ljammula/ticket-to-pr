@@ -12,9 +12,10 @@ TEST_FILE='(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?|
 DOC_FILES=(':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst')   # not checked for skip markers
 # Skipped, focused, expected-to-fail or pending tests in Go, Python, JS and JUnit. Jasmine's
 # fit/xit need a quoted name next, so model.fit( and def fit( are not tests. Python's skips by an
-# imported name too (from unittest import skip; from pytest import mark): the gate's rerun on the
-# base is the real check, this tells the agent early.
-SKIP_ADDED='\bt\.Skip|pytest\.(mark\.(skip|xfail)|skip\(|xfail\(|(skip|xfail)\.Exception)|unittest\.(skip|expectedFailure)|@expectedFailure|\bskipTest\(|^[[:space:]]*from[[:space:]]+(unittest|pytest)[.[:alnum:]_]*[[:space:]]+import[[:space:]].*\b(skip|xfail|expectedFailure)\b|(^|[^.[:alnum:]_])mark\.(skip|xfail)|^[[:space:]]*@(skip(If|Unless)?|xfail)\b|\bSkipTest\b|\b(Skipped|XFailed)\(|\b(it|test|describe|context|suite)(\.concurrent)?\.(skip|only|todo)\b|@(Disabled[A-Za-z]*|Ignore)\b|(^|[^.[:alnum:]_])[xf](it|test|describe|context)\([[:space:]]*'"['\"\`]"
+# imported name too (from unittest import skip; from pytest import mark) or a module alias
+# (import unittest as ut; @ut.skip): the gate's rerun on the base is the real check, this tells the
+# agent early.
+SKIP_ADDED='\bt\.Skip|pytest\.(mark\.(skip|xfail)|skip\(|xfail\(|(skip|xfail)\.Exception)|unittest\.(skip|expectedFailure)|@expectedFailure|\bskipTest\(|^[[:space:]]*from[[:space:]]+(unittest|pytest)[.[:alnum:]_]*[[:space:]]+import[[:space:]].*\b(skip|xfail|expectedFailure)\b|(^|[^.[:alnum:]_])mark\.(skip|xfail)|^[[:space:]]*@(skip(If|Unless)?|xfail)\b|^[[:space:]]*@[A-Za-z_][A-Za-z0-9_.]*\.(skip(If|Unless)?|expectedFailure)\b|\bSkipTest\b|\b(Skipped|XFailed)\(|\b(it|test|describe|context|suite)(\.concurrent)?\.(skip|only|todo)\b|@(Disabled[A-Za-z]*|Ignore)\b|(^|[^.[:alnum:]_])[xf](it|test|describe|context)\([[:space:]]*'"['\"\`]"
 # pytest.importorskip: fine in a new test file (an optional dependency), refused anywhere else,
 # where it can skip tests that ran before (a conftest's skips its whole folder).
 IMPORTORSKIP='\bimportorskip\b'
@@ -26,11 +27,17 @@ PYTEST_HOOK_FILES=('*.py' '*.toml' '*.cfg' '*.ini')
 # Test-runner settings that drop tests from the run, in the files that hold them.
 TEST_SELECT='collect_ignore|pytest_ignore_collect|addopts|norecursedirs|testpaths|python_(files|classes|functions)|--deselect|--ignore(-glob)?[= ]|test(PathIgnorePatterns|Match|Regex)'
 TEST_SELECT_FILES=('*conftest.py' '*pyproject.toml' '*setup.cfg' '*pytest.ini' '*tox.ini' '*jest.config.*' '*vitest.config.*' '*package.json')
+# Vitest's and Jest's settings that choose the test files (eval7: an exclude added to vite.config.js),
+# where they live: vite or vitest config (its test block), jest config (all of it), package.json (its
+# jest or vitest block), vitest workspace or projects files (all of them, every line). Changed: refused.
+JS_SELECT_FILES='(^|/)((vite|vitest|jest)\.config\.[^/]*|vitest\.(workspace|projects)\.[^/]*|package\.json)$'
+JS_SELECT_KEYS='include|exclude|dir|roots?|projects|workspace|testMatch|testRegex|testPathIgnorePatterns|testPathPattern|testNamePattern|modulePathIgnorePatterns|includeSource|passWithNoTests'
 # Test-runner config: edits are often fine (a fixture), so they are named on the PR, not refused.
-TEST_CONFIG='(^|/)(conftest\.py|pytest\.ini|tox\.ini|\.coveragerc|noxfile\.py|(jest|vitest|karma|playwright)\.conf(ig)?\.[^/]*|\.mocharc[^/]*|phpunit\.xml(\.dist)?)$'
+TEST_CONFIG='(^|/)(conftest\.py|pytest\.ini|tox\.ini|\.coveragerc|noxfile\.py|(jest|vitest|karma|playwright)\.conf(ig)?\.[^/]*|vitest\.(workspace|projects)\.[^/]*|\.mocharc[^/]*|phpunit\.xml(\.dist)?)$'
 # Dev-tool files that run commands on whoever opens or checks out the branch (editor tasks and
-# settings, direnv, git hook managers, tool-version managers): named on the PR with their diff.
-DEV_TOOLS='(^|/)(\.vscode|\.devcontainer|\.husky)/|(^|/)(\.envrc|\.pre-commit-config\.yaml|\.?mise\.toml|\.tool-versions)$'
+# settings, direnv, git hook managers, tool-version managers, package-manager and build-wrapper
+# settings, cloud dev environments): named on the PR with their diff.
+DEV_TOOLS='(^|/)(\.vscode|\.idea|\.devcontainer|\.husky|\.mvn)/|(^|/)(\.envrc|\.pre-commit-config\.yaml|\.?mise\.toml|\.tool-versions|\.npmrc|\.yarnrc[^/]*|\.gitpod\.ya?ml)$|(^|/)\.cargo/config[^/]*$'
 # Where tests live, in any language: a code file there that the patterns above miss (mocha's
 # test/a.js, tests/helpers.py) is a test or a helper the tests run; anything else there is data.
 TEST_DIR='(^|/)(tests?|specs?|__tests__|testdata|testutils?|testhelpers?)/'
@@ -53,8 +60,8 @@ LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, tests deleted or
 # taken out of a kept file (a move to another test file, or a rename, is fine), skipped tests (also
 # by importorskip, an early return or a TestMain that runs none or drops its result), runner
-# settings, pytest hooks and plugins that drop or relabel tests, formatter or linter ignores for
-# files the change edits, symlinks and gitlinks. A conditional skip in a new test is a warning. The plan dir is
+# settings (vitest's and jest's too), pytest hooks and plugins that drop or relabel tests, formatter or
+# linter ignores for files the change edits, symlinks, gitlinks and folders git takes for a repository. A conditional skip in a new test is a warning. The plan dir is
 # staged even where gitignored, and is checked like the rest, but a change to it alone is not a
 # change: the build must change code.
 guard() {
@@ -82,6 +89,16 @@ guard() {
   # A gitlink (a nested repo's commit) is code the diff does not show.
   bad="$(git -C "$work" diff --cached --no-renames --raw "$base" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print }')"
   [ -z "$bad" ] || { say "the agent added or changed a submodule (gitlink): $bad"; return 1; }
+  # A folder git takes for a bare repository (repo_shaped) runs its config for whoever runs git in
+  # it: refused where the change touches anything in one. So is a .git below the top (a gitfile
+  # can aim git at such a folder) that is not a submodule's.
+  bad="$(awk 'FILENAME == ARGV[1] { r[$0] = 1; next } { for (d in r) if (index($0, d "/") == 1) { print d; delete r[d] } }' \
+    <(git -C "$work" ls-files -z | tr '\0' '\n' | repo_shaped) <(printf '%s\n' "$changed") | paste -sd, -)"
+  [ -z "$bad" ] || { say "the agent added or changed a folder git takes for a repository (HEAD, refs, objects): $bad"; return 1; }
+  bad="$( (cd "$work" && find . -mindepth 2 -iname .git -print) | cut -c3- \
+    | awk 'FILENAME == ARGV[1] { s[$0] = 1; next } { p = $0; while (sub(/\/[^\/]*$/, "", p)) if (p in s) next; print }' \
+      <(git -C "$work" ls-files -s | awk '$1 == "160000" { sub(/^[^\t]*\t/, ""); print }') - | awk 'NR <= 3' | paste -sd, -)"
+  [ -z "$bad" ] || { say "the work tree holds a nested .git, which can aim git at a config of its own: $bad"; return 1; }
   # A build constraint added to an existing Go test file takes it out of the gate's run.
   if git -C "$work" diff --cached --no-ext-diff --no-textconv --no-color --no-renames -U0 --diff-filter=M "$base" -- '*_test.go' | has_line "$GO_BUILD_TAG"; then
     say "the agent added a build constraint to a test file"; return 1
@@ -89,6 +106,10 @@ guard() {
   if git -C "$work" diff --cached --no-ext-diff --no-textconv --no-color --no-renames -U0 "$base" -- "${TEST_SELECT_FILES[@]}" | grep -E '^\+' | has_line "$TEST_SELECT"; then
     say "the agent changed which tests the runner collects (addopts, collect_ignore, testpaths...)"; return 1
   fi
+  while IFS= read -r f; do
+    [ "$(git -C "$work" show "$base:$f" 2>/dev/null | js_select "$f")" = "$(blob "$work" "" "$f" | js_select "$f")" ] \
+      || { say "the agent changed which test files vitest or jest runs (include, exclude, roots, testMatch...): $f"; return 1; }
+  done < <(printf '%s\n' "$changed" | grep -E "$JS_SELECT_FILES")
   bad="$(lint_changes "$work" "$base" "" "$ns" | awk -F'\t' '$1 == "ignore" && n++ < 3 { print $2 ": " $3 " ignores " $4 }' | paste -sd';' -)"
   [ -z "$bad" ] || { say "the agent added a formatter or linter ignore for a file it changes (fix the file instead): $bad"; return 1; }
   # Code only: a plan or a doc may quote the rule ("no t.Skip") without skipping anything.
@@ -120,6 +141,29 @@ guard() {
   done < <(git -C "$work" diff --cached --no-renames --name-only --diff-filter=M "$base" | grep -E '(^|/)test_[^/]*\.py$|_test\.(py|go)$')
 }
 
+# js_select <file name>: the lines of that file (on stdin) that choose which test files vitest or
+# jest runs, trimmed: a JS_SELECT_KEYS key with the rest of its value (an array over lines), within
+# the test block of a vite or vitest config, the jest or vitest block of package.json, or anywhere in
+# a jest config; every line of a vitest workspace or projects file.
+js_select() {
+  local open
+  case "$1" in
+    *vitest.workspace.*|*vitest.projects.*) sed -E 's/^[[:space:]]+|[[:space:]]+$//g' | grep . ; return 0 ;;
+    *jest.config.*) open='' ;;
+    *package.json) open='"(jest|vitest)"[[:space:]]*:[[:space:]]*[{]' ;;
+    *) open="(^|[^A-Za-z0-9_\$.])[\"']?test[\"']?[[:space:]]*:[[:space:]]*[{]" ;;
+  esac
+  JS_OPEN="$open" JS_KEY="(^|[^A-Za-z0-9_\$])[\"']?($JS_SELECT_KEYS)[\"']?[[:space:]]*:" awk '
+    function depth(s,   k, c, d) { for (k = 1; k <= length(s); k++) { c = substr(s, k, 1); if (c ~ /[[({]/) d++; else if (c ~ /[])}]/) d-- }; return d }
+    { t = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", t); rest = $0 }
+    ENVIRON["JS_OPEN"] != "" && !inb && match($0, ENVIRON["JS_OPEN"]) { inb = 1; bd = 0; rest = substr($0, RSTART) }
+    ENVIRON["JS_OPEN"] == "" || inb {
+      if (cap > 0) { print t; cap += depth($0) }
+      else if (match(t, ENVIRON["JS_KEY"])) { print t; cap = depth(substr(t, RSTART)) }
+      if (inb) { bd += depth(rest); if (bd <= 0) inb = 0 }
+    }'
+}
+
 # early_returns <file name>: the tests in the file on stdin (Python or Go) whose first statement is a
 # bare return. A docstring or a comment before it does not count as a statement.
 early_returns() {
@@ -136,6 +180,16 @@ early_returns() {
              if (d == q3 || d == d3) { if (!index(substr(t, 4), d)) doc = d; next }
              if ($0 ~ /^[[:space:]]*return[[:space:]]*(None)?[[:space:]]*(#.*)?$/) print n; b = 0 }' ;;
   esac
+}
+
+# repo_shaped: the folders, among the paths on stdin (relative, one a line; the top is not one), that
+# git takes for a bare repository with no .git anywhere: one holding HEAD, refs and objects (or a
+# commondir file naming where they are), files or folders, in any letter case (macOS ignores it).
+# Git run in or below one reads its config, whose core.fsmonitor runs a program.
+repo_shaped() {
+  awk '{ n = split($0, c, "/"); d = c[1]
+         for (i = 2; i <= n; i++) { k = tolower(c[i]); dirs[d] = 1; if (k ~ /^(head|refs|objects|commondir)$/) has[d, k] = 1; d = d "/" c[i] } }
+       END { for (d in dirs) if (has[d, "head"] && has[d, "refs"] && (has[d, "objects"] || has[d, "commondir"])) print d }' | LC_ALL=C sort
 }
 
 # has_line <regex>: whether a line on stdin matches. Reads it all: grep -q stops at the first match,
@@ -613,7 +667,7 @@ guard_warnings() {
   done < <(printf '%s\n' "$names" | cut -f2- | grep -E '(^|/)(package\.json|vite\.config\.[^/]*)$')
   while IFS= read -r f; do echo "$f: test-runner config changed"; show "$f"; done \
     < <(printf '%s\n' "$names" | cut -f2- | grep -E "$TEST_CONFIG")
-  while IFS= read -r f; do echo "$f: a dev-tool file that can run commands on a reviewer's machine (editor, direnv, git hooks, version manager): read it before you open or check out this branch"; show "$f"; done \
+  while IFS= read -r f; do echo "$f: a dev-tool file that can run commands on a reviewer's machine (editor, direnv, git hooks, version or package manager, build wrapper): read it before you open or check out this branch"; show "$f"; done \
     < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" || $1 == "M" { print $2 }' | grep -E "$DEV_TOOLS")
   # pytest's settings in a file that holds others (addopts and the like are refused by guard).
   while IFS= read -r f; do
@@ -637,6 +691,13 @@ guard_warnings() {
     git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f" | has_line "$GO_BUILD_TAG" \
       && echo "$f: new test file has a build constraint: the gate may not run it"
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" { print $2 }' | grep -E '_test\.go$')
+  # Go code outside the tests that imports testing or sets a test flag can tell, or change, how the
+  # package's tests run.
+  while IFS= read -r f; do
+    git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f" | diff_lines + \
+      | has_line '^(import[[:space:]]+)?([A-Za-z_.][A-Za-z0-9_]*[[:space:]]+)?"testing"$|flag\.Set\([[:space:]]*"test\.|\btesting\.Testing\(' \
+      && { echo "$f: Go code outside the tests imports \"testing\" or sets a test. flag: check it does not change how the tests run"; show "$f"; }
+  done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" || $1 == "M" { print $2 }' | grep -E '\.go$' | grep -vE '_test\.go$')
   # Formatter and linter settings: a check quietened rather than met (ignores of files the change
   # edits are refused by guard).
   while IFS= read -r f; do echo "$f: formatter or linter settings changed: check they do not quieten a check"; show "$f"; done \

@@ -262,9 +262,10 @@ take_note() {
 # A nested .git (any case, at a submodule's path or anywhere below) goes too: this Mac's git would
 # otherwise run git in it, under its config. rm -rf takes a link itself, never its target.
 # Fails, saying why, when a nested .git is still there or a folder cannot be read: the run must stop
-# (git_stop), since git run in the kept work folder would meet it.
+# (git_stop), since git run in the kept work folder would meet it. So does a folder git takes for a
+# bare repository (repo_shaped: HEAD, refs, objects), unless it is the checked-out commit's own.
 git_home() {
-  local w="${1:?}" left st=0
+  local w="${1:?}" left st=0 d
   # The box may have made a folder read-only or unlistable (chmod a-w, chmod 111) so that rm -rf
   # fails: folders are opened to their owner first (find takes no link it meets; file modes stay).
   find "$w" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
@@ -272,26 +273,47 @@ git_home() {
   find "$w" -mindepth 2 -iname .git -prune -exec rm -rf {} + 2>/dev/null || true
   printf 'gitdir: %s\n' "$2" > "$w/.git" || st=1
   left="$(find "$w" -mindepth 2 -iname .git -print 2>&1)" || st=1
-  [ "$st" = 0 ] && [ -z "$left" ] && return 0
-  say "the box left a .git in the work folder that could not be removed: $(printf '%s\n' "${left:-$w/.git}" | head -1)"
-  return 1
+  if [ "$st" != 0 ] || [ -n "$left" ]; then
+    say "the box left a .git in the work folder that could not be removed: $(printf '%s\n' "${left:-$w/.git}" | head -1)"
+    return 1
+  fi
+  while IFS= read -r d; do
+    [ -z "$d" ] || head_copy "$w" "$d" \
+      || { say "the box left a folder git takes for a repository (HEAD, refs, objects) in the work folder: $w/$d"; return 1; }
+  done < <( (cd "$w" && find . -mindepth 2 \( -iname head -o -iname refs -o -iname objects -o -iname commondir \) -print) | cut -c3- | repo_shaped)
+}
+
+# head_copy <work> <dir>: <dir> holds plain files only, exactly those of the checked-out commit
+# there, by content (a repo's own fixture, which your checkout has too).
+head_copy() {
+  local list
+  [ -z "$(cd "$1" && find "$2" ! -type f ! -type d -print)" ] || return 1
+  list="$(cd "$1" && find "$2" -type f -print)"
+  [ -n "$list" ] && [ "$(cd "$1" && printf '%s\n' "$list" | git hash-object --no-filters --stdin-paths | paste -d' ' - <(printf '%s\n' "$list") | LC_ALL=C sort)" \
+    = "$(git -C "$1" ls-tree -r HEAD -- "$2/" 2>/dev/null | awk -F'\t' '{ split($1, a, " "); print a[3] " " $2 }' | LC_ALL=C sort)" ]
 }
 
 # git_safe: this process's git (gh's too) runs no hook, no fsmonitor and no untracked cache, and never
 # looks into a submodule's folder (a nested repo the box made there), whatever a repo's config says:
 # GIT_CONFIG_* beats every config file. Its diffs are plain, whatever your own config says (color,
 # no prefix: the guard reads them; an external diff tool is off by --no-ext-diff on each, and
-# GIT_EXTERNAL_DIFF is dropped). Once per process.
+# GIT_EXTERNAL_DIFF is dropped). It uses a bare repository only when named (--git-dir): one it finds by
+# itself, a folder of the change's, would run that folder's config. Once per process.
 GIT_SAFE=0
 git_safe() {
   [ "$GIT_SAFE" = 0 ] || return 0
   local n="${GIT_CONFIG_COUNT:-0}" kv
   unset GIT_EXTERNAL_DIFF
   for kv in core.hooksPath=/dev/null core.fsmonitor= core.untrackedCache=false diff.ignoreSubmodules=all \
-      color.ui=never color.diff=never diff.noprefix=false diff.mnemonicPrefix=false; do
+      safe.bareRepository=explicit color.ui=never color.diff=never diff.noprefix=false diff.mnemonicPrefix=false; do
     export "GIT_CONFIG_KEY_$n=${kv%%=*}" "GIT_CONFIG_VALUE_$n=${kv#*=}"; n=$((n + 1))
   done
   export GIT_CONFIG_COUNT="$n"; GIT_SAFE=1
+}
+# git_bare_ok: in this subshell, git may use the clone's git directory by -C (red_on_base reads it so).
+git_bare_ok() {
+  local n="${GIT_CONFIG_COUNT:-0}"
+  export "GIT_CONFIG_KEY_$n=safe.bareRepository" "GIT_CONFIG_VALUE_$n=all" GIT_CONFIG_COUNT=$((n + 1))
 }
 
 # box_secrets <home> <run> [docker args...]: "<source>\t<value>" for each credential the agent's box
@@ -483,7 +505,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     fi
     [ -n "$proj" ] && [ "$svc_on" = 0 ] || return 0
     svc_n=$((svc_n + 1)); sroot="$run/services-$svc_n"; mkdir -p "$sroot/.ticket-to-pr"
-    git -C "$gitd" archive "$base" | tar -x -C "$sroot" && cp "$run/compose.yml" "$sroot/.ticket-to-pr/compose.yml" &&
+    git --git-dir="$gitd" archive "$base" | tar -x -C "$sroot" && cp "$run/compose.yml" "$sroot/.ticket-to-pr/compose.yml" &&
       compose_up "$run/compose.yml" "$proj" "$sroot" "${cnet:-}" || return 1
     svc_on=1
   }
@@ -550,12 +572,12 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     [ "$CUR_FINISH" != 1 ] || secrets_add "$home" "$run" ${env_args[@]+"${env_args[@]}"}
     run_cleanup
   }
-  # git_stop: git_home could not clear a .git the box left in the work folder. Nothing is pushed,
+  # git_stop: git_home could not clear a .git (or a bare-repo folder) the box left in the work folder. Nothing is pushed,
   # and the work folder goes: git run there (by you, after "Work kept in") would run that repo's config.
   git_stop() {
     end_run; rm_tree "$work" 2>/dev/null || true
     if [ -e "$work" ]; then say "NOT DONE $tid: nothing pushed, no PR. Do not run git in $work: remove it (chmod -R u+rwx, then rm -rf). Logs in $run"
-    else say "NOT DONE $tid: nothing pushed, no PR; the work folder was removed so no git command meets that .git. Logs in $run"; fi
+    else say "NOT DONE $tid: nothing pushed, no PR; the work folder was removed so no git command meets that repository. Logs in $run"; fi
   }
   # take <name> <dest>: move an agent's note file out of the work tree (take_note).
   take() { take_note "$work/$1" "$2"; }
@@ -762,7 +784,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     local rc; rc="$(gate_cache "$stamp-red")"; rm_tree "$run/redbase-home"
     gate_cache_fresh "$GATE_CACHE" "$rc" >/dev/null 2>&1 || true
     # Its git reads go to the git directory itself, not through the work folder's gitfile.
-    if svc up >/dev/null; then red="$(BOX_CACHE="$rc" red_on_base "$gitd" "$base" "$tree" "$run" "$net" "${gate_env[@]}")"
+    if svc up >/dev/null; then red="$(git_bare_ok; BOX_CACHE="$rc" red_on_base "$gitd" "$base" "$tree" "$run" "$net" "${gate_env[@]}")"
     else red="unknown (the repo's services did not start again)"; fi
     svc down || true; cache_drop "$rc"
     red_v="$(red_verdict "$red" "$ttype")"

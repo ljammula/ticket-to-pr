@@ -804,6 +804,41 @@ out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlo
 check "git_home fails: not done, the work folder removed, no gate" "$st|$([ -e "$(lastrun)/work" ] && echo kept)|$([ -e "$(lastrun)/gate.log" ] && echo gated)" "1||"
 has   "git_home fails: says why and that nothing was pushed" "$out" "nothing pushed, no PR; the work folder was removed"
 eval "$(declare -f real_git_home | sed '1s/real_git_home/git_home/')"
+# sec7: a folder git takes for a bare repository (HEAD, refs, objects; no .git anywhere), with a config
+# whose fsmonitor would run on the next git command there. Build flow: the run stops at git_home,
+# before the guard, the gate or a commit, and the work folder goes.
+bare_plant() {  # bare_plant <dir>
+  mkdir -p "$1/objects/info" "$1/refs/heads"; printf 'ref: refs/heads/main\n' > "$1/HEAD"; touch "$1/objects/info/k" "$1/refs/heads/k"
+  printf '[core]\n\tbare = false\n\tworktree = .\n\tfsmonitor = "touch %s; false"\n' "$TMP/PWNED-BARE" > "$1/config"
+}
+: > "$dk/box"
+box() { echo "$1" >> "$dk/box"; case "$1" in tp-agent-*) echo 'X = 1' > "$2/x.py"; bare_plant "$2/src/humanize" ;; esac; }
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+check "bare-repo folder (build): not done, the work folder removed, no gate" "$st|$([ -e "$(lastrun)/work" ] && echo kept)|$(grep -c '^tp-gate' "$dk/box")" "1||0"
+has   "bare-repo folder (build): says why" "$out" "the box left a folder git takes for a repository (HEAD, refs, objects) in the work folder"
+check "bare-repo folder (build): its fsmonitor never ran" "$([ -e "$TMP/PWNED-BARE" ] && echo ran)" ""
+# Plan flow: the plan folder itself is the bare repository; nothing reaches backlog/plans in your checkout.
+printf 'id: T-3\ntitle: three\ntype: feature\nstatus: ready\n' > "$wr/backlog/T-3.md"; git -C "$wr" add -A; git -C "$wr" commit -qm t3
+box() { case "$1" in tp-agent-*) bare_plant "$2/.agents/artifacts/t-3"; echo '# Outline' > "$2/.agents/artifacts/t-3/structure-outline.md" ;; esac; }
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-3.md" 0 2>&1)"; st=$?
+# shellcheck disable=SC2012  # run folder names are the runner's own: no odd characters
+check "bare-repo folder (plan): not done, nothing in backlog/plans, the work folder removed" \
+  "$st|$([ -e "$wr/backlog/plans/T-3" ] && echo copied)|$([ -e "$(ls -td "$TP_HOME"/runs/*-t-3 | head -1)/work" ] && echo kept)" "1||"
+check "bare-repo folder (plan): its fsmonitor never ran" "$([ -e "$TMP/PWNED-BARE" ] && echo ran)" ""
+git -C "$wr" rm -q backlog/T-3.md; git -C "$wr" commit -qm -t3
+# git_home itself: a repo's own such folder, unchanged, is let be; changed, it stops the run.
+bh="$TMP/bh"; git init -q "$bh/src"; bare_plant "$bh/src/fx"; echo a > "$bh/src/a"; git -C "$bh/src" add -A; git -C "$bh/src" commit -qm base
+mkdir -p "$bh/gd"; cp -R "$bh/src/.git/." "$bh/gd/"; rm -rf "$bh/src/.git"
+git_home "$bh/src" "$bh/gd" 2>/dev/null; st=$?
+check "git_home: the checked-out commit's own bare-repo-shaped fixture, unchanged, passes" "$st" 0
+echo x >> "$bh/src/fx/config"; git_home "$bh/src" "$bh/gd" 2>/dev/null; st=$?
+check "git_home: that fixture changed fails" "$st" 1
+git -C "$bh/src" checkout -q -- fx; mkdir -p "$bh/src/fx/refs/tags"; touch "$bh/src/fx/refs/tags/k"; git_home "$bh/src" "$bh/gd" 2>/dev/null; st=$?
+check "git_home: that fixture with a file added fails" "$st" 1
+# plain_tree: a plan folder holding HEAD and refs (any case) fails, and that folder goes.
+pb="$TMP/pb"; mkdir -p "$pb/.agents/artifacts/t-1/sub/REFS"; echo plan > "$pb/.agents/artifacts/t-1/outline.md"; echo x > "$pb/.agents/artifacts/t-1/sub/Head"
+plain_tree "$pb" .agents/artifacts/t-1 2>/dev/null; st=$?
+check "plain_tree: a folder git takes for a repository fails, and goes" "$st|$([ -e "$pb/.agents/artifacts/t-1/sub" ] && echo kept)|$(cat "$pb/.agents/artifacts/t-1/outline.md")" "1||plan"
 # --- review 4: the clone's git directory lives outside the work folder ------------------------------
 # The agent (or a service that binds the work folder) plants its own .git there: a gitfile aimed at a
 # config whose fsmonitor would run on this Mac. The host's git never reads it: git_home puts the
@@ -823,6 +858,7 @@ check "separate git dir: nothing reached the planted git dir" "$(git -C "$evil" 
 check "git_safe: fsmonitor and hooks off for this process's git" "$(git_safe; git config core.fsmonitor; git config core.hooksPath; git config core.untrackedCache)" "
 /dev/null
 false"
+check "git_safe: a bare repository only when named (--git-dir)" "$( (git_safe; cd "$evil" && git rev-parse --git-dir >/dev/null 2>&1; echo "$?|$(git --git-dir="$evil" rev-parse --is-bare-repository)") )" "128|true"
 # The real box, docker stubbed: the scratch copy of the git dir, with no user:token@ in its remotes,
 # mounted at /tp-git behind a read-only gitfile at /work/.git.
 bw="$TMP/bw"; mkdir -p "$bw/run/home"; git init -q "$bw/src"; echo a > "$bw/src/a"; git -C "$bw/src" add -A; git -C "$bw/src" commit -qm a
@@ -995,7 +1031,7 @@ gh6() {  # gh6 <ro|x111|stuck>: git_home's status | nested .git left or unreadab
     git -C "$w" add a; git -C "$w" update-index --add --cacheinfo "160000,$(git -C "$w/m" rev-parse HEAD),m"; git -C "$w" commit -qm a
     git -C "$w/m" config core.fsmonitor "touch $d/PWNED; false"
     case "$2" in ro) chmod -R a-w "$w/m/.git" ;; x111) chmod 111 "$w/m" ;; esac
-    '"$(declare -f say git_home)"'
+    '"$(declare -f say git_home head_copy repo_shaped)"'
     git_home "$w" "$d/git" 2>/dev/null; st=$?
     (cd "$w" && git status --short >/dev/null 2>&1)   # your git, in the kept work folder
     echo "$st|$(find "$w" -mindepth 2 -iname .git 2>&1 | wc -l | tr -d " ")|$([ -e "$d/PWNED" ] && echo ran)"' _ "$d" "$1" 2>/dev/null
