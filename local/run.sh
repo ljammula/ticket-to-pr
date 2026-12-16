@@ -533,9 +533,9 @@ main() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1; shift ;;
-      --days) PRUNE_DAYS="${2:-}"; shift 2 || die "--days takes a number" ;;
-      --agent) agent="$2"; shift 2 ;;
-      --model) TP_MODEL="$2"; shift 2 ;;
+      --days) [ $# -ge 2 ] || die "--days takes a number"; PRUNE_DAYS="$2"; shift 2 ;;
+      --agent) [ $# -ge 2 ] || die "--agent takes a name"; agent="$2"; shift 2 ;;
+      --model) [ $# -ge 2 ] || die "--model takes a model name"; TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
       --rebuild) rebuild=1; shift ;;
       --approve) PLAN_APPROVE=1; shift ;;
