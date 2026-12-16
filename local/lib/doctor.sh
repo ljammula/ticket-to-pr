@@ -8,6 +8,22 @@ warn() { printf '⚠️  %s\n' "$*"; }
 bad()  { printf '❌ %s\n' "$*"; DOC_FAIL=$((DOC_FAIL + 1)); }
 hint() { printf '   → %s\n' "$*"; }
 
+# install_hint <tool>...: how to install them on this OS (Homebrew on a Mac, else the system's packages).
+install_hint() {
+  if [ "$(uname -s)" = Darwin ]; then printf 'brew install %s' "$*"
+  else printf "install %s with your system's package manager (apt-get, dnf...)" "$*"; fi
+}
+
+# docker_hint: how to get a docker that answers, on this OS.
+docker_hint() {
+  if [ "$(uname -s)" = Darwin ]; then printf 'colima start ticket-to-pr --cpu 4 --memory 4 --disk 60'
+  else printf 'start the docker service (sudo systemctl start docker) as a user that may use it (the docker group), or set DOCKER_HOST'; fi
+}
+
+# gh_signed_in: gh holds a token (gh auth token, offline: github.com or GH_HOST), else is signed in to
+# some host (gh auth status: GitHub Enterprise).
+gh_signed_in() { gh auth token >/dev/null 2>&1 || gh auth status >/dev/null 2>&1; }
+
 # doctor_kit: the kit's version, and whether origin has a newer one.
 doctor_kit() {
   local kit="${HERE%/local}" behind
@@ -32,11 +48,11 @@ doctor_command() {
 # (--no-pr does without it).
 doctor_tools() {
   if command -v jq >/dev/null 2>&1; then good "jq installed"
-  else bad "jq is not installed: a run stops at the start"; hint "brew install jq"; fi
+  else bad "jq is not installed: a run stops at the start"; hint "$(install_hint jq)"; fi
   if ! command -v gh >/dev/null 2>&1; then
-    bad "gh is not installed: a run that opens PRs stops at the start"; hint "brew install gh, then gh auth login (or run with --no-pr)"
-  elif gh auth status >/dev/null 2>&1; then good "gh is signed in"
-  else bad "gh is not signed in (gh auth status): a run would push its branch, then fail to open the PR"; hint "gh auth login (or run with --no-pr)"; fi
+    bad "gh is not installed: a run that opens PRs stops at the start"; hint "$(install_hint gh), then gh auth login (or run with --no-pr)"
+  elif gh_signed_in; then good "gh is signed in"
+  else bad "gh is not signed in (gh auth status): a run that opens PRs stops at the start"; hint "gh auth login (or run with --no-pr)"; fi
 }
 
 # doctor_sandboxed: this terminal is an agent's sandbox (Codex's workspace-write, for one): the
@@ -59,8 +75,28 @@ doctor_docker() {
       warn "runner VM is stopped: the next run starts it (about a minute)"; hint "colima start ticket-to-pr"; return 1
     fi
   elif docker info >/dev/null 2>&1; then good "docker answers"
-  else bad "docker is not reachable and there is no runner VM"; hint "colima start ticket-to-pr --cpu 4 --memory 4 --disk 60"; return 1
+  else bad "docker is not reachable$([ "$(uname -s)" != Darwin ] || echo " and there is no runner VM")"; hint "$(docker_hint)"; return 1
   fi
+}
+
+# doctor_compose <repo or empty>: docker compose, which starts a repo's .ticket-to-pr/compose.yml
+# services: a blocker when the repo has one, else a warning.
+doctor_compose() {
+  local v
+  if v="$(docker compose version --short 2>/dev/null)"; then good "docker compose ${v:-installed}"; return 0; fi
+  if [ -n "$1" ] && { [ -f "$1/.ticket-to-pr/compose.yml" ] || git -C "$1" cat-file -e HEAD:.ticket-to-pr/compose.yml 2>/dev/null; }; then
+    bad "docker compose does not run (docker compose version): the services in this repo's .ticket-to-pr/compose.yml cannot start"
+  else warn "docker compose does not run (docker compose version): a repo with .ticket-to-pr/compose.yml needs it"; fi
+  hint "$(compose_hint)"
+}
+
+# compose_hint: the fix for a docker with no compose. Homebrew's docker-compose is a plugin that
+# docker finds only where ~/.docker/config.json names Homebrew's plugin folder.
+compose_hint() {
+  if [ "$(uname -s)" != Darwin ]; then printf "install the Docker Compose plugin with your system's package manager (docker-compose-plugin)"; return; fi
+  local pre; pre="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
+  [ -x "$pre/lib/docker/cli-plugins/docker-compose" ] || printf 'brew install docker-compose, then '
+  printf 'add "cliPluginsExtraDirs": ["%s/lib/docker/cli-plugins"] to ~/.docker/config.json' "$pre"
 }
 
 # doctor_host <repo or empty> <docker up 1|0>: the bash running this, Docker's runtime and memory
@@ -137,10 +173,14 @@ doctor_agent() {
 # doctor_repo <repo>: the kit for this repo (local, or committed on the default branch) and its gate.
 doctor_repo() {
   local repo="$1" out default base missing gt kit gate_src=""
-  kit="$(kit_dir "$repo")" || true
+  # Without origin/HEAD (a remote added by hand, not cloned) each run asks origin (base_branch).
+  if git -C "$repo" remote get-url origin >/dev/null 2>&1 && ! git -C "$repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1; then
+    warn "origin/HEAD is not set: each run asks origin for its default branch ($(base_branch "$repo" 2>/dev/null))"; hint "git remote set-head origin -a"
+  fi
+  kit="$(repo_kit "$repo")" || true
   if [ -n "$kit" ]; then
     missing="$(kit_missing "$kit" | paste -sd, - | sed 's/,/, /g')"
-    if [ -z "$missing" ]; then good "local kit in $LOCAL_KIT (not committed; tickets' PRs carry only the change)"; gate_src="$kit/scripts/check.sh"
+    if [ -z "$missing" ]; then good "local kit in $([ "$kit" = "$repo/$LOCAL_KIT" ] && echo "$LOCAL_KIT" || echo "$kit, the main checkout's") (not committed; tickets' PRs carry only the change)"; gate_src="$kit/scripts/check.sh"
     else bad "the local kit lacks $missing"; hint "ticket-to-pr update"; fi
     if ! git -C "$repo" check-ignore -q "$LOCAL_KIT/AGENTS.md"; then
       bad "$LOCAL_KIT is not ignored: git could commit it"; hint "echo /.ticket-to-pr/ >> .git/info/exclude"
@@ -307,6 +347,7 @@ doctor() {
   doctor_command
   doctor_tools
   doctor_docker || up=0
+  doctor_compose "$repo"
   doctor_image "$up"
   doctor_host "$repo" "$up"
   [ "$up" = 0 ] || doctor_leftovers

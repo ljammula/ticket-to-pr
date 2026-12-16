@@ -30,10 +30,12 @@ From the repo you want to use it in:
 curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local
 ```
 
-Leave out `--local` for GitHub Actions. On a Mac it also installs colima, docker, jq and gh if missing, and
-creates the runner's VM. With `--local` the kit stays in `.ticket-to-pr/kit/` (ignored through
-`.git/info/exclude`; nothing is committed, no install PR); `--commit` puts it in the repo to share, as Actions
-does.
+Leave out `--local` for GitHub Actions. On a Mac it also installs colima, docker, docker-compose, jq and gh if
+missing, and creates the runner's VM (and `~/.docker/config.json`, if you have none, so docker finds Homebrew's
+compose; with one, it prints the line to add). With `--local` the kit stays in `.ticket-to-pr/kit/` (ignored
+through `.git/info/exclude`; nothing is committed, no install PR; a git worktree of the repo uses the main
+checkout's); `--commit` puts it in the repo to share, as Actions does. A run that opens PRs stops at the start
+unless `gh` is signed in (`gh auth login`).
 
 **On Linux** `get.sh --local` installs nothing for you: have Docker 26 or later with the compose plugin
 (reachable without sudo: your user in the `docker` group), jq, git, gh and curl on `PATH`. There is no

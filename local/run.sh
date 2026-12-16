@@ -75,7 +75,8 @@ agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stoppe
 }
 
 # closes <ticket>: the ticket's "Closes #N" lines, so the merge closes the issue and moves the board.
-closes() { grep -Eio '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' "$1" | sort -u | sed '1s/^/\n/' || true; }
+# A blank line first, by awk: sed's \n in a replacement is GNU's (BSD sed writes an n).
+closes() { grep -Eio '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' "$1" | sort -u | awk 'NR == 1 { print "" } 1' || true; }
 
 # outcome <ticket>: the ticket's "How we'll know it worked" section, for the PR body.
 outcome() { awk '/^## /{on = ($0 ~ /^## How we.ll know it worked/); next} on' "$1" | sed '/./,$!d'; }
@@ -367,13 +368,27 @@ no_change() {
 }
 
 # base_branch <repo>: the branch tickets start from and open PRs against: origin's default
-# branch, else (no origin) the checked-out branch.
+# branch, else (no origin) the checked-out branch. origin/HEAD names it; only a clone sets that (not
+# git remote add), so without it origin itself is asked, and main is a guess said out loud.
 base_branch() {
   local b=""
   if git -C "$1" remote get-url origin >/dev/null 2>&1; then
-    b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"; b="${b:-main}"
+    b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')" || b=""
+    [ -n "$b" ] || b="$(git -C "$1" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p' | head -1)" || b=""
+    [ -n "$b" ] || { b=main; say "origin/HEAD is not set and origin did not name its default branch: using main (git remote set-head origin <branch> sets it)"; }
   fi
   printf '%s' "${b:-$(git -C "$1" symbolic-ref --short HEAD)}"
+}
+
+# repo_kit <repo>: the local kit a run uses: <repo>'s, else, in a git worktree, the main checkout's
+# (the kit is ignored, so a worktree made after the install has none).
+repo_kit() {
+  local common
+  kit_dir "$1" && return 0
+  common="$(cd "$1" && git rev-parse --git-common-dir 2>/dev/null)" || return 1
+  case "$common" in /*) ;; *) common="$1/$common" ;; esac
+  [ "$(basename "$common")" = .git ] && [ "$(cd "$(dirname "$common")" && pwd -P)" != "$(cd "$1" && pwd -P)" ] || return 1
+  kit_dir "$(dirname "$common")"
 }
 
 # repo_here: the git repo of the current folder.
@@ -423,7 +438,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     git -C "$repo" fetch -q origin
     default="$(base_branch "$repo")"
     base="$(git -C "$repo" rev-parse -q --verify "origin/$default^{commit}")" \
-      || { say "NOT DONE $ticket: origin has no branch $default: push it first"; rm -rf "$run"; return 1; }
+      || { say "NOT DONE $ticket: origin has no branch $default: push it first$(git -C "$repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 || echo ", or name origin's default branch: git remote set-head origin <branch>")"; rm -rf "$run"; return 1; }
   else
     default="$(base_branch "$repo")"
     base="$(git -C "$repo" rev-parse -q --verify "$default^{commit}")" \
@@ -445,8 +460,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   [ -z "$push_url" ] || [ "$push_url" = "$origin" ] || git -C "$work" remote set-url --push origin "$push_url"
   # The kit: this checkout's local kit (copied into the clone), else the one committed on $base
   # (an install that is not merged yet is not there).
-  local missing kit
-  kit="$(kit_dir "$repo")" || true
+  local missing kit kroot="$repo"
+  kit="$(repo_kit "$repo")" || true
+  [ -z "$kit" ] || kroot="${kit%/"$LOCAL_KIT"}"   # the checkout whose kit and settings these are
   if [ -n "$kit" ]; then
     missing="$(kit_missing "$kit")"
     if [ -n "$missing" ]; then
@@ -455,7 +471,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
       say "  Run: ticket-to-pr update"
       rm -rf "$run"; return 1
     fi
-    kit_in "$kit" "$repo" "$work" "$base"; kit_out "$kit" "$work" "$base"
+    kit_in "$kit" "$kroot" "$work" "$base"; kit_out "$kit" "$work" "$base"
   else missing="$(base_missing "$work" "$base")"; fi
   if [ -z "$kit" ] && [ -n "$missing" ]; then
     say "NOT DONE $ticket: $default ($(git -C "$work" rev-parse --short "$base")) lacks the kit's files:"
@@ -555,7 +571,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   session() {
     agent_command "$2"
     [ -z "$pdir" ] || rpi_in "$work"
-    [ -z "$kit" ] || kit_in "$kit" "$repo" "$work" "$base"
+    [ -z "$kit" ] || kit_in "$kit" "$kroot" "$work" "$base"
     [ "$EGRESS" != on ] || egress_allow "$run" agent
     if ! svc up >/dev/null; then end_run; say "NOT DONE $tid: the services in .ticket-to-pr/compose.yml did not start again for the agent ($1). Work kept in $run"; return 1; fi
     BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
@@ -745,7 +761,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
       # there would pass a gate the PR does not carry), with a fresh home and cache volume each time.
       if ! checkout_tree "$work" "$base" "$tree" "$run/gate-tree"; then say "could not check out the change for the gate"; why="checkout"; break; fi
       # The kit's gate, fresh (not the agent's copy), and none of the kit's files for the agent.
-      [ -z "$kit" ] || kit_in "$kit" "$repo" "$run/gate-tree" "$base" gate
+      [ -z "$kit" ] || kit_in "$kit" "$kroot" "$run/gate-tree" "$base" gate
       rm_tree "$run/gate-home"; mkdir -p "$run/gate-home"
       gc="$(gate_cache "$stamp-g$attempt")"
       gate_cache_fresh "$GATE_CACHE" "$gc" >/dev/null 2>&1 || { infra="no cache volume for the gate"; why="infra"; break; }
@@ -831,7 +847,15 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     git -C "$work" show "$base:$in_repo" | sed -E 's/^status:[[:space:]]*ready/status: in-review/' > "$run/ticket.md"
     git -C "$work" update-index --add --cacheinfo "100644,$(git -C "$work" hash-object -w "$run/ticket.md"),$in_repo"
   fi
-  git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: $title"
+  # Signed if your git config signs (commit.gpgsign): a signer that fails stops the run here, and
+  # nothing is pushed (HEAD would still be the base, or the plan's commit).
+  local head0; head0="$(git -C "$work" rev-parse HEAD)"
+  if ! git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: $title" 2>"$run/commit.log" \
+     || [ "$(git -C "$work" rev-parse HEAD)" = "$head0" ]; then
+    sed 's/^/  /' "$run/commit.log" >&2
+    say "NOT DONE $tid after ${mins} min: git commit failed, nothing pushed$([ "$(git -C "$work" config --bool commit.gpgsign 2>/dev/null)" = true ] && echo " (commit.gpgsign is on: check your signer, e.g. git commit --allow-empty -m test in any repo)"). The change is staged in $work"
+    return 1
+  fi
   git -C "$work" checkout -q -- . 2>/dev/null || true
   # Complexity (local/lib/complexity.py) is measured on Actions only: its tools (gocyclo, radon) are
   # fetched when it runs, and a box here has no network after the gate. Said once, for Go or Python.
@@ -875,6 +899,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     say "DONE $tid in ${mins} min (no PR: --no-pr). Commit in $work, body $run/body.md"
     return 0
   fi
+  # Never a branch identical to the base: the PR would show no change.
+  [ "$(git -C "$work" rev-parse HEAD)" != "$base" ] || { say "NOT DONE $tid: the commit is the base itself; nothing pushed"; return 1; }
   if [ -n "$ppr" ]; then   # the plan's draft PR gets the code and becomes ready for review
     git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log" \
       || { cat "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
@@ -916,11 +942,11 @@ gate_only() {  # gate_only <repo>
     { [ ! -f "$ex" ] || cp "$ex" "$src/.git/info/exclude"; } && checkout_tree "$src" "$base" "$tree" "$run/work"; } \
     || { rm_tree "$src"; say "GATE NOT RUN: could not copy the working tree of $repo"; return 1; }
   rm_tree "$src"
-  local kit f; kit="$(kit_dir "$repo")" || true
-  [ -z "$kit" ] || kit_copy "$kit" "$run/work"
+  local kit f kroot="$repo"; kit="$(repo_kit "$repo")" || true
+  [ -z "$kit" ] || { kit_copy "$kit" "$run/work"; kroot="${kit%/"$LOCAL_KIT"}"; }
   # A local kit's settings are ignored with the rest of .ticket-to-pr/: your checkout's copy, as a ticket takes it.
   for f in compose.yml allow-hosts; do
-    [ -e "$run/work/.ticket-to-pr/$f" ] || [ ! -f "$repo/.ticket-to-pr/$f" ] || { mkdir -p "$run/work/.ticket-to-pr"; cp "$repo/.ticket-to-pr/$f" "$run/work/.ticket-to-pr/$f"; }
+    [ -e "$run/work/.ticket-to-pr/$f" ] || [ ! -f "$kroot/.ticket-to-pr/$f" ] || { mkdir -p "$run/work/.ticket-to-pr"; cp "$kroot/.ticket-to-pr/$f" "$run/work/.ticket-to-pr/$f"; }
   done
   # What the runner copied in is not a change: ignored, so with nothing changed the gate judges everything.
   mkdir -p "$run/work/.git/info"
@@ -1004,11 +1030,13 @@ sub_update() {
 
 # need_tools <open_pr 0|1>: stop before any work when a tool the run needs is missing: jq (the
 # network lock's log, compose files, the agents' sign-ins: without it those checks pass on nothing)
-# and, when it opens PRs, gh (else found missing only after the push).
+# and, when it opens PRs, gh, signed in (else found missing only after the push).
 need_tools() {
-  command -v jq >/dev/null 2>&1 || die "jq is not installed, and the run reads the network lock's log, compose files and sign-ins with it: brew install jq"
-  [ "$1" = 0 ] || command -v gh >/dev/null 2>&1 \
-    || die "gh is not installed, and the run opens its PRs with it: brew install gh, then gh auth login (or run with --no-pr)"
+  command -v jq >/dev/null 2>&1 || die "jq is not installed, and the run reads the network lock's log, compose files and sign-ins with it: $(install_hint jq)"
+  [ "$1" = 1 ] || return 0
+  command -v gh >/dev/null 2>&1 \
+    || die "gh is not installed, and the run opens its PRs with it: $(install_hint gh), then gh auth login (or run with --no-pr)"
+  gh_signed_in || die "gh is not signed in (gh auth status), and the run opens its PRs with it (it would push, then fail): gh auth login (or run with --no-pr)"
 }
 
 # load_agent <name>: source local/agents/<name>.sh and check it defines the contract.
@@ -1063,7 +1091,7 @@ main() {
   else repo="$(repo_here)" || exit 1; fi
   if [ "$gate" = 1 ]; then
     [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [<repo-dir>]"
-    [ -x "$repo/scripts/check.sh" ] || [ -n "$(kit_dir "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
+    [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
     need_tools 0; need_docker; repo_memory "$repo"; ensure_image "$rebuild"
     exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP; gate_only "$repo"; return
   fi
@@ -1075,7 +1103,7 @@ main() {
   TP_MODEL="${TP_MODEL:-}"
   case "$TP_MODEL" in *[!A-Za-z0-9._:/-]*) die "--model takes a model name such as sonnet or gpt-5.6-luna" ;; esac
   export TP_MODEL
-  [ -x "$repo/scripts/check.sh" ] || [ -n "$(kit_dir "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
+  [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
   local tickets=() t
   for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
   set -- "${tickets[@]}"

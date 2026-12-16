@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Offline tests for run.sh's edges (review 7): a failed commit, gh signed out, closes() on BSD sed,
+# docker compose, origin/HEAD unset, a git worktree's kit, hints for the OS. No docker, no network.
+#   bash tests/run-minors.sh
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" TP_EGRESS=off TP_RED_ON_BASE=off
+git config --global user.name test; git config --global user.email test@example.com
+git config --global init.defaultBranch main
+# shellcheck source=local/run.sh
+. "$ROOT/local/run.sh"
+set +e   # run.sh sets -e; a test checks failures itself
+
+fails=0
+ok()   { printf 'ok   %s\n' "$1"; }
+fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+check() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1"; printf '  want: %s\n  got:  %s\n' "$3" "$2"; fi; }
+has()   { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to contain: %s\n  got: %s\n' "$3" "$2" ;; esac; }
+hasnt() { case "$2" in *"$3"*) fail "$1"; printf '  want it without: %s\n  got: %s\n' "$3" "$2" ;; *) ok "$1" ;; esac; }
+
+# --- closes(): a blank line, then the lines; no GNU-only sed (BSD sed wrote "nCloses #12") -----------
+printf 'Closes #12 and fixes #3.\n' > "$TMP/t.md"
+check "closes: a blank line, then each" "$(closes "$TMP/t.md" | paste -sd'|' -)" "|Closes #12|fixes #3"
+printf 'nothing\n' > "$TMP/t0.md"
+check "closes: none, nothing" "$(closes "$TMP/t0.md")" ""
+hasnt "closes: no sed \\n in run.sh" "$(grep -n "sed '1s/^/\\\\n/'" "$ROOT/local/run.sh")" "1s"
+
+# --- a whole ticket, every container stubbed: the commit fails (a signer that fails) -----------------
+docker() { return 0; }
+# shellcheck disable=SC2329  # called by work_ticket
+{
+agent_check() { :; }; agent_prepare() { :; }; agent_finish() { :; }
+agent_command() { AGENT_CMD=(true); }
+guard() { git -C "$1" add -A; return 0; }
+box() { case "$1" in tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py" ;; esac; return 0; }
+gh() { echo "gh $*" >> "$TMP/gh.log"; case "$1 $2" in "pr create") echo https://github.com/o/r/pull/1 ;; esac; return 0; }
+}
+og="$TMP/origin.git"; git init -q --bare "$og"
+wr="$TMP/wr"; git clone -q "$og" "$wr" 2>/dev/null
+mkdir -p "$wr/scripts" "$wr/.claude/skills/tdd" "$wr/.claude/skills/before-done" "$wr/backlog"
+printf '#!/bin/sh\n' > "$wr/scripts/check.sh"; chmod +x "$wr/scripts/check.sh"
+echo kit > "$wr/AGENTS.md"; echo t > "$wr/.claude/skills/tdd/SKILL.md"; echo b > "$wr/.claude/skills/before-done/SKILL.md"
+printf 'id: T-2\ntitle: two\ntype: feature\nstatus: ready\nplan: skip\n\nCloses #7\n' > "$wr/backlog/T-2.md"
+git -C "$wr" add -A; git -C "$wr" commit -qm init; git -C "$wr" push -q origin main
+# shellcheck disable=SC2012  # run folder names are the runner's own
+lastrun() { ls -td "$TP_HOME"/runs/*-t-2 | head -1; }   # newest by time: runs in the same second sort by a random number
+branches() { git -C "$og" for-each-ref --format='%(refname)' refs/heads/ticket/ | wc -l | tr -d ' '; }
+
+# The reviewer's signer: commit.gpgsign on, a program that fails.
+git config --global commit.gpgsign true; git config --global gpg.program /bin/false
+: > "$TMP/gh.log"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+check "signer fails, --no-pr: not done" "$st" 1
+has   "signer fails: says the commit failed, nothing pushed" "$out" "git commit failed, nothing pushed"
+has   "signer fails: names the signing setting" "$out" "commit.gpgsign is on"
+check "signer fails: never DONE" "$(printf '%s\n' "$out" | grep -c '^DONE')" 0
+check "signer fails: HEAD is still the base" "$(git -C "$(lastrun)/work" rev-parse HEAD)" "$(git -C "$wr" rev-parse main)"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 1 2>&1)"; st=$?
+check "signer fails, PR mode: not done" "$st" 1
+check "signer fails, PR mode: no branch pushed" "$(branches)" 0
+check "signer fails, PR mode: no PR opened" "$(grep -c 'pr create' "$TMP/gh.log")" 0
+# The same ticket with a signer that works (none): done, one branch, one PR, Closes kept.
+git config --global --unset commit.gpgsign; git config --global --unset gpg.program
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 1 2>&1)"; st=$?
+check "good commit, PR mode: done" "$st" 0
+has   "good commit: DONE with the PR" "$out" "DONE T-2"
+check "good commit: one branch pushed, not the base" "$(branches),$(git -C "$og" for-each-ref --format='%(objectname)' refs/heads/ticket/ | grep -c "$(git -C "$og" rev-parse main)")" "1,0"
+check "good commit: one PR" "$(grep -c 'pr create' "$TMP/gh.log")" 1
+has   "good commit: the body closes the issue on its own line" "$(cat "$(lastrun)/body.md")" "
+Closes #7"
+hasnt "good commit: no BSD-sed n before it" "$(cat "$(lastrun)/body.md")" "nCloses"
+
+# --- need_tools: gh present but signed out stops a PR run at the start ------------------------------
+# shellcheck disable=SC2329  # called by need_tools
+gh() { return 1; }
+out="$( (need_tools 1) 2>&1)"; st=$?
+check "need_tools: gh signed out stops the run" "$st" 1
+has   "need_tools: with the fix" "$out" "gh is not signed in (gh auth status)"
+has   "need_tools: and the way round it" "$out" "gh auth login (or run with --no-pr)"
+check "need_tools: signed out is fine with --no-pr" "$( (need_tools 0) 2>&1; echo "exit=$?")" "exit=0"
+# shellcheck disable=SC2329
+gh() { [ "$1 $2" = "auth token" ] && echo gho_x; }
+check "need_tools: a token is enough" "$( (need_tools 1) 2>&1; echo "exit=$?")" "exit=0"
+# shellcheck disable=SC2329
+gh() { [ "$1 $2" = "auth status" ]; }
+check "need_tools: an Enterprise sign-in (auth status) is enough" "$( (need_tools 1) 2>&1; echo "exit=$?")" "exit=0"
+# Real gh, with an empty config and no token: signed out.
+if command -v gh >/dev/null 2>&1; then
+  unset -f gh
+  out="$( (mkdir -p "$TMP/ghc"; export GH_CONFIG_DIR="$TMP/ghc"; unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST; need_tools 1) 2>&1)"
+  has "need_tools: the real gh, signed out, stops the run" "$out" "gh is not signed in"
+fi
+
+# --- base_branch: origin/HEAD unset (git remote add, not clone): origin is asked -----------------
+to="$TMP/trunk.git"; git init -q --bare "$to"; git -C "$to" symbolic-ref HEAD refs/heads/trunk
+tr="$TMP/tr"; git init -q "$tr"; echo a > "$tr/a"; git -C "$tr" add a; git -C "$tr" commit -qm a
+git -C "$tr" push -q "$to" main:trunk; git -C "$tr" remote add origin "$to"; git -C "$tr" fetch -q origin
+check "base_branch: no origin/HEAD, origin says trunk" "$(base_branch "$tr" 2>/dev/null)" trunk
+check "base_branch: and says nothing" "$(base_branch "$tr" 2>&1 >/dev/null)" ""
+out="$(DOC_FAIL=0; doctor_repo "$tr" 2>&1)"
+has   "doctor: origin/HEAD unset is named" "$out" "origin/HEAD is not set: each run asks origin for its default branch (trunk)"
+has   "doctor: with the fix" "$out" "git remote set-head origin -a"
+git -C "$tr" remote set-head origin -a >/dev/null
+hasnt "doctor: origin/HEAD set, no warning" "$(DOC_FAIL=0; doctor_repo "$tr" 2>&1)" "origin/HEAD is not set"
+git -C "$tr" remote set-head origin -d; git -C "$tr" remote set-url origin "$TMP/gone.git"
+check "base_branch: origin unreachable: main, said out loud" "$(base_branch "$tr" 2>&1 >/dev/null | grep -c 'git remote set-head origin')|$(base_branch "$tr" 2>/dev/null)" "1|main"
+
+# --- a git worktree uses the main checkout's local kit -----------------------------------------
+mr="$TMP/main"; git init -q "$mr"; echo a > "$mr/a"; git -C "$mr" add a; git -C "$mr" commit -qm a
+mkdir -p "$mr/.ticket-to-pr/kit/scripts"; echo '/.ticket-to-pr/' >> "$mr/.git/info/exclude"
+echo 'services: {}' > "$mr/.ticket-to-pr/compose.yml"
+git -C "$mr" worktree add -q "$TMP/wt" -b wt 2>/dev/null
+check "repo_kit: the main checkout's own" "$(repo_kit "$mr")" "$mr/.ticket-to-pr/kit"
+check "repo_kit: a worktree falls back to the main checkout's" "$(repo_kit "$TMP/wt")" "$mr/.ticket-to-pr/kit"
+check "repo_kit: a repo with no kit, none" "$(repo_kit "$tr"; echo "exit=$?")" "exit=1"
+mkdir -p "$TMP/wt/.ticket-to-pr/kit"
+check "repo_kit: a worktree's own kit wins" "$(repo_kit "$TMP/wt")" "$TMP/wt/.ticket-to-pr/kit"
+rm -rf "$TMP/wt/.ticket-to-pr"
+check "main: --gate-only from a worktree finds the kit (no 'no kit')" \
+  "$( (need_tools() { :; }; need_docker() { exit 7; }; main --gate-only "$TMP/wt") 2>&1; echo "exit=$?")" "exit=7"
+
+# --- hints follow the OS: brew and colima on a Mac only -----------------------------------------------
+# shellcheck disable=SC2329  # called by the hints
+uname() { echo Linux; }
+has   "Linux: jq hint is the system's package manager" "$(install_hint jq)" "package manager"
+hasnt "Linux: no brew" "$(install_hint jq)$(docker_hint)$(compose_hint)" "brew"
+hasnt "Linux: no colima" "$(docker_hint)" "colima"
+has   "Linux: docker hint starts the service" "$(docker_hint)" "systemctl start docker"
+# shellcheck disable=SC2329  # called by need_tools
+nocmd() { NO="$1"; shift; ( command() { if [ "$1" = -v ] && [ "$2" = "$NO" ]; then return 1; fi; builtin command "$@"; }; "$@" ) 2>&1; }
+hasnt "Linux: need_tools says no brew" "$(nocmd jq need_tools 0)" "brew"
+# shellcheck disable=SC2329
+uname() { echo Darwin; }
+check "Mac: jq hint is brew" "$(install_hint jq)" "brew install jq"
+has   "Mac: docker hint is the runner's VM" "$(docker_hint)" "colima start ticket-to-pr"
+has   "Mac: need_tools says brew" "$(nocmd jq need_tools 0)" "brew install jq"
+
+# --- doctor: docker compose ------------------------------------------------------------------------
+mkdir -p "$TMP/brew/lib/docker/cli-plugins"; printf '#!/bin/sh\n' > "$TMP/brew/lib/docker/cli-plugins/docker-compose"; chmod +x "$TMP/brew/lib/docker/cli-plugins/docker-compose"
+# shellcheck disable=SC2329
+brew() { [ "$1" = --prefix ] && echo "$TMP/brew"; }
+# shellcheck disable=SC2329
+docker() { [ "$1" != compose ]; }
+out="$(DOC_FAIL=0; doctor_compose "$mr"; echo "fails=$DOC_FAIL")"
+has   "doctor: no compose with a compose.yml is a blocker" "$out" "❌ docker compose does not run"
+has   "doctor: counted" "$out" "fails=1"
+has   "doctor: Mac, Homebrew's plugin: the config line" "$out" "\"cliPluginsExtraDirs\": [\"$TMP/brew/lib/docker/cli-plugins\"] to ~/.docker/config.json"
+hasnt "doctor: the plugin is there: no brew install" "$out" "brew install"
+out="$(DOC_FAIL=0; doctor_compose "$tr"; echo "fails=$DOC_FAIL")"
+has   "doctor: no compose, no compose.yml: a warning only" "$out" "⚠️  docker compose does not run"
+has   "doctor: not counted" "$out" "fails=0"
+# shellcheck disable=SC2329
+uname() { echo Linux; }
+has   "doctor: Linux: the compose plugin package" "$(DOC_FAIL=0; doctor_compose "$tr")" "docker-compose-plugin"
+# shellcheck disable=SC2329
+docker() { [ "$1 $2" = "compose version" ] && echo 2.40.3; }
+check "doctor: compose runs" "$(DOC_FAIL=0; doctor_compose "$mr")" "✅ docker compose 2.40.3"
+unset -f uname brew docker
+
+echo; echo "$fails failed"
+[ "$fails" = 0 ]
