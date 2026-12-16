@@ -46,8 +46,18 @@ plan_waiting() {
     [ -z "$(git -C "$1" ls-files -- "$PLANS/$2" 2>/dev/null)" ]
 }
 
+# plan_protected <files list>: the files in the plan's list that the guard protects (guard.sh's PROTECTED).
+plan_protected() { [ ! -s "$1" ] || grep -E "$PROTECTED" "$1" || true; }
+
+# plan_protected_stop <tid> <protected files> <dir>: the line that ends a run whose plan needs a person.
+plan_protected_stop() {
+  printf 'NOT DONE %s: the plan changes protected paths (%s): a person makes this change; the plan is in %s' \
+    "$1" "$(printf '%s\n' "$2" | paste -sd, - | sed 's/,/, /g')" "$3"
+}
+
 save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout
   rm -rf "$4"; mkdir -p "$(dirname "$4")"; cp -R "$1/$2" "$4"
+  if [ -s "$3/plan-files" ]; then cp "$3/plan-files" "$4/plan-files"; fi
   if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$4/summary.md"; fi
 }
 

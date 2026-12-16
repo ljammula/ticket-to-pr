@@ -211,6 +211,17 @@ for c in ":review" "review:review" "auto:auto" "AUTO # build now:auto" "skip:ski
   if [ -n "$v" ]; then printf -- '---\nid: T-1\nplan: %s\n---\n' "$v" > "$pm"; else printf -- '---\nid: T-1\n---\n' > "$pm"; fi
   check "plan_mode: ${v:-no plan field} is $want" "$(plan_mode "$pm")" "$want"
 done
+printf '.github/workflows/ticket.yml\nlocal/run.sh\nscripts/check.sh\n' > "$TMP/pf-bad"
+printf 'local/run.sh\ntests/local.sh\n' > "$TMP/pf-ok"
+pbad="$(plan_protected "$TMP/pf-bad")"
+check "plan_protected: names the protected files only" "$pbad" $'.github/workflows/ticket.yml\nscripts/check.sh'
+check "plan_protected: a plan with none gives nothing" "$(plan_protected "$TMP/pf-ok")" ""
+check "plan_protected: no list gives nothing" "$(plan_protected "$TMP/none")" ""
+check "plan_protected_stop: the NOT DONE line" "$(plan_protected_stop T-9 "$pbad" /d)" \
+  "NOT DONE T-9: the plan changes protected paths (.github/workflows/ticket.yml, scripts/check.sh): a person makes this change; the plan is in /d"
+mkdir -p "$TMP/pw/.agents/artifacts/t-9" "$TMP/pr"; echo plan > "$TMP/pw/.agents/artifacts/t-9/plan.md"; cp "$TMP/pf-bad" "$TMP/pr/plan-files"
+save_plan "$TMP/pw" .agents/artifacts/t-9 "$TMP/pr" "$TMP/saved9"
+check "save_plan keeps the file list, so --approve can check it" "$(plan_protected "$TMP/saved9/plan-files")" "$pbad"
 check "plan_mode: the ticket template waits for review" "$(plan_mode "$ROOT/template/backlog/TEMPLATE.md")" review
 
 # --- extra root certificates for the box (TLS-inspecting networks such as Zscaler) -------------------
