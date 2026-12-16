@@ -237,7 +237,7 @@ check "build_context: the Dockerfile and only the .crt files" "$(cd "$TMP/ctx" &
 build_context "$TMP/ctx2" "$TMP/nope"
 check "build_context: no certificates, an empty ca/ for the Dockerfile's COPY" "$([ -d "$TMP/ctx2/ca" ] && find "$TMP/ctx2/ca" -type f | wc -l | tr -d ' ')" 0
 build_context "$TMP/ctx3" "$TMP/nope"
-has "Dockerfile: the apt layer installs shellcheck, so an agent can run what Lint runs" "$(sed -n '/apt-get install/,/rm -rf/p' "$TMP/ctx3/Dockerfile")" " shellcheck"
+has "Dockerfile: installs a pinned shellcheck release, so an agent can run what Lint runs" "$(cat "$TMP/ctx3/Dockerfile")" "ARG SHELLCHECK_VERSION=v0."
 
 # --- the short command: repo from the current folder, tickets by id, TP_AGENT ----------------------
 sr="$(cd "$TMP" && pwd -P)/short"; git init -q "$sr"; mkdir -p "$sr/backlog" "$sr/scripts" "$sr/sub"
