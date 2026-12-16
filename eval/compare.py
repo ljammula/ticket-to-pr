@@ -54,19 +54,32 @@ def hidden_dir(task_dir):
     return os.path.join(root, os.path.basename(os.path.normpath(task_dir)))
 
 
-def trials(task_dir, arm):
-    """The arm's trials on a task: the latest row of each label that is `arm` or `arm#<n>`."""
+def score_rows(task_dir, arm):
+    """The latest row of each label that is `arm` or `arm#<n>`, by label."""
     path = os.path.join(hidden_dir(task_dir), "scores.tsv")
     if not os.path.exists(path):
         path = os.path.join(task_dir, "scores.tsv")   # a task scored before scores moved
     if not os.path.exists(path):
-        return []
+        return {}
     by_label = {}
     with open(path) as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
             if r["label"] == arm or r["label"].startswith(arm + "#"):
                 by_label[r["label"]] = r
-    return [by_label[k] for k in sorted(by_label)]
+    return by_label
+
+
+def trials(task_dir, arm):
+    """The arm's trials on a task: the latest row of each label, unless it is an infrastructure error
+    (score.sh's status error: a network or setup failure, twice), which is no outcome: errors() lists it."""
+    by_label = score_rows(task_dir, arm)
+    return [by_label[k] for k in sorted(by_label) if by_label[k]["status"] != "error"]
+
+
+def errors(task_dir, arm):
+    """The labels whose latest row is an infrastructure error: not scored, to rescore."""
+    by_label = score_rows(task_dir, arm)
+    return [k for k in sorted(by_label) if by_label[k]["status"] == "error"]
 
 
 def mcnemar_exact(b, c):
@@ -433,8 +446,13 @@ def compare(o, rows, missing):
     for name, a, b, _ in rows:
         print(f"{name:<{w}}  {a.cell():>{c}}  {b.cell():>{c}}  {a.median('minutes'):>6} {b.median('minutes'):>6}  "
               f"{a.median('lines'):>7} {b.median('lines'):>7}")
-    for name, a, b, _ in missing:
-        print(f"{name:<{w}}  {a.cell() if a else '-':>{c}}  {b.cell() if b else '-':>{c}}  not paired: an arm is not scored")
+    for name, a, b, t in missing:
+        err = errors(t, o.a) + errors(t, o.b)
+        why = f"error (infrastructure): {', '.join(err)}, rescore" if err else "an arm is not scored"
+        print(f"{name:<{w}}  {a.cell() if a else '-':>{c}}  {b.cell() if b else '-':>{c}}  not paired: {why}")
+    # Rows lost to the infrastructure (a module download that could not reach the proxy) are not
+    # fails: they are told apart, and the task counts only on the arms' other rows.
+    errs = sorted((x[0], k) for x in rows + missing for k in errors(x[3], o.a) + errors(x[3], o.b))
 
     n = len(rows)
     print()
@@ -498,6 +516,9 @@ def compare(o, rows, missing):
         notes.append(f"the arms ran different models ({ma} against {mb}): the gap may be the model's")
     if any(r["status"] == "suspect" for x in rows for arm in x[1:3] for r in arm.rows):
         notes.append("a row is suspect (the arm's code reaches into pytest): it counts as a fail until a person reads its diff")
+    if errs:
+        notes.append(f"{len(errs)} row(s) are errors (infrastructure), counted neither as a pass nor as a fail: "
+                     + ", ".join(f"{t} {k}" for t, k in errs) + "; rescore them")
     if notes:
         print()
         for s in notes:

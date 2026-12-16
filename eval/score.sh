@@ -26,13 +26,15 @@
 # Prints and appends to scores.tsv in the hidden folder (or $SCORES), and keeps each run's log in
 # its logs/: both come from the hidden tests, so neither sits beside the repo an arm clones.
 #   label status hidden full seconds files lines minutes note model run
-#   status: pass | fail | build_fail | timeout | apply_fail | suspect; pass needs hidden and full
+#   status: pass | fail | build_fail | timeout | apply_fail | suspect | error; pass needs hidden and full
 #   to pass (exit 0, and no failed test in their JUnit report or go test -json output; or flaky or
 #   quarantined, below); suspect:
 #   they passed, but the arm's code (not its tests) names pytest's hooks or internals, which could
 #   flip results from inside the package: read its diff.
 #   hidden, full: pass | flaky | quarantined | fail | build_fail | timeout | short (passed, but fewer
-#   tests ran than gold's). Go only, judged as the Go gate judges (stacks/go/check.sh): a run whose
+#   tests ran than gold's) | error (the run, a rerun or a base run failed on the network or setup, infra
+#   below, twice: not scored, neither pass nor fail; rescore it). Go only, judged as the Go gate
+#   judges (stacks/go/check.sh): a run whose
 #   every failed test is in no test file the hidden tests, gold or the arm wrote or changed (so never a
 #   hidden test), with no build failure, race or timeout, reruns its failed packages, up to twice;
 #   quarantined: every failure is listed in the base's .ticket-to-pr/flaky-tests (never the arm's),
@@ -259,14 +261,37 @@ report_clean() {
   ! grep -q '"Action":"fail"' "$2"
 }
 
-run() {  # run <name> <command>: one box run; prints pass | fail | build_fail | timeout
+# infra <log>: the run failed on the infrastructure, not on the code: a module or package download
+# that could not reach the egress proxy (lookup egress ...: server misbehaving), with the setup or
+# build failure it caused.
+infra() {
+  grep -qE 'lookup egress|proxyconnect tcp|server misbehaving|TLS handshake timeout|Temporary failure in name resolution|error sending request for url' "$1" \
+    && grep -qE '\[(setup|build) failed\]|go: [^ ]+@[^ ]+: |error: Failed to (fetch|download|build|install)|Could not (fetch|install)|ERROR collecting' "$1"
+}
+# try_box <box> <dir> <home> <log> <command> [cache]: bash -c <command> in a box on <dir>, its output
+# appended to <log>. A run that failed on the infrastructure runs once more (the first one's log kept
+# as <log>-infra.log); failing so twice, it sets infra_twice. Its status is the last run's.
+try_box() {
+  local name="$1" dir="$2" home="$3" log="$4" cmd="$5" cache="${6:-$BOX_CACHE}" head rc try
+  head="$(cat "$log")"; infra_twice=""
+  for try in 1 2; do
+    rc=0; rm -rf "$dir/.tp-eval"   # the report is this run's, never one the arm or a first try left
+    # Named so ticket-to-pr clean's leftover pattern (tp-[what-]<date>-<time>-) never takes a live one.
+    BOX_CACHE="$cache" box "$name$([ "$try" = 1 ] || echo -retry)-$t0" "$dir" "$home" "$net" "$limit" "${env_args[@]}" -- bash -c "$cmd" >> "$log" 2>&1 || rc=$?
+    { [ "$rc" != 0 ] && infra "$log"; } || return "$rc"
+    if [ "$try" = 2 ]; then infra_twice=1; echo "# failed on the network or setup again (the infrastructure, not the code): not scored" >> "$log"; return "$rc"; fi
+    mv "$log" "${log%.log}-infra.log"
+    printf '%s\n# the first try failed on the network or setup (%s): one more\n' "$head" "$(basename "${log%.log}-infra.log")" > "$log"
+  done
+}
+
+run() {  # run <name> <command>: one box run; prints pass | fail | build_fail | timeout | error
   local log="$logs/$label-$stamp-$1.log" rc=0
   printf '# arm %s, model %s\n# runner files reset:%s\n$ %s\n' "$label" "$model" "${reset:- none}" "$2" > "$log"
-  rm -rf "$s/.tp-eval"   # the report is this run's, never one the arm left
   # shellcheck disable=SC2016  # expanded in the box
-  # Named so ticket-to-pr clean's leftover pattern (tp-[what-]<date>-<time>-) never takes a live one.
-  box "tp-eval-$$-$1-$t0" "$s" "$tmp/home" "$net" "$limit" "${env_args[@]}" -- \
-    bash -c 'mkdir -p .tp-eval; export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} --junitxml=$PWD/.tp-eval/junit.xml"; '"$2" >> "$log" 2>&1 || rc=$?
+  try_box "tp-eval-$$-$1" "$s" "$tmp/home" "$log" \
+    'mkdir -p .tp-eval; export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} --junitxml=$PWD/.tp-eval/junit.xml"; '"$2" || rc=$?
+  if [ -n "$infra_twice" ]; then echo "$1: a network or setup failure, twice: not scored (infrastructure)" >> "$tmp/why"; echo error; return; fi
   count "$1" "$log" "$s/.tp-eval/junit.xml" >> "$tmp/counts"
   if [ "$rc" = 0 ] && ! report_clean "$2" "$log" "$s/.tp-eval/junit.xml"; then
     rc=1; echo "# exited 0, yet its report records a failed test (or pytest wrote none): scored as a fail" >> "$log"
@@ -329,7 +354,8 @@ excuse() {
     n=$((n + 1)); rlog="$logs/$label-$stamp-$name-rerun$n.log"; rc=0
     cmd="$(gocmd "$fs" "-count=1" "$(pick listed "$all")")"
     printf '# rerun %s of %s: %s failed\n$ %s\n' "$n" "$name" "$(printf '%s\n' "$fs" | paste -sd, -)" "$cmd" > "$rlog"
-    box "tp-eval-$$-$name-rerun$n-$t0" "$s" "$tmp/home" "$net" "$limit" "${env_args[@]}" -- bash -c "$cmd" >> "$rlog" 2>&1 || rc=$?
+    try_box "tp-eval-$$-$name-rerun$n" "$s" "$tmp/home" "$rlog" "$cmd" || rc=$?
+    [ -z "$infra_twice" ] || { why=infra; break; }
     fs="$(go_failed < "$rlog")"
     # passed: its packages' counts stand beside the failed run's (one that crashed ran fewer tests)
     [ "$rc" != 0 ] || [ -n "$fs" ] || { count "$name" "$rlog" "$tmp/none" >> "$tmp/counts"; break; }
@@ -344,12 +370,13 @@ excuse() {
     fi
     rlog="$logs/$label-$stamp-$name-base.log"; cmd="$(gocmd "$u" "-count=3 -run '^($(printf '%s\n' "$u" | cut -d' ' -f2 | sort -u | paste -sd'|' -))\$'" "")"
     printf '# %s on the base, 3 runs\n$ %s\n' "$(printf '%s\n' "$u" | paste -sd, -)" "$cmd" > "$rlog"
-    BOX_CACHE="tp-eval-base-$lock" box "tp-eval-$$-$name-base-$t0" "$tmp/base" "$tmp/home-base" "$net" "$limit" "${env_args[@]}" -- bash -c "$cmd" >> "$rlog" 2>&1 || true
-    fs="$(go_failed < "$rlog")"
-    while read -r p t; do grep -qxF "$p $t" <<< "$fs" || { why="$t did not fail on the base in 3 runs"; break; }; done <<< "$u"
+    try_box "tp-eval-$$-$name-base" "$tmp/base" "$tmp/home-base" "$rlog" "$cmd" "tp-eval-base-$lock" || true
+    fs="$(go_failed < "$rlog")"; [ -z "$infra_twice" ] || why=infra
+    [ -n "$why" ] || while read -r p t; do grep -qxF "$p $t" <<< "$fs" || { why="$t did not fail on the base in 3 runs"; break; }; done <<< "$u"
   fi
   all="$(printf '%s\n' "$all" | awk '{ print $NF }' | sort -u | paste -sd, - | sed 's/,/, /g')"
-  if [ -n "$why" ]; then st=fail; why="$name failed ($all), not excused: $why"
+  if [ "$why" = infra ]; then st=error; why="$name failed ($all); its rerun or base run failed on the network or setup, twice: not scored (infrastructure)"
+  elif [ -n "$why" ]; then st=fail; why="$name failed ($all), not excused: $why"
   elif [ -n "$u" ]; then st=flaky; why="$name flaky: $all failed, passed on rerun $n, and fail on the base too, in 1 of 3 runs or more"
   else st=quarantined; why="$name quarantined: $all failed, listed in the base's .ticket-to-pr/flaky-tests; passed without them"; fi
   echo "# $why" >> "$log"; echo "$why" >> "$tmp/why"; echo "$st"
@@ -367,6 +394,7 @@ mv "$tmp/counts.max" "$tmp/counts"
 if [ -n "${EVAL_COUNTS_OUT:-}" ]; then
   if ok_run "$h" && ok_run "$f"; then cp "$tmp/counts" "$EVAL_COUNTS_OUT"
   else echo "the gold commit does not pass ($h/$f): no test counts for $(basename "$task")" >&2; fi
+elif [ "$h" = error ] || [ "$f" = error ]; then :   # not scored: its counts say nothing
 elif [ -f "$counts" ]; then
   short="$(awk -F'\t' 'FILENAME == ARGV[1] { got[$1 FS $2] = $3; next }
     { n = (($1 FS $2) in got) ? got[$1 FS $2] : 0; if (n < $3) printf "%s %s %d<%d, ", $1, $2, n, $3 }' "$tmp/counts" "$counts")"
@@ -379,7 +407,8 @@ else
 fi
 
 [ ! -s "$tmp/why" ] || { w="$(paste -sd';' - < "$tmp/why" | sed 's/;/; /g')"; [ "$note" = - ] && note="$w" || note="$note; $w"; }
-if [ "$h" = timeout ] || [ "$f" = timeout ]; then st=timeout
+if [ "$h" = error ] || [ "$f" = error ]; then st=error   # the infrastructure failed: rescore it
+elif [ "$h" = timeout ] || [ "$f" = timeout ]; then st=timeout
 elif [ "$h" = build_fail ]; then st=build_fail
 elif ok_run "$h" && ok_run "$f" && [ -n "$suspect" ]; then st=suspect
   note="$([ "$note" = - ] || printf '%s; ' "$note")code reaches into pytest: $suspect"

@@ -217,7 +217,12 @@ test_report() {
 # included: a forced exit status 0 (process.exit(0) in a teardown) passes with them failed. One
 # "<file> > <test>: <what>" a line; status 1 when there is one. Status 2: no report with this change.
 # A test missing by its full name is matched by file and title under any describe (a regrouped test).
+# One whose file no longer defines its title (a quoted first argument of test or it) is renamed or
+# moved when a new test in a test file the change added or edited (<changed files>, one a line) ran
+# and passed: paired one to one, the pairing printed as a "TP-NOTE: " line; if the only new test that
+# could stand in for it is skipped, it is lost. Otherwise it was deleted, which is not owed.
 tests_lost() {
+  # shellcheck disable=SC2016  # JavaScript
   node -e 'const fs = require("fs"), path = require("path")
     function read(f, root) {   // vitest and jest write the same shape
       const r = new Map(), real = p => { try { return fs.realpathSync(p) } catch (e) { return p } }; let j
@@ -239,12 +244,31 @@ tests_lost() {
       if (now.has(k)) continue
       for (const [nk, n] of now) if (!was.has(nk) && !rpair.has(nk) && n.file === t.file && n.title === t.title) { pair.set(k, nk); rpair.set(nk, k); break }
     }
+    const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const defines = (f, title) => { let src = ""; try { src = fs.readFileSync(f, "utf8") } catch (e) {}
+      return new RegExp("(^|[^\\w$.])(test|it)(\\.\\w+)*\\s*\\(\\s*([\"\\x27`])" + esc(title) + "\\4").test(src) }
+    let edited = new Set(); try { edited = new Set(fs.readFileSync(process.argv[4], "utf8").split("\n").filter(Boolean)) } catch (e) {}
+    // the stand-ins: tests new here, unmatched above, in a test file the change added or edited
+    const fresh = [...now].filter(([nk, n]) => !was.has(nk) && !rpair.has(nk) && edited.has(n.file)), used = new Set(), moved = new Map()
+    const gone = [...was].filter(([k, t]) => t.status === "passed" && !now.has(k) && !pair.has(k) && !defines(t.file, t.title))
+    const score = (t, n) => (n.title === t.title ? 4 : 0) + (n.file === t.file ? 2 : 0) + (n.title.includes(t.title) || t.title.includes(n.title) ? 1 : 0)
+    for (const pass of [true, false]) for (const [k, t] of gone) {
+      if (moved.has(k)) continue
+      let best = null
+      for (const [nk, n] of fresh) {   // a skipped one stands in only where its file or title says so (failing ones are told below)
+        if (used.has(nk) || (n.status === "passed") !== pass || n.status === "failed" || (!pass && !score(t, n))) continue
+        if (!best || score(t, n) > score(t, best[1])) best = [nk, n]
+      }
+      if (best) { used.add(best[0]); moved.set(k, best) }
+    }
     let bad = 0
     for (const [k, t] of was) {
       if (t.status !== "passed") continue
       const n = now.get(k) || now.get(pair.get(k)); let what
-      if (!n) { let src = ""; try { src = fs.readFileSync(t.file, "utf8") } catch (e) {}
-        if (src.includes(t.title)) what = "did not run" }
+      if (!n && moved.has(k)) { const [nk, m] = moved.get(k)
+        if (m.status === "passed") console.log("TP-NOTE: " + k + " passes on the base and is gone with this change: taken as renamed or moved to " + nk + ", new, which passes")
+        else what = "is gone, and " + nk + ", new with the change, which could stand in for it, is " + m.status }
+      else if (!n) { if (defines(t.file, t.title)) what = "did not run" }
       else if (n.status === "failed") what = "fails"
       else if (n.status !== "passed") what = "is " + n.status
       if (what) { console.log(k + ": " + what); bad++ }
@@ -256,6 +280,22 @@ tests_lost() {
     }
     process.exit(bad ? 1 : 0)' "$@"
 }
+# runner_hooks: a TP-NOTE for each source file (not a test file) to which the change adds a line that
+# reaches into the test runner (expect.extend, vi.mock, jest.mock, VITEST, JEST_WORKER_ID): code under
+# test can swap an assertion (toBe that always passes) so its own failing test passes. A reviewer reads it.
+runner_hooks() {
+  local f
+  { git diff --name-only --relative --diff-filter=ACMR "$base" -- "${JS[@]}"; git ls-files --others --exclude-standard -- "${JS[@]}"; } | sort -u \
+    | { grep -vE '(^|/)(__tests__|__mocks__|tests?)/|\.(test|spec)\.[cm]?[jt]sx?$' || true; } | while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      if { if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+             git diff -U0 --no-ext-diff --no-color --no-textconv "$base" -- "$f" | awk '!/^\+\+\+ / && /^\+/'
+           else cat "$f"; fi; } | grep -E 'expect\.extend|(^|[^A-Za-z0-9_$.])(vi|jest)\.(mock|doMock)\(|VITEST|JEST_WORKER_ID' >/dev/null; then
+        note "$f, not a test file, adds code that reaches into the test runner (expect.extend, vi.mock or jest.mock, VITEST or JEST_WORKER_ID): it can make a failing test pass; read it"
+      fi
+    done
+}
+JS=('*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx' '*.mts' '*.cts')
 [ -n "$base" ] || echo "no base revision ($LINT_BASE not found): lint judges the whole repo, old issues included"
 # The base's package.json picks the checks (lint, format, typecheck), and their scripts must be the
 # base's: the change's copy could make one `true`, or add a format:check that checks nothing.
@@ -340,13 +380,15 @@ step "build"
 if has_script build; then $pm run build; else echo "no build script"; fi
 
 step "test"
+[ -z "$base" ] || is_base || runner_hooks
 has_script test || { echo "package.json has no test script"; exit 1; }
 $pm test
 
 # The tests that ran: a config the change edits (a vitest exclude, jest roots) passes with tests
 # dropped. The base's vitest or jest command runs here and on the base with a JSON report; a test
-# that passes on the base must pass here too, not be skipped, and not go missing while its file has it;
-# a test that fails here must fail on the base too (`$pm test` may exit 0 with tests failed).
+# that passes on the base must pass here too, not be skipped, and not go missing while its file has it
+# (renamed or moved, a new passing test stands in: a TP-NOTE); a test that fails here must fail on the
+# base too (`$pm test` may exit 0 with tests failed).
 if [ -n "$base" ] && ! is_base; then
   step "the tests that ran (the base's passing vitest or jest tests pass here too; none fails that the base does not fail)"
   tool="$(test_cmd | head -1)"
@@ -357,7 +399,10 @@ if [ -n "$base" ] && ! is_base; then
     test_report "$tmp/base" "$tmp/tests-base.json"
     if [ ! -s "$tmp/tests-base.json" ]; then note "$tool wrote no JSON report on the base: which tests ran with this change was not compared with the base's"
     else
-      test_report . "$tmp/tests-now.json"; lst=0; tests_lost "$tmp/tests-base.json" "$tmp/tests-now.json" "$tmp/base" > "$tmp/tests-lost" || lst=$?
+      test_report . "$tmp/tests-now.json"; lst=0
+      { git diff --name-only --relative --diff-filter=ACMR "$base"; git ls-files --others --exclude-standard; } > "$tmp/edited"
+      tests_lost "$tmp/tests-base.json" "$tmp/tests-now.json" "$tmp/base" "$tmp/edited" > "$tmp/tests-out" || lst=$?
+      grep '^TP-NOTE: ' "$tmp/tests-out" || true; grep -v '^TP-NOTE: ' "$tmp/tests-out" > "$tmp/tests-lost" || true
       if [ "$lst" = 2 ]; then tail -20 "$tmp/tests-now.json.log"; echo "$tool wrote a JSON report on the base and none with this change: the gate cannot tell which tests ran"; exit 1
       elif [ "$lst" != 0 ]; then
         echo "$(grep -c . "$tmp/tests-lost") test(s) fail with this change and not on the base, or pass on the base and do not pass with it:"; head -20 "$tmp/tests-lost" | sed 's/^/  /'
