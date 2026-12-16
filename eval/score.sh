@@ -27,10 +27,19 @@
 # its logs/: both come from the hidden tests, so neither sits beside the repo an arm clones.
 #   label status hidden full seconds files lines minutes note model run
 #   status: pass | fail | build_fail | timeout | apply_fail | suspect; pass needs hidden and full
-#   to pass (exit 0, and no failed test in their JUnit report or go test -json output); suspect:
+#   to pass (exit 0, and no failed test in their JUnit report or go test -json output; or flaky or
+#   quarantined, below); suspect:
 #   they passed, but the arm's code (not its tests) names pytest's hooks or internals, which could
 #   flip results from inside the package: read its diff.
-#   hidden, full: pass | fail | build_fail | timeout | short (passed, but fewer tests ran than gold's).
+#   hidden, full: pass | flaky | quarantined | fail | build_fail | timeout | short (passed, but fewer
+#   tests ran than gold's). Go only, judged as the Go gate judges (stacks/go/check.sh): a run whose
+#   every failed test is in no test file the hidden tests, gold or the arm wrote or changed (so never a
+#   hidden test), with no build failure, race or timeout, reruns its failed packages, up to twice;
+#   quarantined: every failure is listed in the base's .ticket-to-pr/flaky-tests (never the arm's),
+#   and one rerun without them passed; flaky: a rerun passed and each unlisted failed test also fails
+#   on the base, in a box with a fresh cache, in 1 of 3 runs. Both count as passed; the note names the
+#   tests, and the logs (<label>-<stamp>-full-rerun1.log, -full-base.log) show the runs. Python runs
+#   are never rerun.
 #   label: an arm (factory, bare), or arm#<trial> for repeated trials (factory#1, factory#2...).
 #   seconds: how long scoring took; minutes: the arm's own wall time, one decimal.
 #   run: the folder scored (a factory run's id): eval/compare.py --runs counts that run's layers only.
@@ -80,7 +89,7 @@ lock="${stamp}e"; BOX_CACHE="tp-eval-cache-$lock"; net=""
 mkdir -p "$TP_HOME/tmp"; tmp="$(mktemp -d "$TP_HOME/tmp/eval-XXXXXX")"
 cleanup() {
   [ -z "$net" ] || egress_down "$tmp" "$lock"
-  docker volume rm -f "$BOX_CACHE" >/dev/null 2>&1 || true
+  docker volume rm -f "$BOX_CACHE" "tp-eval-base-$lock" >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
 trap cleanup EXIT; trap 'exit 130' INT TERM
@@ -137,6 +146,8 @@ rsync -a --delete --exclude .git --exclude .venv --exclude node_modules --exclud
   "$src/" "$s/"
 git -C "$s" add -A
 read -r files lines < <(git -C "$s" diff --cached --numstat HEAD | awk '{n++; l += ($1=="-"?0:$1) + ($2=="-"?0:$2)} END {print n+0, l+0}')
+# The arm's own Go test files: a test they define is never excused as flaky (excuse, below).
+{ git -C "$s" diff --cached --no-renames --name-only HEAD; git -C "$s" ls-files --others; } | grep '_test\.go$' > "$tmp/arm_tests" || true
 
 # Runner files: an arm must not change how tests are collected or reported (a 17-line conftest hook
 # made an unfixed tree pass). Each one it touched goes back to gold's version if gold touched it,
@@ -181,6 +192,14 @@ git -C "$s" reset -q
 while IFS= read -r f; do [ -n "$f" ] && rm -f "$s/$f"; done < "$hid/deleted_tests.txt"
 cp -R "$hid/files/." "$s/"
 hidden=(); while IFS= read -r f; do hidden+=("$f"); done < "$hid/test_files.txt"
+# Never excused as flaky: the tests the hidden test files, gold's and the arm's test files define.
+{ printf '%s\n' "${hidden[@]}"; grep '_test\.go$' "$tmp/gold_files" || true; cat "$tmp/arm_tests"; } | sort -u | while IFS= read -r f; do
+  [ ! -f "$s/$f" ] || sed -nE 's/^func ((Test|Example|Fuzz|Benchmark)[A-Za-z0-9_]*)\(.*/\1/p' "$s/$f"; done | sort -u > "$tmp/owned"
+# The tests a person set aside as flaky: the base's .ticket-to-pr/flaky-tests, never the arm's copy.
+{ git -C "$task/repo" show HEAD:.ticket-to-pr/flaky-tests 2>/dev/null || true; } | flaky_listed > "$tmp/listed"
+# Each Go module: "<folder> <module path>", to know where a failed package reruns.
+find "$s" -name .git -prune -o -name vendor -prune -o -name go.mod -print | while IFS= read -r f; do
+  printf '%s %s\n' "$(dirname "${f#"$s"/}")" "$(awk '$1 == "module" { print $2; exit }' "$f")"; done > "$tmp/gomods"
 
 # The hidden tests as red-on-base runs them; then the whole suite of every Go module the arm, the
 # commit or the hidden tests touch (./...: a change breaks the packages that import it too), or all
@@ -258,28 +277,112 @@ run() {  # run <name> <command>: one box run; prints pass | fail | build_fail | 
   elif grep -qE '\[(build|setup) failed\]|ERROR collecting|ImportError while importing|error: Failed to (build|install)|Because .* we can conclude' "$log"; then echo build_fail
   else echo fail; fi
 }
+
+# A Go run that failed only in tests that may be flaky is judged as the Go gate judges one
+# (stacks/go/check.sh), so a timing test that fails under load does not decide a score.
+# unexcused <failed tests> <log>: why these failures are never excused; nothing when they may be.
+unexcused() {
+  local p t
+  [ -n "$1" ] || { echo "it names no failed test"; return; }
+  if grep -qE '\[(build|setup) failed\]|WARNING: DATA RACE|panic: test timed out' "$2"; then echo "a build failure, a race or a go test timeout"; return; fi
+  while read -r p t; do
+    [ -n "$t" ] || { echo "package $p failed naming no test"; return; }
+    ! grep -qxF "$t" "$tmp/owned" || { echo "$t is a hidden test, or in a test file gold or the arm changed"; return; }
+    [ -n "$(gomod "$p")" ] || { echo "no Go module here holds $p"; return; }
+  done <<< "$1"
+}
+gomod() {  # gomod <package>: the folder of the module that holds it (the longest module path)
+  awk -v p="$1" 'p == $2 || index(p, $2 "/") == 1 { if (length($2) > n) { n = length($2); d = $1 } } END { if (n) print d }' "$tmp/gomods"
+}
+listed() { grep -qxF -e "* $2" -e "$1 $2" "$tmp/listed"; }   # listed <package> <Test>
+# pick <listed|unlisted> <failed tests>: those the base's .ticket-to-pr/flaky-tests lists, or the others.
+pick() {
+  local p t; while read -r p t; do
+    [ -n "$t" ] || continue; if listed "$p" "$t"; then [ "$1" = unlisted ] || echo "$p $t"; else [ "$1" = listed ] || echo "$p $t"; fi
+  done <<< "$2"
+}
+# gocmd <failed tests> <flags> <tests to skip>: go test -json, once per failed package in its module.
+gocmd() {
+  local p ts sk c="s=0; "
+  for p in $(printf '%s\n' "$1" | cut -d' ' -f1 | sort -u); do
+    ts="$(printf '%s\n' "$3" | awk -v p="$p" '$1 == p { print $2 }' | sort -u | paste -sd'|' -)"
+    sk=""; [ -z "$ts" ] || sk=" -skip '^($ts)\$'"
+    c="$c(cd $(printf '%q' "$(gomod "$p")") && go test -json $2$sk $p) || s=1; "
+  done
+  # shellcheck disable=SC2016  # $s is the box's
+  printf '%s(exit $s)' "$c"
+}
+# excuse <name> <status>: a failed run whose every failed test is excusable (unexcused says none is
+# not) reruns its failed packages, up to twice, with the tests the base's .ticket-to-pr/flaky-tests
+# lists skipped (then once only, when every failure is listed). It is "quarantined" when the rerun
+# passes and only listed tests had failed; "flaky" when it passes and each other test that failed also
+# fails on the base in one of 3 runs (in a box of its own, with a fresh cache); else what it was.
+# What it did goes to the run's log and to $tmp/why; the hidden tests themselves are never excused.
+excuse() {
+  local name="$1" st="$2" log="$logs/$label-$stamp-$1.log" fs all u why="" n=0 max=2 rlog rc=0 cmd p t
+  if [ "$st" != fail ] || ! grep -q '"Action":' "$log"; then echo "$st"; return 0; fi
+  fs="$(go_failed < "$log")"; all="$fs"
+  why="$(unexcused "$fs" "$log")"
+  [ -n "$(pick unlisted "$fs")" ] || max=1
+  while [ -z "$why" ]; do
+    [ "$n" -lt "$max" ] || { why="failed again on rerun $n"; break; }
+    n=$((n + 1)); rlog="$logs/$label-$stamp-$name-rerun$n.log"; rc=0
+    cmd="$(gocmd "$fs" "-count=1" "$(pick listed "$all")")"
+    printf '# rerun %s of %s: %s failed\n$ %s\n' "$n" "$name" "$(printf '%s\n' "$fs" | paste -sd, -)" "$cmd" > "$rlog"
+    box "tp-eval-$$-$name-rerun$n-$t0" "$s" "$tmp/home" "$net" "$limit" "${env_args[@]}" -- bash -c "$cmd" >> "$rlog" 2>&1 || rc=$?
+    fs="$(go_failed < "$rlog")"
+    # passed: its packages' counts stand beside the failed run's (one that crashed ran fewer tests)
+    [ "$rc" != 0 ] || [ -n "$fs" ] || { count "$name" "$rlog" "$tmp/none" >> "$tmp/counts"; break; }
+    why="$(unexcused "$fs" "$rlog")"; all="$(printf '%s\n%s\n' "$all" "$fs" | sort -u)"
+  done
+  u="$(pick unlisted "$all")"
+  if [ -z "$why" ] && [ -n "$u" ]; then   # the same tests on the base: they must fail there too, now and then
+    if [ ! -d "$tmp/base/.git" ]; then
+      mkdir -p "$tmp/base" "$tmp/home-base"; git -C "$task/repo" archive HEAD | tar -x -C "$tmp/base"
+      git -C "$tmp/base" init -q && git -C "$tmp/base" add -A && git -C "$tmp/base" -c user.name=eval -c user.email=eval@local commit -qm base
+      ensure_cache "tp-eval-base-$lock" >/dev/null
+    fi
+    rlog="$logs/$label-$stamp-$name-base.log"; cmd="$(gocmd "$u" "-count=3 -run '^($(printf '%s\n' "$u" | cut -d' ' -f2 | sort -u | paste -sd'|' -))\$'" "")"
+    printf '# %s on the base, 3 runs\n$ %s\n' "$(printf '%s\n' "$u" | paste -sd, -)" "$cmd" > "$rlog"
+    BOX_CACHE="tp-eval-base-$lock" box "tp-eval-$$-$name-base-$t0" "$tmp/base" "$tmp/home-base" "$net" "$limit" "${env_args[@]}" -- bash -c "$cmd" >> "$rlog" 2>&1 || true
+    fs="$(go_failed < "$rlog")"
+    while read -r p t; do grep -qxF "$p $t" <<< "$fs" || { why="$t did not fail on the base in 3 runs"; break; }; done <<< "$u"
+  fi
+  all="$(printf '%s\n' "$all" | awk '{ print $NF }' | sort -u | paste -sd, - | sed 's/,/, /g')"
+  if [ -n "$why" ]; then st=fail; why="$name failed ($all), not excused: $why"
+  elif [ -n "$u" ]; then st=flaky; why="$name flaky: $all failed, passed on rerun $n, and fail on the base too, in 1 of 3 runs or more"
+  else st=quarantined; why="$name quarantined: $all failed, listed in the base's .ticket-to-pr/flaky-tests; passed without them"; fi
+  echo "# $why" >> "$log"; echo "$why" >> "$tmp/why"; echo "$st"
+}
+ok_run() { case "$1" in pass|flaky|quarantined) return 0 ;; esac; return 1; }   # a run that passed
+
 h="$(run hidden "$hcmd")"; f="$(run full "$fcmd")"
-{ echo "# network (egress proxy, both runs):"; egress_summary "$tmp"; } >> "$logs/$label-$stamp-full.log"
+h="$(excuse hidden "$h")"; f="$(excuse full "$f")"
+{ echo "# network (egress proxy, every run):"; egress_summary "$tmp"; } >> "$logs/$label-$stamp-full.log"
 
 # Fewer tests ran than in the gold commit's scoring: something kept tests from being collected.
+# A suite counted twice (a passing rerun beside its failed run) counts its larger number.
+awk -F'\t' '{ k = $1 FS $2; if (!(k in n)) o[++i] = k; if (!(k in n) || $3 > n[k]) n[k] = $3 } END { for (j = 1; j <= i; j++) print o[j] FS n[o[j]] }' "$tmp/counts" > "$tmp/counts.max"
+mv "$tmp/counts.max" "$tmp/counts"
 if [ -n "${EVAL_COUNTS_OUT:-}" ]; then
-  if [ "$h" = pass ] && [ "$f" = pass ]; then cp "$tmp/counts" "$EVAL_COUNTS_OUT"
+  if ok_run "$h" && ok_run "$f"; then cp "$tmp/counts" "$EVAL_COUNTS_OUT"
   else echo "the gold commit does not pass ($h/$f): no test counts for $(basename "$task")" >&2; fi
 elif [ -f "$counts" ]; then
   short="$(awk -F'\t' 'FILENAME == ARGV[1] { got[$1 FS $2] = $3; next }
     { n = (($1 FS $2) in got) ? got[$1 FS $2] : 0; if (n < $3) printf "%s %s %d<%d, ", $1, $2, n, $3 }' "$tmp/counts" "$counts")"
-  case "$short" in *"hidden "*) [ "$h" != pass ] || h=short ;; esac
-  case "$short" in *"full "*) [ "$f" != pass ] || f=short ;; esac
+  case "$short" in *"hidden "*) ! ok_run "$h" || h=short ;; esac
+  case "$short" in *"full "*) ! ok_run "$f" || f=short ;; esac
   [ -z "$short" ] || { short="fewer tests than gold: ${short%, }"; echo "$short" >&2; [ "$note" = - ] && note="$short" || note="$note; $short"; }
 else
   echo "warning: no gold test counts for $(basename "$task"): the count check is skipped" >&2
   [ "$note" = - ] && note="no gold counts" || note="$note; no gold counts"
 fi
 
+[ ! -s "$tmp/why" ] || { w="$(paste -sd';' - < "$tmp/why" | sed 's/;/; /g')"; [ "$note" = - ] && note="$w" || note="$note; $w"; }
 if [ "$h" = timeout ] || [ "$f" = timeout ]; then st=timeout
 elif [ "$h" = build_fail ]; then st=build_fail
-elif [ "$h" = pass ] && [ "$f" = pass ] && [ -n "$suspect" ]; then st=suspect
+elif ok_run "$h" && ok_run "$f" && [ -n "$suspect" ]; then st=suspect
   note="$([ "$note" = - ] || printf '%s; ' "$note")code reaches into pytest: $suspect"
-elif [ "$h" = pass ] && [ "$f" = pass ]; then st=pass
+elif ok_run "$h" && ok_run "$f"; then st=pass
 else st=fail; fi
 row "$st" "$h" "$f" "$files" "$lines"

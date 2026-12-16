@@ -40,6 +40,12 @@ has "compare: mean pass@1 over tasks"                     "$out" "mean pass@1 75
 has "compare: the paired difference has an interval"      "$out" "(factory - bare, majority outcome; Newcombe, paired)"
 has "compare: the bootstrap interval of pass@1"           "$out" "difference pass@1   +0%   95% [-50%, +67%]"
 has "compare: a lower end below the margin is not shown"  "$out" "non-inferior        not shown: margin 10%"
+# Hidden-test and full-suite passes, per trial, apart: a flaky full run passed only on rerun.
+sed -i 's/^bare\tpass\tpass\tpass/bare\tpass\tpass\tflaky/' "$EVAL_HIDDEN/t4/scores.tsv"
+printf 'factory#3\tfail\tpass\tfail\t1\t2\t10\t1.0\t-\tm\n' >> "$EVAL_HIDDEN/t1/scores.tsv"
+out="$(python3 "$ROOT/eval/compare.py" "$TMP"/tasks/t*/)"
+has "compare: hidden-test passes per trial" "$out" "hidden tests pass   factory 9/9 trials;  bare 4/4 trials"
+has "compare: full-suite passes, flaky ones said" "$out" "full suite passes   factory 8/9 trials;  bare 4/4 trials (1 flaky: passed on rerun)"
 # The margin: a fraction or a percentage; a bare 10 (1000%) is refused.
 has "compare: --margin 10% is 0.10" "$(python3 "$ROOT/eval/compare.py" --margin 10% "$TMP"/tasks/t*/)" "not shown: margin 10%"
 out="$(python3 "$ROOT/eval/compare.py" --margin 10 "$TMP"/tasks/t*/ 2>&1)"; rc=$?
@@ -166,6 +172,9 @@ cat > "$fake/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "$*" in *"--name tp-eval-"*)   # a scoring box: a report of one passing test, as pytest writes it
+  if [ -n "${FAKE_GO:-}" ]; then   # or go test -json output: $FAKE_GO/<box>.out, exit status <box>.rc
+    b="$(printf '%s\n' "$@" | sed -n '/^--name$/{n;p;}' | sed -E 's/^tp-eval-[0-9]+-//; s/-[0-9]+$//')"
+    cat "$FAKE_GO/$b.out" 2>/dev/null; exit "$(cat "$FAKE_GO/$b.rc" 2>/dev/null || echo 0)"; fi
   w="$(printf '%s\n' "$@" | sed -n 's#:/work$##p' | head -1)"; mkdir -p "$w/.tp-eval"
   echo '<testsuites><testsuite><testcase classname="t" name="a"/></testsuite></testsuites>' > "$w/.tp-eval/junit.xml" ;; esac
 case "$1 ${2:-}" in
@@ -177,7 +186,7 @@ EOF
 chmod +x "$fake/docker"
 export FAKE_DOCKER_LOG="$TMP/docker.log"
 fscore() { : > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" EVAL_MODEL=test EVAL_COUNTS_AUTO=0 SCORES="$TMP/fake.tsv" EVAL_PROXY='' \
-  TP_HOME="$TMP/tphome" TP_UPSTREAM_PROXY=proxy.corp:3128 "$ROOT/eval/score.sh" "$TMP/tasks/pkg-1" "${2:-$TMP/arms/pkg-1-bare}" "$1" >/dev/null 2>&1; cat "$FAKE_DOCKER_LOG"; }
+  TP_HOME="$TMP/tphome" TP_UPSTREAM_PROXY=proxy.corp:3128 "$ROOT/eval/score.sh" "$TMP/tasks/${FTASK:-pkg-1}" "${2:-$TMP/arms/pkg-1-bare}" "$1" >/dev/null 2>&1; cat "$FAKE_DOCKER_LOG"; }
 d1="$(fscore one)"; d2="$(fscore two)"
 has "score: an internal network for scoring" "$d1" "network create --internal"
 boxes="$(grep -- '--name tp-eval-' <<<"$d1")"
@@ -231,6 +240,77 @@ has "score: ...nor a pytest run that wrote no report" "$(rc 'python -m pytest -q
 has "score: ...nor go test -json with a failed test" "$(rc 'go test -json ./...' "$rd/fail.log" "$rd/none.xml")" failed
 has "score: passes and skips are clean" "$(rc pytest "$rd/ok.log" "$rd/ok.xml")" clean
 has "score: ...and go test -json with none failed" "$(rc 'go test -json ./...' "$rd/ok.log" "$rd/none.xml")" clean
+# Flaky Go tests, offline: the fake docker prints $FAKE_GO/<box>.out and exits with <box>.rc (box:
+# hidden, full, full-rerun1, full-base...). A failed test no hidden, gold or arm test file defines
+# reruns; it scores flaky only if it also fails on the base, quarantined if the base lists it.
+gtask() {   # gtask <id> [flaky-tests line]: a Go task; b/flaky_test.go is the base's, a/a_test.go gold's
+  local c="$TMP/src-$1" b h; mkdir -p "$c/a" "$c/b"; git init -q "$c"
+  printf 'module example.com/m\n\ngo 1.21\n' > "$c/go.mod"; printf 'package a\n\nfunc F() int { return 1 }\n' > "$c/a/a.go"
+  printf 'package b\n\nimport "testing"\n\nfunc TestFlaky(t *testing.T) {}\n' > "$c/b/flaky_test.go"
+  [ -z "${2:-}" ] || { mkdir -p "$c/.ticket-to-pr"; printf '# times out under load\n%s\n' "$2" > "$c/.ticket-to-pr/flaky-tests"; }
+  git -C "$c" add -A; git -C "$c" commit -qm base; b="$(git -C "$c" rev-parse HEAD)"
+  printf 'package a\n\nfunc F() int { return 2 }\n' > "$c/a/a.go"
+  printf 'package a\n\nimport "testing"\n\nfunc TestH(t *testing.T) {}\n' > "$c/a/a_test.go"
+  git -C "$c" add -A; git -C "$c" commit -qm gold; h="$(git -C "$c" rev-parse HEAD)"
+  jq -n --arg c "$c" --arg h "$h" --arg b "$b" --arg i "$1" '{repo: $c, clone: $c, commit: $h, base: $b, id: $i, type: "bug", title: "t", ticket: "## Context\nt\n"}' > "$TMP/$1.json"
+  "$ROOT/eval/prepare.sh" "$TMP/$1.json" "$TMP/tasks/$1" > "$TMP/$1.prep" 2>&1 || { fail "prepare $1"; cat "$TMP/$1.prep"; }
+  mkdir -p "$TMP/arms/$1"; git -C "$TMP/tasks/$1/repo" archive HEAD | tar -x -C "$TMP/arms/$1"
+  printf 'package a\n\nfunc F() int { return 2 }\n' > "$TMP/arms/$1/a/a.go"
+}
+gtask gf1; gtask gfq TestFlaky
+fg="$TMP/fakego"; mkdir -p "$fg"
+gj() {   # gj <package> <pass|fail> <tests...>: go test -json lines
+  local p="$1" a="$2" t; shift 2
+  for t in "$@"; do printf '{"Action":"run","Package":"%s","Test":"%s"}\n{"Action":"%s","Package":"%s","Test":"%s"}\n' "$p" "$t" "$a" "$p" "$t"; done
+  [ "$a" = pass ] || printf '{"Action":"fail","Package":"%s"}\n' "$p"
+}
+gset() { rm -f "$fg"/*; while [ $# -gt 1 ]; do printf '%s\n' "$2" > "$fg/$1.out"; case "$2" in *'"fail"'*|*FAIL*) echo 1 > "$fg/$1.rc" ;; esac; shift 2; done; }
+gscore() { FAKE_GO="$fg" fscore "$1" "${3:-$TMP/arms/$2}"; tail -1 "$TMP/fake.tsv"; }   # docker calls, then the row
+pass_h="$(gj example.com/m/a pass TestH)"; fail_b="$(gj example.com/m/b fail TestFlaky)"; pass_b="$(gj example.com/m/b pass TestFlaky)"
+FTASK=gf1
+gset hidden "$pass_h" full "$fail_b" full-rerun1 "$pass_b" full-base "$fail_b"
+out="$(gscore fl gf1)"
+has "flaky: passed on rerun, fails on the base too: scores pass, full flaky" "$(tail -1 <<<"$out")" "fl	pass	pass	flaky"
+has "flaky: the note names it" "$(tail -1 <<<"$out")" "full flaky: TestFlaky failed, passed on rerun 1"
+has "flaky: only the failed package reruns" "$(grep -- '-full-rerun1-' <<<"$out")" "go test -json -count=1 example.com/m/b)"
+has "flaky: the base run has a box and a cache of its own" "$(grep -- '-full-base-' <<<"$out")" "-v tp-eval-base-"
+has "flaky: ...three runs of the failed test" "$(grep -- '-full-base-' <<<"$out")" "-count=3 -run '^(TestFlaky)\$' example.com/m/b"
+has "flaky: ...on the base's tree" "$(grep -- '-full-base-' <<<"$out")" "/base:/work"
+has "flaky: that cache is removed after" "$(grep -- 'volume rm' <<<"$out")" "tp-eval-base-"
+gset hidden "$pass_h" full "$fail_b" full-rerun1 "$pass_b" full-base "$pass_b"
+out="$(gscore real gf1)"
+has "flaky: a test that passes 3 of 3 on the base is a real failure" "$(tail -1 <<<"$out")" "real	fail	pass	fail"
+has "flaky: ...said so" "$(tail -1 <<<"$out")" "TestFlaky did not fail on the base in 3 runs"
+gset hidden "$pass_h" full "$fail_b" full-rerun1 "$fail_b" full-rerun2 "$fail_b"
+out="$(gscore again gf1)"
+has "flaky: failing on both reruns is a failure" "$(tail -1 <<<"$out")" "failed again on rerun 2"
+hasnt "flaky: ...with no base run" "$out" "-full-base-"
+gset hidden "$pass_h" full "$(gj example.com/m/a fail TestH)" full-rerun1 "$pass_h"
+out="$(gscore hid gf1)"
+has "flaky: a hidden test is never excused" "$(tail -1 <<<"$out")" "TestH is a hidden test"
+hasnt "flaky: ...nor rerun" "$out" "-rerun1-"
+gset hidden "$(gj example.com/m/a fail TestH)" full "$pass_h"
+has "flaky: a failed hidden run stays failed" "$(gscore hid2 gf1 | tail -1)" "hid2	fail	fail	pass"
+cp -R "$TMP/arms/gf1" "$TMP/arms/gf1-own"; printf '\nfunc TestMine(t *testing.T) {}\n' >> "$TMP/arms/gf1-own/b/flaky_test.go"
+gset hidden "$pass_h" full "$fail_b" full-rerun1 "$pass_b" full-base "$fail_b"
+has "flaky: a test in a test file the arm changed is never excused" "$(gscore own gf1 "$TMP/arms/gf1-own" | tail -1)" "TestFlaky is a hidden test, or in a test file gold or the arm changed"
+gset hidden "$pass_h" full "$fail_b
+WARNING: DATA RACE" full-rerun1 "$pass_b"
+out="$(gscore race gf1)"
+has "flaky: a race is never excused" "$(tail -1 <<<"$out")" "race	fail	pass	fail"
+hasnt "flaky: ...nor rerun" "$out" "-rerun1-"
+cp -R "$TMP/arms/gf1" "$TMP/arms/gf1-list"; mkdir -p "$TMP/arms/gf1-list/.ticket-to-pr"; echo TestFlaky > "$TMP/arms/gf1-list/.ticket-to-pr/flaky-tests"
+gset hidden "$pass_h" full "$fail_b" full-rerun1 "$pass_b" full-base "$pass_b"
+has "quarantine: the arm's own list sets nothing aside" "$(gscore armlist gf1 "$TMP/arms/gf1-list" | tail -1)" "armlist	fail	pass	fail"
+FTASK=gfq; gset hidden "$pass_h" full "$fail_b" full-rerun1 '{"Action":"pass","Package":"example.com/m/b"}'
+out="$(gscore q gfq)"
+has "quarantine: a test the base lists reruns skipped: scores pass, full quarantined" "$(tail -1 <<<"$out")" "q	pass	pass	quarantined"
+has "quarantine: ...skipped in the rerun" "$(grep -- '-full-rerun1-' <<<"$out")" "-skip '^(TestFlaky)\$' example.com/m/b"
+hasnt "quarantine: ...with no base run" "$out" "-full-base-"
+gset hidden "$pass_h" full "$fail_b" full-rerun1 "$(gj example.com/m/b fail TestOther)"
+has "quarantine: another failure in its rerun is not excused" "$(gscore q2 gfq | tail -1)" "q2	fail	pass	fail"
+unset FTASK
+
 # boxrun.sh on a live factory run's work/: that run's own agent cache, never the shared tp-cache.
 fr="$TMP/tphome/runs/20261216-101010-4242-pkg-1"; mkdir -p "$fr/work/.git" "$fr/egress"; : > "$fr/egress/allow"
 : > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$fr/work" true >/dev/null 2>&1
@@ -276,7 +356,7 @@ if [ "${1:-}" = --live ]; then
   has "score: the egress proxy refused it, and the log says so" "$(tail -5 "$EVAL_HIDDEN"/pkg-1/logs/net-*-full.log)" "refused example.com"
   # The cache: one scoring run's write is gone in the next. The first arm passes only if /cache is
   # mounted and its write landed; the second only if that file is absent.
-  vols0="$(docker volume ls -q | grep -c '^tp-eval-cache-')"
+  vols0="$(docker volume ls -q | grep -c '^tp-eval-cache-')"; vola="$(docker volume ls -q | grep -c "^tp-eval-base-")"
   poison="$(arm poison)"
   printf 'import os\n\ndef f():\n    open("/cache/tp-poison", "w").write("x")\n    return 2 if os.path.exists("/cache/tp-poison") else 1\n' > "$poison/src/pkg/__init__.py"
   probe="$(arm probe)"
@@ -314,6 +394,25 @@ if [ "${1:-}" = --live ]; then
   gg="$TMP/live/g1-gold"; mkdir -p "$gg"; git -C "$TMP/tasks/g1/repo" archive HEAD | tar -x -C "$gg"; (cd "$gg" && patch -p1 -s < "$EVAL_HIDDEN/g1/gold.patch")
   has "score: Go gold passes on the whole module" "$("$ROOT/eval/score.sh" "$TMP/tasks/g1" "$gg" gold 2>/dev/null)" "gold	pass	pass	pass"
   has "score: Go, a package the arm broke but did not touch fails" "$("$ROOT/eval/score.sh" "$TMP/tasks/g1" "$a" broke 2>/dev/null)" "broke	fail	pass	fail"
+  # Go, flaky: c's TestOnce fails the first time it runs in a tree (on the base too), then passes:
+  # rerun, and failing on the base in 1 of 3 runs, it is flaky and the arm passes. An arm whose code
+  # fails c's TestTwo once per tree (passing on the base every time) still fails.
+  c="$TMP/g3"; mkdir -p "$c/base/a" "$c/base/c" "$c/gold/a"
+  printf 'module example.com/m\n\ngo 1.21\n' > "$c/base/go.mod"; printf 'package a\n\nfunc F() int { return 1 }\n' > "$c/base/a/a.go"
+  printf 'package c\n\nfunc Two() int { return 2 }\n' > "$c/base/c/c.go"
+  printf 'package c\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestOnce(t *testing.T) {\n\tif _, err := os.Stat("ran"); err != nil {\n\t\t_ = os.WriteFile("ran", nil, 0o644)\n\t\tt.Fatal("the first run in this tree")\n\t}\n}\n\nfunc TestTwo(t *testing.T) {\n\tif Two() != 2 {\n\t\tt.Fatal(Two())\n\t}\n}\n' > "$c/base/c/c_test.go"
+  printf 'package a\n\nfunc F() int { return 2 }\n' > "$c/gold/a/a.go"
+  printf 'package a\n\nimport "testing"\n\nfunc TestF(t *testing.T) {\n\tif F() != 2 {\n\t\tt.Fatal(F())\n\t}\n}\n' > "$c/gold/a/a_test.go"
+  task g3 "$c"; a="$TMP/live/g3"; mkdir -p "$a"; git -C "$TMP/tasks/g3/repo" archive HEAD | tar -x -C "$a"; cp "$c/gold/a/a.go" "$a/a/a.go"
+  out="$("$ROOT/eval/score.sh" "$TMP/tasks/g3" "$a" fix 2>/dev/null)"
+  has "score: Go, a test flaky on the base too scores flaky, and the arm passes" "$out" "fix	pass	pass	flaky"
+  has "score: ...its note names it" "$out" "full flaky: TestOnce failed, passed on rerun 1"
+  r="$TMP/live/g3-real"; cp -R "$a" "$r"; rm -f "$r/c/ran"
+  printf 'package c\n\nimport "os"\n\nfunc Two() int {\n\tif _, err := os.Stat("two"); err != nil {\n\t\t_ = os.WriteFile("two", nil, 0o644)\n\t\treturn 3\n\t}\n\treturn 2\n}\n' > "$r/c/c.go"
+  out="$("$ROOT/eval/score.sh" "$TMP/tasks/g3" "$r" real 2>/dev/null)"
+  has "score: Go, a failure that passes on rerun but never on the base fails" "$out" "real	fail	pass	fail"
+  has "score: ...said so" "$out" "TestTwo did not fail on the base in 3 runs"
+  if [ "$(docker volume ls -q | grep -c "^tp-eval-base-")" = "$vola" ]; then ok "score: no base cache is left behind"; else fail "score: no base cache is left behind"; fi
 fi
 
 echo; if [ "$fails" = 0 ]; then echo "all eval tests passed"; else echo "$fails failed"; exit 1; fi
