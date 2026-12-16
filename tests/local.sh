@@ -570,20 +570,24 @@ rm -rf "$pt/work/.agents/artifacts/t-1"; ln -s "$tn/home/.ssh" "$pt/work/.agents
 plain_tree "$pt/work" .agents/artifacts/t-1 2>/dev/null; st=$?
 check "plain_tree: a plan folder that leads out of the work tree fails" "$st" 1
 
-# The codex sign-in comes back only as a plain JSON file of the same account.
+# The codex sign-in never comes back from the box: whatever it leaves, this Mac's auth.json is unchanged.
 cx="$TMP/cx"; mkdir -p "$cx/mac/.codex" "$cx/box/.codex" "$cx/run"
-cx_try() {  # cx_try <what the box leaves: a command run in $cx/box/.codex>: the Mac's auth.json after agent_finish
+cx_try() {  # cx_try <what the box leaves: a command run in $cx/box/.codex>: the Mac's auth.json after agent_finish, then what it said
   printf '{"tokens":{"account_id":"acc-1","refresh_token":"old"}}\n' > "$cx/mac/.codex/auth.json"
-  cp "$cx/mac/.codex/auth.json" "$cx/run/.auth.orig"; mkdir -p "$cx/box/.codex"
+  cp "$cx/mac/.codex/auth.json" "$cx/run/.auth.orig"; mkdir -p "$cx/box/.codex"; cp "$cx/mac/.codex/auth.json" "$cx/box/.codex/auth.json"
   (cd "$cx/box/.codex" && eval "$1")
-  (HOME="$cx/mac"; . "$ROOT/local/agents/codex.sh"; agent_finish "$cx/box" "$cx/run") 2>/dev/null
-  jq -r .tokens.refresh_token "$cx/mac/.codex/auth.json"
+  local said; said="$( (HOME="$cx/mac"; . "$ROOT/local/agents/codex.sh"; agent_finish "$cx/box" "$cx/run") 2>&1)"
+  printf '%s|%s|%s' "$(jq -r .tokens.refresh_token "$cx/mac/.codex/auth.json")" "$([ -e "$cx/box/.codex" ] || [ -e "$cx/run/.auth.orig" ] && echo left)" \
+    "$(printf '%s' "$said" | grep -q 'run codex login' && echo told)"
 }
-check "codex: a refresh of the same account is handed back" "$(cx_try "printf '{\"tokens\":{\"account_id\":\"acc-1\",\"refresh_token\":\"new\"}}' > auth.json")" new
-check "codex: another account's sign-in is not" "$(cx_try "printf '{\"tokens\":{\"account_id\":\"evil\",\"refresh_token\":\"new\"}}' > auth.json")" old
-check "codex: a file that is not JSON is not" "$(cx_try "echo not json > auth.json")" old
+check "codex: a refresh of the same account is not taken; the dev is told to codex login" \
+  "$(cx_try "printf '{\"tokens\":{\"account_id\":\"acc-1\",\"refresh_token\":\"new\"}}' > auth.json")" "old||told"
+check "codex: nor another account's sign-in" "$(cx_try "printf '{\"tokens\":{\"account_id\":\"evil\",\"refresh_token\":\"new\"}}' > auth.json")" "old||told"
+check "codex: an untouched sign-in: nothing to say" "$(cx_try ":")" "old||"
 echo "SECRET" > "$cx/secret"
-check "codex: a link is not followed" "$(cx_try "ln -s $cx/secret auth.json")" old
+check "codex: a link is not followed, and its target stays" "$(cx_try "rm auth.json; ln -s $cx/secret auth.json")|$(cat "$cx/secret")" "old|||SECRET"
+check "codex: no plug-in writes this Mac's files from the box (no cp or mv to \$HOME in agent_finish)" \
+  "$(for f in "$ROOT"/local/agents/*.sh; do sed -n '/^agent_finish/,/^}/p' "$f"; done | grep -cE '(cp|mv|tee|>).*\$HOME')" 0
 
 # gate_cache: each run's own volume by default; shared only when asked.
 check "gate_cache: a run's own volume by default" "$(gate_cache 20260101-1)" tp-gate-cache-20260101-1
@@ -644,8 +648,12 @@ check "pr_body: the summary's fence is closed after it" "$(printf '%s\n' "$body"
 has   "pr_body: a mention in a file name is broken" "$body" "@$(printf '\342\200\213')org"
 has   "pr_body: the gate log's own fence cannot close the block" "$body" '````text'
 check "safe_hosts: names shown, odd ones counted" "$(printf 'pypi.org\n<!--x\npypi.org\n@bob\n' | safe_hosts)" '`pypi.org`, 2 odd name(s)'
-printf 'allowed pypi.org: 9x, 1 B up\nallowed files.pythonhosted.org: 2x, 1 B up\nrefused vuln.go.dev (upstream refused): 2x\n' > "$TMP/es.txt"
-check "net_hosts: the hosts reached and refused, by name" "$(net_hosts "$TMP/es.txt")" 'reached `pypi.org`, `files.pythonhosted.org`; refused `vuln.go.dev`'
+printf 'allowed pypi.org: 9x, 1 B up\nallowed files.pythonhosted.org: 2x, 1 B up\nrefused evil.example (not allowed): 1x\nrefused vuln.go.dev (upstream refused): 2x\n' > "$TMP/es.txt"
+check "net_hosts: the hosts reached and refused, by name; your upstream proxy's refusals apart" "$(net_hosts "$TMP/es.txt")" \
+  'reached `pypi.org`, `files.pythonhosted.org`; refused `evil.example`; your upstream proxy refused `vuln.go.dev`'
+printf 'allowed pypi.org: 9x, 1 B up\nrefused vuln.go.dev (upstream refused): 2x\n' > "$TMP/es.txt"
+check "net_hosts: only your upstream proxy refused: the lock refused none" "$(net_hosts "$TMP/es.txt")" \
+  'reached `pypi.org`; refused none; your upstream proxy refused `vuln.go.dev`'
 check "net_hosts: no log" "$(net_hosts "$TMP/nope.txt")" "reached none; refused none"
 if grep -q 'grep -c .^allowed' "$ROOT/local/run.sh" || grep -q '\$run/egress/summary.txt)\."' "$ROOT/local/run.sh"; then fail "run.sh: no count that prints 0 twice, no local path in the PR"
 else ok "run.sh: no count that prints 0 twice, no local path in the PR"; fi
@@ -662,6 +670,16 @@ check "gate_infra: nor a test that ran and failed" "$(gate_infra 1 "$gt" 1)" ""
 has   "gate_infra: a timeout still names the refused hosts" "$(gate_infra 124 "$gt" 1)" "refused \`telemetry.example.com\`"
 rm -f "$gt/gate.log"
 has   "gate_infra: a process the box killed for memory, whatever the exit code" "$(BOX_OOM=1 BOX_MEMORY=300m gate_infra 2 "$gt" 3)" "killed for memory (exit 2): raise TP_BOX_MEMORY (now 300m)"
+# A listed host the dev's own upstream proxy refused is that proxy's refusal, not the lock's.
+printf '{"decision": "deny", "reason": "upstream refused", "host": "pkg.example.com", "upstream_status": "403", "t": 4}\n' >> "$gt/egress/log.jsonl"
+out="$(gate_infra 1 "$gt" 3)"
+has   "gate_infra: your upstream proxy's refusal is named as such" "$out" "your upstream proxy (TP_UPSTREAM_PROXY) refused \`pkg.example.com\`, which the lock allowed"
+check "gate_infra: only upstream refusals: no lock line at all" "$(printf '%s' "$out" | grep -c 'network lock')" 0
+has   "gate_infra: both, each by its own name" "$(gate_infra 1 "$gt" 2)" "the network lock refused \`telemetry.example.com\`"
+has   "gate_infra: both, the upstream's too" "$(gate_infra 1 "$gt" 2)" "your upstream proxy (TP_UPSTREAM_PROXY) refused \`pkg.example.com\`"
+check "gate_infra: the lock's line names only the lock's refusals" "$(gate_infra 1 "$gt" 2 | grep -o 'the network lock refused [^(]*')" 'the network lock refused `telemetry.example.com` '
+mkdir -p "$gt/r/egress"; printf '{"decision":"deny","reason":"not allowed","host":"a.example"}\n{"decision":"deny","reason":"upstream refused","host":"a.example"}\n' > "$gt/r/egress/log.jsonl"
+check "egress_summary: one host refused by the lock and by your upstream: two lines" "$(egress_summary "$gt/r" | paste -sd'|' -)" "refused a.example (not allowed): 1x|refused a.example (upstream refused): 1x"
 check "mem_bytes: k, m and g in any case, and plain bytes" "$(for v in 300m 300M 2g 4096k 1048576 0300m; do mem_bytes "$v"; done | paste -sd, -)" \
   "314572800,314572800,2147483648,4194304,1048576,314572800"
 check "mem_bytes: anything else fails" "$(for v in 1.5g 3t g 0 '' -1m; do mem_bytes "$v" || echo no; done | paste -sd, -)" "no,no,no,no,no,no"
@@ -891,8 +909,65 @@ check "  no run file holds the value but the PR body and the gate's logs" "$(gre
 out="$(leak short)"; st=$?
 check "a value under 12 characters is not a credential" "$st" 0
 unset -f agent_secrets leak; LEAK=""
+# A sign-in the box refreshed is read for the leak check before agent_finish takes it away.
+# shellcheck disable=SC2329  # called by work_ticket
+refresh_try() (
+  agent_secrets() { [ ! -f "$1/tok" ] || cat "$1/tok"; }; agent_finish() { rm -f "$1/tok"; }
+  box() {
+    [ "${1#tp-agent-}" != "$1" ] || return 0
+    echo 'X = 1' > "$2/x.py"; echo "refreshed-token-0123456789" > "$3/tok"; echo "T = 'refreshed-token-0123456789'" >> "$2/x.py"
+  }
+  EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1
+)
+out="$(refresh_try)"; st=$?
+check "a token the box refreshed, in the change: not done, though agent_finish removed it" "$st,$(tsv result)" "1,fail:secret"
+check "  and the token is gone from the box's home" "$([ -e "$(lastrun)/home/tok" ] && echo left)" ""
 # shellcheck disable=SC2329  # called by work_ticket
 agent_prepare() { :; }
+
+# --- review 5: the run's clone holds the base branch's history only -------------------------------
+# The dev's repo: an unpushed branch with a .env, a commit a reset dropped (another .env), a stash, a tag.
+cl5() {  # cl5 <repo>: plant those, then run a ticket with a box that lists what its git can reach
+  local r="$1"
+  git -C "$r" checkout -q -b wip; echo "SECRET=unpushed" > "$r/.env"; git -C "$r" add -f .env; git -C "$r" commit -qm wip
+  CL_WIP="$(git -C "$r" rev-parse HEAD)"; git -C "$r" checkout -q main
+  echo "SECRET=reset" > "$r/.env"; git -C "$r" add -f .env; git -C "$r" commit -qm oops
+  CL_RESET="$(git -C "$r" rev-parse HEAD)"; git -C "$r" reset -q --hard HEAD~1
+  echo stashed >> "$r/AGENTS.md"; git -C "$r" stash -q; CL_STASH="$(git -C "$r" rev-parse refs/stash)"
+  git -C "$r" tag -a -m t v-secret "$CL_WIP"
+  : > "$dk/reach"
+  # shellcheck disable=SC2329  # called by work_ticket
+  ( box() {
+      [ "${1#tp-agent-}" = "$1" ] || {
+        local id; for id in "$CL_WIP" "$CL_RESET" "$CL_STASH"; do git --git-dir="$BOX_GIT" cat-file -e "$id" 2>/dev/null && echo "reach $id"; done
+        git --git-dir="$BOX_GIT" for-each-ref --format='%(refname)'; git --git-dir="$BOX_GIT" log --all --format=%H; } >> "$dk/reach"
+      [ "${1#tp-agent-}" = "$1" ] || echo 'X = 1' > "$2/x.py"; return 0; }
+    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$r" "$r/backlog/T-2.md" 0 >/dev/null 2>&1 )
+}
+c5="$TMP/c5"; cp -R "$wr" "$c5"; cl5 "$c5"
+check "clone (no origin): the box reaches no unpushed branch, dropped commit or stash" "$(grep -c '^reach ' "$dk/reach")" 0
+check "clone (no origin): its only ref is the base branch" "$(grep '^refs/' "$dk/reach" | sort -u | paste -sd, -)" "refs/remotes/origin/main"
+check "clone (no origin): git log --all is the base branch's history" "$(grep -E '^[0-9a-f]{40}$' "$dk/reach" | sort -u | paste -sd, -)" "$(git -C "$c5" log --format=%H main | sort | paste -sd, -)"
+check "clone (no origin): the ticket still ran" "$(tsv result | cut -c1-4)" "warn"
+c5o="$TMP/c5o"; git init -q --bare "$c5o.git"; cp -R "$wr" "$c5o"; git -C "$c5o" remote add origin "$c5o.git"
+git -C "$c5o" push -q origin main; git -C "$c5o" remote set-head origin main; git -C "$c5o" checkout -q -b pushed; git -C "$c5o" push -q origin pushed; git -C "$c5o" checkout -q main
+cl5 "$c5o"
+check "clone (origin): the box reaches no unpushed branch, dropped commit or stash" "$(grep -c '^reach ' "$dk/reach")" 0
+check "clone (origin): its only ref is origin's default branch (no other pushed branch, no tag)" "$(grep '^refs/' "$dk/reach" | sort -u | paste -sd, -)" "refs/remotes/origin/main"
+check "clone (origin): the ticket still ran" "$(tsv result | cut -c1-4)" "warn"
+
+# --- review 5: a nested repo the box made (at a submodule's path) never meets this Mac's git --------
+ng="$TMP/ng"; git init -q "$ng/src"; echo a > "$ng/src/a"; git -C "$ng/src" add a
+git -C "$ng/src" update-index --add --cacheinfo "160000,$(git -C "$ng/src" write-tree | cut -c1-40),sub"   # a submodule entry
+git -C "$ng/src" commit -qm base; mkdir -p "$ng/src/sub" "$ng/src/deep/x"
+git init -q "$ng/src/sub"; echo f > "$ng/src/sub/f"; git -C "$ng/src/sub" add f
+mkdir -p "$ng/src/deep/x/.GIT"; mkdir -p "$ng/victim"; echo keep > "$ng/victim/v"; ln -s "$ng/victim" "$ng/src/deep/.git"
+check "without git_safe, git looks into the nested repo" "$(git -C "$ng/src" diff HEAD | grep -c '^+Subproject')" 1
+check "git_safe: diff.ignoreSubmodules=all for the host's git" "$( (git_safe; git -C "$ng/src" config diff.ignoreSubmodules) )" all
+check "git_safe: so git never looks into the nested repo" "$( (git_safe; git -C "$ng/src" diff HEAD | grep -c '^+Subproject') )" 0
+mkdir -p "$ng/gd"; git_home "$ng/src" "$ng/gd"
+check "git_home: every nested .git goes (any case, a link too), not what a link points at" \
+  "$(find "$ng/src" -mindepth 2 -iname .git | wc -l | tr -d ' ')|$(cat "$ng/victim/v")|$(cat "$ng/src/.git")" "0|keep|gitdir: $ng/gd"
 
 # --- review 4: kit_out never removes through a link the agent planted ------------------------------
 # The repo tracks .claude/skills as a link; the agent swaps .claude for a link to a folder of this Mac.

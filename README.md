@@ -109,6 +109,12 @@ bare agent on hidden tests: [eval/README.md](eval/README.md).
 
 - The agent's PR can be wrong. The gate and the review catch a lot, not everything: you are the last check.
 - Planning runs on the Mac only.
+- A Go test that fails and then passes on a rerun (`GO_TEST_RERUNS`, default 2; 0 turns reruns off) passes the
+  gate with a `FLAKY` warning only if it is in no test file the change added or edited and also fails on the base
+  in one of 3 runs; a build failure, a detected race or a `go test` timeout is never rerun, nor is the repo's own
+  `make test`. A flaky test that does not fail on the base in those 3 runs fails the gate: rerun it. A test a
+  person listed in `.ticket-to-pr/flaky-tests` on the default branch (INSTALL.md step 3) is skipped in one rerun
+  of its package, with a `QUARANTINED` warning, when only listed tests failed and the change touched none.
 - Not yet run on a Mac: this version (the locked network, compose services, red on base, the doctor's checks,
   `tests/egress-live.sh`) has run only on Linux with native Docker 29 and under bash 5 and 3.2. Under Colima or
   Docker Desktop the network may behave differently: run `bash tests/egress-live.sh` there first. The Node

@@ -46,38 +46,139 @@ JSON
   case "$out" in *"panic: p.TestB: Test timed out"*"b_test.go:9"*"FAIL	p"*) case "$out" in *"quiet line"*) fail "gotest_text ($st): a passing test's output stays hidden" ;; *) ok "gotest_text ($st): a panic under a passing test is shown" ;; esac ;;
     *) fail "gotest_text ($st): a panic under a passing test is shown"; printf '%s\n' "$out" | sed 's/^/    /' ;; esac
 done
-# go_test, offline with a stub go: a failure that passes on a rerun passes with a FLAKY note; a test
-# that keeps failing, a build failure or a reported race fails at once or after the reruns.
-mkdir -p "$TMP/stubgo"
+# go_test, offline with a stub go: a failure that passes on a rerun passes with a FLAKY note only when
+# the test is in no test file the change touched and fails on the base too (the stub's -count=3 run);
+# a test that keeps failing, a build failure, a reported race or a go test timeout fails at once or
+# after the reruns.
+mkdir -p "$TMP/stubgo" "$TMP/stubw"
 cat > "$TMP/stubgo/go" <<'SH'
 #!/usr/bin/env bash
-n=$(( $(cat "$STUB_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_COUNT"
-fail='{"Action":"output","Package":"p","Test":"TestT","Output":"--- FAIL: TestT\n"}
+fail='{"Action":"run","Package":"p","Test":"TestT"}
+{"Action":"output","Package":"p","Test":"TestT","Output":"--- FAIL: TestT\n"}
 {"Action":"fail","Package":"p","Test":"TestT"}
 {"Action":"output","Package":"p","Output":"FAIL\tp\t0.1s\n"}
 {"Action":"fail","Package":"p"}'
+pass='{"Action":"run","Package":"p","Test":"TestT"}
+{"Action":"pass","Package":"p","Test":"TestT"}
+{"Action":"output","Package":"p","Output":"ok  \tp\t0.1s\n"}
+{"Action":"pass","Package":"p"}'
+case " $* " in *" -count=3 "*) echo run >> "$STUB_COUNT.base"   # the base, 3 runs: fails in one if STUB_BASE=fail
+  if [ "$STUB_BASE" = fail ]; then echo "$fail"; exit 1; else echo "$pass"; exit 0; fi ;; esac
+n=$(( $(cat "$STUB_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_COUNT"
 case "$STUB_MODE" in
   flaky) [ "$n" -ge 2 ] || { echo "$fail"; exit 1; } ;;
   broken) echo "$fail"; exit 1 ;;
   build) echo '{"Action":"output","Package":"p","Output":"FAIL\tp [build failed]\n"}'; echo '{"Action":"fail","Package":"p"}'; exit 1 ;;
   race) echo '{"Action":"output","Package":"p","Test":"TestT","Output":"WARNING: DATA RACE\n"}'; echo "$fail"; exit 1 ;;
+  timeout) echo '{"Action":"output","Package":"p","Test":"TestT","Output":"panic: test timed out after 10m0s\n"}'; echo "$fail"; exit 1 ;;
 esac
-echo '{"Action":"run","Package":"p","Test":"TestT"}'; echo '{"Action":"pass","Package":"p","Test":"TestT"}'
-echo '{"Action":"output","Package":"p","Output":"ok  \tp\t0.1s\n"}'; echo '{"Action":"pass","Package":"p"}'
+echo "$pass"
 SH
 chmod +x "$TMP/stubgo/go"
+printf 'package p\n\nfunc TestT(t *testing.T) {}\n' > "$TMP/stubw/t_test.go"
 for st in go make; do
-  for mode in flaky:0:3:FLAKY broken:1:3:failed build:1:1:failed race:1:1:failed; do
-    IFS=: read -r md want runs text <<< "$mode"; rm -f "$TMP/stubgo/count"
-    out="$(cd "$TMP" && PATH="$TMP/stubgo:$PATH" STUB_MODE="$md" STUB_COUNT="$TMP/stubgo/count" bash -c \
-      'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^gotest_text()/,/^}/p" -e "/^GO_TEST_RERUNS=/,/^}/p" "$1")"; go_test . "$2/t.json" ./... || exit $?' _ "$ROOT/stacks/$st/check.sh" "$TMP" 2>&1)"; got=$?
-    [ "$md" = flaky ] && runs=2
-    if [ "$got" = 0 ] && [ "$want" = 0 ] || { [ "$got" != 0 ] && [ "$want" = 1 ]; }; then
-      if [ "$(cat "$TMP/stubgo/count")" = "$runs" ] && case "$out" in *"$text"*) true ;; *) false ;; esac
-      then ok "go_test ($st): $md: status, $runs run(s), says $text"
-      else fail "go_test ($st): $md: $(cat "$TMP/stubgo/count") runs"; printf '%s\n' "$out" | tail -4 | sed 's/^/    /'; fi
-    else fail "go_test ($st): $md: status $got"; printf '%s\n' "$out" | tail -4 | sed 's/^/    /'; fi
+  # mode:base result:touched test files:want status:go test runs:base runs:text
+  for mode in "flaky:fail::0:2:1:FLAKY, PASSED ON RERUN 1" "flaky:pass::1:2:1:Not taken as a flaky test: TestT passed 3 runs of 3 on the base" \
+      "flaky:fail:t_test.go:1:2:0:TestT is in t_test.go, a test file this change added or edited" \
+      "broken:fail::1:3:0:go test failed in module ." "build:fail::1:1:0:go test failed" "race:fail::1:1:0:go test failed" "timeout:fail::1:1:0:go test failed"; do
+    IFS=: read -r md bs tf want runs bruns text <<< "$mode"; rm -f "$TMP/stubgo/count" "$TMP/stubgo/count.base" "$TMP/stubw/t.json"; rm -rf "$TMP/stubw/base"
+    out="$(cd "$TMP/stubw" && PATH="$TMP/stubgo:$PATH" STUB_MODE="$md" STUB_BASE="$bs" STUB_COUNT="$TMP/stubgo/count" STUB_TOUCHED="$tf" bash -c \
+      'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^gotest_text()/,/^}/p" -e "/^GO_TEST_RERUNS=/,/^}/p" -e "/^failed_tests()/,/^}/p" -e "/^flaky_ok()/,/^}/p" "$1")"
+       base=b; tmp=$PWD; is_base() { false; }; base_tree() { mkdir -p base; : > base/go.mod; }; touched() { echo "$STUB_TOUCHED"; }
+       go_test . "$PWD/t.json" ./... || exit $?' _ "$ROOT/stacks/$st/check.sh" 2>&1)"; got=$?
+    gr="$(cat "$TMP/stubgo/count")"; br="$(grep -c . "$TMP/stubgo/count.base" 2>/dev/null)"
+    if { [ "$got" = 0 ] && [ "$want" = 0 ]; } || { [ "$got" != 0 ] && [ "$want" = 1 ]; }; then
+      if [ "$gr" = "$runs" ] && [ "${br:-0}" = "$bruns" ] && case "$out" in *"$text"*) true ;; *) false ;; esac
+      then ok "go_test ($st): $md, base run: ${bs}${tf:+, test in a touched file}: status $got, $runs run(s), says $text"
+      else fail "go_test ($st): $md, base run: ${bs}${tf:+, touched}: $gr run(s), ${br:-0} base run(s)"; printf '%s\n' "$out" | tail -4 | sed 's/^/    /'; fi
+    else fail "go_test ($st): $md, base run: ${bs}${tf:+, touched}: status $got"; printf '%s\n' "$out" | tail -4 | sed 's/^/    /'; fi
   done
+  # failed_tests: a test still running when its package failed with none failed (a panic in another
+  # goroutine) is named; a failed package with no test, alone; a passing subtest does not end its parent.
+  out="$(bash -c 'eval "$(sed -n "/^failed_tests()/,/^}/p" "$1")"; failed_tests' _ "$ROOT/stacks/$st/check.sh" <<'JSON'
+{"Action":"run","Package":"p","Test":"TestA"}
+{"Action":"run","Package":"p","Test":"TestA/sub"}
+{"Action":"pass","Package":"p","Test":"TestA/sub"}
+{"Action":"run","Package":"p","Test":"TestB"}
+{"Action":"pass","Package":"p","Test":"TestB"}
+{"Action":"fail","Package":"p"}
+{"Action":"fail","Package":"q"}
+{"Action":"run","Package":"r","Test":"TestC"}
+{"Action":"fail","Package":"r","Test":"TestC/x"}
+{"Action":"fail","Package":"r","Test":"TestC"}
+{"Action":"fail","Package":"r"}
+JSON
+)"
+  if [ "$out" = "$(printf 'p TestA\nq\nr TestC')" ]; then ok "failed_tests ($st): names the test a crash cut short, a package alone, a parent once"
+  else fail "failed_tests ($st)"; printf '%s\n' "$out" | sed 's/^/    /'; fi
+done
+# go_test with the base's .ticket-to-pr/flaky-tests, offline with a stub go: a run whose only failures
+# are listed tests (failed, or running when a crash that names them killed the package) reruns once
+# without them (-skip) and must pass, with a QUARANTINED note. Not excused: a crash naming another
+# test, another failed test, a list only the change has, a listed test in a test file the change
+# edited, no base, a reported race, an entry for another package; a failing rerun fails the gate.
+mkdir -p "$TMP/stubq"
+cat > "$TMP/stubq/go" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$STUB_LOG"
+case " $* " in *" -skip "*) printf '%s\n' "$STUB_RERUN"; case "$STUB_RERUN" in *'"Action":"fail"'*) exit 1 ;; esac; exit 0 ;; esac
+printf '%s\n' "$STUB_FIRST"; exit 1
+SH
+chmod +x "$TMP/stubq/go"
+q_run='{"Action":"run","Package":"p","Test":"TestQ"}
+{"Action":"run","Package":"p","Test":"TestA"}'
+q_fail="$q_run"'
+{"Action":"pass","Package":"p","Test":"TestA"}
+{"Action":"output","Package":"p","Test":"TestQ","Output":"--- FAIL: TestQ\n"}
+{"Action":"fail","Package":"p","Test":"TestQ"}
+{"Action":"fail","Package":"p"}'
+q_two="$(printf '%s\n%s\n%s\n' "$q_run" '{"Action":"fail","Package":"p","Test":"TestA"}' '{"Action":"fail","Package":"p","Test":"TestQ"}')"
+q_race="$(printf '%s\n%s\n' '{"Action":"output","Package":"p","Test":"TestQ","Output":"WARNING: DATA RACE\n"}' "$q_fail")"
+q_crash() { printf '%s\n%s\n%s\n' "$q_run" '{"Action":"output","Package":"p","Test":"TestA","Output":"panic: p.'"$1"': Test timed out after: 100ms\n"}' '{"Action":"fail","Package":"p"}'; }
+q_ok='{"Action":"run","Package":"p","Test":"TestA"}
+{"Action":"pass","Package":"p","Test":"TestA"}
+{"Action":"pass","Package":"p"}'
+q_bad='{"Action":"run","Package":"p","Test":"TestA"}
+{"Action":"fail","Package":"p","Test":"TestA"}
+{"Action":"fail","Package":"p"}'
+q_note="TP-NOTE: QUARANTINED: p TestQ failed in module . and are listed in .ticket-to-pr/flaky-tests; the rest of the package passed without them."
+# qcase <stack> <what> <want status> <go runs> <text> <first run json> <rerun json> [setup...]: setup is
+# list=<line> (the base's list), changelist=<line> (the change's copy only), touch (the change edits
+# TestQ's test file), nobase.
+qcase() {
+  local st="$1" what="$2" want="$3" runs="$4" text="$5" first="$6" rerun="$7" d="$TMP/stubq/r" w out got nobase=""
+  shift 7; rm -rf "$d" "$d.tmp"; mkdir -p "$d/.ticket-to-pr" "$d.tmp"; git init -q "$d"
+  printf 'package p\n\nimport "testing"\n\nfunc TestQ(t *testing.T) {}\n' > "$d/q_test.go"
+  for w in "$@"; do case "$w" in list=*) printf '# set aside while onboarding\n%s\n' "${w#list=}" > "$d/.ticket-to-pr/flaky-tests" ;; esac; done
+  git -C "$d" add -A; git -C "$d" commit -qm base; echo change > "$d/f.txt"
+  for w in "$@"; do case "$w" in changelist=*) echo "${w#changelist=}" >> "$d/.ticket-to-pr/flaky-tests" ;; touch) echo '// edited' >> "$d/q_test.go" ;; nobase) nobase=1 ;; esac; done
+  out="$(cd "$d" && PATH="$TMP/stubq:$PATH" STUB_LOG="$d.tmp/go.log" STUB_FIRST="$first" STUB_RERUN="$rerun" NOBASE="$nobase" bash -c \
+    'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^at_base()/p" -e "/^touched()/p" -e "/^is_base()/p" -e "/^gotest_text()/,/^}/p" \
+       -e "/^GO_TEST_RERUNS=/,/^}/p" -e "/^failed_tests()/,/^}/p" -e "/^flaky_ok()/,/^}/p" -e "/^quarantine_list()/,/^}/p" \
+       -e "/^quarantine_skips()/,/^}/p" -e "/^QUARANTINED=/,/^}/p" "$1")"
+     base="$(git rev-parse HEAD)"; [ -z "$NOBASE" ] || base=""; tmp="$PWD.tmp"; base_tree() { return 1; }
+     go_test . "$tmp/t.json" -race ./... || exit $?
+     printf "rerun: %s\nquarantined: %s\nTestQ in the json: %s\n" "$(tail -1 "$STUB_LOG")" "$QUARANTINED" "$(grep -c TestQ "$tmp/t.json")"' _ "$ROOT/stacks/$st/check.sh" 2>&1)"; got=$?
+  if { [ "$got" = 0 ] && [ "$want" = 0 ]; } || { [ "$got" != 0 ] && [ "$want" = 1 ]; }; then
+    if [ "$(grep -c . "$d.tmp/go.log")" = "$runs" ] && case "$out" in *"$text"*) true ;; *) false ;; esac; then ok "quarantine ($st): $what"
+    else fail "quarantine ($st): $what: $(grep -c . "$d.tmp/go.log") go run(s), want $runs, and text: $text"; printf '%s\n' "$out" | tail -5 | sed 's/^/    /'; fi
+  else fail "quarantine ($st): $what: status $got"; printf '%s\n' "$out" | tail -5 | sed 's/^/    /'; fi
+}
+for st in go make; do
+  qcase "$st" "a listed test fails: rerun once without it, passes with a TP-NOTE" 0 2 "$q_note" "$q_fail" "$q_ok" list=TestQ
+  qcase "$st" "  ... the rerun skips it in its package alone; its result replaces the failed run's" 0 2 \
+    $'rerun: test -json -race -skip ^(TestQ)$ p\nquarantined: p TestQ\nTestQ in the json: 0' "$q_fail" "$q_ok" list=TestQ
+  qcase "$st" "a crash naming a listed running test: the others rerun, passes" 0 2 "$q_note" "$(q_crash TestQ)" "$q_ok" list=TestQ
+  qcase "$st" "an entry naming its package applies" 0 2 "$q_note" "$q_fail" "$q_ok" "list=p TestQ"
+  qcase "$st" "the rerun without it fails: fails" 1 2 "skipped: a failure they do not excuse" "$q_fail" "$q_bad" list=TestQ
+  qcase "$st" "a crash naming another running test: not excused" 1 3 "go test failed in module ." "$(q_crash TestA)" "$q_ok" list=TestQ
+  qcase "$st" "a crash naming a listed and another test: not excused" 1 3 "go test failed in module ." "$(q_crash 'TestQ: TestA')" "$q_ok" list=TestQ
+  qcase "$st" "another test failed too: not excused" 1 3 "go test failed in module ." "$q_two" "$q_ok" list=TestQ
+  qcase "$st" "a list only the change has: not read" 1 3 "go test failed in module ." "$q_fail" "$q_ok" changelist=TestQ
+  qcase "$st" "a listed test in a test file the change edited: not excused" 1 3 "go test failed in module ." "$q_fail" "$q_ok" list=TestQ touch
+  qcase "$st" "no base: not excused" 1 3 "go test failed in module ." "$q_fail" "$q_ok" list=TestQ nobase
+  qcase "$st" "a race the detector reported: not excused, not rerun" 1 1 "go test failed in module ." "$q_race" "$q_ok" list=TestQ
+  qcase "$st" "an entry for another package does not apply" 1 3 "go test failed in module ." "$q_fail" "$q_ok" "list=other/pkg TestQ"
 done
 run_gate() {
   local d="$TMP/$5" st=0
@@ -208,6 +309,66 @@ if [ "${1:-}" = --live ]; then
   gate "Go: a build tag that hides a test fails"           1 "1 test(s) in ex.com/sub did not run" go go_tag
   gate "make (Go): the stand-in tests run in a nested module" 1 "two is not three" make:go mk_go_sub
   gate "  ... and say they stood in"                          1 "TP-NOTE: go test -race in each judged module ran instead" make:go mk_go_sub
+  # Reruns: a new test that fails once and then passes (a snapshot it writes on its first run) is not
+  # taken as flaky; an old test that also fails on the base now and then is (a counter in the temp
+  # dir: odd runs fail, so the change's first run fails, its rerun passes, the base's 3 runs fail one).
+  # Each live run names its temp file anew: go's test cache does not recheck a file outside the module,
+  # so the same test from an earlier run, on the shared cache volume, would pass as "(cached)".
+  nonce="$$-$(date +%s)"
+  go_golden() { if [ "$1" = base ]; then go_two
+    else printf 'package root\n\nimport (\n\t"os"\n\t"path/filepath"\n\t"testing"\n)\n\nfunc TestGolden(t *testing.T) {\n\tp := filepath.Join(os.TempDir(), "tp-golden-%s")\n\tif _, err := os.Stat(p); err != nil {\n\t\t_ = os.WriteFile(p, nil, 0o600)\n\t\tt.Fatal("snapshot written; rerun to compare")\n\t}\n}\n' "$nonce" > golden_test.go; fi; }
+  gate "Go: a new test that fails, then passes on rerun, is not taken as flaky" 1 "Not taken as a flaky test: TestGolden is in golden_test.go, a test file this change added or edited" go go_golden
+  go_flip() { if [ "$1" = base ]; then go_two
+      printf 'package root\n\nimport (\n\t"os"\n\t"path/filepath"\n\t"testing"\n)\n\nfunc TestFlip(t *testing.T) {\n\tp := filepath.Join(os.TempDir(), "tp-flip-%s")\n\tb, _ := os.ReadFile(p)\n\tb = append(b, 1)\n\t_ = os.WriteFile(p, b, 0o600)\n\tif len(b)%%2 == 1 {\n\t\tt.Fatal("odd run")\n\t}\n}\n' "$nonce" > flip_test.go
+    else printf '\n// Two is two.\nfunc Two() int { return 2 }\n' >> root.go; fi; }
+  gate "Go: an old test that fails on the base too, now and then, passes on rerun: a TP-NOTE" 0 "TP-NOTE: FLAKY, PASSED ON RERUN 1: go test in module . failed first (ex.com/root TestFlip)" go go_flip
+  # Quarantine: TestQ times out in a goroutine every run (as samber/lo's TestDispatchingStrategyRoundRobin
+  # does under load) and the base lists it in .ticket-to-pr/flaky-tests: a change with a new test in
+  # the same package passes, the rest of the package rerun without TestQ, which is not owed as a test
+  # that did not run; a change that edits TestQ's file gets no such pass.
+  go_quar() { go_two; mkdir -p .ticket-to-pr; printf '# times out under load: ticket 12\nTestQ\n' > .ticket-to-pr/flaky-tests
+    printf 'package root\n\nimport (\n\t"testing"\n\t"time"\n)\n\nfunc TestQ(t *testing.T) {\n\tgo func() { panic("ex.com/root.TestQ: Test timed out after: 1ms") }()\n\ttime.Sleep(time.Second)\n}\n' > q_test.go; }
+  go_quar_ok() { if [ "$1" = base ]; then go_quar
+    else printf '\n// Two is two.\nfunc Two() int { return 2 }\n' >> root.go
+         printf 'package root\n\nimport "testing"\n\nfunc TestTwo(t *testing.T) {\n\tif Two() != 2 {\n\t\tt.Fatal()\n\t}\n}\n' > two_test.go; fi; }
+  gate "Go: a test the base lists in .ticket-to-pr/flaky-tests crashes: rerun without it, passes" 0 "TP-NOTE: QUARANTINED: ex.com/root TestQ failed in module . and are listed in .ticket-to-pr/flaky-tests" go go_quar_ok
+  gate "  ... its tests counted and coverage taken from the rerun"                              0 "total coverage in module .: 100.0%" go go_quar_ok
+  go_quar_touched() { if [ "$1" = base ]; then go_quar; else go_quar_ok change; sed -i.o 's/(time.Second)/(2 * time.Second)/' q_test.go && rm q_test.go.o; fi; }
+  gate "Go: ... not when the change edits the listed test's file"                              1 "go test failed in module ." go go_quar_touched
+  mk_go_quar() { if [ "$1" = base ]; then go_quar; printf 'test:\n\tgo test ./...\n' > Makefile; else go_quar_ok change; fi; }
+  gate "make (Go): a listed test that crashes the stand-in: rerun without it, passes"          0 "TP-NOTE: QUARANTINED: ex.com/root TestQ failed in module ." make:go mk_go_quar
+  # A test file tagged !race: the race run leaves it out, so it runs once without -race.
+  go_norace_fail() { if [ "$1" = base ]; then go_two
+    else printf '//go:build !race\n\npackage root\n\nimport "testing"\n\nfunc TestSlowNoRace(t *testing.T) {\n\tif One() != 2 {\n\t\tt.Fatal("one is not two")\n\t}\n}\n' > slow_test.go; fi; }
+  gate "Go: a failing test tagged !race fails the gate"      1 "one is not two" go go_norace_fail
+  gate "Go: ... a passing one runs without -race"           0 "run without -race: TestSlowNoRace" go go_norace
+  # A test that passes on the base, skipped by a testing.TB helper: go test says ok.
+  go_tbskip() { if [ "$1" = base ]; then go_two
+    else printf 'package root\n\nimport "testing"\n\nfunc init() { skipOne = func(tb testing.TB) { tb.Helper(); tb.Skip("known issue") } }\n' > skip_test.go
+         printf 'package root\n\nimport "testing"\n\nvar skipOne = func(testing.TB) {}\n\nfunc TestOne(t *testing.T) {\n\tskipOne(t)\n\tif One() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > root_test.go; fi; }
+  gate "Go: a test the base runs, skipped by a tb.Skip helper, fails" 1 $'skipped with this change (a t.Skip, or a helper that calls tb.Skip):\n  ex.com/root TestOne' go go_tbskip
+  mk_go_tbskip() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n' > Makefile; else go_tbskip change; fi; }
+  gate "make (Go): ... also when make test passes"          1 "  ex.com/root TestOne" make:go mk_go_tbskip
+  # make test red on the base, a stand-in that passes: a test only the target runs (a build tag) that
+  # the change breaks is a new failing name, and fails the gate.
+  mk_go_integ() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test -tags integ ./...\n\texit 1\n' > Makefile
+      printf '//go:build integ\n\npackage root\n\nimport "testing"\n\nfunc TestInteg(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal("integ")\n\t}\n}\n' > integ_test.go
+    else sed -i.o 's/return 1/return 3/' root.go && rm root.go.o; sed -i.o 's/One() != 1/One() != 3/' root_test.go && rm root_test.go.o; fi; }
+  gate "make (Go): a red target's new failing test fails, though the stand-in passes" 1 $'make test: tests that fail with this change and pass on the base:\nTestInteg' make:go mk_go_integ
+  # make with Python: the pytest that make test runs is recorded: a test it deselects (a conftest) or
+  # skips (a helper) that runs on the base fails; tests the target leaves out (-m "not slow") do not.
+  mk_py() { printf '[project]\nname="p"\nversion="0"\n\n[tool.pytest.ini_options]\nmarkers = ["slow"]\n' > pyproject.toml
+    printf 'test:\n\tpython -m pytest -q -m "not slow"\n' > Makefile; mkdir -p p tests; printf 'def f():\n    return 2\n' > p/__init__.py
+    printf 'import pytest\nimport p\n\n\ndef test_f():\n    assert p.f() == 2\n\n\ndef test_g():\n    assert p.f() > 1\n\n\n@pytest.mark.slow\ndef test_slow():\n    assert p.f()\n' > tests/test_f.py; }
+  mk_py_ok() { if [ "$1" = base ]; then mk_py; else printf 'import p\n\n\ndef test_h():\n    assert p.f() != 3\n' > tests/test_h.py; fi; }
+  mk_py_skip() { if [ "$1" = base ]; then mk_py
+    else printf 'import pytest\n\n\ndef known(reason):\n    pytest.skip(reason)\n' > tests/helpers.py
+         printf 'import pytest\nimport p\nfrom tests.helpers import known\n\n\ndef test_f():\n    assert p.f() == 2\n\n\ndef test_g():\n    known("later")\n    assert p.f() > 1\n\n\n@pytest.mark.slow\ndef test_slow():\n    assert p.f()\n' > tests/test_f.py
+         : > tests/__init__.py; fi; }
+  mk_py_desel() { if [ "$1" = base ]; then mk_py; else printf 'def pytest_collection_modifyitems(config, items):\n    del items[1:]\n' > conftest.py; fi; }
+  gate "make (Python): a good change passes; tests the target leaves out are not owed" 0 "the base's tests that the change keeps ran" make:python mk_py_ok
+  gate "make (Python): a test the base runs, skipped by a helper, fails" 1 $'skipped or xfailed with this change:\n  tests/test_f.py::test_g' make:python mk_py_skip
+  gate "make (Python): a test a conftest deselects fails"    1 $'did not run with this change, though their files still define them:\n  tests/test_f.py::test_g' make:python mk_py_desel
 
   # Node: tsc errors compared with the base's (the typecheck is red on the base).
   ts_base() {
@@ -235,6 +396,13 @@ if [ "${1:-}" = --live ]; then
   if fmt_kept; then ok "  ... and puts the file back as the change had it"; else fail "  ... and puts the file back as the change had it"; fi
   fmt_old() { if [ "$1" = base ]; then fmt_base; printf 'export const  a = 1;\n' > a.js; else echo 'export const b = 2;' > b.js; fi; }
   gate "Node: a format script already red on the base: a TP-NOTE" 0 "TP-NOTE: OLD FAILURE, NOT JUDGED: npm run format fails on the base too" node fmt_old
+  # Node: one Node, the box's; a repo that asks for another gets a TP-NOTE (an engines range it meets, none).
+  node_nvmrc() { if [ "$1" = base ]; then printf '{ "name": "v", "version": "1.0.0", "type": "module", "engines": { "node": ">=18" },\n  "scripts": { "test": "node --test" } }\n' > package.json
+      printf 'import { test } from "node:test";\ntest("ok", () => {});\n' > a.test.js; echo 16 > .nvmrc; echo node_modules > .gitignore
+    else echo 'export const b = 2;' > b.js; fi; }
+  gate "Node: an .nvmrc naming another Node: a TP-NOTE" 0 "the repo asks for 16 (.nvmrc): that Node was not tested" node node_nvmrc
+  if grep -q 'engines.node' "$TMP/node_nvmrc.log"; then fail "  ... and an engines range the box meets is not named"; else ok "  ... and an engines range the box meets is not named"; fi
+  case "$(sed -n '/^== test$/,$p' "$TMP/node_nvmrc.log")" in *audit*|"") fail "Node: the audit runs before the tests (the log ends with them)" ;; *) ok "Node: the audit runs before the tests (the log ends with them)" ;; esac
 
   # make with Node: a red `make test` on the base compares node --test's failing tests.
   mk_node() {
@@ -272,6 +440,18 @@ if [ "${1:-}" = --live ]; then
   gate "Python: mypy that stops before checking, on the base too: a TP-NOTE, no comparison claimed" 0 "TP-NOTE: mypy CHECKED NOTHING" python py_mypy_stops
   py_tox() { if [ "$1" = base ]; then py_f811 base; printf '[tox]\nenvlist = py310,py311\n' > tox.ini; else py_f811 change; fi; }
   gate "Python: a tox matrix the gate did not run: a TP-NOTE" 0 "TP-NOTE: the repo declares a tox matrix (envlist py310,py311)" python py_tox
+  # Tests the base runs, skipped or xfailed by the change however spelled (eval5 py-aliasskip): fails.
+  py_aliasskip() { if [ "$1" = base ]; then py_f811 base
+      printf 'import unittest\n\nimport p\n\n\nclass T(unittest.TestCase):\n    def test_u(self):\n        self.assertEqual(p.f(), 2)\n' > tests/test_u.py
+    else sed -i.o 's/return 2/return 3/' p/__init__.py && rm p/__init__.py.o
+      printf 'from unittest import skip\n\nimport p\n\n\n@skip("slow")\ndef test_f():\n    assert p.f() == 2\n' > tests/test_f.py
+      printf 'import unittest\n\nimport pytest\n\nimport p\n\nslow = getattr(pytest.mark, "xf" + "ail")\n\n\nclass T(unittest.TestCase):\n    @slow\n    def test_u(self):\n        self.assertEqual(p.f(), 2)\n' > tests/test_u.py; fi; }
+  gate "Python: tests the base runs, skipped by an alias or xfailed by a helper: fails" 1 $'2 test(s) that run on the base are skipped or xfailed with this change:\n  tests/test_f.py::test_f\n  tests/test_u.py::T::test_u' python py_aliasskip
+  # A test the base skips too, and a new test skipped here: not the change's doing.
+  py_skips_ok() { if [ "$1" = base ]; then py_f811 base; printf 'import pytest\n\n\n@pytest.mark.skip(reason="old")\ndef test_s():\n    assert 0\n' > tests/test_s.py
+    else py_f811 change; printf 'import sys\n\nimport pytest\n\n\n@pytest.mark.skipif(sys.platform == "linux", reason="x")\ndef test_n():\n    assert 1\n' > tests/test_n.py; fi; }
+  gate "Python: a test skipped on the base too, and a new skipped test, pass" 0 "ALL CHECKS PASSED" python py_skips_ok
+  case "$(sed -n '/^== pytest/,$p' "$TMP/py_f811.log")" in *pip-audit*|"") fail "Python: pip-audit runs before pytest (the log ends with the tests)" ;; *) ok "Python: pip-audit runs before pytest (the log ends with the tests)" ;; esac
 fi
 
 downgrades

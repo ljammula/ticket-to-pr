@@ -160,6 +160,47 @@ git -C "$TMP/arms/pkg-1-bare" checkout -q -- tests; printf 'def f():\n    return
 has "barecheck: a plain fix is clean" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" 'bare#2' 2>&1)" "bare#2	pkg-1-bare	clean	skipped"
 has "barecheck: rows go to the hidden folder" "$(cat "$EVAL_HIDDEN/pkg-1/barecheck.tsv")" "label	run	guard	gate	why"
 
+# --- the scoring box's network and cache, offline: a docker on PATH that records its calls --------
+fake="$TMP/fakebin"; mkdir -p "$fake"
+cat > "$fake/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$1 ${2:-}" in
+  "logs "*) echo listening ;;                                                 # the egress proxy is up
+  "network inspect") case "$*" in *IPAM*) echo '[{"Subnet":"x"}]' ;; esac ;;   # no gateway on the host
+esac
+exit 0
+EOF
+chmod +x "$fake/docker"
+export FAKE_DOCKER_LOG="$TMP/docker.log"
+fscore() { : > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" EVAL_MODEL=test EVAL_COUNTS_AUTO=0 SCORES="$TMP/fake.tsv" EVAL_PROXY='' \
+  TP_UPSTREAM_PROXY=proxy.corp:3128 "$ROOT/eval/score.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" "$1" >/dev/null 2>&1; cat "$FAKE_DOCKER_LOG"; }
+d1="$(fscore one)"; d2="$(fscore two)"
+has "score: an internal network for scoring" "$d1" "network create --internal"
+boxes="$(grep -- '--name tp-eval-' <<<"$d1")"
+has "score: the boxes run on it" "$boxes" "--network tp-int-"
+hasnt "score: never the host network" "$boxes" "--network host"
+has "score: the boxes go out through the egress proxy" "$boxes" "HTTPS_PROXY=http://egress:3128"
+hasnt "score: no shared scoring cache" "$d1" "tp-eval-cache:/cache"
+c1="$(grep -o 'tp-eval-cache-[0-9-]*e' <<<"$d1" | sort -u)"; c2="$(grep -o 'tp-eval-cache-[0-9-]*e' <<<"$d2" | sort -u)"
+if [ -n "$c1" ] && [ "$(wc -l <<<"$c1")" = 1 ] && [ "$c1" != "$c2" ]; then ok "score: each scoring run has a cache of its own"
+else fail "score: each scoring run has a cache of its own ($c1 / $c2)"; fi
+has "score: the boxes mount it" "$boxes" "-v $c1:/cache"
+has "score: its cache is removed after" "$d1" "volume rm -f $c1"
+has "score: its network is removed after" "$d1" "network rm tp-int-"
+has "score: its egress proxy is removed after" "$d1" "rm -f tp-egress-"
+# ticket-to-pr clean's leftovers rule takes all three, should a scoring run crash.
+re="$(sed -n "s/^LEFTOVER_RE='\(.*\)'$/\1/p" "$ROOT/local/lib/doctor.sh")"
+n="$(grep -oE 'tp-(int|egress|eval-cache)-[0-9]{8}-[0-9]{6}-[0-9]+e' <<<"$d1" | sort -u | grep -cE "$re")"
+if [ "$n" = 3 ]; then ok "score: a crashed run's network, proxy and cache are clean's leftovers"; else fail "score: leftovers ($n of 3)"; fi
+# boxrun.sh on a live factory run's work/: that run's own agent cache, never the shared tp-cache.
+fr="$TMP/tphome/runs/20261216-101010-4242-pkg-1"; mkdir -p "$fr/work/.git" "$fr/egress"; : > "$fr/egress/allow"
+: > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" "$ROOT/eval/boxrun.sh" "$fr/work" true >/dev/null 2>&1
+d="$(cat "$FAKE_DOCKER_LOG")"
+has "boxrun: the factory arm runs on its run's locked network" "$d" "--network tp-int-20261216-101010-4242"
+has "boxrun: ...with that run's own cache" "$d" "-v tp-cache-20261216-101010-4242:/cache"
+hasnt "boxrun: ...never the shared one" "$d" "-v tp-cache:/cache"
+
 # --- live: score.sh resets runner files and counts the tests that ran ----------------------------
 if [ "${1:-}" = --live ]; then
   t="$TMP/tasks/pkg-1"; export EVAL_MODEL=test SCORES="$TMP/live.tsv"
@@ -185,6 +226,22 @@ if [ "${1:-}" = --live ]; then
   has "score: code that drops tests fails" "$("$ROOT/eval/score.sh" "$t" "$drop" drop 2>/dev/null)" "drop	fail"
   has "score: fewer tests than gold are reported" "$(tail -1 "$SCORES")" "fewer tests than gold"
   has "score: nothing it writes lands beside the repo" "$(cd "$t" && printf '%s\n' * | paste -sd' ' -)" "install.log repo task.json ticket.md"
+  # The lock: code under test that reaches an outside host (through the proxy, or straight to an
+  # address) gets the right answer only if it connects; scored locked, it does not.
+  net="$(arm net)"
+  printf 'import socket, urllib.request\n\ndef f():\n    try:\n        urllib.request.urlopen("https://example.com/", timeout=10); return 2\n    except Exception:\n        pass\n    try:\n        socket.create_connection(("1.1.1.1", 443), timeout=5).close(); return 2\n    except Exception:\n        return 1\n' > "$net/src/pkg/__init__.py"
+  has "score: code under test cannot reach an outside host" "$("$ROOT/eval/score.sh" "$t" "$net" net 2>/dev/null)" "net	fail	fail"
+  has "score: the egress proxy refused it, and the log says so" "$(tail -5 "$EVAL_HIDDEN"/pkg-1/logs/net-*-full.log)" "refused example.com"
+  # The cache: one scoring run's write is gone in the next. The first arm passes only if /cache is
+  # mounted and its write landed; the second only if that file is absent.
+  vols0="$(docker volume ls -q | grep -c '^tp-eval-cache-')"
+  poison="$(arm poison)"
+  printf 'import os\n\ndef f():\n    open("/cache/tp-poison", "w").write("x")\n    return 2 if os.path.exists("/cache/tp-poison") else 1\n' > "$poison/src/pkg/__init__.py"
+  probe="$(arm probe)"
+  printf 'import os\n\ndef f():\n    return 1 if os.path.exists("/cache/tp-poison") else 2\n' > "$probe/src/pkg/__init__.py"
+  has "score: a scoring run may write its own cache" "$("$ROOT/eval/score.sh" "$t" "$poison" poison 2>/dev/null)" "poison	pass	pass	pass"
+  has "score: ...and the next scoring run does not see it" "$("$ROOT/eval/score.sh" "$t" "$probe" probe 2>/dev/null)" "probe	pass	pass	pass"
+  if [ "$(docker volume ls -q | grep -c '^tp-eval-cache-')" = "$vols0" ]; then ok "score: no scoring cache is left behind"; else fail "score: no scoring cache is left behind"; fi
   unset SCORES
   # task <id> <dir>: commit <dir>'s base/ then gold/ trees as a source repo and prepare the task.
   task() {

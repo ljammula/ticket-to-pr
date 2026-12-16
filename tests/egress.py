@@ -56,13 +56,14 @@ check("upstream_ip: any private refuses", e.upstream_ip(["93.184.216.34", "10.0.
 check("upstream_ip: metadata", e.upstream_ip(["169.254.169.254"]), None)
 check("upstream_ip: loopback v6", e.upstream_ip(["::1"]), None)
 
-async def via_upstream(ips):
-    """CONNECT internal.example.com:443 through egress.py chained to a fake upstream, with the name
-    resolving here to ips: (the status line the box gets, CONNECT lines the upstream saw, last log line)."""
+async def via_upstream(ips, answer=b"HTTP/1.1 200 OK"):
+    """CONNECT internal.example.com:443 through egress.py chained to a fake upstream that answers with
+    answer, with the name resolving here to ips: (the status line the box gets, CONNECT lines the
+    upstream saw, last log line)."""
     seen = []
     async def upstream(r, w):
         seen.append((await r.readuntil(b"\r\n\r\n")).split(b"\r\n", 1)[0].decode())
-        w.write(b"HTTP/1.1 200 OK\r\n\r\n"); await w.drain(); w.close()
+        w.write(answer + b"\r\n\r\n"); await w.drain(); w.close()
     up = await asyncio.start_server(upstream, "127.0.0.1", 0)
     px = await asyncio.start_server(e.handle, "127.0.0.1", 0)
     async def fake_resolve(host, port):
@@ -84,6 +85,15 @@ check("upstream: an unresolved name goes to the upstream", (st.split()[1], seen)
 check("upstream: and is logged unresolved-via-upstream", (last["decision"], last["ip"]), ("allow", "unresolved-via-upstream"))
 st, seen, last = asyncio.run(via_upstream(["93.184.216.34"]))
 check("upstream: a public name goes to the upstream", (st.split()[1], last["ip"]), ("200", "upstream"))
+# The dev's own proxy says no to a host the list allowed: its refusal, logged and answered apart from the lock's.
+st, seen, last = asyncio.run(via_upstream(["93.184.216.34"], b"HTTP/1.1 403 Forbidden"))
+check("upstream refused: logged as the upstream's refusal, with its status", (last["decision"], last["reason"], last["upstream_status"]),
+      ("deny", "upstream refused", "403"))
+check("upstream refused: the box is told it was the upstream proxy", st, "HTTP/1.1 502 Upstream Proxy Refused")
+st, seen, last = asyncio.run(via_upstream(["93.184.216.34"], b"garbage"))
+check("upstream refused: an odd answer is a refusal too, status unknown", (last["reason"], last["upstream_status"]), ("upstream refused", "?"))
+st, seen, last = asyncio.run(via_upstream(["93.184.216.34"], b"HTTP/1.1 2000 OK"))
+check("upstream refused: only 200 counts as yes", (last["reason"], last["upstream_status"]), ("upstream refused", "?"))
 
 os.remove(f"{d}/allow")
 check("missing file allows nothing", decide("api.anthropic.com"), None)

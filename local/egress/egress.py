@@ -21,7 +21,9 @@ Rules (each closes a known bypass of agent sandbox proxies):
     link-local, multicast and reserved addresses are refused unless the entry is host:port
   - through UPSTREAM_PROXY too: a name that resolves here to any such address is refused; one that
     does not resolve here (usual behind a corporate proxy) goes to the upstream by name, logged as
-    ip "unresolved-via-upstream": the upstream then decides where it lands
+    ip "unresolved-via-upstream": the upstream then decides where it lands; when the upstream
+    refuses a listed host, the log says reason "upstream refused" (not the list's refusal) and the
+    box gets 502 Upstream Proxy Refused
   - every decision is logged as one JSON line with bytes each way
 """
 import asyncio, ipaddress, json, os, re, socket, sys, time
@@ -201,9 +203,12 @@ async def handle(cr, cw):
             uw.write(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
             await uw.drain()
             resp = await asyncio.wait_for(ur.readuntil(b"\r\n\r\n"), 30)
-            if b" 200" not in resp.split(b"\r\n", 1)[0]:
-                log(decision="deny", reason="upstream refused", host=host)
-                cw.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+            status = resp.split(b"\r\n", 1)[0].split(b" ")
+            code = status[1].decode("latin-1") if len(status) > 1 and re.fullmatch(rb"\d{3}", status[1]) else "?"
+            if code != "200":
+                # The list allowed it; the dev's own proxy said no: not the lock's refusal, so kept apart.
+                log(decision="deny", reason="upstream refused", host=host, port=port, upstream_status=code)
+                cw.write(b"HTTP/1.1 502 Upstream Proxy Refused\r\n\r\n")
                 return
         else:
             ok = [i for i in ips if kind == "private" or public_ip(i)]

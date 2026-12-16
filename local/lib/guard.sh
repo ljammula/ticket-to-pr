@@ -11,8 +11,10 @@ GIT_META='(^|/)\.gitattributes$|^\.gitmodules$'
 TEST_FILE='(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?|(^|/)__tests__/[^/]*\.[cm]?[jt]sx?|(Test|Tests|IT|TestCase)\.(java|kt)|(^|/)src/test/.*\.(java|kt|scala|groovy))$'
 DOC_FILES=(':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst')   # not checked for skip markers
 # Skipped, focused, expected-to-fail or pending tests in Go, Python, JS and JUnit. Jasmine's
-# fit/xit need a quoted name next, so model.fit( and def fit( are not tests.
-SKIP_ADDED='\bt\.Skip|pytest\.(mark\.(skip|xfail)|skip\(|xfail\(|(skip|xfail)\.Exception)|unittest\.(skip|expectedFailure)|@expectedFailure|\.skipTest\(|\bSkipTest\b|\b(Skipped|XFailed)\(|\b(it|test|describe|context|suite)(\.concurrent)?\.(skip|only|todo)\b|@(Disabled[A-Za-z]*|Ignore)\b|(^|[^.[:alnum:]_])[xf](it|test|describe|context)\([[:space:]]*'"['\"\`]"
+# fit/xit need a quoted name next, so model.fit( and def fit( are not tests. Python's skips by an
+# imported name too (from unittest import skip; from pytest import mark): the gate's rerun on the
+# base is the real check, this tells the agent early.
+SKIP_ADDED='\bt\.Skip|pytest\.(mark\.(skip|xfail)|skip\(|xfail\(|(skip|xfail)\.Exception)|unittest\.(skip|expectedFailure)|@expectedFailure|\bskipTest\(|^[[:space:]]*from[[:space:]]+(unittest|pytest)[.[:alnum:]_]*[[:space:]]+import[[:space:]].*\b(skip|xfail|expectedFailure)\b|(^|[^.[:alnum:]_])mark\.(skip|xfail)|^[[:space:]]*@(skip(If|Unless)?|xfail)\b|\bSkipTest\b|\b(Skipped|XFailed)\(|\b(it|test|describe|context|suite)(\.concurrent)?\.(skip|only|todo)\b|@(Disabled[A-Za-z]*|Ignore)\b|(^|[^.[:alnum:]_])[xf](it|test|describe|context)\([[:space:]]*'"['\"\`]"
 # pytest.importorskip: fine in a new test file (an optional dependency), refused anywhere else,
 # where it can skip tests that ran before (a conftest's skips its whole folder).
 IMPORTORSKIP='\bimportorskip\b'

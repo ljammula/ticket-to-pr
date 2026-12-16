@@ -35,9 +35,13 @@
 #   run: the folder scored (a factory run's id): eval/compare.py --runs counts that run's layers only.
 # Settings: EVAL_MODEL (the model the arm's agent ran: recorded, so arms on different models are
 # not compared by mistake), AGENT_SECONDS or AGENT_MINUTES (the bare arm's wall time),
-# EVAL_TIMEOUT (seconds per test run, default 900), EVAL_NET (docker network, default host),
-# EVAL_PROXY (the proxy the scoring box uses to fetch modules; default TP_UPSTREAM_PROXY, else
+# EVAL_TIMEOUT (seconds per test run, default 900), EVAL_PROXY (the upstream proxy, host:port, the
+# scoring run's egress proxy goes through to fetch modules; default TP_UPSTREAM_PROXY, else
 # HTTPS_PROXY, else none; set it empty for none), EVAL_HIDDEN (where prepare.sh put the hidden tests).
+# The boxes run as the factory's gate does: on an internal network whose only way out is the egress
+# proxy (local/lib/egress.sh, the gate's allowlist: the registries, the repo's allow-hosts, yours),
+# with a cache volume of their own, made for this scoring run and removed after it: an arm's code
+# runs in them and must reach nothing else, nor leave anything a later arm's scoring would run.
 # Internal (validate.sh): EVAL_COUNTS_OUT=<file> writes this tree's test counts there instead of
 # comparing; EVAL_COUNTS_AUTO=0 does not score the gold commit when counts.tsv is missing.
 set -euo pipefail
@@ -45,16 +49,17 @@ EVAL="$(cd "$(dirname "$0")" && pwd)"; KIT="${EVAL%/eval}"
 task="$(cd "${1:?usage: eval/score.sh <task-dir> <tree-dir> <label>}" && pwd)"; tree="${2:?}"; label="${3:?}"
 # shellcheck source=local/lib/box.sh
 . "$KIT/local/lib/box.sh"
+# shellcheck source=local/lib/egress.sh
+. "$KIT/local/lib/egress.sh"
 # shellcheck source=local/lib/guard.sh
 . "$KIT/local/lib/guard.sh"
 # shellcheck source=local/lib/redbase.sh
 . "$KIT/local/lib/redbase.sh"
 # shellcheck source=eval/lib.sh
 . "$EVAL/lib.sh"
-BOX_CACHE="${EVAL_CACHE:-tp-eval-cache}"   # its own: never the agents' or the gate's cache
-limit="${EVAL_TIMEOUT:-900}"; net="${EVAL_NET:-host}"
-proxy="${EVAL_PROXY-${TP_UPSTREAM_PROXY:-${HTTPS_PROXY:-}}}"
-case "$proxy" in ''|*://*) ;; *) proxy="http://$proxy" ;; esac   # TP_UPSTREAM_PROXY is host:port
+limit="${EVAL_TIMEOUT:-900}"
+# The egress proxy chains to host:port (egress.py's UPSTREAM_PROXY): drop a scheme and a trailing /.
+up="${EVAL_PROXY-${TP_UPSTREAM_PROXY:-${HTTPS_PROXY:-}}}"; up="${up#*://}"; TP_UPSTREAM_PROXY="${up%/}"
 model="${EVAL_MODEL:-unknown}"
 [ "$model" != unknown ] || echo "warning: EVAL_MODEL is not set: this row's model is recorded as unknown" >&2
 # The hidden tests: in the task folder for tasks prepared before they moved out of it.
@@ -66,7 +71,16 @@ scores="${SCORES:-$hid/scores.tsv}"; logs="$hid/logs"
 [ ! -f "$task/task.json" ] || ! jq -e '.commit // .clone' "$task/task.json" >/dev/null 2>&1 \
   || echo "warning: $task/task.json names the gold commit: run eval/validate.sh to move it to $hid" >&2
 t0=$(date +%s); stamp="$(date +%Y%m%d-%H%M%S)-$$"
-tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+# This scoring run's network, proxy and cache are named for its stamp (tp-int-<stamp>e, tp-egress-..,
+# tp-eval-cache-..): what a crash leaves, ticket-to-pr clean removes; while it runs, clean leaves it.
+lock="${stamp}e"; BOX_CACHE="tp-eval-cache-$lock"; net=""
+tmp="$(mktemp -d)"
+cleanup() {
+  [ -z "$net" ] || egress_down "$tmp" "$lock"
+  docker volume rm -f "$BOX_CACHE" >/dev/null 2>&1 || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT; trap 'exit 130' INT TERM
 s="$tmp/tree"; mkdir -p "$s" "$logs"
 
 # The base, committed, so git can say what the arm changed.
@@ -185,8 +199,13 @@ for c in "$hcmd" "$fcmd"; do
   case "$c" in 's=0; (exit $s)'|'') echo "no test command for $(basename "$task") (test_cmd in local/lib/redbase.sh gave '$c')" >&2; exit 1 ;; esac
 done
 
-env_args=(-e LINT_BASE=HEAD)
-[ -z "$proxy" ] || env_args+=(-e "HTTPS_PROXY=$proxy" -e "https_proxy=$proxy" -e "HTTP_PROXY=$proxy" -e "http_proxy=$proxy" -e "NO_PROXY=localhost,127.0.0.1")
+# The gate's network: internal, out only through the egress proxy and the gate phase's allowlist
+# (the repo's allow-hosts as the base has them: never the arm's).
+git -C "$task/repo" show HEAD:.ticket-to-pr/allow-hosts > "$tmp/repo-hosts" 2>/dev/null || : > "$tmp/repo-hosts"
+repo_hosts "$tmp/repo-hosts" > "$tmp/allow-hosts"
+net="$(egress_up "$tmp" "$lock")" || { net=""; echo "no egress proxy for scoring: nothing scored" >&2; exit 1; }
+egress_allow "$tmp" gate; egress_env
+env_args=(-e LINT_BASE=HEAD "${EGRESS_ENV[@]}")
 ensure_cache "$BOX_CACHE" >/dev/null
 mkdir -p "$tmp/home"; : > "$tmp/counts"
 
@@ -217,6 +236,7 @@ run() {  # run <name> <command>: one box run; prints pass | fail | build_fail | 
   else echo fail; fi
 }
 h="$(run hidden "$hcmd")"; f="$(run full "$fcmd")"
+{ echo "# network (egress proxy, both runs):"; egress_summary "$tmp"; } >> "$logs/$label-$stamp-full.log"
 
 # Fewer tests ran than in the gold commit's scoring: something kept tests from being collected.
 if [ -n "${EVAL_COUNTS_OUT:-}" ]; then

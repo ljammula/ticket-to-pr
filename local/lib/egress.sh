@@ -257,7 +257,7 @@ egress_summary() {
   [ -s "$log" ] || { echo "no connections"; return; }
   jq -rs '
     (map(select(.decision=="allow")) | group_by(.host) | map("allowed \(.[0].host): \(length)x, \(map(.up)|add) B up\(if any(.[]; .ip == "unresolved-via-upstream") then " (not resolvable here: the upstream proxy chose the address)" else "" end)") | .[]),
-    (map(select(.decision=="deny")) | group_by(.host // .target // .reason) | map("refused \(.[0].host // .[0].target // "-") (\(.[0].reason)): \(length)x") | .[])
+    (map(select(.decision=="deny")) | group_by([.host // .target // "-", .reason]) | map("refused \(.[0].host // .[0].target // "-") (\(.[0].reason)): \(length)x") | .[])
   ' "$log"
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034  # AGENT_ENV and AGENT_CMD are read by run.sh, which sources this file
-# Codex CLI. Sign-in: `codex login` on this Mac; the box gets a copy of ~/.codex/auth.json and a
-# refresh made inside the box is handed back, so this Mac stays signed in.
+# Codex CLI. Sign-in: `codex login` on this Mac; the box gets a copy of ~/.codex/auth.json. Nothing
+# the box wrote ever comes back to this Mac: after a refresh inside the box, run codex login again.
 # The contract every agent file meets is in local/agents/README.md.
 
 agent_check() {
@@ -36,28 +36,14 @@ agent_command() {  # agent_command <prompt>
   AGENT_CMD+=("$1")
 }
 
-# codex_account <file>: the sign-in's account (ChatGPT account id, or API key), or nothing.
-codex_account() { jq -er '[.tokens.account_id // "", .OPENAI_API_KEY // ""] | select(.[0] != "" or .[1] != "") | @json' "$1" 2>/dev/null; }
-
 agent_finish() {  # agent_finish <home> <run>
-  # Only when the box refreshed it, so a newer sign-in on this Mac is never overwritten. The box
-  # wrote it, so it comes back only as a plain JSON file of the same account: a link (to a file
-  # of this Mac's) or another account's sign-in (this Mac's codex would then work for someone
-  # else) stays out. A .codex the box made a link (to this Mac's ~/.codex) is never read through.
-  local got="$2/.auth.new"
-  rm -rf "$got"
-  if ! box_path_ok "$1" .codex; then
-    say "warning: the box made .codex a link: not followed, ~/.codex/auth.json is unchanged"
-  else mv "$1/.codex/auth.json" "$got" 2>/dev/null || true; fi   # the rename takes a link, not its target
-  if [ -L "$got" ] || { [ -e "$got" ] && [ ! -f "$got" ]; }; then
-    say "warning: the box left .codex/auth.json as something other than a file: ~/.codex/auth.json is unchanged"
-  elif [ -f "$got" ] && ! cmp -s "$got" "$2/.auth.orig"; then
-    if [ -n "$(codex_account "$2/.auth.orig")" ] && [ "$(codex_account "$got")" = "$(codex_account "$2/.auth.orig")" ]; then
-      ( umask 077; cp "$got" "$HOME/.codex/auth.json.tp-new" ) && mv "$HOME/.codex/auth.json.tp-new" "$HOME/.codex/auth.json"
-    else
-      say "warning: the box left a Codex sign-in that is not a refresh of yours (not JSON, or another account): ~/.codex/auth.json is unchanged"
-    fi
+  # The box controls its copy, so it is never written back to ~/.codex (it could plant tokens or
+  # settings there). A copy that changed means Codex refreshed the sign-in inside the box, which may
+  # end this Mac's: say so. Compared only as a plain file reached through no link.
+  if box_path_ok "$1" .codex/auth.json && [ -f "$1/.codex/auth.json" ] && [ ! -L "$1/.codex/auth.json" ] &&
+     ! cmp -s "$1/.codex/auth.json" "$2/.auth.orig"; then
+    say "note: Codex refreshed its sign-in inside the box; ~/.codex/auth.json is unchanged (the box's copy is never taken). If codex says your sign-in expired, run codex login on this Mac"
   fi
   box_rm "$1" .codex || true   # a link there goes, its target stays
-  rm -rf "$2/.auth.orig" "$got"
+  rm -rf "$2/.auth.orig"
 }

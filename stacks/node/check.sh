@@ -141,7 +141,43 @@ eslint_new() {
   if [ -n "$new" ]; then echo "new ESLint errors:"; echo "$new"; return 1; fi
   echo "no new ESLint errors in the changed files"
 }
+# node_version_note: the Node the repo asks for (.nvmrc, .node-version, engines.node) when this
+# box's Node is not it, as one line, or nothing: the gate runs one Node, the box's.
+node_version_note() {
+  # shellcheck disable=SC2016  # JavaScript
+  node -e 'const fs = require("fs"), have = process.versions.node.split(".").map(Number)
+    const lts = { argon: 4, boron: 6, carbon: 8, dubnium: 10, erbium: 12, fermium: 14, gallium: 16, hydrogen: 18, iron: 20, jod: 22, krypton: 24 }
+    const cmp = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2])
+    const bump = (v, i) => v.map((x, j) => j < i ? x : j === i ? x + 1 : 0)
+    function holds(c) {   // one comparator (>=18, ^20.1, 22.x, ~1.2) against the box: one we cannot read holds
+      const m = /^(\^|~|>=|<=|>|<|=)?\s*v?(\d+|[x*])(?:\.(\d+|[x*]))?(?:\.(\d+|[x*]))?$/i.exec(c)
+      if (!m) return true
+      const p = [m[2], m[3], m[4]], n = p.findIndex(x => x === undefined || /[x*]/i.test(x)), set = n < 0 ? 3 : n
+      const lo = p.map((x, i) => i < set ? +x : 0), up = set ? bump(lo, set - 1) : [Infinity, 0, 0]
+      switch (m[1] || "=") {
+        case ">=": return cmp(have, lo) >= 0
+        case ">": return set === 3 ? cmp(have, lo) > 0 : cmp(have, up) >= 0
+        case "<": return cmp(have, lo) < 0
+        case "<=": return set === 3 ? cmp(have, lo) <= 0 : cmp(have, up) < 0
+        case "~": return cmp(have, lo) >= 0 && cmp(have, bump(lo, set >= 2 ? 1 : 0)) < 0
+        case "^": { const i = lo.findIndex((x, j) => j < set && x); return cmp(have, lo) >= 0 && cmp(have, bump(lo, i < 0 ? Math.max(set - 1, 0) : i)) < 0 }
+        default: return set === 3 ? cmp(have, lo) === 0 : cmp(have, lo) >= 0 && cmp(have, up) < 0
+      }
+    }
+    const meets = r => r.split("||").some(part => part.trim().replace(/^(\S+)\s+-\s+(\S+)$/, ">=$1 <=$2")
+      .replace(/(>=|<=|>|<|=|\^|~)\s+/g, "$1").split(/\s+/).filter(Boolean).every(holds))
+    const asks = []
+    for (const f of [".nvmrc", ".node-version"]) {
+      let v; try { v = fs.readFileSync(f, "utf8").split("\n")[0].trim() } catch (e) { continue }
+      const m = /^v?(\d+)/.exec(v), name = /^lts\/([a-z]+)$/i.exec(v), major = m ? +m[1] : name && lts[name[1].toLowerCase()]
+      if (major && major !== have[0]) asks.push(v + " (" + f + ")")
+    }
+    const range = String((require("./package.json").engines || {}).node || "").trim()
+    if (range && !meets(range)) asks.push(range + " (package.json engines.node)")
+    if (asks.length) console.log("the gate ran Node " + process.versions.node + ", the repo asks for " + asks.join(" and ") + ": that Node was not tested")'
+}
 [ -n "$base" ] || echo "no base revision ($LINT_BASE not found): lint judges the whole repo, old issues included"
+nv="$(node_version_note || true)"; [ -z "$nv" ] || note "$nv"
 
 if [ -f pnpm-lock.yaml ]; then pm=pnpm; install=(pnpm install --frozen-lockfile)
 elif [ -f yarn.lock ]; then pm=yarn; install=(yarn install --immutable)
@@ -151,6 +187,16 @@ fi
 
 step "install ($pm)"
 "${install[@]}"
+
+# Here, not last: the log's end, which the PR shows, is then the tests' outcome.
+step "ADVISORY: audit (production dependencies, high and above; reports, never fails the gate)"
+ast=0
+case "$pm" in
+  npm) npm audit --omit=dev --audit-level=high || ast=$? ;;
+  pnpm) pnpm audit --prod --audit-level high || ast=$? ;;
+  yarn) yarn npm audit --environment production --severity high || ast=$? ;;
+esac
+[ "$ast" = 0 ] || note "ADVISORY: the audit found vulnerabilities or could not run (exit $ast, in the gate log); the gate goes on. Fix them in their own ticket."
 
 step "lint (the repo's script; a failure counts only if the base passes it)"
 if ! has_script lint; then echo "no lint script"
@@ -197,14 +243,5 @@ if has_script build; then $pm run build; else echo "no build script"; fi
 step "test"
 has_script test || { echo "package.json has no test script"; exit 1; }
 $pm test
-
-step "ADVISORY: audit (production dependencies, high and above; reports, never fails the gate)"
-ast=0
-case "$pm" in
-  npm) npm audit --omit=dev --audit-level=high || ast=$? ;;
-  pnpm) pnpm audit --prod --audit-level high || ast=$? ;;
-  yarn) yarn npm audit --environment production --severity high || ast=$? ;;
-esac
-[ "$ast" = 0 ] || note "ADVISORY: the audit found vulnerabilities or could not run (exit $ast, in the gate log); the gate goes on. Fix them in their own ticket."
 
 echo; echo "ALL CHECKS PASSED"

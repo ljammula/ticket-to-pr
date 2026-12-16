@@ -78,12 +78,14 @@ safe_hosts() {
     END { if (n > 8) out = out ", " (n - 8) " more"; if (odd) out = out (out != "" ? ", " : "") odd " odd name(s)"; printf "%s", out }'
 }
 
-# net_hosts <egress summary>: "reached `a`, `b`; refused `c`" from egress_summary's lines.
+# net_hosts <egress summary>: "reached `a`, `b`; refused `c`" from egress_summary's lines, and
+# "; your upstream proxy refused `d`" for hosts the list allowed and the dev's own proxy did not.
 net_hosts() {
-  local ok no
+  local ok no up
   ok="$(sed -n 's/^allowed \([^ ]*\): .*/\1/p' "$1" 2>/dev/null | safe_hosts)"
-  no="$(sed -n 's/^refused \([^ ]*\) .*/\1/p' "$1" 2>/dev/null | safe_hosts)"
-  printf 'reached %s; refused %s' "${ok:-none}" "${no:-none}"
+  no="$(grep -v ' (upstream refused): ' "$1" 2>/dev/null | sed -n 's/^refused \([^ ]*\) .*/\1/p' | safe_hosts)"
+  up="$(sed -n 's/^refused \([^ ]*\) (upstream refused): .*/\1/p' "$1" 2>/dev/null | safe_hosts)"
+  printf 'reached %s; refused %s%s' "${ok:-none}" "${no:-none}" "${up:+; your upstream proxy refused $up}"
 }
 
 # gate_notes <gate log>: each "TP-NOTE: " line the stack gate printed (a check it skipped or

@@ -1,7 +1,9 @@
 # eval: the factory against a bare agent, on your own repos' history
 
-Each task is a real commit: the agent gets the code before it and a ticket written from it, and is
-scored by the commit's own tests, which it never sees. The same agent runs twice: once through the
+Each task is a real commit: the agent gets the code before it and a ticket a person wrote from it,
+and is scored by the commit's own tests, which it never sees. Nothing here writes the ticket:
+`prepare.sh` stops (exit 3) until you have. Writing one per task, from the gold diff, is the main
+setup cost of an eval: budget for it per task. The same agent runs twice: once through the
 factory (`local/run.sh --agent external`: kit, guard, gate, one retry, red on base) and once bare
 (a plain clone and the ticket). `compare.py` says whether the gap is real.
 
@@ -25,7 +27,8 @@ eval/compare.py --margin 0.10 --runs $TP_HOME/runs --confirmed-catches confirmed
   --false-blocks false-blocks.tsv tasks/*/
 ```
 
-**Writing the ticket.** Write it as a good issue from the gold diff (`gold.patch` in the hidden
+**Writing the ticket (by hand, every task).** A human writes each ticket; no script does.
+`prepare.sh` without a `"ticket"` leaves a TODO ticket and exits 3. Write it as a good issue from the gold diff (`gold.patch` in the hidden
 folder): the behaviour wanted, the public names and signatures the hidden tests call (or they
 cannot compile), acceptance criteria. No code, no test names. Skip commits whose tests pin
 private helpers: no issue could ask for them.
@@ -137,18 +140,23 @@ still catch up to 1 − 0.05^(1/n) of them: 8% after 35 runs, 5.3% after 55; sho
 run what a layer must catch to earn its cost, and retire a layer only if it costs time (or false
 blocks) and its upper bound is below that. Point `--runs` at a folder holding only the eval's runs.
 
-**Settings.** `EVAL_PROXY`: the proxy the scoring box (and the bare arm's `boxrun.sh`) fetches
-modules through. Default: `TP_UPSTREAM_PROXY` (host:port), else `HTTPS_PROXY`, else none; set it
-empty for none. `EVAL_NET` (scoring network, default `host`), `EVAL_TIMEOUT` (seconds per test run,
+**Settings.** `EVAL_PROXY`: the upstream proxy the scoring run's egress proxy (and the bare arm's
+`boxrun.sh` box) fetches modules through. Default: `TP_UPSTREAM_PROXY` (host:port), else `HTTPS_PROXY`, else none; set it
+empty for none. `EVAL_TIMEOUT` (seconds per test run,
 default 900), `EVAL_HIDDEN` (above), `EVAL_ARM_NET` (the bare arm's network, default `bridge`), `EVAL_GATE=0`
 (`barecheck.sh`: the guard only, no gate).
 Internal, set by `validate.sh`: `EVAL_COUNTS_OUT` (write the tree's test counts there),
 `EVAL_COUNTS_AUTO=0` (do not score the gold commit when its counts are missing).
 
-**Two networks, three caches.** `boxrun.sh` on a live factory run's `work/` runs in that run's
+**Networks and caches.** `boxrun.sh` on a live factory run's `work/` runs in that run's
 locked network (its egress proxy and allowlist; every host lands in the run's `egress/` log) with
-the agents' cache, as an in-box agent would. On any other folder (the bare arm) it runs on an open
-network with its own cache. Scoring has its own cache too. An in-box agent (`--agent claude`,
+that run's own agent cache (`tp-cache-<stamp>`, removed when the run ends), as an in-box agent
+would. On any other folder (the bare arm) it runs on an open network with its own cache
+(`tp-eval-arm-cache`, shared by the bare runs). Scoring is locked like the factory's gate: each
+`score.sh` run makes its own internal network and egress proxy (the gate's allowlist: registries,
+the base's `.ticket-to-pr/allow-hosts`, your `$TP_HOME/allow-hosts`) and a fresh cache volume, and
+removes all three when it ends, so an arm's code under test reaches nothing else and leaves nothing
+for the next arm's scoring. The hosts it reached or was refused are at the end of the run's `full` log. An in-box agent (`--agent claude`,
 `codex`...) needs no `boxrun.sh`: it works in the locked box already.
 
 **validate.sh's gate check** runs `--gate-only` on the untouched base. When it fails, that is the
@@ -157,7 +165,7 @@ note it in `onboarding.md`, rerun with `EVAL_GATE_ONLY=1`. Both results are kept
 
 **Limits.** It measures one thing: does the change pass tests a maintainer wrote for the same
 issue. Not code quality, not review effort, not tests the agent wrote. The ticket text is written by
-a person or an LLM from the answer, so it can leak or omit; read it before you trust a task. Hidden
+a person from the answer, so it can leak or omit; have someone else read it before you trust a task. Hidden
 tests can reject a correct change that chose another error message or name. A handful of tasks
 proves nothing: read the width of the difference's interval before its middle. Tasks from public
 repos may be in the model's training data; your private repos are the better test.

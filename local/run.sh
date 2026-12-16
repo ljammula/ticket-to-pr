@@ -18,7 +18,8 @@
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
 # For each ticket:
-#   1. a fresh clone of <repo-dir> at its default branch (origin's, after a fetch), with the kit:
+#   1. a fresh clone of <repo-dir>'s default branch (origin's, after a fetch; that branch's history
+#      only), with the kit:
 #      the repo's local kit (.ticket-to-pr/kit/, copied in and never committed), or the one
 #      committed on that branch
 #   2. a plan, unless the ticket says "plan: skip": an agent writes one (HumanLayer's rpi,
@@ -159,10 +160,13 @@ worktree_tree() {
 # commit would carry a pointer to a commit nobody can fetch, and none of the files in it.
 gitlinks() { git -C "$1" diff --no-renames --raw "$2" "$3" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print }'; }
 
-# refused_since <log.jsonl> <lines>: the hosts the egress proxy refused after the log's first <lines>.
+# refused_since <log.jsonl> <lines> [upstream]: the hosts the egress proxy refused after the log's first
+# <lines>; with upstream, only those the dev's own upstream proxy refused (the list allowed them),
+# without, only the list's refusals.
 refused_since() {
   [ -s "$1" ] || return 0
-  tail -n +"$(( $2 + 1 ))" "$1" | jq -r 'select(.decision == "deny") | (.host // .target // "-")' 2>/dev/null | safe_hosts
+  tail -n +"$(( $2 + 1 ))" "$1" | jq -r --arg up "${3:-}" 'select(.decision == "deny")
+    | select((.reason == "upstream refused") == ($up != "")) | (.host // .target // "-")' 2>/dev/null | safe_hosts
 }
 
 # A failure the gate judged in its log: a stack gate's verdict on the change, or a test that ran and
@@ -181,9 +185,14 @@ gate_infra() {
     124) why="it ran past its time limit (TP_GATE_TIMEOUT=${GATE_TIMEOUT}s)" ;;
     137) why="it was killed (exit 137): out of memory (TP_BOX_MEMORY or .ticket-to-pr/memory, now $BOX_MEMORY), or past its time limit" ;;
   esac; fi
+  local judged=0 up; grep -qE "$JUDGED" "$2/gate.log" 2>/dev/null && judged=1
   hosts="$(refused_since "$2/egress/log.jsonl" "$3")"
-  if [ -n "$hosts" ] && { [ -n "$why" ] || ! grep -qE "$JUDGED" "$2/gate.log" 2>/dev/null; }; then
+  if [ -n "$hosts" ] && { [ -n "$why" ] || [ "$judged" = 0 ]; }; then
     why="${why:+$why; }the network lock refused $hosts (if the gate needs them: .ticket-to-pr/allow-hosts as committed on the default branch, or your checkout's copy when the repo keeps a local kit, never the agent's; or $TP_HOME/allow-hosts)"
+  fi
+  up="$(refused_since "$2/egress/log.jsonl" "$3" upstream)"
+  if [ -n "$up" ] && { [ -n "$why" ] || [ "$judged" = 0 ]; }; then
+    why="${why:+$why; }your upstream proxy (TP_UPSTREAM_PROXY) refused $up, which the lock allowed: ask whoever runs that proxy, allow-hosts will not help"
   fi
   printf '%s' "$why"
 }
@@ -192,7 +201,7 @@ gate_infra() {
 # whether the agent's sign-in is out (agent_prepare ran, agent_finish not yet).
 CUR_STAMP="" CUR_RUN="" CUR_HOME="" CUR_PROJ="" CUR_COMPOSE="" CUR_FINISH=0
 
-# run_cleanup: take down what the run in progress started: the agent's sign-in handed back first,
+# run_cleanup: take down what the run in progress started: the agent's sign-in taken out first,
 # then its containers (each named tp-<what>-<stamp>), the egress proxy and internal network, the
 # repo's services and the run's own cache volumes. Safe to call again.
 run_cleanup() {
@@ -235,15 +244,22 @@ take_note() {
 # git directory, which lives outside <work>. What had <work> (the agent, a service that binds it) may
 # have put a .git, .GIT, link or gitfile of its own there, aiming this Mac's git at a config it wrote
 # (core.fsmonitor runs a program). Called after each box and service, before the host's git reads <work>.
-git_home() { rm -rf "${1:?}/.git"; printf 'gitdir: %s\n' "$2" > "$1/.git"; }
+# A nested .git (any case, at a submodule's path or anywhere below) goes too: this Mac's git would
+# otherwise run git in it, under its config. rm -rf takes a link itself, never its target.
+git_home() {
+  rm -rf "${1:?}/.git"
+  find "$1" -mindepth 2 -iname .git -prune -exec rm -rf {} + 2>/dev/null || true
+  printf 'gitdir: %s\n' "$2" > "$1/.git"
+}
 
-# git_safe: this process's git (gh's too) runs no hook, no fsmonitor and no untracked cache, whatever
-# a repo's config says: GIT_CONFIG_* beats every config file. Once per process.
+# git_safe: this process's git (gh's too) runs no hook, no fsmonitor and no untracked cache, and never
+# looks into a submodule's folder (a nested repo the box made there), whatever a repo's config says:
+# GIT_CONFIG_* beats every config file. Once per process.
 GIT_SAFE=0
 git_safe() {
   [ "$GIT_SAFE" = 0 ] || return 0
   local n="${GIT_CONFIG_COUNT:-0}" kv
-  for kv in core.hooksPath=/dev/null core.fsmonitor= core.untrackedCache=false; do
+  for kv in core.hooksPath=/dev/null core.fsmonitor= core.untrackedCache=false diff.ignoreSubmodules=all; do
     export "GIT_CONFIG_KEY_$n=${kv%%=*}" "GIT_CONFIG_VALUE_$n=${kv#*=}"; n=$((n + 1))
   done
   export GIT_CONFIG_COUNT="$n"; GIT_SAFE=1
@@ -364,11 +380,17 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   fi
   # The clone's git directory stays out of the work folder, which the agent and the repo's services
   # (a bind of ..) can write: only the gitfile git_home writes is there (the box gets a scratch copy).
+  # It holds the base branch's history only, fetched over git's pack protocol: a plain clone of a
+  # local repo copies all its objects (other branches, the stash, commits a reset dropped, such as
+  # an old .env), and the box would read them. No tags, no other branch, no reflog.
   local gitd; gitd="$(cd "$run" && pwd -P)/git"
-  git clone -q --no-hardlinks --separate-git-dir="$gitd" "$repo" "$work"; git_home "$work" "$gitd"
-  [ -z "$origin" ] || git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*"
+  mkdir -p "$work"; git init -q --separate-git-dir="$gitd" "$work"; git_home "$work" "$gitd"
+  if ! git -C "$work" fetch -q --no-tags "$repo" "+refs/$([ -n "$origin" ] && echo remotes/origin || echo heads)/$default:refs/remotes/origin/$default" ||
+     ! git -C "$work" cat-file -e "$base^{commit}" 2>/dev/null; then
+    say "NOT DONE $ticket: could not copy $default from $repo"; rm -rf "$run"; return 1
+  fi
+  git -C "$work" remote add origin "${origin:-$repo}"
   git -C "$work" checkout -q --detach "$base"
-  [ -z "$origin" ] || git -C "$work" remote set-url origin "$origin"
   # Push where the checkout pushes: a repo may fetch over one URL (a read-only deploy key) and
   # push over another (git remote set-url --push origin <url>).
   local push_url; push_url="$(git -C "$repo" remote get-url --push origin 2>/dev/null || true)"
@@ -496,9 +518,12 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
       end_run; say "NOT DONE $tid: the agent replaced a kit folder with a link (see above): nothing of it is used. Work kept in $run"; return 1
     fi
   }
-  # Hand the agent's sign-in back (a refresh inside the box would otherwise log this Mac out),
-  # take it out of the box's home, and stop the services, the network and the run's caches.
-  end_run() { run_cleanup; }
+  # Read the box's sign-in for the leak check (a refresh there made new tokens), take it out of the
+  # box's home (agent_finish), and stop the services, the network and the run's caches.
+  end_run() {
+    [ "$CUR_FINISH" != 1 ] || secrets_add "$home" "$run" ${env_args[@]+"${env_args[@]}"}
+    run_cleanup
+  }
   # take <name> <dest>: move an agent's note file out of the work tree (take_note).
   take() { take_note "$work/$1" "$2"; }
 

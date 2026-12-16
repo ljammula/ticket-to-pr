@@ -6,7 +6,8 @@
 #
 # <dir> a live factory run's work folder ($TP_HOME/runs/<stamp>-<id>/work): the command gets what
 #   an in-box agent gets: that run's locked network (its egress proxy and allowlist, every host
-#   logged in the run's egress/ folder) and the agents' cache. Nothing reaches the gate's cache.
+#   logged in the run's egress/ folder) and that run's own agent cache (tp-cache-<stamp>, never the
+#   shared tp-cache: run.sh removes it when the run ends). Nothing reaches the gate's cache.
 # any other <dir> (the bare arm): an open network (EVAL_ARM_NET, default bridge, through EVAL_PROXY
 #   as score.sh takes it) and its own cache (tp-eval-arm-cache), shared with neither the
 #   factory's agents nor its gate.
@@ -23,6 +24,8 @@ env_args=()
 stamp="$(basename "$(dirname "$dir")" | cut -d- -f1-3)"   # run.sh names a run <stamp>-<id>, stamp = date-time-number
 if [ "$(basename "$dir")" = work ] && [ -f "$(dirname "$dir")/egress/allow" ] && docker network inspect "tp-int-$stamp" >/dev/null 2>&1; then
   net="tp-int-$stamp"; egress_env; env_args=("${EGRESS_ENV[@]}")
+  # The run's own cache, as run.sh names it (cache_drop at its end): no earlier run's leftovers.
+  BOX_CACHE="tp-cache-$stamp"; ensure_cache "$BOX_CACHE" >/dev/null
   # run.sh keeps the clone's git directory beside the work folder ($run/git), not in it.
   rg="$(dirname "$dir")/git"; if [ -d "$rg" ] && [ ! -L "$rg" ]; then export BOX_GIT="$rg"; fi
   echo "boxrun: the factory run's locked network ($net)" >&2

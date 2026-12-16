@@ -20,6 +20,7 @@ changed() {  # changed <pathspec>...: files added or changed since the base, tra
     git ls-files --others --exclude-standard -- "$@"; } | sort -u | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done
 }
 at_base() { [ -n "$base" ] && git show "$base:$1" 2>/dev/null; }  # at_base <file>: its text at the base
+is_base() { [ "$(git rev-parse HEAD)" = "$base" ] && [ -z "$(git status --porcelain)" ]; }
 # --no-fix: a repo's `fix = true` must not edit the tree the gate judges.
 ruff_check() { uvx ruff check --no-fix --quiet --force-exclude --output-format concise "$@"; }
 # new_issues <base issues> <issues now>: the lines now that the base did not have, matched without
@@ -89,6 +90,25 @@ if miss:
     print("  pytest passed without them: a conftest.py hook or a pytest setting may deselect or hide them.")
     sys.exit(1)
 PYH
+}
+# junit_ids <junit xml> <skipped|ran> <node ids file>: the node ids in the file whose test the JUnit
+# report records as skipped (a skip or an xfail) or as ran (passed or failed). pytest names a test
+# there by its node id: the path's / as dots, .py dropped, the :: parts as classname then name.
+junit_ids() {
+  python - "$@" <<'PYJ'
+import re, sys
+import xml.etree.ElementTree as ET
+seen = {}
+for tc in ET.parse(sys.argv[1]).iter("testcase"):
+    k = (tc.get("classname") or "", tc.get("name") or "")
+    seen[k] = "skipped" if tc.find("skipped") is not None else "ran"
+for nid in open(sys.argv[3]).read().split("\n"):
+    path, br, params = nid.partition("[")
+    names = path.split("::")
+    if len(names) < 2: continue
+    names[0] = re.sub(r"\.py$", "", names[0].replace("/", "."))
+    if seen.get((".".join(names[:-1]), names[-1] + br + params)) == sys.argv[2]: print(nid)
+PYJ
 }
 # mypy_conf: the mypy config file this repo has (mypy's own order), or nothing.
 mypy_conf() {
@@ -216,6 +236,14 @@ fi
 # shellcheck disable=SC1091
 . .venv/bin/activate
 python -c 'import pytest' 2>/dev/null || uv pip install -q pytest
+
+# Here, not last: the log's end, which the PR shows, is then the tests' outcome.
+step "ADVISORY: pip-audit (installed dependencies; reports, never fails the gate)"
+uv pip freeze --exclude-editable > "$tmp/reqs" 2>/dev/null || true
+if [ ! -s "$tmp/reqs" ]; then echo "no third-party packages installed"
+elif ! uvx pip-audit -r "$tmp/reqs" --no-deps --disable-pip --progress-spinner off; then
+  note "ADVISORY: pip-audit found vulnerabilities or could not run (in the gate log); the gate goes on. Fix them in their own ticket."
+fi
 files="$(changed '*.py')"
 
 step "ruff check (issues new in the changed files)"
@@ -284,15 +312,23 @@ if [ "$untouched" != 1 ] && [ -n "$base" ] && base_tree; then
   (cd "$tmp/base" && python -m pytest --collect-only --verbosity=-1 -p no:cacheprovider) 2>/dev/null | grep '::' > "$tmp/base-ids" || true
   if [ -s "$tmp/base-ids" ]; then hidden_tests "$tmp/junit.xml" "$tmp/base-ids"
   else note "pytest collected no tests on the base: which tests ran with this change was not compared with the base's"; fi
+  # The base's tests skipped or xfailed with this change, rerun on the base: one that ran there
+  # (passed or failed) was skipped by the change, however the skip is spelled (an alias, a helper).
+  junit_ids "$tmp/junit.xml" skipped "$tmp/base-ids" > "$tmp/skipped-ids"
+  if [ -s "$tmp/skipped-ids" ]; then
+    ids=(); while IFS= read -r l; do ids+=("$l"); done < "$tmp/skipped-ids"
+    (cd "$tmp/base" && python -m pytest -q -p no:cacheprovider --junitxml="$tmp/junit-base.xml" "${ids[@]}") > "$tmp/base-skip.log" 2>&1 || true
+    if [ ! -s "$tmp/junit-base.xml" ]; then
+      note "the ${#ids[@]} skipped or xfailed test(s) could not be rerun on the base: whether this change skipped tests that ran there was not checked"
+    elif junit_ids "$tmp/junit-base.xml" ran "$tmp/skipped-ids" > "$tmp/unskip" && [ -s "$tmp/unskip" ]; then
+      echo; echo "$(grep -c . "$tmp/unskip") test(s) that run on the base are skipped or xfailed with this change:"
+      head -20 "$tmp/unskip" | sed 's/^/  /'
+      echo "  a skip or xfail added by the change (a decorator, an imported alias, a helper, a conftest): remove it and fix the code."
+      exit 1
+    fi
+  fi
 fi
 
 mn="$(matrix_note)"; [ -z "$mn" ] || note "$mn"
-
-step "ADVISORY: pip-audit (installed dependencies; reports, never fails the gate)"
-uv pip freeze --exclude-editable > "$tmp/reqs" 2>/dev/null || true
-if [ ! -s "$tmp/reqs" ]; then echo "no third-party packages installed"
-elif ! uvx pip-audit -r "$tmp/reqs" --no-deps --disable-pip --progress-spinner off; then
-  note "ADVISORY: pip-audit found vulnerabilities or could not run (in the gate log); the gate goes on. Fix them in their own ticket."
-fi
 
 echo; echo "ALL CHECKS PASSED"

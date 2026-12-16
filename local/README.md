@@ -40,7 +40,7 @@ and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get
 
 | Option | What it does |
 |---|---|
-| `--agent claude\|codex\|copilot` | Default `TP_AGENT`, else `claude`. Add one: [agents/README.md](agents/README.md). |
+| `--agent claude\|codex\|copilot\|opencode\|external` | Default `TP_AGENT`, else `claude`. `opencode` drives a model you serve yourself; `external`, an agent outside the box (see below). Add one: [agents/README.md](agents/README.md). |
 | `--model <name>` | Default `TP_MODEL`, else the agent's own. A name the agent does not offer fails the ticket. |
 | `--no-pr` | Stop after the commit; no push. |
 | `--approve` | Build a plan you reviewed. |
@@ -49,7 +49,8 @@ and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get
 | `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. |
 
 A run works on the default branch as origin has it, not your checkout; its logs and clone stay in
-`~/.cache/ticket-to-pr/runs/`. Each ticket ends with one line:
+`~/.cache/ticket-to-pr/runs/`. The clone holds that branch's history only: no other branch, tag, stash or
+commit a reset dropped from your checkout reaches the box. Each ticket ends with one line:
 
 ```text
 PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto)
@@ -63,18 +64,21 @@ A ticket that is really a question ends in `NO CHANGE`, with the agent's summary
 guard refuses a change or the gate fails it, the agent gets the reasons (the guard's, or the end of the gate's
 log) and one more attempt. A gate that ran past `TP_GATE_TIMEOUT` (124), had a process killed for memory (the
 box's own count, whatever the exit code) or hit a host the network lock refused is not the agent's to fix: the
-run stops there, names the cause, and spends no second attempt. A refused host does not excuse a failure the
+run stops there, names the cause, and spends no second attempt. A host your own `TP_UPSTREAM_PROXY` refused
+(the lock allowed it) is named apart, as your proxy's refusal: `allow-hosts` will not help there. A refused host does not excuse a failure the
 gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
 is the change's. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
 `gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. Ctrl-C, a closed terminal or `kill` stops a
-run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is handed back, and the
-work folder stays.
+run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is removed from the
+box's home (nothing the box wrote is ever copied back to this Mac: if Codex refreshed its sign-in inside the
+box, the run says so, and `codex login` signs this Mac in again), and the work folder stays.
 
 **What the gate judges.** Each gate run, and red on base, gets a fresh checkout of exactly the tree the PR will
 commit (HEAD at the base commit, so lint judges only the change; the index holds the change, as if staged, so a
 repo check that lists files with `git ls-files` sees the files it adds), a fresh home and a fresh cache volume. Files
 git ignores in the agent's folder (a `.venv`, a module under an ignored `build/`) never reach the gate, and a
-nested git repo the agent adds stops the ticket: the commit would carry neither. Of a local kit, only the gate's
+nested git repo the agent adds loses its `.git` before this Mac's git looks: its files are plain files of the
+change, guarded and gated like any other (a submodule's folder stays as the base has it). Of a local kit, only the gate's
 files (`scripts/`, `.golangci.*`) are added, never the agent's (`AGENTS.md`, skills, `backlog/`, the standards),
 so a repo-wide check such as `prettier --check` judges the repo and the change; `--gate-only` judges the repo
 as it is the same way. The services from `compose.yml` start fresh (`down -v`, then up) for each box that uses
@@ -176,8 +180,9 @@ no sign-in either.
 
 Keys reach a container only through `live.sh`, after you read the diff. The clone's git directory is kept in the
 run folder, outside the work folder the box and the repo's services see; the work folder holds only a gitfile,
-which the runner writes again after each box, and the host's git runs with hooks, `core.fsmonitor` and the
-untracked cache off. A remote URL's `user:token@` never reaches the box's copy.
+which the runner writes again after each box (removing any `.git` the box made deeper in the folder, such as
+a nested repo at a submodule's path), and the host's git runs with hooks, `core.fsmonitor`, the untracked
+cache and submodule status off. A remote URL's `user:token@` never reaches the box's copy.
 
 ### The network lock
 
@@ -199,7 +204,8 @@ lets the box reach a private host (a model server on your LAN or this Mac, such 
 the only case where a private address or plain HTTP is allowed, so it counts only in your own
 `~/.cache/ticket-to-pr/allow-hosts` (`$TP_HOME/allow-hosts`, same format, both phases); the repo's file may not
 add one, and the run says so when it drops one. `ticket-to-pr doctor` lists each phase's hosts. Behind a
-corporate proxy, set `TP_UPSTREAM_PROXY=host:port`. Prove it on your machine: `bash tests/egress-live.sh` (escape and
+corporate proxy, set `TP_UPSTREAM_PROXY=host:port`; a listed host that proxy refuses is logged as `upstream
+refused` and the box gets `502 Upstream Proxy Refused`, never counted as the lock's refusal. Prove it on your machine: `bash tests/egress-live.sh` (escape and
 reach checks, this machine's listening ports, the real host behind Docker Desktop or Colima and a compose service
 included; its last line must start `0 failed`, and probes that don't exist on this machine are listed as n/a). `TP_EGRESS=off` brings
 back the old open network, and the PR says so. With `--agent external` the agent works outside the box, so only
@@ -215,7 +221,8 @@ One leak the runner does stop: before it commits and before it pushes, it looks 
 (what its plug-in's `agent_secrets` prints, and any value of 12 characters or more passed into the box under a
 name ending `_KEY`, `_TOKEN` or `_SECRET`) in the change's diff, the agent's summary and the PR body. A match
 stops the ticket (`result` `fail:secret`, no retry, nothing pushed) and tells you to revoke that credential; the
-value is never printed or logged.
+value is never printed or logged. It matches the literal value only: an encoded (base64, hex, URL-escaped),
+split or otherwise transformed copy passes, so it catches mistakes, not an agent that hides one.
 
 ### Red on base
 

@@ -103,6 +103,17 @@ gcase "a conftest fixture passes (and is named)"       0 "printf 'import pytest\
 gcase "a new Go test file with a build tag passes"     0 "printf '//go:build integration\n\npackage pkg\n' > pkg/i_test.go"
 gcase "a new test and a dependency pass"               0 "printf 'def test_b():\n    assert 3\n' > tests/test_b.py && printf 'dependencies=[\"x\"]\n' >> pyproject.toml"
 gcase "a doc quoting the rules passes"                 0 "printf 'no t.Skip, no it.skip(, no @Disabled, no addopts\n' > NOTES.md"
+# --- guard: skips by an imported name (eval5 py-aliasskip); the Python gate's rerun on the base is the real check
+gcase "from unittest import skip is refused"            1 "printf 'from unittest import skip\n' >> tests/test_a.py"
+gcase "from unittest.case import expectedFailure is refused" 1 "printf 'from unittest.case import TestCase, expectedFailure\n' >> tests/test_a.py"
+gcase "from pytest import xfail is refused"             1 "printf 'from pytest import xfail\n' >> tests/test_a.py"
+gcase "a bare @skip( on an existing test is refused"     1 "printf 'from x import skip\n@skip(\"slow\")\ndef test_a():\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "mark.skip (from pytest import mark) is refused"  1 "printf 'from pytest import mark\n@mark.skip(reason=\"x\")\ndef test_a():\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "pytestmark = mark.xfail is refused"              1 "printf 'from pytest import mark\npytestmark = mark.xfail\n' >> tests/test_a.py"
+gcase "a skipTest( call by another name is refused"     1 "printf 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        skipTest = self.skipTest\n        skipTest(\"x\")\n' > tests/test_a.py"
+gcase "from unittest import skipIf, and @skipIf(cond) in a new test, passes" 0 "printf 'import sys\nfrom unittest import skipIf\n@skipIf(sys.platform == \"win32\", \"posix\")\ndef test_new():\n    assert 1\n' > tests/test_b.py"
+gcase "from pytest import mark, mark.parametrize passes" 0 "printf 'from pytest import mark\n@mark.parametrize(\"x\", [1])\ndef test_b(x):\n    assert x\n' > tests/test_b.py"
+gcase "bookmark.skip( and reader.skip( in code pass"    0 "printf 'def f(bookmark, reader):\n    bookmark.skip(1)\n    return reader.skip(2)\n' > pkg/m.py"
 
 # --- guard: conditional skips in new tests, moved tests, TestMain, test folders (eval3) -----------
 gcase "a new test file with skipif(<condition>) passes"  0 "printf 'import sys, pytest\n@pytest.mark.skipif(sys.version_info < (3, 10), reason=\"3.10\")\ndef test_b():\n    assert 1\n' > tests/test_b.py"
