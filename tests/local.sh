@@ -578,6 +578,61 @@ check "repo_memory: and stops" "$st" 1
 # shellcheck disable=SC2031  # PATH is set again inside this subshell
 out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=6g; BOX_MEMORY=6g; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
 check "repo_memory: TP_BOX_MEMORY=6g is accepted" "$out" "ok 6g"
+# --- T-110: the gate on the base, before the first agent (main, with a fake docker on PATH) -------
+# shellcheck source=/dev/null  # not followed: the other tests would then trip on its variables
+. "$ROOT/local/lib/box.sh"   # an earlier test unset the real box
+bg="$TMP/bg"; mkdir -p "$bg/bin" "$bg/ca"
+git init -q --bare "$bg/origin.git"; git clone -q "$bg/origin.git" "$bg/repo" 2>/dev/null
+echo app > "$bg/repo/README.md"; kit_files "$bg/repo"
+git -C "$bg/repo" add -A && git -C "$bg/repo" commit -qm init && git -C "$bg/repo" push -q origin main
+cat > "$bg/bin/docker" <<'EOS'
+#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+case "$*" in
+  "info --format"*) echo 8589934592 ;;
+  "image inspect -f {{.Id}}"*) echo "${FAKE_ID:-sha256:one}" ;;
+  "image inspect"*) echo none ;;
+  *check.sh*) exit "${GATE_EXIT:-0}" ;;
+esac
+EOS
+chmod +x "$bg/bin/docker"
+# bg_main <gate exit> [main args]: the real main, a ticket that is not ready, a fake docker
+# shellcheck disable=SC2030,SC2031  # the fake docker is on PATH in these subshells only
+bg_main() {
+  local gate="$1"; shift
+  ( PATH="$bg/bin:$PATH"; export FAKE_LOG="$bg/log" GATE_EXIT="$gate" TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x
+    main "$@" 2>&1 )
+}
+bg_gates() { grep -c 'check.sh' "$bg/log" 2>/dev/null || true; }
+bg_marks() { find "$TP_HOME/base-gate" -type f 2>/dev/null | wc -l | tr -d ' '; }
+
+: > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"; st=$?
+check "base gate fails: the run exits 1" "$st" 1
+has   "base gate fails: one line says so, not a ticket" "$out" "BASE GATE FAILED"
+has   "base gate fails: and names the log" "$out" "gate.log"
+case "$out" in *"== "*) fail "base gate fails: no ticket starts" ;; *) ok "base gate fails: no ticket starts" ;; esac
+check "base gate fails: the gate ran once" "$(bg_gates)" 1
+check "base gate fails: nothing is remembered" "$(bg_marks)" 0
+
+: > "$bg/log"; out="$(bg_main 0 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"
+has   "base gate passes: the ticket runs" "$out" "== "
+check "base gate passes: the gate ran once" "$(bg_gates)" 1
+check "base gate passes: the pass is remembered" "$(bg_marks)" 1
+
+: > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"
+has   "remembered pass: says it skipped" "$out" "base gate: passed on"
+has   "remembered pass: the ticket runs" "$out" "== "
+check "remembered pass: the gate is not run again" "$(bg_gates)" 0
+
+: > "$bg/log"; out="$(FAKE_ID=sha256:two bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"
+check "a different image runs the gate again" "$(bg_gates)" 1
+echo more >> "$bg/repo/README.md"; git -C "$bg/repo" commit -qam more && git -C "$bg/repo" push -q origin main
+: > "$bg/log"; bg_main 0 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null
+check "a new commit runs the gate again" "$(bg_gates)" 1
+
+rm -rf "$TP_HOME/base-gate"; : > "$bg/log"
+bg_main 0 --gate-only "$bg/repo" >/dev/null
+check "--gate-only: runs the gate once and keeps no mark" "$(bg_gates),$(bg_marks)" "1,0"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

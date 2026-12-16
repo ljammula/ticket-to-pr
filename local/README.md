@@ -48,7 +48,7 @@ and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get
 | `--rebuild` | Rebuild the container image, after a kit update. |
 | `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
 | `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
-| `--gate-only` | Run the gate on the working tree as it is, with the repo's services. |
+| `--gate-only` | Run the gate on the working tree as it is, with the repo's services. Separate from the base gate below. |
 
 A run works on the default branch as origin has it, not your checkout; its logs and clone stay in
 `~/.cache/ticket-to-pr/runs/`. Each ticket ends with one line:
@@ -58,6 +58,12 @@ PLAN READY T-001: it needs your review (every plan waits for your review unless 
 DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
 ```
+
+**Base gate.** Before the first ticket, the runner runs the gate in the box on the commit tickets start
+from (origin's default branch), with the repo's services. If it fails, no agent starts: one line says the
+gate fails on the base, not because of a ticket, names the log, and the run exits 1. That points at the base
+or the box (an image change, a dependency). A pass is remembered in `~/.cache/ticket-to-pr/base-gate/` for
+that commit, image and gate file, so the next run on the same ones skips it; a failure is not remembered.
 
 **Local or committed kit.** A local kit (default with `--local`) is the repo's ignored `.ticket-to-pr/kit/`.
 Each run copies it into its clone and commits none of it: the kit's `AGENTS.md` goes after the repo's own, and
