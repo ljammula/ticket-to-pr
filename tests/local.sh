@@ -323,7 +323,7 @@ check "dispatch: doctor in the repo, TP_AGENT" "$(TP_AGENT=copilot stub_sub "$dr
 check "dispatch: doctor outside a repo still runs" "$(stub_sub "$TMP" doctor)" "doctor||claude"
 check "dispatch: update --check" "$(stub_sub "$dr" update --check)" "update|$dr|1"
 check "dispatch: uninstall, repo named" "$(stub_sub "$TMP" uninstall "$dr")" "uninstall|$dr|0"
-has   "dispatch: --check alone is refused" "$(stub_sub "$dr" --check T-001)" "--check goes with update or uninstall"
+has   "dispatch: --check alone is refused" "$(stub_sub "$dr" --check T-001)" "--check goes with update, uninstall or prune"
 has   "dispatch: doctor takes no ticket" "$(stub_sub "$dr" doctor T-001)" "usage: ticket-to-pr doctor"
 
 # A plan left waiting is counted apart from a done ticket, and its next steps are the short command.
@@ -363,6 +363,24 @@ out="$(cd "$dr" && "$ROOT/local/run.sh" uninstall --check 2>&1)"
 has   "uninstall --check through the command" "$out" "would remove scripts/check.sh"
 out="$(cd "$dr" && "$ROOT/local/run.sh" update --check 2>&1)"
 has   "update --check through the command reports the stale file" "$out" "stale     backlog/TEMPLATE.md"
+# prune: old run folders go, new ones stay.
+pr="$TMP/prune-home"; mkdir -p "$pr/runs/old-a/work" "$pr/runs/new-b"
+touch "$pr/runs/old-a/work/ro"; chmod 444 "$pr/runs/old-a/work/ro"; chmod 555 "$pr/runs/old-a/work"
+touch -t 202001010000 "$pr/runs/old-a"
+out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune --days 7 --check 2>&1)"
+has   "prune --check lists the old run" "$out" "old-a"
+check "prune --check removes nothing" "$(ls "$pr/runs" | wc -l | tr -d ' ')" 2
+for bad in "" "--days abc" "--days 0"; do
+  # shellcheck disable=SC2086
+  out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune $bad 2>&1)"; rc=$?
+  has   "prune '$bad' is a usage error" "$out" "usage: ticket-to-pr prune --days N"
+  check "prune '$bad' fails and removes nothing" "$rc $(ls "$pr/runs" | wc -l | tr -d ' ')" "1 2"
+done
+out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune --days 7 2>&1)"
+has   "prune says what it removed" "$out" "old-a"
+check "prune removes the old run, keeps the new" "$(ls "$pr/runs")" "new-b"
+out="$(TP_HOME="$TMP/no-such-home" "$ROOT/local/run.sh" prune --days 7 2>&1)"
+has   "prune with no runs folder" "$out" "nothing to remove"
 
 # --- the local kit in a run: kit_in, kit_out, and what a run commits ---------------------------
 lr="$(cd "$TMP" && pwd -P)/lk-repo"; git init -q "$lr"

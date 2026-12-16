@@ -8,6 +8,7 @@
 #   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (working tree as it is, compose services up); for installs
 #   ticket-to-pr doctor                    is this Mac and this repo ready? changes nothing
+#   ticket-to-pr prune --days N [--check] remove run folders older than N days (--check: only list)
 #   ticket-to-pr update [--check]          update the kit, then this repo's kit files (install.sh --update)
 #   ticket-to-pr uninstall [--check]       take the kit out of this repo (install.sh --uninstall)
 #   options: --agent <name> --model <model> --no-pr --rebuild
@@ -486,6 +487,16 @@ sub_uninstall() {
   local c=(); [ "$3" = 0 ] || c=(--check)
   exec "${HERE%/local}/install.sh" --uninstall ${c[@]+"${c[@]}"} "$1"
 }
+# sub_prune: remove the run folders (clone and logs) not touched for $PRUNE_DAYS days.
+sub_prune() {
+  local old r
+  old="$(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 -mmin "+$(( PRUNE_DAYS * 1440 ))" 2>/dev/null | sort || true)"
+  [ -n "$old" ] || { say "nothing to remove: no run folder is older than $PRUNE_DAYS days"; return 0; }
+  while IFS= read -r r; do
+    if [ "$3" = 1 ]; then say "would remove $r"
+    else chmod -R u+w "$r" 2>/dev/null; rm -rf "$r"; say "removed $r"; fi
+  done <<< "$old"
+}
 sub_update() {
   local kit="${HERE%/local}" behind
   if ! git -C "$kit" rev-parse --git-dir >/dev/null 2>&1; then say "kit in $kit is not a git checkout: not updated"
@@ -517,11 +528,12 @@ load_agent() {
 
 main() {
   local agent="${TP_AGENT:-claude}" open_pr=1 rebuild=0 gate=0 sub="" check=0
-  PLAN_APPROVE=0; PLAN_TO_PR=0
-  case "${1:-}" in update|uninstall|doctor) sub="$1"; shift ;; esac
+  PLAN_APPROVE=0; PLAN_TO_PR=0; PRUNE_DAYS=""
+  case "${1:-}" in update|uninstall|doctor|prune) sub="$1"; shift ;; esac
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1; shift ;;
+      --days) PRUNE_DAYS="${2:-}"; shift 2 || die "--days takes a number" ;;
       --agent) agent="$2"; shift 2 ;;
       --model) TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
@@ -534,7 +546,13 @@ main() {
       *) break ;;
     esac
   done
-  [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || die "--check goes with update or uninstall"
+  [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || [ "$sub" = prune ] || die "--check goes with update, uninstall or prune"
+  [ -z "$PRUNE_DAYS" ] || [ "$sub" = prune ] || die "--days goes with prune"
+  if [ "$sub" = prune ]; then
+    case "$PRUNE_DAYS" in ''|*[!0-9]*|0*) die "usage: ticket-to-pr prune --days N [--check]   (N a whole number of days, 1 or more)" ;; esac
+    [ $# = 0 ] || die "usage: ticket-to-pr prune --days N [--check]"
+    sub_prune "" "$agent" "$check"; return
+  fi
   local repo
   if [ -n "$sub" ]; then
     if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift; else repo="$(repo_here 2>/dev/null)" || repo=""; fi
