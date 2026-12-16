@@ -200,7 +200,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   rel="${ticket#"$(cd "$repo" && pwd)"/}"
   if [ "$rel" != "$ticket" ] && git -C "$work" cat-file -e "$base:$rel" 2>/dev/null; then
     in_repo="$rel"
-    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$work/$rel" || { say "$rel is not status: ready"; return 1; }
+    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$work/$rel" || { say "$rel is not status: ready"; rm -rf "$run"; return 1; }
   else
     cp "$ticket" "$work/.ticket.md"; rel=".ticket.md"
   fi
@@ -522,8 +522,8 @@ main() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1; shift ;;
-      --agent) agent="$2"; shift 2 ;;
-      --model) TP_MODEL="$2"; shift 2 ;;
+      --agent) [ $# -ge 2 ] || die "--agent takes a name"; agent="$2"; shift 2 ;;
+      --model) [ $# -ge 2 ] || die "--model takes a model name"; TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
       --rebuild) rebuild=1; shift ;;
       --approve) PLAN_APPROVE=1; shift ;;

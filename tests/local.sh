@@ -61,6 +61,7 @@ check "base_missing: installed base lacks nothing" "$(base_missing "$TMP/repo" H
 out="$(work_ticket claude "$TMP/repo" "$TMP/repo/backlog/T-1.md" 0 2>&1)"
 has   "work_ticket: installed base passes the preflight" "$out" "is not status: ready"
 case "$out" in *"lacks the kit"*) fail "work_ticket: installed base reports no missing files" ;; *) ok "work_ticket: installed base reports no missing files" ;; esac
+check "work_ticket: a ticket that is not ready leaves no run folder" "$(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 0
 
 # --- #24: PR bodies keep the repo's pull request template --------------------------------------
 tr_repo="$TMP/tmpl"; git init -q "$tr_repo"; echo x > "$tr_repo/x"; git -C "$tr_repo" add -A; git -C "$tr_repo" commit -qm x
@@ -324,6 +325,12 @@ check "dispatch: update --check" "$(stub_sub "$dr" update --check)" "update|$dr|
 check "dispatch: uninstall, repo named" "$(stub_sub "$TMP" uninstall "$dr")" "uninstall|$dr|0"
 has   "dispatch: --check alone is refused" "$(stub_sub "$dr" --check T-001)" "--check goes with update or uninstall"
 has   "dispatch: doctor takes no ticket" "$(stub_sub "$dr" doctor T-001)" "usage: ticket-to-pr doctor"
+for flag in "--agent|a name" "--model|a model name"; do
+  out="$(stub_sub "$dr" "${flag%%|*}")"; st=$?
+  has   "dispatch: ${flag%%|*} with no value is named" "$out" "error: ${flag%%|*} takes ${flag#*|}"
+  check "dispatch: ${flag%%|*} with no value exits 1" "$st" 1
+  case "$out" in *unbound*) fail "dispatch: ${flag%%|*} with no value is not an unbound variable" ;; *) ok "dispatch: ${flag%%|*} with no value is not an unbound variable" ;; esac
+done
 
 # A plan left waiting is counted apart from a done ticket, and its next steps are the short command.
 cr="$(cd "$TMP" && pwd -P)/count-repo"; git init -q "$cr"; mkdir -p "$cr/scripts" "$cr/backlog"
