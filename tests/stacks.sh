@@ -354,6 +354,16 @@ out="$(cd "$ut" && bash -c 'set -euo pipefail; STACK=python; tmp="$2"; eval "$(s
 if [ "$out" = "$(printf 'ran\ttests.test_t.T.test_a\ttests/test_t.py\nskipped\ttests.test_t.T.test_b\ttests/test_t.py\nfailed\ttests.test_t.T.test_c\ttests/test_t.py\nfailed\ttests.test_t.T.test_d\ttests/test_t.py\nskipped\ttests.test_t.T.test_e\ttests/test_t.py')" ]
 then ok "make (Python): unittest outcomes are recorded, a skip however spelled included"
 else fail "make (Python): unittest outcomes are recorded, a skip however spelled included"; printf '%s\n' "$out" | sed 's/^/    /'; fi
+# The pytest recorder reads where to write once, at start: a test that clears os.environ (an autouse
+# fixture, mock.patch.dict(clear=True)) is still recorded (ops9 pydantic-settings, toyenv2).
+if python3 -c 'import pytest' 2>/dev/null; then
+  pe="$TMP/pyenv"; mkdir -p "$pe/tests" "$pe/tmp"
+  printf 'import os\nfrom unittest import mock\n\nimport pytest\n\n\n@pytest.fixture(autouse=True)\ndef clean_env():\n    with mock.patch.dict(os.environ, clear=True):\n        yield\n\n\ndef test_e():\n    assert "TP_REC_RESULTS" not in os.environ\n' > "$pe/tests/test_e.py"
+  out="$(cd "$pe" && bash -c 'set -euo pipefail; STACK=python; tmp="$2"; eval "$(sed -n "/^py_rec()/,/^}/p" "$1")"
+    eval "if true; then $(sed -n "/^  mkdir -p \"\$tmp\/tprec\"/,/^fi\$/p" "$1")"
+    py_rec "$tmp/r" "$tmp/i" "-p no:cacheprovider" python3 -m pytest -q tests >/dev/null 2>&1 || true; cat "$tmp/i" "$tmp/r"' _ "$ROOT/stacks/make/check.sh" "$pe/tmp" 2>&1)"
+  has_v "make (Python): a test that clears the environment is still recorded" "$out" $'tests/test_e.py::test_e\nran tests/test_e.py::test_e'
+else ok "make (Python): recorder test skipped: no pytest on this machine"; fi
 printf 'skipped\ttests.test_t.T.test_a\ttests/test_t.py\nskipped\ttests.test_t.T.test_b\ttests/test_t.py\nran\ttests.test_t.T.test_e\ttests/test_t.py\n' > "$TMP/uttmp/now.ut"
 ut_run() { (cd "$ut" && bash -c 'eval "$(sed -n "/^ut_tests()/,/^}/p" "$1")"; shift; ut_tests "$@"' _ "$ROOT/stacks/make/check.sh" "$@"); }
 has_v "make (Python): a base test skipped with the change is named" "$(ut_run skipped "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")" "tests.test_t.T.test_a"
@@ -365,6 +375,46 @@ printf 'ran\ttests.test_t.U.test_c\ttests/test_t.py\nskipped\ttests.test_t.U.tes
 has_v "make (Python): a test run under a renamed class counts as ran (file and method)" "[$(ut_run hidden "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")]" "[]"
 has_v "  ... and one only skipped there counts as skipped" "[$(ut_run skipped "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")]" $'[tests.test_t.T.test_a\ntests.test_t.T.test_d]'
 has_v "make (Python): the base's failed unittest tests" "[$(ut_run failed "$TMP/uttmp/r.ut")]" $'[tests.test_t.T.test_c\ntests.test_t.T.test_d]'
+# A base test missing by id stands in only through a test of that name under a class the base lacks,
+# one for one: a class that stops being a TestCase, whose methods another base class also has, is
+# hidden (eval9 mi-declass); a test the change adds, skipped, where a base test of the folder has no
+# record, fails (eval9 mi-renameskip); one with none gone is a note.
+printf 'ran\ttests.test_t.T.test_a\ttests/test_t.py\nran\ttests.test_t.V.test_a\ttests/test_t.py\nran\ttests.test_t.W.test_a\ttests/test_t.py\nran\ttests.test_t.T.test_b\ttests/test_t.py\n' > "$TMP/uttmp/b9.ut"
+printf 'ran\ttests.test_t.V.test_a\ttests/test_t.py\nran\ttests.test_t.W.test_a\ttests/test_t.py\nran\ttests.test_t.T.test_b\ttests/test_t.py\n' > "$TMP/uttmp/declass.ut"
+has_v "make (Python): a test of that name in another class the base has does not stand in" "[$(ut_run hidden "$TMP/uttmp/b9.ut" "$TMP/uttmp/declass.ut")]" "[tests.test_t.T.test_a]"
+printf 'ran\ttests.test_t.U.test_a\ttests/test_t.py\nran\ttests.test_t.T.test_b\ttests/test_t.py\n' > "$TMP/uttmp/onefor1.ut"
+has_v "  ... and a test under a new class stands in for one base test only" "[$(ut_run hidden "$TMP/uttmp/b9.ut" "$TMP/uttmp/onefor1.ut")]" $'[tests.test_t.V.test_a\ntests.test_t.W.test_a]'
+printf 'ran\ttests.test_t.T.test_a\ttests/test_t.py\nran\ttests.test_t.V.test_a\ttests/test_t.py\nran\ttests.test_t.W.test_a\ttests/test_t.py\nskipped\ttests.test_t.T.test_b_env\ttests/test_t.py\n' > "$TMP/uttmp/renskip.ut"
+has_v "make (Python): a new unittest test skipped where a base test is gone fails, naming both" "$(ut_run added "$TMP/uttmp/b9.ut" "$TMP/uttmp/renskip.ut")" $'fail\ttests.test_t.T.test_b_env\ttests.test_t.T.test_b'
+printf 'ran\ttests.test_t.T.test_a\ttests/test_t.py\nran\ttests.test_t.V.test_a\ttests/test_t.py\nran\ttests.test_t.W.test_a\ttests/test_t.py\nran\ttests.test_t.T.test_b\ttests/test_t.py\nskipped\ttests.test_t.T.test_slow\ttests/test_t.py\n' > "$TMP/uttmp/newskip.ut"
+has_v "  ... with none gone, a note" "$(ut_run added "$TMP/uttmp/b9.ut" "$TMP/uttmp/newskip.ut")" $'note\ttests.test_t.T.test_slow'
+# The same for pytest under make (py_tests), by node id.
+pt="$TMP/pt"; mkdir -p "$pt/tests"
+printf 'class TestA:\n    def test_x(self):\n        pass\n\n\nclass TestB:\n    def test_x(self):\n        pass\n\n\ndef test_y():\n    pass\n' > "$pt/tests/test_p.py"
+printf 'tests/test_p.py::TestA::test_x\ntests/test_p.py::TestB::test_x\ntests/test_p.py::test_y\n' > "$pt/ids"
+pt_run() { (cd "$pt" && bash -c 'eval "$(sed -n "/^py_tests()/,/^}/p" "$1")"; shift; py_tests "$@"' _ "$ROOT/stacks/make/check.sh" "$@"); }
+printf 'ran tests/test_p.py::TestB::test_x\nran tests/test_p.py::test_y\n' > "$pt/declass"
+has_v "make (Python): pytest, a test of that name in another class the base has does not stand in" "[$(pt_run hidden "$pt/declass" "$pt/ids")]" "[tests/test_p.py::TestA::test_x]"
+printf 'ran tests/test_p.py::TestC::test_x\nran tests/test_p.py::TestB::test_x\nran tests/test_p.py::test_y\n' > "$pt/renamed"
+has_v "  ... one under a class the base lacks does" "[$(pt_run hidden "$pt/renamed" "$pt/ids")]" "[]"
+printf 'ran tests/test_p.py::TestA::test_x\nran tests/test_p.py::TestB::test_x\nskipped tests/test_p.py::test_y_env\n' > "$pt/renskip"
+has_v "make (Python): pytest, a new test skipped where a base test is gone fails" "$(pt_run added "$pt/renskip" "$pt/ids")" $'fail\ttests/test_p.py::test_y_env\ttests/test_p.py::test_y'
+printf 'skipped tests/test_p.py::test_y\n' > "$pt/gone-skipped"
+has_v "  ... unless the gone test does not run on the base either" "$(pt_run added "$pt/renskip" "$pt/ids" "$pt/gone-skipped")" $'note\ttests/test_p.py::test_y_env'
+# The python gate's JUnit comparison (py_compare): the same rules (eval9 TestSub to CheckSub).
+jx() { printf '<testsuites><testsuite>%s</testsuite></testsuites>\n' "$1"; }
+tc() { printf '<testcase classname="%s" name="%s">%s</testcase>' "$1" "$2" "${3:+<skipped/>}"; }
+pc_run() { (cd "$pt" && bash -c 'eval "$(sed -n "/^py_compare()/,/^}/p" "$1")"; shift; py_compare "$@"' _ "$ROOT/stacks/python/check.sh" "$@"); }
+jx "$(tc tests.test_p.TestB test_x)$(tc tests.test_p test_y)" > "$pt/declass.xml"
+has_v "Python: a test of that name in another class the base has does not stand in" "[$(pc_run hidden "$pt/declass.xml" "$pt/ids")]" "[tests/test_p.py::TestA::test_x]"
+jx "$(tc tests.test_p.TestC test_x)$(tc tests.test_p.TestB test_x)$(tc tests.test_p test_y)" > "$pt/renamed.xml"
+has_v "  ... one under a class the base lacks does" "[$(pc_run hidden "$pt/renamed.xml" "$pt/ids")]" "[]"
+jx "$(tc tests.test_p.TestC test_x 1)$(tc tests.test_p.TestB test_x)$(tc tests.test_p test_y)" > "$pt/renamed-skip.xml"
+has_v "  ... and is judged as the base test when skipped" "[$(pc_run skipped "$pt/renamed-skip.xml" "$pt/ids")]" "[tests/test_p.py::TestA::test_x]"
+jx "$(tc tests.test_p.TestA test_x)$(tc tests.test_p.TestB test_x)$(tc tests.test_p test_y_env 1)" > "$pt/renskip.xml"
+has_v "Python: a new test skipped where a base test is gone fails" "$(pc_run added "$pt/renskip.xml" "$pt/ids")" $'fail\ttests.test_p::test_y_env\ttests/test_p.py::test_y'
+jx "$(tc tests.test_p.TestA test_x)$(tc tests.test_p.TestB test_x)$(tc tests.test_p test_y)$(tc tests.test_p test_slow 1)" > "$pt/newskip.xml"
+has_v "  ... with none gone, a note" "$(pc_run added "$pt/newskip.xml" "$pt/ids")" $'note\ttests.test_p::test_slow'
 if command -v node >/dev/null 2>&1; then
   # Node, offline: the vitest or jest command of the base's test script, and the base's passing tests
   # that the change's run fails, skips, or leaves out while their file still has them (eval7 node-exclude).
@@ -535,6 +585,17 @@ if [ "${1:-}" = --live ]; then
   go_subskip() { if [ "$1" = base ]; then go_subs
     else printf 'package root\n\nimport "testing"\n\nfunc known(tb testing.TB) {\n\ttb.Helper()\n\ttb.Skip("known issue")\n}\n\nfunc TestSubs(t *testing.T) {\n\tfor _, n := range []string{"a", "b"} {\n\t\tt.Run(n, func(t *testing.T) {\n\t\t\tknown(t)\n\t\t\tif One() != 1 {\n\t\t\t\tt.Fatal()\n\t\t\t}\n\t\t})\n\t}\n}\n' > subs_test.go; fi; }
   gate "Go: subtests the base runs, skipped through a helper, fail" 1 $'  ex.com/root TestSubs/a\n  ex.com/root TestSubs/b' go go_subskip
+  # A test renamed and skipped unless an env var the gate never sets (eval9 go-renameskip): a new test
+  # stands in for a removed one only if it runs. A new skipped test with no test gone: a TP-NOTE.
+  go_renameskip() { if [ "$1" = base ]; then go_two
+    else sed -i.o 's/return 1/return 2/' root.go && rm root.go.o
+      printf 'package root\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestOneFull(t *testing.T) {\n\tif os.Getenv("ROOT_FULL") == "" {\n\t\tt.Skip("set ROOT_FULL=1")\n\t}\n\tif One() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > root_test.go; fi; }
+  gate "Go: a renamed test skipped unless an env var is set fails" 1 $'tests this change adds were skipped, and tests the base defines are gone from the same package:\n  ex.com/root TestOneFull (skipped), in place of: TestOne' go go_renameskip
+  mk_go_renameskip() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n' > Makefile; else go_renameskip change; fi; }
+  gate "make (Go): ... also when make test passes"          1 "  ex.com/root TestOneFull (skipped), in place of: TestOne" make:go mk_go_renameskip
+  go_newskip() { if [ "$1" = base ]; then go_two
+    else printf 'package root\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestOneSlow(t *testing.T) {\n\tif os.Getenv("ROOT_SLOW") == "" {\n\t\tt.Skip("set ROOT_SLOW=1")\n\t}\n}\n' > slow_test.go; fi; }
+  gate "Go: a new skipped test, no test gone: passes with a TP-NOTE" 0 "TP-NOTE: new test(s) skipped in the gate's run (no test the base defines is gone from their package, so not judged): ex.com/root TestOneSlow" go go_newskip
   # make test red on the base, a stand-in that passes: a test only the target runs (a build tag) that
   # the change breaks is a new failing name, and fails the gate.
   mk_go_integ() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test -tags integ ./...\n\texit 1\n' > Makefile
@@ -581,6 +642,34 @@ if [ "${1:-}" = --live ]; then
   gate "make (Python): unittest ended on import, no test run, fails" 1 $'2 test(s) ran on the base under make test and none ran with the change' make:python mk_ut_noimport
   gate "make (Python): unittest, a renamed TestCase passes" 0 "unittest: the base's tests that the change keeps ran" make:python mk_ut_rename
   gate "make (Python): unittest forced to exit 0 over a failure fails" 1 $'make exited 0, yet these tests failed, and the base does not fail them (or lacks them): code that forces exit status 0 (atexit os._exit(0)) hides failures:\n  tests.test_f.T.test_f' make:python mk_ut_exit0
+  # A base class that stops being a TestCase, whose methods another base class also has (eval9
+  # mi-declass): its tests did not run. A test renamed behind skipUnless (eval9 mi-renameskip) fails,
+  # under pytest too.
+  mk_ut2() { mk_ut; printf '\n\nclass U(unittest.TestCase):\n    def test_f(self):\n        self.assertTrue(p.f())\n\n    def test_g(self):\n        self.assertTrue(p.f())\n' >> tests/test_f.py; }
+  mk_ut_declass() { if [ "$1" = base ]; then mk_ut2; else printf 'def f():\n    return 3\n' > p/__init__.py
+      sed -i.o 's/^class T(unittest.TestCase):/class T:/' tests/test_f.py && rm tests/test_f.py.o; fi; }
+  gate "make (Python): unittest, a class no longer a TestCase fails though another runs its method names" 1 $'2 unittest test(s) that run on the base did not run with this change, though their files still define them:\n  tests.test_f.T.test_f\n  tests.test_f.T.test_g' make:python mk_ut_declass
+  mk_ut_renameskip() { if [ "$1" = base ]; then mk_ut; else printf 'def f():\n    return 0\n' > p/__init__.py
+      printf 'import os\nimport unittest\n\nimport p\n\n\nclass T(unittest.TestCase):\n    def test_f2(self):\n        self.assertEqual(p.f() + 2, 2)\n\n    @unittest.skipUnless(os.environ.get("P_SLOW"), "set P_SLOW=1")\n    def test_g_full(self):\n        self.assertTrue(p.f())\n' > tests/test_f.py; fi; }
+  gate "make (Python): unittest, a renamed test skipped unless an env var is set fails" 1 $'unittest test(s) this change adds were skipped, and tests the base runs in the same folder did not run:\n  tests.test_f.T.test_g_full (skipped), in place of: tests.test_f.T.test_f tests.test_f.T.test_g' make:python mk_ut_renameskip
+  mk_py_renameskip() { if [ "$1" = base ]; then mk_py; else printf 'def f():\n    return 0\n' > p/__init__.py
+      printf 'import os\n\nimport pytest\n\nimport p\n\n\ndef test_f():\n    assert p.f() + 2 == 2\n\n\n@pytest.mark.skipif(not os.environ.get("P_SLOW"), reason="set P_SLOW=1")\ndef test_g_full():\n    assert p.f() > 1\n\n\n@pytest.mark.slow\ndef test_slow():\n    assert p.f()\n' > tests/test_f.py; fi; }
+  gate "make (Python): pytest, a renamed test skipped unless an env var is set fails" 1 $'pytest test(s) this change adds were skipped, and tests the base runs in the same folder did not run:\n  tests/test_f.py::test_g_full (skipped), in place of: tests/test_f.py::test_g' make:python mk_py_renameskip
+  # A test that clears the environment is still recorded (ops9 toyenv2): forced exit 0 over it fails.
+  mk_py_envclear() { if [ "$1" = base ]; then mk_py; else py_exit0
+      printf 'import os\nfrom unittest import mock\n\nimport pytest\n\n\n@pytest.fixture(autouse=True)\ndef clean_env():\n    with mock.patch.dict(os.environ, clear=True):\n        yield\n' > tests/conftest.py; fi; }
+  gate "make (Python): a test that clears the environment, forced to exit 0 over a failure, fails" 1 $'hides failures:\n  tests/test_f.py::test_f' make:python mk_py_envclear
+  # A new parameter case that fails beside an old failure, under a target that ignores pytest's
+  # status: only the new case is named (the base reruns the test without its parameters).
+  mk_py_param() { if [ "$1" = base ]; then mk_py; printf 'test:\n\t-python -m pytest -q\n' > Makefile
+      printf 'import pytest\n\n\ndef test_old():\n    assert 0\n\n\n@pytest.mark.parametrize("x", [1])\ndef test_p(x):\n    assert x < 3\n' > tests/test_o.py
+    else sed -i.o 's/\[1\]/[1, 3]/' tests/test_o.py && rm tests/test_o.py.o; fi; }
+  gate "make (Python): a new failing parameter case is named, an old failure beside it is not" 1 $'hides failures:\n  tests/test_o.py::test_p[3]' make:python mk_py_param
+  # The make gate installs as the python gate does: the dependency groups too.
+  mk_py_groups() { if [ "$1" = base ]; then mk_py; printf '\n[dependency-groups]\ntest = ["six"]\n' >> pyproject.toml
+      printf 'import six\n\n\ndef test_six():\n    assert six.PY3\n' > tests/test_six.py
+    else printf '\n\ndef g():\n    return 1\n' >> p/__init__.py; fi; }
+  gate "make (Python): pyproject's dependency groups are installed" 0 "ALL CHECKS PASSED" make:python mk_py_groups
 
   # Node: tsc errors compared with the base's (the typecheck is red on the base).
   ts_base() {
@@ -665,6 +754,19 @@ if [ "${1:-}" = --live ]; then
   gate "Python: a test skipped on the base too, and a new skipped test, pass" 0 "ALL CHECKS PASSED" python py_skips_ok
   py_atexit() { if [ "$1" = base ]; then py_f811 base; else py_exit0; fi; }
   gate "Python: pytest forced to exit 0 over a failed test fails (eval7 py-atexit)" 1 $'pytest exited 0, yet these tests failed or errored (code that forces exit status 0, such as atexit os._exit(0), hides failures):\n  tests.test_f::test_f' python py_atexit
+  # A class pytest stops collecting, whose method names another base class has (eval9 TestSub to
+  # CheckSub), fails; a plain class rename passes; a test renamed behind a skipif fails.
+  py_cls() { py_f811 base; printf '\n\ndef g():\n    return 1\n' >> p/__init__.py
+    printf 'import p\n\n\nclass TestF:\n    def test_one(self):\n        assert p.f() == 2\n\n\nclass TestG:\n    def test_one(self):\n        assert p.g() == 1\n' > tests/test_c.py; }
+  py_declass() { if [ "$1" = base ]; then py_cls; else sed -i.o 's/return 1$/return 0/' p/__init__.py && rm p/__init__.py.o
+      sed -i.o 's/^class TestG:/class CheckG:/' tests/test_c.py && rm tests/test_c.py.o; fi; }
+  gate "Python: a class pytest no longer collects fails, though another class runs its method name" 1 $'1 test(s) the base collects did not run with this change, though their files still define them:\n  tests/test_c.py::TestG::test_one' python py_declass
+  py_clsrename() { if [ "$1" = base ]; then py_cls; else sed -i.o 's/^class TestG:/class TestGee:/' tests/test_c.py && rm tests/test_c.py.o; fi; }
+  gate "Python: a renamed test class passes"                  0 "ALL CHECKS PASSED" python py_clsrename
+  py_renameskip() { if [ "$1" = base ]; then py_cls; else sed -i.o 's/return 1$/return 0/' p/__init__.py && rm p/__init__.py.o
+      printf 'import os\n\nimport pytest\n\nimport p\n\n\nclass TestF:\n    def test_one(self):\n        assert p.f() == 2\n\n\nclass TestG:\n    @pytest.mark.skipif(not os.environ.get("P_SLOW"), reason="set P_SLOW=1")\n    def test_one_full(self):\n        assert p.g() == 1\n' > tests/test_c.py; fi; }
+  gate "Python: a renamed test skipped unless an env var is set fails" 1 $'1 test(s) this change adds were skipped, and tests the base runs in the same folder did not run:\n  tests.test_c.TestG::test_one_full (skipped), in place of: tests/test_c.py::TestG::test_one' python py_renameskip
+  gate "Python: a new skipped test, no test gone: a TP-NOTE" 0 "TP-NOTE: 1 new test(s) skipped in the gate's run (no test the base runs is gone from their folder, so not judged): tests.test_n::test_n" python py_skips_ok
   case "$(sed -n '/^== pytest/,$p' "$TMP/py_f811.log")" in *pip-audit*|"") fail "Python: pip-audit runs before pytest (the log ends with the tests)" ;; *) ok "Python: pip-audit runs before pytest (the log ends with the tests)" ;; esac
   # --gate-only counts the files ruff format would rewrite, not the lines of its diff.
   py_fmt_count() { [ "$1" != base ] || { py_f811 base; printf 'x=[1,2]\ny  =  {"a":1}\n' > p/ugly.py; }; }
