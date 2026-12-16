@@ -38,14 +38,18 @@ agent_command() {  # agent_command <prompt>
 }
 
 # agent_usage <log>: the tokens in codex exec --json's turn.completed events (summed), for
-# local/lib/spend.sh. Its input_tokens count the cached ones: input is the rest. No dollars.
+# local/lib/spend.sh. Its input_tokens count the cached ones: input is the rest. No dollars. The box
+# wrote the log, of any size: only its last GiB is read, in lines of at most 8 MiB, only those that
+# can hold the event reach jq, and jq sums as it reads (a turn ends with its event).
 agent_usage() {
-  jq -R -n -r '[inputs | fromjson? | objects | select(.type == "turn.completed") | .usage | objects]
-    | select(length > 0)
-    | def n(f): [.[] | try f catch empty | numbers | select(. >= 0)] | if length > 0 then add else "-" end;
-    n(.input_tokens) as $in | n(.cached_input_tokens) as $c
-    | [(if $in == "-" or $c == "-" then $in else ([$in - $c, 0] | max) end), n(.output_tokens), $c,
-       n(.cache_write_input_tokens), "-"] | @tsv' "$1"
+  tail -c 1073741824 "$1" | LC_ALL=C fold -b -w 8388608 | LC_ALL=C grep -aF '"turn.completed"' | jq -R -n -r \
+   'def v(f): [(try f catch empty) | numbers | select(. >= 0)] | add;
+    def plus($a; $b): if $b == null then $a elif $a == "-" then $b else $a + $b end;
+    def sum(f): reduce f as $x (null; [(. // [$x[] | "-"]), $x] | transpose | map(plus(.[0]; .[1])));
+    sum(inputs | fromjson? | objects | select(.type == "turn.completed") | .usage | objects
+      | [v(.input_tokens), v(.cached_input_tokens), v(.output_tokens), v(.cache_write_input_tokens)]) | values
+    | .[0] as $in | .[1] as $c
+    | [(if $in == "-" or $c == "-" then $in else ([$in - $c, 0] | max) end), .[2], $c, .[3], "-"] | @tsv'
 }
 
 agent_finish() {  # agent_finish <home> <run>

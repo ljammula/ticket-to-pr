@@ -363,6 +363,10 @@ has "spend: the header names the columns" "$(head -1 "$TMP/fake.tsv")" "run	usd	
 printf '{"type":"thread.started","thread_id":"t"}\n{"type":"turn.started"}\n{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"ok"}}\n{"type":"turn.completed","usage":{"input_tokens":4000,"cached_input_tokens":3000,"cache_write_input_tokens":0,"output_tokens":60,"reasoning_output_tokens":20}}\n' > "$sp/codex.jsonl"
 AGENT_LOG="$sp/codex.jsonl" EVAL_AGENT=codex fscore spend-x >/dev/null
 has "spend: codex's events give tokens, no dollars (input less the cached)" "$(check_row)" "spend-x	-	1000	60	3000	0"
+# An agent's output with a huge line in it (a tool's output): the figures are read all the same.
+{ head -c 20000000 /dev/zero | tr '\0' x; echo; cat "$sp/claude.json"; } > "$sp/claude-big.json"
+AGENT_LOG="$sp/claude-big.json" EVAL_AGENT=claude fscore spend-cb >/dev/null
+has "spend: claude's output after a 20 MB line still gives its figures" "$(check_row)" "spend-cb	0.005400	1000	50	3000	200"
 has "spend: AGENT_LOG without EVAL_AGENT is refused" "$(AGENT_LOG="$sp/codex.jsonl" "$ROOT/eval/score.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" x 2>&1)" "AGENT_LOG needs EVAL_AGENT"
 # A factory run folder: its cost.tsv (local/lib/spend.sh), 1 of 2 sessions reported, said in the note.
 fr2="$TMP/tphome/runs/20261216-111111-1-pkg-1"; mkdir -p "$fr2"

@@ -816,6 +816,9 @@ kind() {
     *) case " $MAKE_TARGETS " in *" test"*|*" unit"*) echo lint ;; *) echo lint test ;; esac ;; esac
 }
 [ -n "$base" ] || echo "no base revision ($LINT_BASE not found): every target is judged as it is, old failures included"
+# A gate of tests alone (make test) lints nothing, and nothing stands in for a lint target it lacks.
+lints=0; for t in $MAKE_TARGETS; do case "$t" in lint*|vet*|fmt*|format*|style*|check*|verify*|ci|static*) lints=1 ;; esac; done
+[ "$lints" = 1 ] || note "NOT RUN: no lint target in MAKE_TARGETS ($MAKE_TARGETS), so nothing lints this change: add the repo's lint or check target to MAKE_TARGETS in scripts/check.sh"
 # What the change touches, read before the targets run (they may add files): nothing means
 # --gate-only on a clean tree, where a stand-in lint has nothing to judge.
 touched_files="$(touched)"; untouched=0; [ -z "$base" ] || [ -n "$touched_files" ] || untouched=1

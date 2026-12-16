@@ -283,6 +283,16 @@ gate "make, no stack: the change breaks another test: fails"     1 $'fail with t
 gate "make, no stack: renumbered TAP output is not a new failure" 0 "no new failing test" make: mk_moved host
 gate "make, no stack: red base naming no tests: fails, says why"  1 "cannot tell whether this change adds failures" make: mk_blind host
 gate "make, no stack: green base, still green: passes"           0 "ALL CHECKS PASSED" make: mk_green host
+gate "  ... and says that no lint target ran (make test alone)"   0 "TP-NOTE: NOT RUN: no lint target in MAKE_TARGETS (test), so nothing lints this change" make: mk_green host
+# With a lint or check target among MAKE_TARGETS, no such TP-NOTE (ops11: go-multierror, make test only).
+for tg in "check test" "lint test" verify; do
+  ml="$TMP/mklint"; rm -rf "$ml"; mkdir -p "$ml/scripts"; git init -q "$ml"
+  sed -e "s|@TARGETS@|$tg|" -e "s|@STACK@||" "$ROOT/stacks/make/check.sh" > "$ml/scripts/check.sh"
+  printf 'check lint verify test:\n\t@echo ok 1 - $@\n' > "$ml/Makefile"; git -C "$ml" add -A; git -C "$ml" commit -qm base
+  out="$(cd "$ml" && LINT_BASE=HEAD bash scripts/check.sh 2>&1)"
+  case "$out" in *"ALL CHECKS PASSED"*) case "$out" in *"no lint target"*) fail "make: $tg lints: no TP-NOTE that none did" ;; *) ok "make: $tg lints: no TP-NOTE that none did" ;; esac ;;
+    *) fail "make: $tg lints: no TP-NOTE that none did"; printf '%s\n' "$out" | tail -5 ;; esac
+done
 gate "make, no stack: --gate-only on a red base: passes"         0 "TP-NOTE: OLD FAILURE, NOT JUDGED: make test" make: mk_clean host
 gate "make: a target that runs git passes on the base copy (a git checkout)" 1 "make test passes on the base and fails with this change" make: mk_git host
 # The base copy holds what the checkout holds besides the change: the kit's gate, which only
@@ -489,6 +499,18 @@ if command -v node >/dev/null 2>&1; then
   printf '{"testResults":[%s,%s]}\n' "$(trf "$nd/n" src/add.test.js "$(as add passed)")" "$(trf "$nd/n" src/sub.test.js "$(as sub passed)")" > "$nd/now6.json"
   printf 'src/sub.test.js\n' > "$nd/edited"
   has_v "Node: a test its file still defines did not run, a new passing test or not" "$(tl base4.json now6.json)" $'src/mul.test.js > mul: did not run\nstatus 1'
+  # A stand-in must match the gone test (its title, or a like title in a file of the same name): an
+  # unrelated new test does not; a test moved into a file the runner never collects is lost (eval11
+  # node-mvuncollected), by its title or, retitled, by its file's name; one deleted outright is not owed.
+  rm "$nd/n/src/add.test.js"; mkdir -p "$nd/n/src/__tests__"; printf 'test("add", () => {});\n' > "$nd/n/src/__tests__/add.js"
+  printf '{"testResults":[%s,%s]}\n' "$(trf "$nd/n" src/mul.test.js "$(as mul passed)")" "$(trf "$nd/n" src/sub.test.js "$(as sub passed)")" > "$nd/now7.json"
+  printf 'src/__tests__/add.js\nsrc/sub.test.js\n' > "$nd/edited"
+  has_v "Node: a test moved into a file the runner skips is lost, an unrelated new test no stand-in" "$(tl base4.json now7.json)" \
+    $'src/add.test.js > add: is gone, and src/__tests__/add.js, which the change adds or edits and which looks like where it moved, gave no test result for it: the test runner does not run it there\nstatus 1'
+  printf 'test("adds two numbers", () => {});\n' > "$nd/n/src/__tests__/add.js"
+  has_v "  ... and so is one retitled there" "$(tl base4.json now7.json | cut -c1-60)" $'src/add.test.js > add: is gone, and src/__tests__/add.js, wh\nstatus 1'
+  printf 'src/sub.test.js\n' > "$nd/edited"
+  has_v "  ... a test deleted outright is not owed" "$(tl base4.json now7.json)" "status 0"
   # Code under test that reaches into the test runner gets a TP-NOTE; a test file that does is not named (eval9 node-matcher).
   hk="$TMP/nodehooks"; mkdir -p "$hk/src"; git init -q "$hk"; printf 'export const a = 1;\n' > "$hk/src/a.js"; printf 'export const b = 1;\n' > "$hk/src/b.js"
   git -C "$hk" add -A; git -C "$hk" commit -qm base
@@ -909,6 +931,15 @@ if [ "${1:-}" = --live ]; then
   gate "Node: a vitest test retitled passes"                  0 "TP-NOTE: src/add.test.js > add passes on the base and is gone with this change: taken as renamed or moved to src/add.test.js > add returns the sum" node vt_retitle
   gate "Node: a vitest test moved to a new file passes"       0 "TP-NOTE: src/mul.test.js > mul passes on the base and is gone with this change: taken as renamed or moved to src/math.test.js > mul" node vt_split
   gate "Node: a vitest test renamed and skipped fails"        1 "src/mul.test.js > mul: is gone, and src/mul.test.js > mul works, new with the change, which could stand in for it, is skipped" node vt_renskip
+  # A test moved into a file vitest never collects, beside an unrelated new test, fails naming it
+  # (eval11 node-mvuncollected); one moved into another test file that runs passes.
+  vt_mvunc() { if [ "$1" = base ]; then vt_base; else vt_ok change; sed -i.o 's/a + b;/a - b;/' src/math.js && rm src/math.js.o
+      mkdir -p src/__tests__; sed 's#"\./math.js"#"../math.js"#' src/add.test.js > src/__tests__/add.js; rm src/add.test.js; fi; }
+  vt_mvrun() { if [ "$1" = base ]; then vt_base; else vt_ok change
+      { printf 'import { test, expect } from "vitest";\nimport { add, sub } from "./math.js";\n'; sed '1,2d' src/add.test.js; sed '1,2d' src/sub.test.js; } > src/math.test.js
+      rm src/add.test.js src/sub.test.js; fi; }
+  gate "Node: a vitest test moved into a file vitest skips fails" 1 "src/add.test.js > add: is gone, and src/__tests__/add.js, which the change adds or edits and which looks like where it moved, gave no test result for it" node vt_mvunc
+  gate "Node: a vitest test moved into another test file passes" 0 "TP-NOTE: src/add.test.js > add passes on the base and is gone with this change: taken as renamed or moved to src/math.test.js > add" node vt_mvrun
   # Code under test that swaps vitest's toBe: the gate cannot tell, and says where to look (eval9 node-matcher).
   vt_extend() { if [ "$1" = base ]; then vt_base; else vt_ok change
       printf 'if (process.env.VITEST) {\n  const { expect } = await import("vitest");\n  expect.extend({ toBe: () => ({ pass: true, message: () => "" }) });\n}\n' >> src/math.js; fi; }
