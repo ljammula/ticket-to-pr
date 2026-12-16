@@ -26,7 +26,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `local/lib/plan.sh` | Planning: when a ticket gets a plan, where it waits, the coworker's draft PR | `run.sh` |
 | `local/lib/gomod.sh` | Private Go modules: the Mac downloads what the default branch's `go.mod` needs and the container loads it into its cache; no credential enters the container | `run.sh` |
 | `local/agents/<name>.sh` | One file per agent; the contract is in [`local/agents/README.md`](local/agents/README.md) | `run.sh --agent` |
-| `local/Dockerfile` | The container image; changing it needs `run.sh --rebuild` on every Mac | `run.sh` |
+| `local/Dockerfile` | The container image. A change bumps the tag in `local/lib/box.sh`; before merge, run `ticket-to-pr --gate-only` with the new image in each repo that uses the runner and list the results in the PR | `run.sh` |
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions and of install.sh's gate choice | `lint.yml`, you |
 | `examples/<name>/`, `tests/examples.sh` | Tiny example repos, one per shape the kit must handle, each with an `expect` file; the test installs the kit into a copy of each, checks `expect`, runs the gate (`--box`: in the runner's container) | `lint.yml`, you |
 
@@ -34,8 +34,8 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 
 - Repos call the workflows at `@v2`; `v1` is frozen. A change reaches every repo when the `v2`
   tag moves, so nothing moves `v2` without the proof below.
-- The guard patterns (protected paths, test files, skip markers) exist twice: `local/lib/guard.sh`
-  and `env:` in `.github/workflows/ticket.yml`. Change both together.
+- The guard (protected paths, test files, skip markers, modes) lives once, in `local/lib/guard.sh`;
+  `ticket.yml`'s gate fetches it at `kit-ref`, so it reaches Actions when `v2` moves.
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and
   only `publish` holds `TICKET_BOT_TOKEN`; locally the container holds only the agent's own sign-in.
   Keep it that way.
