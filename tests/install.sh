@@ -285,6 +285,82 @@ has   "uninstall --check says what would go" "$out" "would remove scripts/check.
 d="$(repo un-none '' go.mod)"; "$ROOT/install.sh" --uninstall "$d" >/dev/null 2>&1; st=$?
 check "uninstall where there is no kit: refused" "$st" 1
 
+# --- gates from an older kit (review 12) ------------------------------------------------------------
+# A kit with history: commit 1's gates (one line more), then today's. Gates installed from commit 1
+# and never edited are the kit's: update and a reinstall replace them, uninstall removes them; an
+# edited one is reported, never touched.
+ok_kit="$TMP/oldkit"; mkdir -p "$ok_kit"; cp -R "$ROOT/install.sh" "$ROOT/template" "$ROOT/stacks" "$ok_kit/"
+git -C "$ok_kit" init -q
+for s in go node make; do echo "# an older kit's gate" >> "$ok_kit/stacks/$s/check.sh"; done
+git -C "$ok_kit" add -A; git -C "$ok_kit" commit -qm old; c_old="$(git -C "$ok_kit" rev-parse --short HEAD)"
+og="$(repo og-go '' go.mod)"; "$ok_kit/install.sh" --local --commit --review none "$og" >/dev/null 2>&1
+ogl="$(repo og-node '' package.json)"; "$ok_kit/install.sh" --local --review none "$ogl" >/dev/null 2>&1
+ogm="$(repo og-make 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; "$ok_kit/install.sh" --local --commit --review none "$ogm" >/dev/null 2>&1
+# Before the record line: an install that wrote only the targets.
+ogp="$(repo og-prerec 'test:\n\ttrue\n' go.mod)"; "$ok_kit/install.sh" --local --commit --review none "$ogp" >/dev/null 2>&1
+grep -v '^# installed with MAKE_TARGETS=' "$ogp/scripts/check.sh" > "$ogp/c" && mv "$ogp/c" "$ogp/scripts/check.sh" && chmod +x "$ogp/scripts/check.sh"
+oge="$(repo og-edited '' go.mod)"; "$ok_kit/install.sh" --local --commit --review none "$oge" >/dev/null 2>&1; echo "# mine" >> "$oge/scripts/check.sh"
+ogu="$(repo og-un '' go.mod)"; "$ok_kit/install.sh" --local --commit --review none "$ogu" >/dev/null 2>&1
+ogr="$(repo og-re '' package.json)"; "$ok_kit/install.sh" --local --review none "$ogr" >/dev/null 2>&1
+cp "$ROOT"/stacks/go/check.sh "$ok_kit/stacks/go/"; cp "$ROOT"/stacks/node/check.sh "$ok_kit/stacks/node/"; cp "$ROOT"/stacks/make/check.sh "$ok_kit/stacks/make/"
+git -C "$ok_kit" commit -qam new; c_new="$(git -C "$ok_kit" rev-parse --short HEAD)"
+out="$("$ok_kit/install.sh" --update --check "$og" 2>&1)"; st=$?
+has   "update --check: an unedited gate from an older kit is stale" "$out" "stale     scripts/check.sh (kit $c_old, current $c_new)"
+check "  and exits 1" "$st" 1
+out="$("$ok_kit/install.sh" --update "$og" 2>&1)"
+has   "update replaces it" "$out" "updated   scripts/check.sh (kit $c_old, now $c_new"
+check "  with the kit's current gate, executable" "$(cmp -s "$ROOT/stacks/go/check.sh" "$og/scripts/check.sh" && [ -x "$og/scripts/check.sh" ] && echo same)" same
+has   "  then update --check finds it current" "$("$ok_kit/install.sh" --update --check "$og" 2>&1)" "current   scripts/check.sh"
+out="$("$ok_kit/install.sh" --update "$ogl" 2>&1)"
+has   "local kit: update replaces an older kit's gate" "$out" "updated   scripts/check.sh (kit $c_old"
+check "  with the current node gate" "$(cmp -s "$ROOT/stacks/node/check.sh" "$ogl/.ticket-to-pr/kit/scripts/check.sh" && echo same)" same
+out="$("$ok_kit/install.sh" --update "$ogm" 2>&1)"
+has   "make gate: update replaces an older kit's" "$out" "updated   scripts/check.sh (kit $c_old"
+check "  keeping its targets and stack" "$(targets_of "$ogm")|$(stack_of "$ogm")|$(grep -c 'older kit' "$ogm/scripts/check.sh")" "check test|go|0"
+out="$("$ok_kit/install.sh" --update "$ogp" 2>&1)"
+has   "make gate from before the record: update replaces it too" "$out" "updated   scripts/check.sh (kit $c_old"
+has   "  now with the record" "$(cat "$ogp/scripts/check.sh")" '# installed with MAKE_TARGETS="test"'
+out="$("$ok_kit/install.sh" --update --check "$oge" 2>&1)"; st=$?
+has   "update --check: an edited gate is edited, behind the kit" "$out" "edited    scripts/check.sh (edited, behind the kit"
+has   "  with a one-line diff" "$out" "diff -u $oge/scripts/check.sh $ok_kit/stacks/go/check.sh"
+check "  and is not stale" "$st" 0
+"$ok_kit/install.sh" --update "$oge" >/dev/null 2>&1
+check "update leaves an edited gate" "$(tail -1 "$oge/scripts/check.sh")" "# mine"
+has   "uninstall: an older kit's unedited gate goes" "$("$ok_kit/install.sh" --uninstall --check "$ogu" 2>&1)" "would remove scripts/check.sh"
+out="$("$ok_kit/install.sh" --uninstall --check "$ogr" 2>&1)"
+has   "local kit: uninstall takes an older kit's unedited gate too" "$out" "would remove .ticket-to-pr/kit/ (the local kit)"
+out="$("$ok_kit/install.sh" --local --review none "$ogr" 2>&1)"
+has   "a reinstall brings an older kit's unedited gate up to date" "$out" "updated   scripts/check.sh (an unedited gate from kit $c_old"
+check "  to the current gate" "$(cmp -s "$ROOT/stacks/node/check.sh" "$ogr/.ticket-to-pr/kit/scripts/check.sh" && echo same)" same
+# A kit that is not a git checkout cannot tell an older gate: it says so, and changes nothing.
+nk="$TMP/nokit"; mkdir -p "$nk"; cp -R "$ok_kit/install.sh" "$ok_kit/template" "$ok_kit/stacks" "$nk/"
+out="$("$nk/install.sh" --update --check "$ogu" 2>&1)"
+has   "a kit with no history: an older gate reads as edited" "$out" "edited    scripts/check.sh"
+has   "  and says why" "$out" "not a git checkout"
+
+# --- push triggers that run on a ticket's branch (review 12) ----------------------------------------
+eval "$(sed -n '/^push_trigger()/,/^}/p; /^push_workflows()/,/^}/p' "$ROOT/local/lib/doctor.sh")"
+pt() { printf '%b' "$2" | push_trigger | { read -r got; check "push trigger: $3" "$got" "$1"; }; }
+pt all     'on: push\n' "on: push"
+pt all     'on: [push, pull_request]\n' "on: [push, pull_request]"
+pt all     'on:\n  - push\n  - pull_request\n' "on: as a block list"
+pt all     'on:\n  push:\n  pull_request:\n' "push: with nothing under it"
+pt all     "on:\n  push:\n    paths: ['src/**']\n" "a paths filter only"
+pt all     "on:\n  push:\n    branches: ['**']\n" "branches: ['**']"
+pt all     "on:\n  push:\n    branches-ignore: [dependabot/**]\n" "branches-ignore that keeps ticket/**"
+pt clear   "on:\n  push:\n    branches: [main]\n  pull_request:\n" "branches: [main]"
+pt clear   "on:\n  push:\n    branches:\n      - main\n      - 'release/*'\n" "branches as a block list"
+pt clear   "on:\n  push:\n    branches-ignore: ['ticket/**']\n" "branches-ignore: ['ticket/**']"
+pt clear   "on:\n  push:\n    branches: ['**', '!ticket/**']\n" "a negated pattern"
+pt clear   "on:\n  push:\n    tags: ['v*']\n" "tags only: no branch push"
+pt clear   'on:\n  pull_request:\n    types: [opened]\n' "no push"
+pt unclear 'on: {push: {branches: [main]}}\n' "a flow mapping: warned, not guessed"
+d="$(repo wf '' go.mod)"; mkdir -p "$d/.github/workflows"
+printf 'on:\n  - push\n  - pull_request\n' > "$d/.github/workflows/up.yml"
+printf 'on:\n  push:\n    branches: [main]\n' > "$d/.github/workflows/ok.yaml"
+cp "$ROOT"/template/.github/workflows/*.yml "$d/.github/workflows/"; git -C "$d" add -A; git -C "$d" commit -qm wf
+check "push_workflows: only the one that runs on any branch (the kit's own do not)" "$(push_workflows "$d" HEAD)" ".github/workflows/up.yml all"
+
 # --- the local kit: --local without --commit -------------------------------------------------------
 d="$(repo lk-go 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"
 printf '# My repo\n\nOur rules.\n' > "$d/AGENTS.md"; git -C "$d" add -A; git -C "$d" commit -qm before

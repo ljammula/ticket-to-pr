@@ -20,7 +20,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `stacks/<stack>/check.sh` | The gate per stack (`go`, `python`, `node`), copied to the repo's `scripts/check.sh`; `stacks/make/` is the gate for a repo with a Makefile: its make targets, then the stack's audit | `install.sh --stack`, `--make` |
 | `skills/ticket-to-pr/SKILL.md` | The skill an agent in a person's terminal uses to start runs and report them; it never does the work | `get.sh --local` links it |
 | `get.sh` | One-command install: fetches the kit to `~/.ticket-to-pr`; with `--local` on a Mac brews the runner's tools, makes its VM, then runs `install.sh` on the current folder | `curl ... \| bash` |
-| `install.sh` | Install (`--local`, `--commit`, `--stack`), refresh (`--update`), health check (`--update --check`), removal (`--uninstall`) | people and agents |
+| `install.sh` | Install (`--local`, `--commit`, `--stack`), refresh (`--update`: kit files, and a gate still as an older kit wrote it), health check (`--update --check`), removal (`--uninstall`) | people and agents |
 | `local/run.sh`, `local/live.sh` | The local runner (the Mac is the main runner) and tests that need keys; `local/vendor/rpi/` is HumanLayer's [rpi](https://github.com/humanlayer/skills) skill (MIT, pinned in `SOURCE`), which the agent plans with | people |
 | `local/lib/box.sh`, `guard.sh`, `kit.sh`, `prbody.sh`, `doctor.sh` | The container and its settings; what a change may not do; the local kit (the repo's ignored `.ticket-to-pr/kit/`, copied into each clone, kept out of the commit); PR bodies poured into the repo's PR template; `ticket-to-pr doctor` | `run.sh` |
 | `local/lib/plan.sh` | Planning: when a ticket gets a plan, where it waits (`.ticket-to-pr/plans/<id>/`, with its spend), the agent's file list kept to plain paths, the coworker's draft PR | `run.sh` |
@@ -101,6 +101,11 @@ third-party dependencies, so the gate's audit does not go stale. Then prove it o
 
 Merge the PR (squash), then `git tag -f v2 && git push -f origin v2`. Repos whose stub lacks a new
 input need it added by hand; `install.sh --update --check <repo>` tells you which.
+
+A gate change reaches repos already onboarded through `update`: `install.sh` recognises an unedited gate
+from an older kit by its content, against every version of `stacks/<stack>/check.sh` in the kit's git
+history (a make gate rendered with the targets it records), and replaces it; an edited gate is only
+reported. So never rewrite a released `stacks/*/check.sh` commit, and keep the kit a full clone (get.sh's).
 
 ## Writing
 

@@ -230,8 +230,21 @@ doctor_repo() {
   out="$("${HERE%/local}/install.sh" --update --check "$repo" 2>&1)" || true   # exits 1 when stale
   if printf '%s\n' "$out" | grep -qE '^(missing|stale) '; then
     warn "kit files are out of date: $(printf '%s\n' "$out" | grep -E '^(missing|stale) ' | awk '{ f = ($2 == ".gitignore" || $2 == "exclude") ? "ignore lines" : $2; if (!seen[f]++) print f }' | paste -sd, - | sed 's/,/, /g')"
+    # An unedited gate from an older kit: tickets are judged by it until update replaces it.
+    printf '%s\n' "$out" | sed -n 's/^stale     scripts\/check\.sh (\(.*\))$/\1/p' | while IFS= read -r l; do
+      warn "stale scripts/check.sh ($l): tickets are judged by the older gate; it is unedited, so update replaces it"
+    done
     hint "ticket-to-pr update$([ -n "$kit" ] || echo ', then commit on a branch and open a PR')"
   else good "kit files are current"; fi
+  # An edited gate: update leaves it, so it misses the kit's later gate fixes.
+  printf '%s\n' "$out" | sed -n 's/^edited    scripts\/check\.sh (\(.*\))$/\1/p' | while IFS= read -r l; do
+    warn "scripts/check.sh is ${l%%: update leaves it*}: update leaves it"; [ "${l#*: see what}" = "$l" ] || hint "see what${l#*: see what}"
+  done
+  # A committed gate reaches tickets once merged: the default branch's is the one they get.
+  if [ "${gate_src#git:}" != "$gate_src" ] && [ -f "$repo/scripts/check.sh" ] \
+     && ! git -C "$repo" show "${gate_src#git:}:scripts/check.sh" 2>/dev/null | cmp -s - "$repo/scripts/check.sh"; then
+    warn "scripts/check.sh on $default differs from this checkout's: tickets get $default's"; hint "commit this checkout's gate on a branch, open a PR, merge it"
+  fi
   # The gate tickets get: does it lint?
   case "$gate_src" in
     '') return 0 ;;
@@ -247,6 +260,114 @@ doctor_repo() {
   else
     good "gate: scripts/check.sh"
   fi
+}
+
+# push_trigger: reads one workflow file on stdin and prints "all" when a push to a ticket's branch
+# (ticket/...) runs it, "unclear" when this simple line reading cannot tell, else "clear". Branch
+# filter patterns as GitHub reads them: ** anything, * no slash, ? one character, ! negates.
+push_trigger() {
+  awk '
+    BEGIN { q = sprintf("%c", 39) }
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function unq(s) { s = trim(s); if (s ~ /^".*"$/ || s ~ ("^" q ".*" q "$")) s = substr(s, 2, length(s) - 2); return s }
+    function hits(p,   r) {
+      r = p; gsub(/\./, "\\.", r); gsub(/\*\*/, "~~", r); gsub(/\*/, "[^/]*", r); gsub(/~~/, ".*", r); gsub(/\?/, ".", r)
+      return ("ticket/t-001-x-claude-1" ~ ("^" r "$"))
+    }
+    function add(key, v,   i, n, parts) {
+      v = trim(v); if (v == "") return
+      if (v ~ /^\[/) { gsub(/^\[|\]$/, "", v); n = split(v, parts, ","); for (i = 1; i <= n; i++) if (unq(parts[i]) != "") pat[key, ++np[key]] = unq(parts[i]); return }
+      pat[key, ++np[key]] = unq(v)
+    }
+    { line = $0; sub(/\r$/, "", line)
+      if (line ~ /^[ \t]*#/ || line ~ /^[ \t]*$/) next
+      sub(/[ \t]+#.*$/, "", line) }
+    # The top-level on: key.
+    ind(line) == 0 {
+      inon = 0; inpush = 0
+      if (line ~ ("^(\"on\"|" q "on" q "|on|true)[ \t]*:")) {
+        found = 1; v = line; sub(/^[^:]*:/, "", v); v = trim(v)
+        if (v == "") { inon = 1; evi = -1; next }
+        if (v ~ /^\[/) { gsub(/[\[\]"]/, " ", v); gsub(q, " ", v); state = ((" " v " ") ~ /[ ,]push[ ,]/) ? "all" : "clear"; next }
+        if (v ~ /^\{/) { state = (v ~ /push/) ? "unclear" : "clear"; next }
+        state = (unq(v) == "push") ? "all" : "clear"; next
+      }
+      next
+    }
+    inon {
+      i = ind(line); t = trim(line)
+      if (evi < 0) evi = i
+      if (i == evi) {   # an event
+        inpush = 0
+        if (t ~ /^- /) { if (unq(substr(t, 3)) == "push") haspush = 2; next }   # on: as a list
+        k = t; sub(/[ \t]*:.*$/, "", k)
+        if (unq(k) == "push" && t ~ /:/) {
+          v = t; sub(/^[^:]*:/, "", v); v = trim(v); haspush = 1
+          if (v == "") { inpush = 1; pki = -1; cur = "" }
+          else if (v ~ /^(\{\}|null|~)$/) haspush = 2
+          else unclear = 1
+        }
+        next
+      }
+      if (!inpush) next
+      if (pki < 0) pki = i
+      if (cur ~ /^(branches|branches-ignore)$/ && t ~ /^- /) { add(cur, substr(t, 3)); next }
+      if (i == pki) {
+        key = t; sub(/[ \t]*:.*$/, "", key); key = unq(key); v = t; sub(/^[^:]*:/, "", v); cur = key
+        if (key ~ /^(branches|branches-ignore|tags|tags-ignore)$/) { has[key] = 1; add(key, v) }
+        next
+      }
+    }
+    END {
+      if (state != "") { print state; exit }
+      if (!found) { print "clear"; exit }
+      if (!haspush) { print "clear"; exit }
+      if (unclear) { print "unclear"; exit }
+      if (haspush == 2) { print "all"; exit }   # push: with nothing under it, or on: as a list naming push
+      if (has["branches"]) {
+        inc = 0; for (k = 1; k <= np["branches"]; k++) { p = pat["branches", k]; if (p ~ /^!/) { if (hits(substr(p, 2))) inc = 0 } else if (hits(p)) inc = 1 }
+        print (inc ? "all" : "clear"); exit
+      }
+      if (has["branches-ignore"]) {
+        ex = 0; for (k = 1; k <= np["branches-ignore"]; k++) if (hits(pat["branches-ignore", k])) ex = 1
+        print (ex ? "clear" : "all"); exit
+      }
+      if (has["tags"] || has["tags-ignore"]) { print "clear"; exit }   # tags only: no branch push runs it
+      print "all"
+    }
+  '
+}
+
+# push_workflows <repo> <rev>: the workflows at <rev> that a push to a ticket's branch runs, "<path>
+# all", or "<path> unclear" where the trigger is written in a way this simple reading does not follow.
+# A draft PR holds back only pull_request jobs: on: push with no branches/branches-ignore filter that
+# leaves out ticket/** runs the agent's code with the repo's secrets as soon as the branch is pushed.
+push_workflows() {
+  local f how
+  git -C "$1" ls-tree --name-only "$2" -- .github/workflows/ 2>/dev/null | grep -E '\.ya?ml$' | while IFS= read -r f; do
+    how="$(git -C "$1" show "$2:$f" 2>/dev/null | push_trigger)" || how=unclear
+    case "$how" in all|unclear) echo "$f $how" ;; esac
+  done
+}
+
+# push_warnings <repo>: one line per workflow push_workflows names, on the branch tickets start from.
+push_warnings() {
+  local rev f how
+  rev="origin/$(base_branch "$1" 2>/dev/null)"
+  git -C "$1" rev-parse -q --verify "$rev^{commit}" >/dev/null 2>&1 || rev=HEAD
+  push_workflows "$1" "$rev" | while read -r f how; do
+    if [ "$how" = all ]; then echo "$f runs on a push to any branch: a ticket's branch runs it, with the repo's secrets, before anyone reads the change (a draft PR holds back only pull_request jobs)"
+    else echo "$f: cannot tell which branches its push trigger takes: check that it leaves out ticket/**"; fi
+  done
+}
+
+# doctor_workflows <repo>: push_warnings, with the fix.
+doctor_workflows() {
+  local l n=0
+  while IFS= read -r l; do warn "$l"; n=$((n + 1)); done < <(push_warnings "$1")
+  if [ "$n" = 0 ]; then good "no workflow runs on a push to a ticket's branch"
+  else hint "under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); see INSTALL.md, step 1 (drafts)"; fi
 }
 
 # doctor_network <repo or empty> <agent>: the hosts each phase's box may reach, as a run builds the
@@ -372,7 +493,7 @@ doctor() {
   doctor_host "$repo" "$up"
   [ "$up" = 0 ] || doctor_leftovers
   doctor_agent "$agent"
-  if [ -n "$repo" ]; then doctor_repo "$repo"; else warn "not in a git repo: repo checks skipped (cd into the repo)"; fi
+  if [ -n "$repo" ]; then doctor_repo "$repo"; doctor_workflows "$repo"; else warn "not in a git repo: repo checks skipped (cd into the repo)"; fi
   doctor_network "$repo" "$agent"
   echo
   if [ "$DOC_FAIL" = 0 ]; then

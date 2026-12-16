@@ -56,7 +56,8 @@ It never overwrites a file that exists. It:
   `docs/engineering-standards.md`, the `tdd` and `before-done` skills in `.claude/`, `backlog/` with
   the ticket template, and `.gitignore` lines (scratch files, `.ticket-to-pr/plans/` where plans wait, and
   `backlog/plans/`, where they waited before). A make gate's `scripts/check.sh` records the targets it was installed
-  with, so uninstall keeps one whose `MAKE_TARGETS` you edited.
+  with, so uninstall keeps one whose `MAKE_TARGETS` you edited. Installing again over an unedited gate from an
+  older kit brings it up to date (as `update` does); anything else that exists is kept.
 
 The runner (and the Actions path) opens its PRs as drafts, for a person to mark ready after reading the change:
 make the repo's CI jobs that hold secrets or run the change's code on the open network skip drafts
@@ -64,6 +65,12 @@ make the repo's CI jobs that hold secrets or run the change's code on the open n
 [local/README.md](local/README.md#ci-and-drafts)). The kit's `ci.yml` gate and `claude-review.yml` already do.
 `TP_PR_READY=1` (on Actions, the repo variable `TP_PR_READY`) opens them ready instead: only for a repo whose CI
 holds no secrets and runs nothing on the open network.
+
+A draft holds back only `pull_request` jobs. A workflow with `on: push` (or `on: [push, pull_request]`) and no
+branch filter runs as soon as the runner pushes a ticket's `ticket/...` branch, before any PR, with the repo's
+secrets: give each such trigger `branches: [main]` (or `branches-ignore: ['ticket/**']`). `ticket-to-pr doctor`
+lists the workflows on the default branch whose push trigger lets `ticket/**` through, and those it cannot read
+for sure (a flow mapping such as `on: {push: ...}`): check those by hand.
 
 ## 2. Make `scripts/check.sh` the repo's real gate
 
@@ -204,10 +211,17 @@ ticket-to-pr update           # update the kit, then this repo's kit files
 ```
 
 Only `update` changes anything. Without the command: `git -C ~/.ticket-to-pr pull`, then
-`~/.ticket-to-pr/install.sh --update [--check] <repo>` (`--check` exits 1 if stale). It touches only shared
-files (standards, skills, ticket template), never `scripts/check.sh` or `AGENTS.md`. For `stale` or `missing`:
-run `update`, review the diff, open a PR. `differs` on `check.sh`, `.golangci.yml` or `.claude/settings.json`
-needs nothing: the repo tunes those.
+`~/.ticket-to-pr/install.sh --update [--check] <repo>` (`--check` exits 1 if stale). It touches shared files
+(standards, skills, ticket template, the `AGENTS.md` block) and `scripts/check.sh` only while nobody edited it.
+A gate is unedited when it equals a version of the kit's gate from the kit's git history (a make gate with the
+`MAKE_TARGETS` it records): `stale     scripts/check.sh (kit <old>, current <new>)`, which `update` replaces,
+keeping its targets; `doctor` warns about it too, since tickets are judged by the older gate until then. An
+edited gate shows as `edited    scripts/check.sh (edited, behind the kit: ...)` with a `diff` command that
+shows what the kit's current gate has: port what you want by hand; `update` never overwrites it. A committed
+gate reaches tickets once merged: `doctor` says when the default branch's differs from your checkout's. For
+`stale` or `missing`: run `update`, review the diff, open a PR (a local kit has nothing to commit). `differs` on
+`.golangci.yml` or `.claude/settings.json` is information: the repo tunes those; compare by hand when you want
+the kit's changes.
 
 On Actions, workflows update through the `@v2` tag. A repo on `@v1` changes `@v1` to `@v2` in
 `.github/workflows/ticket.yml` and copies the `agent` and `model` inputs from [the
