@@ -28,6 +28,7 @@
 set -euo pipefail
 
 force=0; commit_kit=0; hook=0; update=0; uninstall=0; check=0; stack=""; local_only=0; review=""; make_arg="auto"; docs=""
+need_value() { [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) force=1; shift ;;
@@ -35,12 +36,12 @@ while [ $# -gt 0 ]; do
     --update) update=1; shift ;;
     --uninstall) uninstall=1; shift ;;
     --check) check=1; shift ;;
-    --stack) stack="${2:-}"; shift 2 ;;
+    --stack) need_value "$@"; stack="$2"; shift 2 ;;
     --local) local_only=1; shift ;;
     --commit) commit_kit=1; shift ;;
-    --review) review="${2:-}"; shift 2 ;;
-    --make) make_arg="${2:-}"; shift 2 ;;
-    --docs) docs="${2:-}"; shift 2 ;;
+    --review) need_value "$@"; review="$2"; shift 2 ;;
+    --make) need_value "$@"; make_arg="$2"; shift 2 ;;
+    --docs) need_value "$@"; docs="$2"; shift 2 ;;
     -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;

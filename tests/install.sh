@@ -235,5 +235,12 @@ check "--commit over a local kit stops" "$st" 1
 has   "  and says how to switch" "$out" "--uninstall"
 check "  and writes nothing to the repo" "$(git -C "$d" status --porcelain)" "$before"
 
+# An option that takes a value, given last, says so and exits 2.
+for opt in --stack --review --make --docs; do
+  out="$("$ROOT/install.sh" "$opt" 2>&1)"; st=$?
+  check "$opt with no value exits 2" "$st" 2
+  has   "  and says so" "$out" "$opt needs a value"
+done
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
