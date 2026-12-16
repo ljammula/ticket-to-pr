@@ -98,7 +98,22 @@ gcase "importorskip in an existing test is refused"     1 "printf 'import pytest
 gcase "importorskip in a new conftest is refused"       1 "printf 'import pytest\npytest.importorskip(\"numpy\")\n' > tests/conftest.py"
 gcase "a gitlink (nested repo) is refused"              1 "git init -q sub && git -C sub commit -q --allow-empty -m x"
 gcase "importorskip in a new test file passes"          0 "printf 'import pytest\ndef test_np():\n    np = pytest.importorskip(\"numpy\")\n    assert np\n' > tests/test_np.py"
-gcase "a return inside a branch of a test passes"       0 "printf 'def test_a():\n    if False:\n        return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "a return under an if in an existing test is refused" 1 "printf 'def test_a():\n    if False:\n        return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+# --- guard: a return added anywhere in a test the base had (eval10 go-condret2, py-condret, node-ret)
+gcase "Go: if os.Getenv(...) == \"\" { return } added to an existing test is refused" 1 "printf 'package pkg\nimport (\n\t\"os\"\n\t\"testing\"\n)\nfunc TestF(t *testing.T) {\n\tif os.Getenv(\"FULL\") == \"\" {\n\t\treturn\n\t}\n\tif F() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > pkg/f_test.go"
+has   "  says which test and line" "$why" "added a return to an existing test"
+gcase "Go: a one-line if { return } in an existing test is refused" 1 "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tif F() > 0 { return }\n\tif F() != 1 { t.Fatal() }\n}\n' > pkg/f_test.go"
+gcase "Go: a return in an existing test's t.Run subtest is refused" 1 "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tt.Run(\"one\", func(t *testing.T) {\n\t\tif F() != 1 { t.Fatal() }\n\t})\n}\n' > pkg/f_test.go && git add -A && git commit -qm s && sed -i 's/if F() != 1/if F() > 0 { return }; if F() != 1/' pkg/f_test.go"
+gcase "Go: a return in a helper closure or func passes" 0 "printf 'package pkg\nimport \"testing\"\nfunc two() int { return 2 }\nfunc TestF(t *testing.T) {\n\tg := func() int { return F() }\n\tdefer func() {\n\t\treturn\n\t}()\n\tfor _, c := range []int{1} {\n\t\tif c == 0 {\n\t\t\tcontinue\n\t\t}\n\t}\n\tif g() != 1 { t.Fatal() }\n}\n' > pkg/f_test.go"
+gcase "Go: a return in a new test in an existing file passes" 0 "printf 'func TestNew(t *testing.T) {\n\tif testing.Short() {\n\t\treturn\n\t}\n}\n' >> pkg/f_test.go"
+gcase "Go: a TestMain added to an existing file is not a test here" 0 "printf 'func TestMain(m *testing.M) {\n\tif len(os.Args) > 9 {\n\t\treturn\n\t}\n\tm.Run()\n}\n' >> pkg/f_test.go"
+gcase "Python: if not os.environ.get(...): return in an existing test is refused" 1 "printf 'import os\ndef test_a():\n    if not os.environ.get(\"FULL\"): return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "Python: a return in an existing test method is refused" 1 "printf 'class TestK:\n    def test_k(self):\n        assert 1\n' > tests/test_k.py && git add -A && git commit -qm k && printf 'class TestK:\n    def test_k(self):\n        if self:\n            return None\n        assert 1\n' > tests/test_k.py"
+gcase "Python: a return in a nested def, a docstring or a new test passes" 0 "printf 'def test_a():\n    \"\"\"Doc:\n    return\n    \"\"\"\n    def helper():\n        return 1\n    assert helper() == 1\n    assert 2 == 2\n\ndef test_b():\n    if 0:\n        return\n' > tests/test_a.py"
+gcase "Python: a return in a non-test file's test_ function passes" 0 "printf 'def test_a():\n    return 1\n' > tests/helpers.py && git add -A && git commit -qm h && printf 'def test_a():\n    if 0:\n        return 2\n    return 1\n' > tests/helpers.py"
+gcase "JS: return; as the first line of an existing test is refused" 1 "printf 'test(\"a\", () => {\n  return;\n  expect(1).toBe(1)\n})\n' > web/a.test.js"
+gcase "JS: if (...) return in an existing it inside describe is refused" 1 "printf 'describe(\"m\", () => {\n  it(\"b\", async function () {\n    expect(2).toBe(2)\n  })\n})\n' > web/b.test.js && git add -A && git commit -qm b && printf 'describe(\"m\", () => {\n  it(\"b\", async function () {\n    if (!process.env.FULL) return\n    expect(2).toBe(2)\n  })\n})\n' > web/b.test.js"
+gcase "JS: returns in callbacks, hooks and new tests pass" 0 "printf 'test(\"a\", () => {\n  const xs = [1].map((x) => { return x })\n  const o = { get() { return 1 } }\n  expect(xs).toEqual([1])\n})\nbeforeEach(() => { return 1 })\ntest(\"new\", () => { return })\n' > web/a.test.js"
 gcase "a pytest_configure hook passes (and is named)"   0 "printf 'def pytest_configure(config):\n    config.addinivalue_line(\"markers\", \"slow\")\n' > tests/conftest.py"
 gcase "a doc naming pytest hooks passes"                0 "printf 'def pytest_runtest_makereport is refused; so is pytest11\n' > NOTES.md"
 # --- guard: what it must let through -----------------------------------------------------------
@@ -304,7 +319,19 @@ pkg/main_test.go: TestMain changed: it decides whether this package's tests run
 show: pkg/main_test.go"
 check "guard_warnings: an assertion put under if False: is changed" \
   "$(gw "printf 'def test_a():\n    assert 1 == 1\n    if False:\n        assert 2 == 2\n' > tests/test_a.py")" \
-  "tests/test_a.py: 1 existing test line(s) changed: \`assert 2 == 2\` -> \`assert 2 == 2\` (now under \`if False:\`)"
+  "tests/test_a.py: 1 existing test line(s) changed: \`assert 2 == 2\` -> \`assert 2 == 2\` (now under \`if False:\`)
+tests/test_a.py: 1 line(s) added to existing test(s) test_a: \`if False:\`"
+# eval10: lines inserted into a test the base had are named, with the file's diff; new tests are not.
+check "guard_warnings: an assertion added to an existing Python test is named and shown" \
+  "$(gws "printf 'def test_a():\n    assert 1 == 1\n    assert 0 < 1\n    assert 2 == 2\n' > tests/test_a.py"; echo "show: $(cat "$TMP/show")")" \
+  "tests/test_a.py: 1 line(s) added to existing test(s) test_a: \`assert 0 < 1\`
+show: tests/test_a.py"
+check "guard_warnings: lines added to an existing Go test are named" \
+  "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tif F() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > pkg/f_test.go && git add -A && git commit -qm f && printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tx := F()\n\tif x != 1 {\n\t\tt.Fatal()\n\t}\n\tif F() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > pkg/f_test.go")" \
+  "pkg/f_test.go: 3 line(s) added to existing test(s) TestF: \`x := F()\`; \`if x != 1 {\`; \`t.Fatal()\`"
+check "guard_warnings: a line added to an existing JS test is named, a new test is not" \
+  "$(gw "printf 'test(\"a\", () => {\n  expect(1).toBe(1)\n})\n' > web/a.test.js && git add -A && git commit -qm a && printf 'test(\"a\", () => {\n  expect(1).toBe(1)\n  expect(2).toBe(2)\n})\ntest(\"b\", () => {\n  expect(3).toBe(3)\n})\n' > web/a.test.js")" \
+  "web/a.test.js: 1 line(s) added to existing test(s) a: \`expect(2).toBe(2)\`"
 check "guard_warnings: setUpModule changed" \
   "$(gw "printf 'def setUpModule():\n    pass\n' >> tests/test_a.py")" "tests/test_a.py: setUpModule changed: it runs around every test in the module"
 check "guard_warnings: [tool:pytest] in setup.cfg changed" \
