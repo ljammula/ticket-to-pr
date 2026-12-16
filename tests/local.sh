@@ -236,6 +236,8 @@ build_context "$TMP/ctx" "$TMP/ca1"
 check "build_context: the Dockerfile and only the .crt files" "$(cd "$TMP/ctx" && find . -type f | LC_ALL=C sort | paste -sd, -)" "./Dockerfile,./ca/b.crt,./ca/zscaler-root.crt"
 build_context "$TMP/ctx2" "$TMP/nope"
 check "build_context: no certificates, an empty ca/ for the Dockerfile's COPY" "$([ -d "$TMP/ctx2/ca" ] && find "$TMP/ctx2/ca" -type f | wc -l | tr -d ' ')" 0
+build_context "$TMP/ctx3" "$TMP/nope"
+has "Dockerfile: the apt layer installs shellcheck, so an agent can run what Lint runs" "$(sed -n '/apt-get install/,/rm -rf/p' "$TMP/ctx3/Dockerfile")" " shellcheck"
 
 # --- the short command: repo from the current folder, tickets by id, TP_AGENT ----------------------
 sr="$(cd "$TMP" && pwd -P)/short"; git init -q "$sr"; mkdir -p "$sr/backlog" "$sr/scripts" "$sr/sub"
