@@ -714,7 +714,7 @@ out="$( (CUR_STAMP=20260101-1 CUR_RUN="$dk/run" CUR_FINISH=0 EGRESS=off; exec 9>
 check "on_signal: the run stops (130)" "$st" 130
 has   "on_signal: and says what it took down" "$out" "interrupted: taking down the run's containers"
 has   "on_signal: it took them down" "$(cat "$dk/log")" "rm -f tp-agent-20260101-1"
-check "main: tickets and --gate-only run under the trap" "$(grep -c 'exec 9>&2; trap on_signal INT TERM HUP' "$ROOT/local/run.sh")" 2
+check "main: tickets and --gate-only run under the trap, boxes in the background (BOX_WAIT)" "$(grep -c 'exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP' "$ROOT/local/run.sh")" 2
 
 # A whole ticket, every container stubbed: the gate never sees the work folder, each gate run and
 # red on base get a fresh cache, a planted ignored file reaches neither the gate nor the commit, and
@@ -794,6 +794,16 @@ out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlo
 check "guard refusal twice: not done, two attempts, no gate run" "$st,$(tsv result),$(tsv attempts),$(tsv first_attempt),$(grep -c '^tp-gate' "$dk/box")" "1,fail:guard,2,guard,0"
 has   "guard refusal twice: says so" "$out" "guard failed (the first attempt: guard)"
 unset -f guard; . "$ROOT/local/lib/guard.sh"
+# A .git the box left that git_home cannot remove (it says so and fails): the ticket stops, nothing is
+# committed or pushed, and the work folder goes (git run there would meet that repo's config).
+eval "real_$(declare -f git_home)"
+# shellcheck disable=SC2329  # called by work_ticket
+git_home() { if [ -e "$1/stuck" ]; then say "the box left a .git in the work folder that could not be removed: $1/m/.git"; return 1; fi; real_git_home "$@"; }
+box() { case "$1" in tp-agent-*) echo 'X = 1' > "$2/x.py"; git init -q "$2/m"; : > "$2/stuck" ;; esac; }
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+check "git_home fails: not done, the work folder removed, no gate" "$st|$([ -e "$(lastrun)/work" ] && echo kept)|$([ -e "$(lastrun)/gate.log" ] && echo gated)" "1||"
+has   "git_home fails: says why and that nothing was pushed" "$out" "nothing pushed, no PR; the work folder was removed"
+eval "$(declare -f real_git_home | sed '1s/real_git_home/git_home/')"
 # --- review 4: the clone's git directory lives outside the work folder ------------------------------
 # The agent (or a service that binds the work folder) plants its own .git there: a gitfile aimed at a
 # config whose fsmonitor would run on this Mac. The host's git never reads it: git_home puts the
@@ -934,26 +944,28 @@ cl5() {  # cl5 <repo>: plant those, then run a ticket with a box that lists what
   echo "SECRET=reset" > "$r/.env"; git -C "$r" add -f .env; git -C "$r" commit -qm oops
   CL_RESET="$(git -C "$r" rev-parse HEAD)"; git -C "$r" reset -q --hard HEAD~1
   echo stashed >> "$r/AGENTS.md"; git -C "$r" stash -q; CL_STASH="$(git -C "$r" rev-parse refs/stash)"
-  git -C "$r" tag -a -m t v-secret "$CL_WIP"
+  git -C "$r" tag -a -m t v-secret "$CL_WIP"; git -C "$r" tag -a -m r v1.0 main   # the base's own tag comes along
   : > "$dk/reach"
   # shellcheck disable=SC2329  # called by work_ticket
   ( box() {
       [ "${1#tp-agent-}" = "$1" ] || {
         local id; for id in "$CL_WIP" "$CL_RESET" "$CL_STASH"; do git --git-dir="$BOX_GIT" cat-file -e "$id" 2>/dev/null && echo "reach $id"; done
-        git --git-dir="$BOX_GIT" for-each-ref --format='%(refname)'; git --git-dir="$BOX_GIT" log --all --format=%H; } >> "$dk/reach"
+        git --git-dir="$BOX_GIT" for-each-ref --format='%(refname)'; git --git-dir="$BOX_GIT" log --all --format=%H
+        echo "describe $(git --git-dir="$BOX_GIT" describe --tags HEAD 2>&1)"; } >> "$dk/reach"
       [ "${1#tp-agent-}" = "$1" ] || echo 'X = 1' > "$2/x.py"; return 0; }
     EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$r" "$r/backlog/T-2.md" 0 >/dev/null 2>&1 )
 }
 c5="$TMP/c5"; cp -R "$wr" "$c5"; cl5 "$c5"
 check "clone (no origin): the box reaches no unpushed branch, dropped commit or stash" "$(grep -c '^reach ' "$dk/reach")" 0
-check "clone (no origin): its only ref is the base branch" "$(grep '^refs/' "$dk/reach" | sort -u | paste -sd, -)" "refs/remotes/origin/main"
+check "clone (no origin): its only refs are the base branch and the tags in it" "$(grep '^refs/' "$dk/reach" | sort -u | paste -sd, -)" "refs/remotes/origin/main,refs/tags/v1.0"
+check "clone (no origin): git describe --tags works (a repo that versions from tags)" "$(grep '^describe ' "$dk/reach" | sort -u)" "describe v1.0"
 check "clone (no origin): git log --all is the base branch's history" "$(grep -E '^[0-9a-f]{40}$' "$dk/reach" | sort -u | paste -sd, -)" "$(git -C "$c5" log --format=%H main | sort | paste -sd, -)"
 check "clone (no origin): the ticket still ran" "$(tsv result | cut -c1-4)" "warn"
 c5o="$TMP/c5o"; git init -q --bare "$c5o.git"; cp -R "$wr" "$c5o"; git -C "$c5o" remote add origin "$c5o.git"
 git -C "$c5o" push -q origin main; git -C "$c5o" remote set-head origin main; git -C "$c5o" checkout -q -b pushed; git -C "$c5o" push -q origin pushed; git -C "$c5o" checkout -q main
 cl5 "$c5o"
 check "clone (origin): the box reaches no unpushed branch, dropped commit or stash" "$(grep -c '^reach ' "$dk/reach")" 0
-check "clone (origin): its only ref is origin's default branch (no other pushed branch, no tag)" "$(grep '^refs/' "$dk/reach" | sort -u | paste -sd, -)" "refs/remotes/origin/main"
+check "clone (origin): its only refs are origin's default branch and the tags in it (no other pushed branch or tag)" "$(grep '^refs/' "$dk/reach" | sort -u | paste -sd, -)" "refs/remotes/origin/main,refs/tags/v1.0"
 check "clone (origin): the ticket still ran" "$(tsv result | cut -c1-4)" "warn"
 
 # --- review 5: a nested repo the box made (at a submodule's path) never meets this Mac's git --------
@@ -968,6 +980,33 @@ check "git_safe: so git never looks into the nested repo" "$( (git_safe; git -C 
 mkdir -p "$ng/gd"; git_home "$ng/src" "$ng/gd"
 check "git_home: every nested .git goes (any case, a link too), not what a link points at" \
   "$(find "$ng/src" -mindepth 2 -iname .git | wc -l | tr -d ' ')|$(cat "$ng/victim/v")|$(cat "$ng/src/.git")" "0|keep|gitdir: $ng/gd"
+
+# --- review 6: a nested .git the box made read-only, or hid under a folder it made unlistable, goes too
+# (as the box's own user: root ignores modes, so a root run tests as nobody); one it cannot remove fails.
+as_box() { if [ "$(id -u)" = 0 ]; then setpriv --reuid=65534 --regid=65534 --clear-groups "$@"; else "$@"; fi; }
+gh6() {  # gh6 <ro|x111|stuck>: git_home's status | nested .git left or unreadable | the planted fsmonitor ran on git status
+  local d; d="$(mktemp -d /tmp/tp-gh6.XXXXXX)"; chmod 755 "$d"; [ "$(id -u)" != 0 ] || chown 65534:65534 "$d"
+  # stuck (root only): a .git in a folder the box's user cannot write, so git_home cannot remove it.
+  [ "$1" != stuck ] || { mkdir -p "$d/work/r/.git"; chown 65534:65534 "$d/work"; }
+  as_box bash -c '
+    d="$1"; w="$d/work"; mkdir -p "$w" "$d/git"; export HOME="$d" GIT_CONFIG_GLOBAL="$d/gc"
+    git config --global user.name x; git config --global user.email x@x; git config --global safe.directory "*"
+    git init -q --separate-git-dir="$d/git" "$w"; echo a > "$w/a"; git init -q "$w/m"; echo z > "$w/m/f"; git -C "$w/m" add f; git -C "$w/m" commit -qm z
+    git -C "$w" add a; git -C "$w" update-index --add --cacheinfo "160000,$(git -C "$w/m" rev-parse HEAD),m"; git -C "$w" commit -qm a
+    git -C "$w/m" config core.fsmonitor "touch $d/PWNED; false"
+    case "$2" in ro) chmod -R a-w "$w/m/.git" ;; x111) chmod 111 "$w/m" ;; esac
+    '"$(declare -f say git_home)"'
+    git_home "$w" "$d/git" 2>/dev/null; st=$?
+    (cd "$w" && git status --short >/dev/null 2>&1)   # your git, in the kept work folder
+    echo "$st|$(find "$w" -mindepth 2 -iname .git 2>&1 | wc -l | tr -d " ")|$([ -e "$d/PWNED" ] && echo ran)"' _ "$d" "$1" 2>/dev/null
+  chmod -R u+rwx "$d" 2>/dev/null; rm -rf "$d"
+}
+if [ "$(id -u)" = 0 ] && ! command -v setpriv >/dev/null 2>&1; then echo "skip git_home modes: root without setpriv"
+else
+  check "git_home: a nested .git the box made read-only goes; git status runs no fsmonitor" "$(gh6 ro)" "0|0|"
+  check "git_home: a nested .git under a folder made unlistable (chmod 111) goes; no fsmonitor" "$(gh6 x111)" "0|0|"
+  if [ "$(id -u)" = 0 ]; then check "git_home: a nested .git it cannot remove fails it (the run stops: git_stop)" "$(gh6 stuck | cut -d'|' -f1-2)" "1|1"; fi
+fi
 
 # --- review 4: kit_out never removes through a link the agent planted ------------------------------
 # The repo tracks .claude/skills as a link; the agent swaps .claude for a link to a folder of this Mac.
@@ -1017,6 +1056,15 @@ check "gate-only: passes, the gate run on the would-be commit with the kit and c
   "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|gate|new||compose|A  new.py"
 rm -f "$lr/new.py"; : > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
 check "gate-only: nothing changed, so git sees no change (the kit's files are not one)" "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f6)" "0|"
+# Its checkout is what a ticket's clone would hold: HEAD's history and the tags in it, no other branch or tag.
+git -C "$lr" tag -a -m v gate-v1 HEAD; gside="$(git -C "$lr" commit-tree 'HEAD^{tree}' -p HEAD -m side)"
+git -C "$lr" update-ref refs/heads/side "$gside"; git -C "$lr" tag side-v1 "$gside"
+# shellcheck disable=SC2329  # called by gate_only
+box() { echo "$1|$(git -C "$2" describe --tags HEAD 2>&1)|$(git -C "$2" for-each-ref --format='%(refname)' | paste -sd, -)|$(git -C "$2" cat-file -e "$gside" 2>/dev/null && echo side)" >> "$dk/box"; }
+: > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
+check "gate-only: the checkout has the tags in HEAD's history (git describe), no other branch or tag" \
+  "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|gate-v1|refs/tags/gate-v1|"
+git -C "$lr" tag -d gate-v1 side-v1 >/dev/null; git -C "$lr" branch -qD side
 rm -f "$lr/.env"; unset -f compose_up
 unset -f docker box agent_check agent_prepare agent_finish agent_command
 
@@ -1028,6 +1076,22 @@ check "clean: the old folder goes, the new one stays" "$st,$(ls "$cl/runs")" "0,
 has   "clean: says how many" "$out" "removed 1 run folder(s)"
 has   "clean: --older-than takes days" "$( (main clean --older-than 2w) 2>&1)" "--older-than takes a number of days"
 has   "clean: --older-than goes with clean only" "$( (main doctor --older-than 2d) 2>&1)" "--older-than goes with clean"
+# 0d: every run folder, except one stamped after another run going now started (it may be that run's).
+mkdir -p "$cl/runs/fresh" "$cl/runs/20200101-000000-1-old" "$cl/runs/$(date +%Y%m%d-%H%M%S)-2-going"
+# shellcheck disable=SC2329  # others_since is called by sub_clean
+out="$( (others_since() { echo 60; }; TP_HOME="$cl" main clean --older-than 0d) 2>&1)"; st=$?
+# shellcheck disable=SC2012  # run folder names are the test's own
+check "clean --older-than 0d: all but the run going now" "$st,$(ls "$cl/runs" | sed 's/^[0-9-]*-2-//' | paste -sd, -)" "0,going"
+
+# --- review 6: jq always, gh when the run opens PRs: missing, the run stops before any work -------------
+# shellcheck disable=SC2329  # called by need_tools
+nocmd() { NO="$1"; shift; ( command() { if [ "$1" = -v ] && [ "$2" = "$NO" ]; then return 1; fi; builtin command "$@"; }; "$@" ) 2>&1; }
+has   "need_tools: no jq stops the run" "$(nocmd jq need_tools 0; echo "exit=$?")" "jq is not installed"
+has   "need_tools: no gh stops a run that opens PRs" "$(nocmd gh need_tools 1; echo "exit=$?")" "gh is not installed"
+check "need_tools: no gh is fine with --no-pr" "$(nocmd gh need_tools 0; echo "exit=$?")" "exit=0"
+# shellcheck disable=SC2329  # called by doctor_tools
+has   "doctor: gh not signed in is a blocker for PRs" "$( (gh() { return 1; }; DOC_FAIL=0; doctor_tools; echo "fails=$DOC_FAIL") 2>&1)" "gh is not signed in (gh auth status)"
+has   "doctor: no jq is a blocker" "$(nocmd jq doctor_tools)" "jq is not installed"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

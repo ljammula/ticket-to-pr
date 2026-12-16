@@ -15,7 +15,8 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
 step() { printf '\n== %s\n' "$1"; }
 note() { echo "TP-NOTE: $*"; }   # a check skipped or downgraded: the runner copies these lines into the PR's top warning
-has_script() { node -e "process.exit((require('./package.json').scripts||{})[process.argv[1]] ? 0 : 1)" "$1"; }
+# has_script <name> [package.json]: the file (default the change's) has that script.
+has_script() { node -e "process.exit((JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8')).scripts||{})[process.argv[1]] ? 0 : 1)" "$1" "${2:-package.json}"; }
 changed() {  # changed <pathspec>...: files added or changed since the base, tracked or not
   { if [ -n "$base" ]; then git diff --name-only --diff-filter=ACMR "$base" -- "$@"; else git ls-files -- "$@"; fi
     git ls-files --others --exclude-standard -- "$@"; } | sort -u | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done
@@ -72,15 +73,16 @@ base_tree() {
 }
 # snapshot <dir>: the tree a commit of <dir> would hold (git add -A, through a scratch index).
 snapshot() { rm -f "$tmp/snap.index"; GIT_INDEX_FILE="$tmp/snap.index" git -C "$1" add -A . && GIT_INDEX_FILE="$tmp/snap.index" git -C "$1" write-tree; }
-# format_script: the repo's format check: a script that only checks (format:check and the like, or
-# one that runs prettier --check), else the format script, which may write.
+# format_script: the repo's format check, as the base's package.json ($pkg) names it: a script that
+# only checks (format:check and the like, or one that runs prettier --check), else the format
+# script, which may write.
 format_script() {
-  node -e 'const s = require("./package.json").scripts || {}
+  node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).scripts || {}
     const checks = ["format:check", "check:format", "check-format", "format-check", "fmt:check", "check:fmt", "lint:format", "prettier:check", "prettier-check"]
     let n = checks.find(k => s[k])
     n = n || Object.keys(s).find(k => /format|fmt|prettier|style/i.test(k) && /\bprettier\b[^&|;]*(--check|--list-different|\s-[cl]\b)/.test(s[k]))
     n = n || ["format", "fmt", "prettier"].find(k => s[k])
-    if (n) console.log(n)'
+    if (n) console.log(n)' "$pkg"
 }
 # format_run <dir> <script>: run the format script in <dir>; the files it rewrote go to
 # $tmp/fmt-files and are put back as they were (the gate judges the change as it is). Fails when
@@ -176,7 +178,34 @@ node_version_note() {
     if (range && !meets(range)) asks.push(range + " (package.json engines.node)")
     if (asks.length) console.log("the gate ran Node " + process.versions.node + ", the repo asks for " + asks.join(" and ") + ": that Node was not tested")'
 }
+# script_edits <kind> <script>...: of the scripts the base's package.json has, those the change edits
+# or removes, or gives a pre or post script the base lacks (it runs first: it could swap the tool),
+# one "<kind> <name>" a line.
+script_edits() {
+  node -e 'const fs = require("fs"), rd = f => { try { return JSON.parse(fs.readFileSync(f, "utf8")).scripts || {} } catch (e) { return {} } }
+    const b = rd(process.argv[1]), n = rd("package.json"), kind = process.argv[2]
+    for (const s of process.argv.slice(3)) if (s in b) for (const k of [s, "pre" + s, "post" + s]) if (b[k] !== n[k]) console.log(kind + " " + k)' "$pkg" "$@"
+}
 [ -n "$base" ] || echo "no base revision ($LINT_BASE not found): lint judges the whole repo, old issues included"
+# The base's package.json picks the checks (lint, format, typecheck), and their scripts must be the
+# base's: the change's copy could make one `true`, or add a format:check that checks nothing.
+pkg=package.json
+if [ -n "$base" ] && at_base package.json > "$tmp/base-package.json"; then pkg="$tmp/base-package.json"; fi
+if [ "$pkg" != package.json ] && ! is_base; then
+  fsc="$(format_script)"
+  edits="$(script_edits check lint typecheck ${fsc:+"$fsc"}; script_edits run build test)"
+  if case $'\n'"$edits" in *$'\n'"check "*) true ;; *) false ;; esac; then
+    echo "the change edits package.json scripts the gate checks with: $(printf '%s\n' "$edits" | sed -n 's/^check //p' | paste -sd, -). Put them back: a change to how the repo is checked is its own ticket."; exit 1
+  fi
+  for sn in $(printf '%s\n' "$edits" | sed -n 's/^run //p'); do note "the change edits package.json's $sn script, which the gate runs: check it still does what it did"; done
+  # The package manager's settings: a script-shell, a yarnPath or a pnpmfile runs what it names in
+  # place of every script, check or install.
+  pmc="$( { git diff --name-only "$base" -- '*.npmrc' '*.yarnrc' '*.yarnrc.yml' '*.pnpmfile.cjs' '*pnpm-workspace.yaml' .yarn/releases .yarn/plugins
+            git ls-files --others --exclude-standard -- '*.npmrc' '*.yarnrc' '*.yarnrc.yml' '*.pnpmfile.cjs' '*pnpm-workspace.yaml' .yarn/releases .yarn/plugins; } | sort -u | paste -sd, -)"
+  [ -z "$pmc" ] || { echo "the change edits the package manager's settings ($pmc): the gate runs only with the base's; a change to them is its own ticket."; exit 1; }
+  tsc_conf="$( { git diff --name-only "$base" -- '*tsconfig*.json' '*jsconfig*.json'; git ls-files --others --exclude-standard -- '*tsconfig*.json' '*jsconfig*.json'; } | sort -u | paste -sd' ' -)"
+  [ -z "$tsc_conf" ] || note "the change edits the TypeScript settings ($tsc_conf), which the typecheck reads: check they do not quieten it"
+fi
 nv="$(node_version_note || true)"; [ -z "$nv" ] || note "$nv"
 
 if [ -f pnpm-lock.yaml ]; then pm=pnpm; install=(pnpm install --frozen-lockfile)
@@ -199,7 +228,7 @@ esac
 [ "$ast" = 0 ] || note "ADVISORY: the audit found vulnerabilities or could not run (exit $ast, in the gate log); the gate goes on. Fix them in their own ticket."
 
 step "lint (the repo's script; a failure counts only if the base passes it)"
-if ! has_script lint; then echo "no lint script"
+if ! has_script lint "$pkg"; then echo "no lint script"
 elif ! $pm run lint; then
   was_red "$pm" run lint || { [ -z "$base" ] || echo "the lint script passes on the base and fails with this change"; exit 1; }
   if [ -x node_modules/.bin/eslint ]; then
@@ -227,7 +256,7 @@ fi
 
 step "typecheck (errors new since the base)"
 tc=()
-if has_script typecheck; then tc=("$pm" run typecheck)
+if has_script typecheck "$pkg"; then tc=("$pm" run typecheck)
 elif [ -f tsconfig.json ] && [ -x node_modules/.bin/tsc ]; then tc=(node_modules/.bin/tsc --noEmit); fi
 if [ "${#tc[@]}" = 0 ]; then
   if [ -f tsconfig.json ]; then note "tsconfig.json but no typecheck script and no node_modules/.bin/tsc: nothing typechecks this change"

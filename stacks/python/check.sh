@@ -21,8 +21,12 @@ changed() {  # changed <pathspec>...: files added or changed since the base, tra
 }
 at_base() { [ -n "$base" ] && git show "$base:$1" 2>/dev/null; }  # at_base <file>: its text at the base
 is_base() { [ "$(git rev-parse HEAD)" = "$base" ] && [ -z "$(git status --porcelain)" ]; }
+# ruff and pip-audit at fixed versions (RUFF_VERSION, PIP_AUDIT_VERSION to change them): a new
+# ruff's default rules can judge one gate differently from the last (a newer ruff flagged UP031).
+RUFF="ruff@${RUFF_VERSION:-0.17.7}"; PIP_AUDIT="pip-audit@${PIP_AUDIT_VERSION:-2.10.1}"
 # --no-fix: a repo's `fix = true` must not edit the tree the gate judges.
-ruff_check() { uvx ruff check --no-fix --quiet --force-exclude --output-format concise "$@"; }
+ruff_check() { uvx "$RUFF" check --no-fix --quiet --force-exclude --output-format concise "$@"; }
+ruff_format() { uvx "$RUFF" format --check --quiet --force-exclude "$@"; }
 # new_issues <base issues> <issues now>: the lines now that the base did not have, matched without
 # line numbers ("path:12:3: ", and "line 12" as in F811's "from line 12"), so moved code is not new
 # and a second copy is.
@@ -110,20 +114,27 @@ for nid in open(sys.argv[3]).read().split("\n"):
     if seen.get((".".join(names[:-1]), names[-1] + br + params)) == sys.argv[2]: print(nid)
 PYJ
 }
-# mypy_conf: the mypy config file this repo has (mypy's own order), or nothing.
+# mypy_conf [base]: the mypy config file this repo has (mypy's own order), or the base had; or nothing.
 mypy_conf() {
   local c
-  for c in mypy.ini .mypy.ini pyproject.toml setup.cfg; do grep -qE '^\[(mypy|tool\.mypy)\]' "$c" 2>/dev/null && { echo "$c"; return; }; done
+  for c in mypy.ini .mypy.ini pyproject.toml setup.cfg; do
+    if [ "${1:-}" = base ]; then [ -z "$(at_base "$c" | grep -E '^\[(mypy|tool\.mypy)\]' || true)" ] || { echo "$c"; return; }
+    else grep -qE '^\[(mypy|tool\.mypy)\]' "$c" 2>/dev/null && { echo "$c"; return; }; fi
+  done
 }
+# The mypy hook's files, exclude and args come from the base's .pre-commit-config.yaml when it has
+# one: the change's copy could leave its own files out of the type check.
+precommit=.pre-commit-config.yaml
+if at_base .pre-commit-config.yaml > "$tmp/pre-commit.yaml"; then precommit="$tmp/pre-commit.yaml"; fi
 # mypy_targets: what mypy checks in this tree, one argument a line after a first line naming where
 # they come from: nothing where the config names its files; else the repo's pre-commit mypy hook
 # (its files and exclude over the tracked .py files, and its args); else the package (src/<pkg>
 # or a top-level package) and the test folder. Never `.`: one stray duplicate module (pluggy's
 # docs/examples) stops mypy before it checks anything.
 mypy_targets() {
-  python - "$(mypy_conf)" <<'PYM'
+  python - "$(mypy_conf)" "$precommit" <<'PYM'
 import os, re, subprocess, sys
-cfg = sys.argv[1]
+cfg, precommit = sys.argv[1], sys.argv[2]
 def section(text, name):   # the lines of an ini or toml [section]
     m = re.search(r"^\[%s\][^\n]*\n(.*?)(?=^\[|\Z)" % re.escape(name), text, re.M | re.S)
     return m.group(1) if m else ""
@@ -133,7 +144,7 @@ if cfg:
         print("# the files %s names" % cfg); sys.exit()
 def unq(v): return v.strip().strip("'\"")
 def hook():   # the mypy hook of .pre-commit-config.yaml as {key: text}, read without a YAML parser
-    try: lines = open(".pre-commit-config.yaml").read().splitlines()
+    try: lines = open(precommit).read().splitlines()
     except OSError: return None
     top = {m.group(1): unq(m.group(2)) for m in (re.match(r"^(files|exclude):\s*(.+?)\s*$", l) for l in lines) if m}
     for i, l in enumerate(lines):
@@ -225,9 +236,32 @@ PYV
 untouched=0
 [ -z "$base" ] || [ -n "$( { git diff --name-only "$base" --; git ls-files --others --exclude-standard; } )" ] || untouched=1
 
+# Where uv installs packages from stays the base's: a uv.toml, a [tool.uv] setting or a requirements
+# line the change edits could bring in a package of its own (a pytest that passes everything).
+# A requirements line that says where to install from: an option (an index, find-links, another
+# file, an editable), or a requirement from a URL, a path or an archive.
+REQ_SOURCE='^[[:space:]]*(-[ficer]([[:space:]=]|$)|--(find-links|index-url|extra-index-url|no-index|constraint|requirement|editable|trusted-host))|[a-z+]+://|file:|\.(whl|tar\.gz|zip)([[:space:]#;]|$)|^[[:space:]]*\.{0,2}/'
+src_changes() {
+  local f
+  [ "$(at_base uv.toml || true)" = "$(cat uv.toml 2>/dev/null || true)" ] || echo "uv.toml"
+  uvs() { awk '/^\[/ { on = ($0 ~ /^\[\[?tool\.uv([].]|$)/) } on'; }   # the [tool.uv...] sections
+  [ "$(at_base pyproject.toml | uvs || true)" = "$(cat pyproject.toml 2>/dev/null | uvs || true)" ] || echo "pyproject.toml [tool.uv]"
+  for f in requirements*.txt; do
+    [ -f "$f" ] || continue
+    [ -z "$(comm -13 <(at_base "$f" | sort || true) <(sort "$f") | grep -iE "$REQ_SOURCE" || true)" ] || echo "$f"
+  done
+  return 0
+}
+if [ -n "$base" ] && ! is_base && sc="$(src_changes)" && [ -n "$sc" ]; then
+  echo "the change edits where packages are installed from: $(echo "$sc" | paste -sd, -). The gate installs only from the base's sources; a change to them is its own ticket."; exit 1
+fi
+
 step "install (uv)"
 if [ -f uv.lock ]; then
-  uv sync --frozen --all-extras --all-groups
+  # A lock the change edits must be the one uv resolves from pyproject.toml (--locked): a hand-made
+  # entry could name a package from anywhere. An untouched lock is taken as it is (--frozen).
+  lk=--frozen; [ -z "$base" ] || [ "$(at_base uv.lock || true)" = "$(cat uv.lock)" ] || lk=--locked
+  uv sync "$lk" --all-extras --all-groups
 else
   uv venv -q --allow-existing .venv
   for f in requirements*.txt; do [ -f "$f" ] && uv pip install -q -r "$f"; done
@@ -241,7 +275,7 @@ python -c 'import pytest' 2>/dev/null || uv pip install -q pytest
 step "ADVISORY: pip-audit (installed dependencies; reports, never fails the gate)"
 uv pip freeze --exclude-editable > "$tmp/reqs" 2>/dev/null || true
 if [ ! -s "$tmp/reqs" ]; then echo "no third-party packages installed"
-elif ! uvx pip-audit -r "$tmp/reqs" --no-deps --disable-pip --progress-spinner off; then
+elif ! uvx "$PIP_AUDIT" -r "$tmp/reqs" --no-deps --disable-pip --progress-spinner off; then
   note "ADVISORY: pip-audit found vulnerabilities or could not run (in the gate log); the gate goes on. Fix them in their own ticket."
 fi
 files="$(changed '*.py')"
@@ -249,8 +283,9 @@ files="$(changed '*.py')"
 step "ruff check (issues new in the changed files)"
 if [ "$untouched" = 1 ]; then
   rst=0; ruff_check . > "$tmp/now" 2>&1 || rst=$?; ruff_fmt=0
-  uvx ruff format --check --quiet --force-exclude . > "$tmp/fmt" 2>&1 || ruff_fmt="$(grep -c . "$tmp/fmt" || true)"
-  note "nothing changed since the base, so lint and format judged nothing: the repo has $(grep -cE '^[^ ]+:[0-9]+(:[0-9]+)?: ' "$tmp/now" || true) ruff issue(s) and $ruff_fmt file(s) not ruff-formatted (counted, not judged$([ "$rst" -le 1 ] || echo "; ruff exited $rst"))"
+  # One line per file names it ("Would reformat: f", or "unformatted: ..." over a diff in newer ruff).
+  fst=0; ruff_format . > "$tmp/fmt" 2>&1 || { fst=$?; ruff_fmt="$(grep -cE '^(Would reformat: |unformatted: )' "$tmp/fmt" || true)"; }
+  note "nothing changed since the base, so lint and format judged nothing: the repo has $(grep -cE '^[^ ]+:[0-9]+(:[0-9]+)?: ' "$tmp/now" || true) ruff issue(s) and $ruff_fmt file(s) not ruff-formatted (counted, not judged$([ "$rst" -le 1 ] || echo "; ruff check exited $rst")$([ "$fst" -le 1 ] || echo "; ruff format exited $fst"))"
 elif [ -z "$files" ]; then echo "no Python files changed"
 else
   fs=(); while IFS= read -r f; do fs+=("$f"); done <<< "$files"
@@ -269,8 +304,8 @@ step "ruff format --check (changed files that were formatted before)"
 bad=0; old=""
 while IFS= read -r f; do
   [ -n "$f" ] || continue
-  uvx ruff format --check --quiet --force-exclude "$f" >/dev/null 2>&1 && continue
-  if at_base "$f" >/dev/null && ! at_base "$f" | uvx ruff format --check --quiet --stdin-filename "$f" - >/dev/null 2>&1; then
+  ruff_format "$f" >/dev/null 2>&1 && continue
+  if at_base "$f" >/dev/null && ! at_base "$f" | uvx "$RUFF" format --check --quiet --stdin-filename "$f" - >/dev/null 2>&1; then
     old="$old $f"
   else echo "not ruff-formatted: $f (run: ruff format $f)"; bad=1; fi
 done <<< "$files"
@@ -278,7 +313,9 @@ done <<< "$files"
 [ "$bad" = 0 ] || exit 1
 
 step "mypy (if the repo configures it; errors new since the base)"
-if [ -n "$(mypy_conf)" ] || grep -qE '^[[:space:]]*(-[[:space:]]+)?id:[[:space:]]*["'"'"']?mypy(["'"'"'[:space:]]|$)' .pre-commit-config.yaml 2>/dev/null; then
+if [ -z "$(mypy_conf)" ] && [ -n "$(mypy_conf base)" ]; then
+  echo "the change removes the base's mypy settings from $(mypy_conf base): the type check would not run. Put them back (a change to how the repo is checked is its own ticket)"; exit 1
+elif [ -n "$(mypy_conf)" ] || grep -qE '^[[:space:]]*(-[[:space:]]+)?id:[[:space:]]*["'"'"']?mypy(["'"'"'[:space:]]|$)' "$precommit" 2>/dev/null; then
   python -c 'import mypy' 2>/dev/null || uv pip install -q mypy
   mst=0; mypy_run "$tmp/mypy-now" || mst=$?; cat "$tmp/mypy-now"
   wst=""; : > "$tmp/mypy-was"   # the base's status, once it ran: none with no base

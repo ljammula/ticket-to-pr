@@ -28,6 +28,17 @@ doctor_command() {
   else warn "command ticket-to-pr is not on PATH"; hint "bash ${HERE%/local}/get.sh --local, then the PATH line it prints"; fi
 }
 
+# doctor_tools: jq, which every run needs, and gh signed in, which a run that opens PRs needs
+# (--no-pr does without it).
+doctor_tools() {
+  if command -v jq >/dev/null 2>&1; then good "jq installed"
+  else bad "jq is not installed: a run stops at the start"; hint "brew install jq"; fi
+  if ! command -v gh >/dev/null 2>&1; then
+    bad "gh is not installed: a run that opens PRs stops at the start"; hint "brew install gh, then gh auth login (or run with --no-pr)"
+  elif gh auth status >/dev/null 2>&1; then good "gh is signed in"
+  else bad "gh is not signed in (gh auth status): a run would push its branch, then fail to open the PR"; hint "gh auth login (or run with --no-pr)"; fi
+}
+
 # doctor_sandboxed: this terminal is an agent's sandbox (Codex's workspace-write, for one): the
 # runner's socket is there but refuses with "permission denied". There the keychain also reads as
 # empty and GitHub is unreachable, so the other checks would report a missing token and a stopped VM.
@@ -294,6 +305,7 @@ doctor() {
   fi
   doctor_kit
   doctor_command
+  doctor_tools
   doctor_docker || up=0
   doctor_image "$up"
   doctor_host "$repo" "$up"

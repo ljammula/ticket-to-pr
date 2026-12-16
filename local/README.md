@@ -32,10 +32,11 @@ Optional repo files (`.ticket-to-pr/compose.yml`, `memory`, `plan-paths`, `secre
 ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, default model
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
 ticket-to-pr --gate-only                 # just the gate
-ticket-to-pr clean --older-than 14d      # remove run folders not changed for 14 days (the default)
+ticket-to-pr clean --older-than 14d      # remove run folders not changed for 14 days (the default; 0d: all)
 ```
 
-A ticket is its id or its file: markdown with `status: ready`. `ticket-to-pr doctor` checks the Mac and the repo
+A ticket is its id or its file: markdown with `status: ready`. A run needs `jq`, and `gh` (signed in) unless
+`--no-pr`: it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo
 and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
 
 | Option | What it does |
@@ -49,8 +50,9 @@ and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get
 | `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. |
 
 A run works on the default branch as origin has it, not your checkout; its logs and clone stay in
-`~/.cache/ticket-to-pr/runs/`. The clone holds that branch's history only: no other branch, tag, stash or
-commit a reset dropped from your checkout reaches the box. Each ticket ends with one line:
+`~/.cache/ticket-to-pr/runs/`. The clone holds that branch's history and the tags in it (for a repo that versions
+from git tags) only: no other branch or tag, stash or commit a reset dropped from your checkout reaches the box.
+`--gate-only` builds its checkout the same way, from your checkout's `HEAD`, so it proves what tickets will see. Each ticket ends with one line:
 
 ```text
 PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto)
@@ -71,7 +73,9 @@ is the change's. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `g
 `gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. Ctrl-C, a closed terminal or `kill` stops a
 run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is removed from the
 box's home (nothing the box wrote is ever copied back to this Mac: if Codex refreshed its sign-in inside the
-box, the run says so, and `codex login` signs this Mac in again), and the work folder stays.
+box, the run says so, and `codex login` signs this Mac in again), and the work folder stays. A nested `.git` the
+box left in the work folder (where your `git status` would run its config) is removed after each box, even from a
+folder it made read-only; if one cannot be removed, the ticket stops, nothing is pushed, and the work folder goes.
 
 **What the gate judges.** Each gate run, and red on base, gets a fresh checkout of exactly the tree the PR will
 commit (HEAD at the base commit, so lint judges only the change; the index holds the change, as if staged, so a
@@ -95,7 +99,9 @@ agent starts and names the missing files. There, a ticket merged in `backlog/` i
 
 **PR bodies.** The runner's facts come first: warnings (red on base, what the guard let through, each
 `TP-NOTE:` line the stack's gate printed), the diffs of the files the guard asks a reviewer to read (test data,
-golden files, test setup; collapsed and cut to size), then the gate's result and the hosts the network lock let through and
+golden files, test setup, dev-tool files that run commands on your machine when you open or check out the branch:
+`.vscode/`, `.devcontainer/`, `.husky/`, `.envrc`, `.pre-commit-config.yaml`, `mise.toml`, `.tool-versions`;
+collapsed and cut to size), then the gate's result and the hosts the network lock let through and
 refused, by name. The agent's summary follows as quoted text in a code block, so nothing in it (an HTML comment,
 `Fixes #N`, an @mention) can hide the rest or act; the gate log's end is shown the same way. If the default
 branch has a PR template (`.github/`, the root or `docs/`), the body uses it with
@@ -196,6 +202,9 @@ run programs cannot get out either; a service with `network_mode: host` stops th
 |---|---|
 | agent | package registries, `.ticket-to-pr/allow-hosts`, the agent's own API (`AGENT_HOSTS` in its file) |
 | gate | package registries, `.ticket-to-pr/allow-hosts` |
+
+Both phases, and eval scoring's gate, also get your own `$TP_HOME/allow-hosts`, its private `host:port` entries
+included.
 
 The proxy refuses IP literals, odd names and private addresses, and logs every connection to
 `<run>/egress/log.jsonl`; the PR body sums it up. `.ticket-to-pr/allow-hosts` is read from the default branch

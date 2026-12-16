@@ -134,9 +134,18 @@ red_on_base() {
   if [ "$status" = 0 ]; then echo green; else red_judge "$run/redbase.log" "$run/redbase-junit.xml" "$work" "$base" "$tree"; fi
 }
 
+# no_ansi: stdin without the colour and cursor codes a test runner prints (vitest's "Tests  1 failed"
+# is bold red even in the box), which would hide a result from the patterns that read the log.
+no_ansi() { LC_ALL=C sed $'s/\x1b\\[[0-9;?]*[ -/]*[@-~]//g'; }
+
 # red_judge <log> <junit> <work> <base> <tree>: what a failed run on base means: red, red (new
 # API) or unknown (...).
 red_judge() {
+  local plain="$1.plain" v
+  no_ansi < "$1" > "$plain" 2>/dev/null || cp "$1" "$plain"
+  v="$(red_judged "$plain" "$2" "$3" "$4" "$5")"; rm -f "$plain"; printf '%s\n' "$v"
+}
+red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
   local log="$1" junit="$2" work="$3" base="$4" tree="$5" names n failed="" added="" code
   # Names the base lacks: Go's build errors, Python's import, attribute and name errors, JS's
   # "X is not a function / not defined", missing ES exports and TypeScript's missing names, and
@@ -155,7 +164,7 @@ red_judge() {
   if [ -n "$names" ]; then
     code="$(git -C "$work" diff --no-renames --name-only "$base" "$tree" | grep -vE "$TEST_FILE" || true)"
     # shellcheck disable=SC2086  # one path per word: the repo's own file names
-    [ -z "$code" ] || added="$(git -C "$work" diff --no-renames -U0 "$base" "$tree" -- $code | grep -E '^\+' | grep -vE '^\+\+\+ ')"
+    [ -z "$code" ] || added="$(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "$base" "$tree" -- $code | grep -E '^\+' | grep -vE '^\+\+\+ ')"
     # Every missing name must be one the change's code (not its tests) defines.
     while IFS= read -r n; do
       case "$n" in

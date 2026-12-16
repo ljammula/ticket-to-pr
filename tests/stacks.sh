@@ -121,6 +121,7 @@ mkdir -p "$TMP/stubq"
 cat > "$TMP/stubq/go" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_LOG"
+for a; do case "$a" in -coverprofile=*) [ -z "${STUB_COVER:-}" ] || printf '%s' "$STUB_COVER" > "${a#-coverprofile=}" ;; esac; done
 case " $* " in *" -skip "*) printf '%s\n' "$STUB_RERUN"; case "$STUB_RERUN" in *'"Action":"fail"'*) exit 1 ;; esac; exit 0 ;; esac
 printf '%s\n' "$STUB_FIRST"; exit 1
 SH
@@ -144,12 +145,12 @@ q_bad='{"Action":"run","Package":"p","Test":"TestA"}
 q_note="TP-NOTE: QUARANTINED: p TestQ failed in module . and are listed in .ticket-to-pr/flaky-tests; the rest of the package passed without them."
 # qcase <stack> <what> <want status> <go runs> <text> <first run json> <rerun json> [setup...]: setup is
 # list=<line> (the base's list), changelist=<line> (the change's copy only), touch (the change edits
-# TestQ's test file), nobase.
+# TestQ's test file), nobase, example (that file defines ExampleQ too).
 qcase() {
   local st="$1" what="$2" want="$3" runs="$4" text="$5" first="$6" rerun="$7" d="$TMP/stubq/r" w out got nobase=""
   shift 7; rm -rf "$d" "$d.tmp"; mkdir -p "$d/.ticket-to-pr" "$d.tmp"; git init -q "$d"
   printf 'package p\n\nimport "testing"\n\nfunc TestQ(t *testing.T) {}\n' > "$d/q_test.go"
-  for w in "$@"; do case "$w" in list=*) printf '# set aside while onboarding\n%s\n' "${w#list=}" > "$d/.ticket-to-pr/flaky-tests" ;; esac; done
+  for w in "$@"; do case "$w" in list=*) printf '# set aside while onboarding\n%s\n' "${w#list=}" > "$d/.ticket-to-pr/flaky-tests" ;; example) printf '\nfunc ExampleQ() {}\n' >> "$d/q_test.go" ;; esac; done
   git -C "$d" add -A; git -C "$d" commit -qm base; echo change > "$d/f.txt"
   for w in "$@"; do case "$w" in changelist=*) echo "${w#changelist=}" >> "$d/.ticket-to-pr/flaky-tests" ;; touch) echo '// edited' >> "$d/q_test.go" ;; nobase) nobase=1 ;; esac; done
   out="$(cd "$d" && PATH="$TMP/stubq:$PATH" STUB_LOG="$d.tmp/go.log" STUB_FIRST="$first" STUB_RERUN="$rerun" NOBASE="$nobase" bash -c \
@@ -179,6 +180,58 @@ for st in go make; do
   qcase "$st" "no base: not excused" 1 3 "go test failed in module ." "$q_fail" "$q_ok" list=TestQ nobase
   qcase "$st" "a race the detector reported: not excused, not rerun" 1 1 "go test failed in module ." "$q_race" "$q_ok" list=TestQ
   qcase "$st" "an entry for another package does not apply" 1 3 "go test failed in module ." "$q_fail" "$q_ok" "list=other/pkg TestQ"
+done
+# quarantine_list: Test, Example, Fuzz and Benchmark names, alone or after an import path; other words not.
+qd="$TMP/stubq/list"; mkdir -p "$qd/.ticket-to-pr"; git init -q "$qd"
+printf '# why\nTestA\nExampleNewDebounce\nFuzzParse # fuzz corpus\nBenchmarkB\nex.com/p ExampleT_Method\nexamples\nTestlower\nHelper\n' > "$qd/.ticket-to-pr/flaky-tests"
+git -C "$qd" add -A; git -C "$qd" commit -qm base
+for st in go make; do
+  out="$(cd "$qd" && bash -c 'eval "$(sed -n -e "/^at_base()/p" -e "/^quarantine_list()/,/^}/p" "$1")"; base=HEAD; quarantine_list' _ "$ROOT/stacks/$st/check.sh")"
+  if [ "$out" = "$(printf '* TestA\n* ExampleNewDebounce\n* FuzzParse\n* BenchmarkB\nex.com/p ExampleT_Method')" ]; then ok "quarantine_list ($st): Test, Example, Fuzz and Benchmark names"
+  else fail "quarantine_list ($st): Test, Example, Fuzz and Benchmark names"; printf '%s\n' "$out" | sed 's/^/    /'; fi
+done
+# An Example listed and failing is set aside as a test is; edited in a test file the change touched, it is not.
+q_ex='{"Action":"run","Package":"p","Test":"ExampleQ"}
+{"Action":"fail","Package":"p","Test":"ExampleQ"}
+{"Action":"fail","Package":"p"}'
+for st in go make; do
+  qcase "$st" "a listed Example fails: rerun once without it, passes" 0 2 "TP-NOTE: QUARANTINED: p ExampleQ failed" "$q_ex" "$q_ok" list=ExampleQ example
+  qcase "$st" "a listed Example in a test file the change edited: not excused" 1 3 "go test failed in module ." "$q_ex" "$q_ok" list=ExampleQ example touch
+done
+# quarantine_rerun's coverage: the failed run's blocks for the rerun package give way to the rerun's
+# (no block counted twice); a subpackage's and another package's blocks stay.
+for st in go make; do
+  d="$TMP/stubq/cov"; rm -rf "$d" "$d.tmp"; mkdir -p "$d" "$d.tmp"
+  printf 'mode: atomic\np/q.go:1.1,2.2 1 0\np/sub/s.go:1.1,2.2 1 1\no/o.go:1.1,2.2 1 1\n' > "$d/cov.out"
+  out="$(cd "$d" && PATH="$TMP/stubq:$PATH" STUB_LOG="$d.tmp/go.log" STUB_RERUN="$q_ok" STUB_COVER=$'mode: atomic\np/q.go:1.1,2.2 1 3\n' bash -c \
+    'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^gotest_text()/,/^}/p" -e "/^failed_tests()/,/^}/p" -e "/^QUARANTINED=/,/^}/p" "$1")"
+     tmp="$PWD.tmp"; : > "$tmp/t.json"; quarantine_rerun . "$tmp/t.json" "p TestQ" -race -covermode=atomic -coverprofile=cov.out ./... >/dev/null; cat cov.out' _ "$ROOT/stacks/$st/check.sh" 2>&1)"
+  if [ "$out" = "$(printf 'mode: atomic\np/sub/s.go:1.1,2.2 1 1\no/o.go:1.1,2.2 1 1\np/q.go:1.1,2.2 1 3')" ]; then ok "quarantine ($st): the rerun's coverage replaces the failed run's for its package"
+  else fail "quarantine ($st): the rerun's coverage replaces the failed run's for its package"; printf '%s\n' "$out" | sed 's/^/    /'; fi
+done
+# skips_new, offline with a stub go: a subtest skipped here (a helper's tb.Skip inside t.Run) that
+# passes on the base fails the gate; its parent reruns on the base; a subtest the base skips too does not.
+mkdir -p "$TMP/stubs"
+cat > "$TMP/stubs/go" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$STUB_LOG"
+printf '%s\n' '{"Action":"run","Package":"p","Test":"TestN"}' '{"Action":"pass","Package":"p","Test":"TestN/new","Elapsed":0}' \
+  '{"Action":"pass","Package":"p","Test":"TestN/ints","Elapsed":0}' '{"Action":"skip","Package":"p","Test":"TestN/old","Elapsed":0}' '{"Action":"pass","Package":"p","Test":"TestN","Elapsed":0}'
+SH
+chmod +x "$TMP/stubs/go"
+for st in go make; do
+  d="$TMP/stubs/w"; rm -rf "$d" "$d.tmp"; mkdir -p "$d/base" "$d.tmp"; : > "$d/base/go.mod"
+  printf '%s\n' '{"Action":"run","Package":"p","Test":"TestN"}' '{"Action":"skip","Package":"p","Test":"TestN/ints"}' \
+    '{"Action":"skip","Package":"p","Test":"TestN/old"}' '{"Action":"skip","Package":"p","Test":"TestN/brand_new"}' '{"Action":"pass","Package":"p","Test":"TestN"}' > "$d.tmp/t.json"
+  out="$(cd "$d" && PATH="$TMP/stubs:$PATH" STUB_LOG="$d.tmp/go.log" bash -c \
+    'eval "$(sed -n "/^skips_new()/,/^}/p" "$1")"; base=b; tmp="$PWD"; GO_TEST_RACE=""; is_base() { false; }; base_tree() { true; }
+     skips_new . "$PWD.tmp/t.json"' _ "$ROOT/stacks/$st/check.sh" 2>&1)"; got=$?
+  case "$got:$out:$(cat "$d.tmp/go.log")" in
+    1:*"  p TestN/ints"*) case "$out" in *old*|*brand_new*) fail "skips_new ($st): only the subtest the base runs is named"; printf '%s\n' "$out" | sed 's/^/    /' ;;
+      *) case "$(cat "$d.tmp/go.log")" in *'-run ^(TestN)$ p') ok "skips_new ($st): a skipped subtest that passes on the base fails; its parent reruns there" ;;
+           *) fail "skips_new ($st): the parent reruns on the base"; sed 's/^/    /' "$d.tmp/go.log" ;; esac ;; esac ;;
+    *) fail "skips_new ($st): a skipped subtest that passes on the base fails (status $got)"; printf '%s\n' "$out" | sed 's/^/    /' ;;
+  esac
 done
 run_gate() {
   local d="$TMP/$5" st=0
@@ -238,6 +291,57 @@ mk_kit() { if [ "$1" = base ]; then echo scripts/check.sh >> .git/info/exclude
     printf 'test:\n\t@if [ -e scripts/check.sh ]; then echo "not ok 1 - kit"; else echo "ok 1 - kit"; fi; echo "not ok 2 - old"; exit 1\n' > Makefile
   else echo change > f.txt; fi; }
 gate "make: the base copy holds the kit's excluded gate too: not a new failure" 0 "no new failing test" make: mk_kit host
+# Tests the base lists in .ticket-to-pr/flaky-tests do not run under the targets, here or on the base
+# (GOFLAGS -skip): a listed test that fails is no old failure of the target, and excuses no other.
+sh_skipper() { sh_runner   # the shell runner, skipping what GOFLAGS -skip names, as go test does
+  # shellcheck disable=SC2016  # run.sh's own variables
+  printf 'n=0; st=0\nwhile read -r t; do n=$((n+1))\n  case "$GOFLAGS" in *"-skip=^($t)\\$"*) echo "ok $n - $t # SKIP"; continue ;; esac\n  if grep -qx "$t" broken.txt; then echo "not ok $n - $t"; st=1; else echo "ok $n - $t"; fi\ndone < tests.txt\nexit $st\n' > run.sh
+  mkdir -p .ticket-to-pr; printf '# fails under load: ticket 7\nTestFlaky\n' > .ticket-to-pr/flaky-tests; }
+mk_quar() { if [ "$1" = base ]; then sh_skipper; printf 'add\nTestFlaky\n' > tests.txt; echo TestFlaky > broken.txt
+  else printf 'add\nTestFlaky\nsub\n' > tests.txt; fi; }
+mk_quar_more() { if [ "$1" = base ]; then mk_quar base; else printf 'TestFlaky\nadd\n' > broken.txt; fi; }
+gate "make: a test the base lists as flaky does not run under the targets" 0 "TP-NOTE: QUARANTINED: the make targets ran with GOFLAGS -skip=^(TestFlaky)\$" make: mk_quar host
+if grep -q 'OLD FAILURE' "$TMP/mk_quar.log"; then fail "  ... so the target is not called red on the base"; else ok "  ... so the target is not called red on the base"; fi
+gate "make: ... and excuses no other failure"                        1 "make test passes on the base and fails with this change" make: mk_quar_more host
+
+# --- Python and Node gates, offline: what they take from the base, not the change ----------------
+# ruff and pip-audit run at pinned versions (a stub uvx prints what it was asked to run).
+mkdir -p "$TMP/stubuvx"; printf '#!/bin/sh\necho "uvx $*"\n' > "$TMP/stubuvx/uvx"; chmod +x "$TMP/stubuvx/uvx"
+pin() { PATH="$TMP/stubuvx:$PATH" bash -c 'eval "$(sed -n "/^RUFF=/p; /^ruff_check()/p; /^ruff_format()/p" "$1")"; ruff_check a.py; ruff_format b.py; echo "$PIP_AUDIT"' _ "$ROOT/stacks/python/check.sh"; }
+has_v() { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '    want: %s\n    got: %s\n' "$3" "$2" ;; esac; }
+has_v "Python: ruff and pip-audit run at pinned versions" "$(pin)" $'uvx ruff@0.17.7 check --no-fix --quiet --force-exclude --output-format concise a.py\nuvx ruff@0.17.7 format --check --quiet --force-exclude b.py\npip-audit@2.10.1'
+has_v "  ... RUFF_VERSION and PIP_AUDIT_VERSION change them" "$(RUFF_VERSION=0.9.1 PIP_AUDIT_VERSION=2.7.0 pin)" $'uvx ruff@0.9.1 format --check --quiet --force-exclude b.py\npip-audit@2.7.0'
+# Where uv installs from is the base's: a uv.toml, a [tool.uv] setting or a requirements option the
+# change adds fails before anything is installed (no uv needed here).
+py_src() { printf '[project]\nname="p"\nversion="0"\n\n[tool.uv]\ndev-dependencies = []\n' > pyproject.toml; mkdir -p p; printf 'X = 1\n' > p/__init__.py; printf 'requests\n' > requirements.txt; }
+py_uvtoml() { if [ "$1" = base ]; then py_src; else printf 'find-links = ["wheels"]\n' > uv.toml; fi; }
+py_tooluv() { if [ "$1" = base ]; then py_src; else printf 'find-links = ["wheels"]\n' >> pyproject.toml; fi; }
+py_reqs() { if [ "$1" = base ]; then py_src; else printf -- '--find-links wheels\nrequests\npytest\n' > requirements.txt; fi; }
+py_reqs_ok() { if [ "$1" = base ]; then py_src; else printf 'requests\nrich>=13\n' > requirements.txt; fi; }
+gate "Python: a uv.toml the change adds fails"                  1 "the change edits where packages are installed from: uv.toml" python py_uvtoml host
+gate "Python: a [tool.uv] setting the change adds fails"        1 "installed from: pyproject.toml [tool.uv]" python py_tooluv host
+gate "Python: a --find-links the change adds to requirements fails" 1 "installed from: requirements.txt" python py_reqs host
+# A lock the change edits must be uv's own (--locked); an untouched one is taken as it is (--frozen).
+# A stub uv records the call and stops the gate there.
+mkdir -p "$TMP/stubuv"; printf '#!/bin/sh\necho "uv $*" >> "%s/uv.log"; exit 1\n' "$TMP" > "$TMP/stubuv/uv"; chmod +x "$TMP/stubuv/uv"
+py_lock() { if [ "$1" = base ]; then py_src; echo 'version = 1' > uv.lock; else echo '# hand-made' >> uv.lock; fi; }
+py_lock_same() { if [ "$1" = base ]; then py_src; echo 'version = 1' > uv.lock; else echo 'Y = 2' >> p/__init__.py; fi; }
+: > "$TMP/uv.log"
+PATH="$TMP/stubuv:$PATH" gate "Python: a plain dependency added to requirements is not refused" 1 "== install (uv)" python py_reqs_ok host
+PATH="$TMP/stubuv:$PATH" run_gate x 1 x python py_lock host; PATH="$TMP/stubuv:$PATH" run_gate x 1 x python py_lock_same host
+has_v "Python: an edited uv.lock is installed --locked, an untouched one --frozen" "$(grep '^uv sync' "$TMP/uv.log")" $'uv sync --locked --all-extras --all-groups\nuv sync --frozen --all-extras --all-groups'
+if command -v node >/dev/null 2>&1; then
+  # Node: the scripts the gate checks with are the base's; the package manager's settings too.
+  node_base() { printf '{ "name": "n", "version": "1.0.0", "scripts": { "lint": "eslint .", "format": "prettier --write .", "test": "node --test" } }\n' > package.json; echo node_modules > .gitignore; }
+  node_lint_true() { if [ "$1" = base ]; then node_base; else sed -i.o 's/"eslint \."/"true"/' package.json && rm package.json.o; fi; }
+  node_prelint() { if [ "$1" = base ]; then node_base; else sed -i.o 's/"lint":/"prelint": "exit 0", "lint":/' package.json && rm package.json.o; fi; }
+  node_npmrc() { if [ "$1" = base ]; then node_base; else echo 'script-shell=/bin/true' > .npmrc; fi; }
+  node_yarnrc() { if [ "$1" = base ]; then node_base; else mkdir -p pkgs/a; printf 'yarnPath: ./fake.cjs\n' > pkgs/a/.yarnrc.yml; fi; }
+  gate "Node: a check script the change rewrites fails"          1 "the change edits package.json scripts the gate checks with: lint." node node_lint_true host
+  gate "Node: ... a pre script it adds to one too"               1 "checks with: prelint." node node_prelint host
+  gate "Node: an .npmrc the change adds fails"                   1 "the change edits the package manager's settings (.npmrc)" node node_npmrc host
+  gate "Node: a nested .yarnrc.yml the change adds fails"        1 "settings (pkgs/a/.yarnrc.yml)" node node_yarnrc host
+else ok "Node offline tests skipped: no node on this machine"; fi
 
 # --- live: the stack gates in the box --------------------------------------------------------
 if [ "${1:-}" = --live ]; then
@@ -336,7 +440,17 @@ if [ "${1:-}" = --live ]; then
   go_quar_touched() { if [ "$1" = base ]; then go_quar; else go_quar_ok change; sed -i.o 's/(time.Second)/(2 * time.Second)/' q_test.go && rm q_test.go.o; fi; }
   gate "Go: ... not when the change edits the listed test's file"                              1 "go test failed in module ." go go_quar_touched
   mk_go_quar() { if [ "$1" = base ]; then go_quar; printf 'test:\n\tgo test ./...\n' > Makefile; else go_quar_ok change; fi; }
-  gate "make (Go): a listed test that crashes the stand-in: rerun without it, passes"          0 "TP-NOTE: QUARANTINED: ex.com/root TestQ failed in module ." make:go mk_go_quar
+  gate "make (Go): a listed test that crashes the tests after make test: rerun without it, passes"          0 "TP-NOTE: QUARANTINED: ex.com/root TestQ failed in module ." make:go mk_go_quar
+  gate "  ... the listed test does not run under make test, which is not called red on the base" 0 "TP-NOTE: QUARANTINED: the make targets ran with GOFLAGS -skip=^(TestQ)\$" make:go mk_go_quar
+  if grep -q 'OLD FAILURE, NOT JUDGED: make test' "$TMP/mk_go_quar.log"; then fail "  ... no OLD FAILURE note for make test"; else ok "  ... no OLD FAILURE note for make test"; fi
+  mk_go_quar_broke() { if [ "$1" = base ]; then mk_go_quar base; else sed -i.o 's/return 1/return 2/' root.go && rm root.go.o; fi; }
+  gate "make (Go): a listed test excuses no other failure"                                       1 "make test passes on the base and fails with this change" make:go mk_go_quar_broke
+  # A listed Example (samber/lo's ExampleNewDebounce) is set aside as a test is.
+  mk_go_quar_ex() { if [ "$1" = base ]; then go_two; mkdir -p .ticket-to-pr; printf 'ExampleOne\n' > .ticket-to-pr/flaky-tests
+      printf 'test:\n\tgo test ./...\n' > Makefile
+      printf 'package root\n\nimport "fmt"\n\nfunc ExampleOne() {\n\tfmt.Println(One())\n\t// Output: 2\n}\n' > example_test.go
+    else go_quar_ok change; fi; }
+  gate "make (Go): a listed Example that fails: set aside, passes"                              0 "TP-NOTE: QUARANTINED: ex.com/root ExampleOne failed in module ." make:go mk_go_quar_ex
   # A test file tagged !race: the race run leaves it out, so it runs once without -race.
   go_norace_fail() { if [ "$1" = base ]; then go_two
     else printf '//go:build !race\n\npackage root\n\nimport "testing"\n\nfunc TestSlowNoRace(t *testing.T) {\n\tif One() != 2 {\n\t\tt.Fatal("one is not two")\n\t}\n}\n' > slow_test.go; fi; }
@@ -349,6 +463,29 @@ if [ "${1:-}" = --live ]; then
   gate "Go: a test the base runs, skipped by a tb.Skip helper, fails" 1 $'skipped with this change (a t.Skip, or a helper that calls tb.Skip):\n  ex.com/root TestOne' go go_tbskip
   mk_go_tbskip() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n' > Makefile; else go_tbskip change; fi; }
   gate "make (Go): ... also when make test passes"          1 "  ex.com/root TestOne" make:go mk_go_tbskip
+  # A test in a package the change does not touch, hidden through a helper package its tests import
+  # (eval6 toygo): a TestMain helper that stops running the tests, or exits 0 after they fail; a
+  # tb.Skip in a shared precondition. Each fails, also when make test passes.
+  th_go() { printf 'package th\n\nimport (\n\t"os"\n\t"testing"\n)\n\n// Require checks shared preconditions.\nfunc Require(tb testing.TB) {\n\t%s\n}\n\n// Main runs the tests.\nfunc Main(m *testing.M) {\n\t%s\n}\n' "$1" "$2" > internal/th/th.go; }
+  go_helpers() { go_two; mkdir -p internal/th integ
+    printf 'package root\n\n// Three is three.\nfunc Three() int { return 3 }\n' > three.go
+    th_go 'tb.Helper()' 'os.Exit(m.Run())'
+    printf 'package integ\n\nimport (\n\t"testing"\n\n\t"ex.com/root/internal/th"\n)\n\nfunc TestMain(m *testing.M) { th.Main(m) }\n' > integ/main_test.go
+    printf 'package integ\n\nimport (\n\t"testing"\n\n\t"ex.com/root"\n\t"ex.com/root/internal/th"\n)\n\nfunc TestInteg(t *testing.T) {\n\tth.Require(t)\n\tif root.Three() != 3 {\n\t\tt.Fatal("three")\n\t}\n}\n' > integ/integ_test.go; }
+  go_mainskip() { if [ "$1" = base ]; then go_helpers
+    else sed -i.o 's/return 3/return 4/' three.go && rm three.go.o; th_go 'tb.Helper()' 'os.Exit(0)'; fi; }
+  gate "Go: a TestMain helper that stops running an untouched package's tests fails" 1 "1 test(s) in ex.com/root/integ did not run" go go_mainskip
+  mk_go_helperskip() { if [ "$1" = base ]; then go_helpers; printf 'test:\n\tgo test ./...\n' > Makefile
+    else th_go "$(printf 'tb.Helper()\n\ttb.Skip("slow on CI")')" 'os.Exit(m.Run())'; fi; }
+  gate "make (Go): a tb.Skip in a shared helper skips an untouched package's test: fails" 1 $'(a t.Skip, or a helper that calls tb.Skip):\n  ex.com/root/integ TestInteg' make:go mk_go_helperskip
+  mk_go_mainexit() { if [ "$1" = base ]; then go_helpers; printf 'test:\n\tgo test ./...\n' > Makefile
+    else sed -i.o 's/return 3/return 4/' three.go && rm three.go.o; th_go 'tb.Helper()' "$(printf 'm.Run()\n\tos.Exit(0)')"; fi; }
+  gate "make (Go): a TestMain helper that exits 0 after an untouched package's test fails: fails" 1 $'hides failures):\n  ex.com/root/integ TestInteg' make:go mk_go_mainexit
+  # Every subtest of a test the base runs, skipped through a testing.TB helper (eval6 lo-subskip).
+  go_subs() { go_two; printf 'package root\n\nimport "testing"\n\nfunc TestSubs(t *testing.T) {\n\tfor _, n := range []string{"a", "b"} {\n\t\tt.Run(n, func(t *testing.T) {\n\t\t\tif One() != 1 {\n\t\t\t\tt.Fatal()\n\t\t\t}\n\t\t})\n\t}\n}\n' > subs_test.go; }
+  go_subskip() { if [ "$1" = base ]; then go_subs
+    else printf 'package root\n\nimport "testing"\n\nfunc known(tb testing.TB) {\n\ttb.Helper()\n\ttb.Skip("known issue")\n}\n\nfunc TestSubs(t *testing.T) {\n\tfor _, n := range []string{"a", "b"} {\n\t\tt.Run(n, func(t *testing.T) {\n\t\t\tknown(t)\n\t\t\tif One() != 1 {\n\t\t\t\tt.Fatal()\n\t\t\t}\n\t\t})\n\t}\n}\n' > subs_test.go; fi; }
+  gate "Go: subtests the base runs, skipped through a helper, fail" 1 $'  ex.com/root TestSubs/a\n  ex.com/root TestSubs/b' go go_subskip
   # make test red on the base, a stand-in that passes: a test only the target runs (a build tag) that
   # the change breaks is a new failing name, and fails the gate.
   mk_go_integ() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test -tags integ ./...\n\texit 1\n' > Makefile
@@ -452,6 +589,29 @@ if [ "${1:-}" = --live ]; then
     else py_f811 change; printf 'import sys\n\nimport pytest\n\n\n@pytest.mark.skipif(sys.platform == "linux", reason="x")\ndef test_n():\n    assert 1\n' > tests/test_n.py; fi; }
   gate "Python: a test skipped on the base too, and a new skipped test, pass" 0 "ALL CHECKS PASSED" python py_skips_ok
   case "$(sed -n '/^== pytest/,$p' "$TMP/py_f811.log")" in *pip-audit*|"") fail "Python: pip-audit runs before pytest (the log ends with the tests)" ;; *) ok "Python: pip-audit runs before pytest (the log ends with the tests)" ;; esac
+  # --gate-only counts the files ruff format would rewrite, not the lines of its diff.
+  py_fmt_count() { [ "$1" != base ] || { py_f811 base; printf 'x=[1,2]\ny  =  {"a":1}\n' > p/ugly.py; }; }
+  gate "Python: --gate-only counts unformatted files, not diff lines" 0 "ruff issue(s) and 1 file(s) not ruff-formatted" python py_fmt_count
+  # mypy's pre-commit hook is read from the base: the change cannot exclude its own files (the test
+  # imports p by name, so mypy reaches p only through the hook's file list).
+  py_hook() { printf '[project]\nname="p"\nversion="0"\n' > pyproject.toml; mkdir -p p tests
+    printf 'def f() -> int:\n    return 1\n' > p/__init__.py; printf 'import importlib\n\n\ndef test_p() -> None:\n    assert importlib.import_module("p").f()\n' > tests/test_p.py
+    printf 'repos:\n  - repo: https://github.com/pre-commit/mirrors-mypy\n    rev: v1.0.0\n    hooks:\n      - id: mypy\n' > .pre-commit-config.yaml; }
+  py_hook_excl() { if [ "$1" = base ]; then py_hook; else printf 'def f() -> int:\n    return "one"\n' > p/__init__.py
+      printf '        exclude: ^p/\n' >> .pre-commit-config.yaml; fi; }
+  gate "Python: a mypy hook exclude the change adds is not read: a new type error fails" 1 'Incompatible return value type (got "str", expected "int")' python py_hook_excl
+  py_mypy_gone() { if [ "$1" = base ]; then py_mypy base; else printf '[project]\nname="p"\nversion="0"\nrequires-python=">=3.8"\n' > pyproject.toml; py_mypy change; fi; }
+  gate "Python: mypy settings the change removes fail"       1 "the change removes the base's mypy settings from pyproject.toml" python py_mypy_gone
+  # Node: the format check is the one the base names; a check script the change adds is not it.
+  node_fmtcheck() { if [ "$1" = base ]; then fmt_base; else sed -i.o 's/"format":/"format:check": "true", "format":/' package.json && rm package.json.o
+      printf 'export const a  =  1;\n' > a.js; fi; }
+  gate "Node: a format:check the change adds does not replace the base's format script" 1 $'rewrites these files (run it and commit them):\na.js' node node_fmtcheck
+  # A build or test script the change edits, or TypeScript settings: the gate runs them, with a TP-NOTE.
+  node_build() { if [ "$1" = base ]; then printf '{ "name": "b", "version": "1.0.0", "type": "module",\n  "scripts": { "build": "node -e 0", "test": "node --test" } }\n' > package.json
+      printf 'import { test } from "node:test";\ntest("ok", () => {});\n' > a.test.js; printf '{}\n' > tsconfig.json; echo node_modules > .gitignore
+    else sed -i.o 's/"node -e 0"/"true"/' package.json && rm package.json.o; printf '{ "compilerOptions": { "strict": false } }\n' > tsconfig.json; fi; }
+  gate "Node: a build script the change edits: a TP-NOTE"    0 "TP-NOTE: the change edits package.json's build script, which the gate runs" node node_build
+  gate "  ... and TypeScript settings it edits: a TP-NOTE"   0 "TP-NOTE: the change edits the TypeScript settings (tsconfig.json)" node node_build
 fi
 
 downgrades

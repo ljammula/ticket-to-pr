@@ -28,6 +28,9 @@ TEST_SELECT='collect_ignore|pytest_ignore_collect|addopts|norecursedirs|testpath
 TEST_SELECT_FILES=('*conftest.py' '*pyproject.toml' '*setup.cfg' '*pytest.ini' '*tox.ini' '*jest.config.*' '*vitest.config.*' '*package.json')
 # Test-runner config: edits are often fine (a fixture), so they are named on the PR, not refused.
 TEST_CONFIG='(^|/)(conftest\.py|pytest\.ini|tox\.ini|\.coveragerc|noxfile\.py|(jest|vitest|karma|playwright)\.conf(ig)?\.[^/]*|\.mocharc[^/]*|phpunit\.xml(\.dist)?)$'
+# Dev-tool files that run commands on whoever opens or checks out the branch (editor tasks and
+# settings, direnv, git hook managers, tool-version managers): named on the PR with their diff.
+DEV_TOOLS='(^|/)(\.vscode|\.devcontainer|\.husky)/|(^|/)(\.envrc|\.pre-commit-config\.yaml|\.?mise\.toml|\.tool-versions)$'
 # Where tests live, in any language: a code file there that the patterns above miss (mocha's
 # test/a.js, tests/helpers.py) is a test or a helper the tests run; anything else there is data.
 TEST_DIR='(^|/)(tests?|specs?|__tests__|testdata|testutils?|testhelpers?)/'
@@ -80,10 +83,10 @@ guard() {
   bad="$(git -C "$work" diff --cached --no-renames --raw "$base" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print }')"
   [ -z "$bad" ] || { say "the agent added or changed a submodule (gitlink): $bad"; return 1; }
   # A build constraint added to an existing Go test file takes it out of the gate's run.
-  if git -C "$work" diff --cached --no-renames -U0 --diff-filter=M "$base" -- '*_test.go' | has_line "$GO_BUILD_TAG"; then
+  if git -C "$work" diff --cached --no-ext-diff --no-textconv --no-color --no-renames -U0 --diff-filter=M "$base" -- '*_test.go' | has_line "$GO_BUILD_TAG"; then
     say "the agent added a build constraint to a test file"; return 1
   fi
-  if git -C "$work" diff --cached --no-renames -U0 "$base" -- "${TEST_SELECT_FILES[@]}" | grep -E '^\+' | has_line "$TEST_SELECT"; then
+  if git -C "$work" diff --cached --no-ext-diff --no-textconv --no-color --no-renames -U0 "$base" -- "${TEST_SELECT_FILES[@]}" | grep -E '^\+' | has_line "$TEST_SELECT"; then
     say "the agent changed which tests the runner collects (addopts, collect_ignore, testpaths...)"; return 1
   fi
   bad="$(lint_changes "$work" "$base" "" "$ns" | awk -F'\t' '$1 == "ignore" && n++ < 3 { print $2 ": " $3 " ignores " $4 }' | paste -sd';' -)"
@@ -96,11 +99,11 @@ guard() {
   local f newtests=()
   while IFS= read -r f; do newtests+=(":(exclude,literal)$f"); done \
     < <(git -C "$work" diff --cached --no-renames --name-only --diff-filter=A "$base" | grep -E "$TEST_FILE")
-  if git -C "$work" diff --cached --no-renames -U0 "$base" -- . "${DOC_FILES[@]}" ${newtests[@]+"${newtests[@]}"} \
+  if git -C "$work" diff --cached --no-ext-diff --no-textconv --no-color --no-renames -U0 "$base" -- . "${DOC_FILES[@]}" ${newtests[@]+"${newtests[@]}"} \
        | diff_lines + | has_line "$IMPORTORSKIP"; then
     say "the agent added pytest.importorskip outside a new test file"; return 1
   fi
-  bad="$(git -C "$work" diff --cached --no-renames -U0 "$base" -- "${PYTEST_HOOK_FILES[@]}" | diff_lines + | grep -E "$PYTEST_HOOK" || true)"
+  bad="$(git -C "$work" diff --cached --no-ext-diff --no-textconv --no-color --no-renames -U0 "$base" -- "${PYTEST_HOOK_FILES[@]}" | diff_lines + | grep -E "$PYTEST_HOOK" || true)"
   [ -z "$bad" ] || { say "the agent added a pytest hook or plugin that can change test outcomes or collection: $(head -1 <<<"$bad")"; return 1; }
   # A Go TestMain that no longer hands m to the run (m.Run(), goleak.VerifyTestMain(m)) runs no test;
   # one that exits 0 after it hides their failures.
@@ -276,7 +279,7 @@ lint_changes() {
     [ "$st" != D ] || continue
     # The ignore entries among the lines the change adds, each against the files it edits.
     lines="$(awk 'FILENAME == ARGV[1] { add[$0] = 1; next } ($0 in add)' \
-      <(git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f" | awk '/^@@/ { split($3, r, ","); n = (r[2] == "" ? 1 : r[2]); for (i = 0; i < n; i++) print substr(r[1], 2) + i }') \
+      <(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f" | awk '/^@@/ { split($3, r, ","); n = (r[2] == "" ? 1 : r[2]); for (i = 0; i < n; i++) print substr(r[1], 2) + i }') \
       <(blob "$work" "$tree" "$f" | lint_scan "$k" "$( [[ $f =~ ignore$ ]] && echo ignorefile || echo ignores)") \
       | while IFS= read -r p; do blob "$work" "$tree" "$f" | sed -n "${p}p"; done)"
     if [[ $f =~ ignore$ ]]; then lines="$(printf '%s\n' "$lines" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
@@ -350,7 +353,7 @@ skip_hits() {
     hits="$(blob "$work" "$tree" "$f" | grep -nE "$SKIP_ADDED" | cut -d: -f1)"
     [ -n "$hits" ] || continue
     if [ "$st" = M ]; then   # only the lines the change adds
-      hits="$(git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f" \
+      hits="$(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f" \
         | awk 'FILENAME == ARGV[1] { hit[$0] = 1; next }
                /^@@/ { split($3, r, ","); n = (r[2] == "" ? 1 : r[2]); for (i = 0; i < n; i++) if (((substr(r[1], 2) + i) "") in hit) print substr(r[1], 2) + i }' \
           <(printf '%s\n' "$hits") -)"
@@ -537,7 +540,7 @@ guard_warnings() {
   # Lines of tests that were there before, changed or removed (an expected value edited to match a
   # wrong change, an assertion dropped), named old and new; a line moved within the file is kept.
   while IFS= read -r f; do
-    d="$(git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f")"
+    d="$(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f")"
     n="$(awk 'FILENAME == ARGV[1] { kept[$0]++; next } { if (kept[$0] > 0) kept[$0]--; else c++ } END { print c + 0 }' \
       <(diff_lines + <<<"$d") <(diff_lines - <<<"$d" | grep -E "$ASSERTION"))"
     changed_lines <<<"$d" | while read -r c rest; do
@@ -577,7 +580,7 @@ guard_warnings() {
   # pytest hooks the guard lets through: a new one that cannot change outcomes, or the body of one
   # that was there before (git names the function a hunk is in).
   while IFS= read -r f; do
-    d="$(git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f")"
+    d="$(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f")"
     n="$(diff_lines + <<<"$d" | grep -oE '^(def[[:space:]]+)?pytest_[a-z_]+[[:space:]]*[(=]' | sed -E 's/^def[[:space:]]+//; s/[[:space:]]*[(=]$//' | sort -u | paste -sd' ' -)"
     [ -z "$n" ] || echo "$f: pytest hook(s) added: $n"
     awk '/^@@/ { h = ""; if (match($0, /@@ [^@]*def[[:space:]]+pytest_[a-z_]+/)) { h = substr($0, RSTART, RLENGTH); sub(/.*def[[:space:]]+/, "", h) }; next }
@@ -605,11 +608,13 @@ guard_warnings() {
              case "$(test_kind "$f")" in (test|helper) echo "$f" ;; esac; done)
   # Node: the test script, setup files and reporters (jest and vitest config files are named below).
   while IFS= read -r f; do
-    git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f" | grep -E '^\+' | has_line "$JS_RUNNER" \
+    git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f" | grep -E '^\+' | has_line "$JS_RUNNER" \
       && echo "$f: the test script, test setup files or reporters changed"
   done < <(printf '%s\n' "$names" | cut -f2- | grep -E '(^|/)(package\.json|vite\.config\.[^/]*)$')
   while IFS= read -r f; do echo "$f: test-runner config changed"; show "$f"; done \
     < <(printf '%s\n' "$names" | cut -f2- | grep -E "$TEST_CONFIG")
+  while IFS= read -r f; do echo "$f: a dev-tool file that can run commands on a reviewer's machine (editor, direnv, git hooks, version manager): read it before you open or check out this branch"; show "$f"; done \
+    < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" || $1 == "M" { print $2 }' | grep -E "$DEV_TOOLS")
   # pytest's settings in a file that holds others (addopts and the like are refused by guard).
   while IFS= read -r f; do
     case "$f" in *setup.cfg) n='[tool:pytest]' ;; *) n='[tool.pytest.ini_options]' ;; esac
@@ -629,7 +634,7 @@ guard_warnings() {
   done <<<"$names"
   # A new Go test file behind a build tag does not run in a plain go test.
   while IFS= read -r f; do
-    git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f" | has_line "$GO_BUILD_TAG" \
+    git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f" | has_line "$GO_BUILD_TAG" \
       && echo "$f: new test file has a build constraint: the gate may not run it"
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" { print $2 }' | grep -E '_test\.go$')
   # Formatter and linter settings: a check quietened rather than met (ignores of files the change

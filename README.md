@@ -114,7 +114,9 @@ bare agent on hidden tests: [eval/README.md](eval/README.md).
   in one of 3 runs; a build failure, a detected race or a `go test` timeout is never rerun, nor is the repo's own
   `make test`. A flaky test that does not fail on the base in those 3 runs fails the gate: rerun it. A test a
   person listed in `.ticket-to-pr/flaky-tests` on the default branch (INSTALL.md step 3) is skipped in one rerun
-  of its package, with a `QUARANTINED` warning, when only listed tests failed and the change touched none.
+  of its package, with a `QUARANTINED` warning, when only listed tests failed and the change touched none; the
+  repo's `make` targets never run it. A listed test that would have caught a real regression is skipped all the
+  same: the change ships with only that warning.
 - Not yet run on a Mac: this version (the locked network, compose services, red on base, the doctor's checks,
   `tests/egress-live.sh`) has run only on Linux with native Docker 29 and under bash 5 and 3.2. Under Colima or
   Docker Desktop the network may behave differently: run `bash tests/egress-live.sh` there first. The Node

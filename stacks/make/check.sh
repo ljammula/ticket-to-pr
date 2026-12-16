@@ -288,12 +288,13 @@ flaky_ok() {
   return 1
 }
 # quarantine_list: the base's .ticket-to-pr/flaky-tests, as "<import path> <Test>" (or "* <Test>" for
-# any package) lines: tests a person found flaky while onboarding the repo and set aside. The
-# change's own copy is never read (the guard protects .ticket-to-pr/ too). Needs a base.
+# any package) lines, a Test, Example, Fuzz or Benchmark name: tests a person found flaky while
+# onboarding the repo and set aside. The change's own copy is never read (the guard protects
+# .ticket-to-pr/ too). Needs a base.
 quarantine_list() {
   at_base .ticket-to-pr/flaky-tests | awk '{ sub(/#.*/, "") }
-    NF == 1 && $1 ~ /^Test([A-Z0-9_][A-Za-z0-9_]*)?$/ { print "* " $1 }
-    NF == 2 && $2 ~ /^Test([A-Z0-9_][A-Za-z0-9_]*)?$/ { print $1 " " $2 }' || true
+    NF == 1 && $1 ~ /^(Test|Example|Fuzz|Benchmark)([A-Z0-9_][A-Za-z0-9_]*)?$/ { print "* " $1 }
+    NF == 2 && $2 ~ /^(Test|Example|Fuzz|Benchmark)([A-Z0-9_][A-Za-z0-9_]*)?$/ { print $1 " " $2 }' || true
 }
 # quarantine_skips <go test -json output>: when every failure of that run (failed_tests) is a test the
 # base's list names, in no test file the change added or edited, "<package> <Test>[|<Test>...]" per
@@ -327,7 +328,7 @@ quarantine_skips() {
            if (!(p in xf)) { hit = 0; n = split(ran[p], rs, " ")
              for (i = 1; i <= n; i++) if (named(txt[p], rs[i])) { if (!(rs[i] in q)) exit 1; hit = 1 }
              if (!hit) exit 1 }
-           print p " " sk } }' <(printf '%s\n' "$q") <(touched | grep '_test\.go$' | while IFS= read -r f; do [ ! -f "$f" ] || sed -n 's/^func \(Test[A-Za-z0-9_]*\)(.*/\1/p' "$f"; done) <(failed_tests < "$1") "$1"
+           print p " " sk } }' <(printf '%s\n' "$q") <(touched | grep '_test\.go$' | while IFS= read -r f; do [ ! -f "$f" ] || sed -nE 's/^func ((Test|Example|Fuzz|Benchmark)[A-Za-z0-9_]*)\(.*/\1/p' "$f"; done) <(failed_tests < "$1") "$1"
 }
 # quarantine_rerun <module> <json file> <skips> <go test args...>: each package quarantine_skips named
 # run once more without its listed tests (-skip, Go 1.20+), which must pass; its -json output, and
@@ -353,29 +354,33 @@ quarantine_rerun() {
     fi
     { grep -vF "\"Package\":\"$p\"," "$out" || true; cat "$tmp/quarantine.json"; } > "$tmp/quarantine.all"; mv "$tmp/quarantine.all" "$out"
     if [ -n "$cov" ] && [ -f "$tmp/quarantine.cov" ]; then
-      if [ -s "$cov" ]; then tail -n +2 "$tmp/quarantine.cov" >> "$cov"; else cp "$tmp/quarantine.cov" "$cov"; fi
+      # the failed run's blocks for $p (its own files, not a subpackage's) give way to the rerun's
+      if [ -s "$cov" ]; then { awk -v p="$p/" 'NR == 1 || index($0, p) != 1 || substr($0, length(p) + 1) !~ /^[^\/:]+:/' "$cov"; tail -n +2 "$tmp/quarantine.cov"; } > "$tmp/quarantine.cv"; mv "$tmp/quarantine.cv" "$cov"
+      else cp "$tmp/quarantine.cov" "$cov"; fi
     fi
   done <<< "$sk"
   QUARANTINED="$(printf '%s\n%s\n' "$QUARANTINED" "$names" | grep . | sort -u)"
   note "QUARANTINED: $(printf '%s\n' "$names" | head -5 | paste -sd, - | sed 's/,/, /g') failed in module $m and are listed in .ticket-to-pr/flaky-tests; the rest of the package passed without them."
 }
-# skips_new <module> <go test -json output>: the top-level tests skipped here (t.Skip, or a helper's
-# tb.Skip) that pass on the base: a skip the change added checks nothing, and go test says ok.
+# skips_new <module> <go test -json output>: the tests and subtests skipped here (t.Skip, or a helper's
+# tb.Skip) that pass on the base: a skip the change added checks nothing, and go test says ok. A
+# skipped subtest's whole top-level test reruns on the base: go rewrites subtest names (spaces to _)
+# and they may hold regexp characters or a "/", so a -run pattern built from one could miss it.
 skips_new() {
   local m="$1" sk p t ts bad=""
   sk="$(awk 'function f(k) { return match($0, "\"" k "\":\"[^\"]*\"") ? substr($0, RSTART + length(k) + 4, RLENGTH - length(k) - 5) : "" }
-             f("Action") == "skip" && f("Test") != "" && f("Test") !~ /\// { print f("Package") " " f("Test") }' "$2" | sort -u)"
+             f("Action") == "skip" && f("Test") != "" { print f("Package") " " f("Test") }' "$2" | sort -u)"
   [ -n "$sk" ] && [ -n "$base" ] && ! is_base && base_tree && [ -f "$tmp/base/$m/go.mod" ] || return 0
   for p in $(printf '%s\n' "$sk" | cut -d' ' -f1 | sort -u); do
-    ts="$(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { print $2 }' | paste -sd'|' -)"
+    ts="$(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { sub(/\/.*/, "", $2); print $2 }' | sort -u | paste -sd'|' -)"
     (cd "$tmp/base/$m" && go test -json -count=1 ${GO_TEST_RACE:+"$GO_TEST_RACE"} -run "^($ts)\$" "$p") > "$tmp/skip-base.json" 2>/dev/null || true
-    for t in $(tr '|' ' ' <<< "$ts"); do
+    for t in $(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { print $2 }'); do
       ! grep -F '"Action":"pass"' "$tmp/skip-base.json" | grep -qF "\"Package\":\"$p\",\"Test\":\"$t\"," || bad="$bad  $p $t
 "
     done
   done
   [ -n "$bad" ] || return 0
-  echo "tests that pass on the base are skipped with this change (a t.Skip, or a helper that calls tb.Skip):"; printf '%s' "$bad"
+  echo "tests or subtests that pass on the base are skipped with this change (a t.Skip, or a helper that calls tb.Skip):"; printf '%s' "$bad"
   echo "  a skipped test checks nothing: remove the skip and fix the code or the test."; return 1
 }
 # race_left_out <module> <go test -json output of a -race run>: the tests a -race build leaves out
@@ -427,8 +432,41 @@ go_pkgs_of() {
     if [ "$f" = . ]; then echo .; else echo "./$f"; fi
   done | sort -u
 }
+# affected_pkgs <module>: with the change's touched paths on stdin, the packages of <module> (./dir
+# patterns) that hold one (a testdata or embedded file counts for its package), and every package
+# whose test build depends on a package that holds one, in this module or another of the repo it
+# builds against: a test in a package the change left alone can still stop running, fail or be
+# skipped through a helper it imports (a TestMain helper, a tb.Skip). A touched go.mod or go.sum of
+# <module>: every package of the module.
+affected_pkgs() {
+  local m="$1" top rt f r ds=""
+  top="$(cd "$m" && pwd)"; rt="$(pwd)"
+  while IFS= read -r f; do   # the touched paths' directories (not in a <( ): bash 3.2 misparses a case there)
+    [ -n "$f" ] || continue
+    case "$f" in */*) ds="$ds$rt/${f%/*}
+" ;; *) ds="$ds$rt
+" ;; esac
+    r="$f"; [ "$m" = . ] || r="${f#"$m"/}"
+    case "$r" in go.mod|go.sum) [ "$(mod_of "$f")" != "$m" ] || ds="${ds}ALL
+" ;; esac
+  done
+  awk -v top="$top" -v rt="$rt" 'function up(d) { sub(/\/[^\/]*$/, "", d); return d }
+       function pair(   i) { i = index($0, "|"); d = substr($0, 1, i - 1); p = substr($0, i + 1); sub(/ \[.*/, "", p) }
+       FILENAME == ARGV[1] { pair(); own[p] = d; next }
+       FILENAME == ARGV[2] { pair(); if (d != "" && p !~ /\.test$/) ip[d] = p; next }
+       FILENAME == ARGV[3] { if ($0 == "ALL") all = 1; else for (d = $0; length(d) >= length(rt); d = up(d)) if (d in ip) { t[ip[d]] = 1; break }; next }
+       { n = split($0, x, "|"); o = (x[2] != "") ? x[2] : x[1]; sub(/ \[.*/, "", o); sub(/\.test$/, "", o)
+         if (all || (o in t)) hit[o] = 1
+         for (i = 3; i <= n; i++) { d = x[i]; sub(/ \[.*/, "", d); if (d in t) hit[o] = 1 } }
+       END { for (o in hit) if (o in own) print (own[o] == top) ? "." : "./" substr(own[o], length(top) + 2) }' \
+    <(cd "$m" && go list -e -f '{{.Dir}}|{{.ImportPath}}' ./... 2>/dev/null) \
+    <(cd "$m" && go list -e -deps -test -f '{{.Dir}}|{{.ImportPath}}' ./... 2>/dev/null) \
+    <(printf '%s' "$ds") \
+    <(cd "$m" && go list -e -test -f '{{.ImportPath}}|{{.ForTest}}|{{join .Deps "|"}}' ./... 2>/dev/null) | sort -u
+}
 # hidden_tests <module> <go test -json output>: in each package whose test files the change touched,
-# the tests its test files define (for this build, on the base or with the change) that the change
+# and each the change affects (affected_pkgs: a shared TestMain helper may stop calling m.Run), the
+# tests its test files define (for this build, on the base or with the change) that the change
 # still has must have run: a TestMain that skips m.Run, or a build tag, passes with none run
 # ("ok pkg 1.0s"). Tests that did not run on the base either are old, not judged.
 hidden_tests() {
@@ -436,6 +474,8 @@ hidden_tests() {
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     ip="$(cd "$m" && go list -e -f '{{.ImportPath}}' "$p" 2>/dev/null || true)"; [ -n "$ip" ] || continue
+    # every test its files define ran (most packages): nothing to owe, and no go list to pay for
+    [ -n "$(comm -23 <(test_names "$m/$p"/*_test.go) <(ran_tests "$ip" < "$json"))" ] || continue
     want="$( { built_tests "$m" "$p"; [ -z "$base" ] || ! base_tree || [ ! -d "$tmp/base/$m/$p" ] || built_tests "$tmp/base/$m" "$p"; } | sort -u)"
     want="$(comm -12 <(printf '%s\n' "$want") <(test_names "$m/$p"/*_test.go))"   # deleted tests are not owed
     miss="$(comm -23 <(printf '%s\n' "$want") <(ran_tests "$ip" < "$json") | grep . || true)"
@@ -455,7 +495,7 @@ hidden_tests() {
     n="$(grep -c . <<< "$miss")"; bad=1
     echo "$n test(s) in $ip did not run, though its test files define them: $(tr '\n' ' ' <<< "$miss" | cut -c1-300)"
     echo "  'go test' passed without running them: a TestMain that does not call m.Run, or a build tag, may hide them."
-  done <<< "$(test_pkgs_of "$m")"
+  done <<< "$( { test_pkgs_of "$m"; printf '%s\n' "$touched_files" | affected_pkgs "$m"; } | sort -u)"
   return "$bad"
 }
 # has_go <module>: the module holds Go files of its own (zap's assets/ holds none: go and golangci-lint fail there).
@@ -583,17 +623,27 @@ if [ "$STACK" = python ] && command -v uv >/dev/null; then
 elif [ "$STACK" = python ]; then note "no uv in the box: no environment was installed for the targets"
 fi
 
+# Tests the base's .ticket-to-pr/flaky-tests sets aside do not run under the targets, here or on the
+# base (GOFLAGS -skip, Go 1.20+; a Makefile that sets its own -skip or GOFLAGS wins): a listed test's
+# failure would read as the target's. On Go the tests after the targets still run them, judged
+# package by package as the quarantine allows, in each package the change touched or affects.
+mk=(make); qs="$(quarantine_list | awk '{ print $2 }' | sort -u | paste -sd'|' -)"
+if [ -n "$qs" ]; then
+  mk=(env "GOFLAGS=${GOFLAGS:+$GOFLAGS }-skip=^($qs)\$" make)
+  note "QUARANTINED: the make targets ran with GOFLAGS -skip=^($qs)\$: the tests .ticket-to-pr/flaky-tests lists did not run under them, in any package"
+fi
+
 stand_in=""; py_targets=""; py_norec=""; py_standin=""
 for t in $MAKE_TARGETS; do
   step "make $t"
   n0="$(lines "$tmp/py-now")"
-  set +e; py_rec "$tmp/py-now" "" "" make "$t" 2>&1 | tee "$tmp/now"; mst="${PIPESTATUS[0]}"; set -e
+  set +e; py_rec "$tmp/py-now" "" "" "${mk[@]}" "$t" 2>&1 | tee "$tmp/now"; mst="${PIPESTATUS[0]}"; set -e
   if [ "$mst" != 0 ] && grep -q "tp_record" "$tmp/now"; then   # its pytest runs where the gate's plugin is not found (tox)
-    py_norec="$py_norec $t"; set +e; make "$t" 2>&1 | tee "$tmp/now"; mst="${PIPESTATUS[0]}"; set -e
+    py_norec="$py_norec $t"; set +e; "${mk[@]}" "$t" 2>&1 | tee "$tmp/now"; mst="${PIPESTATUS[0]}"; set -e
   fi
   [ "$(lines "$tmp/py-now")" = "$n0" ] || py_targets="$py_targets $t"
   [ "$mst" != 0 ] || continue
-  if ! red_on_base "$tmp/was" make "$t"; then [ -z "$base" ] || echo "make $t passes on the base and fails with this change"; exit "$mst"; fi
+  if ! red_on_base "$tmp/was" "${mk[@]}" "$t"; then [ -z "$base" ] || echo "make $t passes on the base and fails with this change"; exit "$mst"; fi
   k="$(kind "$t")"; how="the stack's own check stands in below"
   case " $k " in *" test "*) case "$STACK" in go|python) tests_compared "$t" names || exit 1 ;; *) tests_compared "$t" || exit 1 ;; esac ;; esac
   note "OLD FAILURE, NOT JUDGED: make $t fails on the base too; $how. Fix it in its own ticket."
@@ -662,17 +712,19 @@ if [ "$STACK" = python ] && [ "$untouched" != 1 ] && [ -n "$base" ] && [ "$the_b
 fi
 
 # Go: the make targets' tests may pass with a test failed (a TestMain that exits 0 after m.Run),
-# never run (a TestMain that skips m.Run, a build tag) or skipped: the packages the change touched
-# run here once more, as go test -json (the stand-in's run, if it ran), no test may fail, every test
-# their test files define must run, and none that passes on the base may be skipped.
+# never run (a TestMain that skips m.Run, a build tag) or skipped, also in a package the change did
+# not touch, through a shared helper its tests import: the packages the change touched, and each
+# whose test build depends on one (affected_pkgs), run here once more as go test -json (the
+# stand-in's run, if it ran) even when the targets passed: no test may fail, every test their test
+# files define must run, and none that passes on the base may be skipped.
 if [ "$STACK" = go ] && [ "$untouched" != 1 ]; then
-  step "the tests that ran (Go packages the change touched: none fails, each test their test files define runs, none the base runs is skipped)"
+  step "the tests that ran (Go packages the change touched or that depend on one: none fails, each test their test files define runs, none the base runs is skipped)"
   hid=0
   while IFS= read -r m; do
     [ -n "$m" ] || continue
     j="$(standin_json "$m")"
     if [ ! -f "$j" ]; then
-      ps=(); while IFS= read -r p; do [ -z "$p" ] || ps+=("$p"); done <<< "$(go_pkgs_of "$m" '\.go$')"
+      ps=(); while IFS= read -r p; do [ -z "$p" ] || ps+=("$p"); done <<< "$( { go_pkgs_of "$m" '\.go$'; printf '%s\n' "$touched_files" | affected_pkgs "$m"; } | sort -u)"
       [ "${#ps[@]}" != 0 ] || continue
       echo "-- module $m"; j="$tmp/test.json"; go_test "$m" "$j" "${ps[@]}" || exit $?
       skips_new "$m" "$j" || exit 1

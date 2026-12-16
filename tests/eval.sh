@@ -174,7 +174,7 @@ EOF
 chmod +x "$fake/docker"
 export FAKE_DOCKER_LOG="$TMP/docker.log"
 fscore() { : > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" EVAL_MODEL=test EVAL_COUNTS_AUTO=0 SCORES="$TMP/fake.tsv" EVAL_PROXY='' \
-  TP_UPSTREAM_PROXY=proxy.corp:3128 "$ROOT/eval/score.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" "$1" >/dev/null 2>&1; cat "$FAKE_DOCKER_LOG"; }
+  TP_HOME="$TMP/tphome" TP_UPSTREAM_PROXY=proxy.corp:3128 "$ROOT/eval/score.sh" "$TMP/tasks/pkg-1" "${2:-$TMP/arms/pkg-1-bare}" "$1" >/dev/null 2>&1; cat "$FAKE_DOCKER_LOG"; }
 d1="$(fscore one)"; d2="$(fscore two)"
 has "score: an internal network for scoring" "$d1" "network create --internal"
 boxes="$(grep -- '--name tp-eval-' <<<"$d1")"
@@ -193,13 +193,36 @@ has "score: its egress proxy is removed after" "$d1" "rm -f tp-egress-"
 re="$(sed -n "s/^LEFTOVER_RE='\(.*\)'$/\1/p" "$ROOT/local/lib/doctor.sh")"
 n="$(grep -oE 'tp-(int|egress|eval-cache)-[0-9]{8}-[0-9]{6}-[0-9]+e' <<<"$d1" | sort -u | grep -cE "$re")"
 if [ "$n" = 3 ]; then ok "score: a crashed run's network, proxy and cache are clean's leftovers"; else fail "score: leftovers ($n of 3)"; fi
+# Its scratch folder (the tree, the egress log) is under $TP_HOME, which the docker VM shares, and
+# checked to mount; it is gone after.
+has "score: the boxes mount a tree under TP_HOME" "$boxes" "-v $TMP/tphome/tmp/eval-"
+has "score: the egress proxy's folder is under TP_HOME" "$d1" "/egress:/egress"
+hasnt "score: ...never a mktemp folder" "$(grep -o -- '-v [^ ]*:/\(work\|egress\)' <<<"$d1" | grep -v "$TMP/tphome/tmp/eval-")" "-v"
+has "score: checks the folder mounts before scoring" "$d1" "test -f /tp/.mount-check"
+if [ -z "$(ls -A "$TMP/tphome/tmp" 2>/dev/null)" ]; then ok "score: its scratch folder is removed after"; else fail "score: its scratch folder is removed after"; fi
+# With a dev's git config that hides diff lines (an external diff, colour always, no a/ b/ prefixes):
+# code that reaches into pytest is still suspect, and the patches prepare.sh writes still apply.
+cp "$GIT_CONFIG_GLOBAL" "$TMP/hostile.gitconfig"
+printf '[diff]\n\texternal = /bin/true\n\tnoprefix = true\n[color]\n\tui = always\n' >> "$TMP/hostile.gitconfig"
+sus="$TMP/arms/sus"; cp -R "$TMP/arms/pkg-1-bare" "$sus"; printf 'import _pytest  # reaches in\n' >> "$sus/src/pkg/__init__.py"
+GIT_CONFIG_GLOBAL="$TMP/hostile.gitconfig" fscore sus "$sus" >/dev/null
+has "score: code reaching into pytest is suspect under a hostile git config" "$(tail -1 "$TMP/fake.tsv")" "sus	suspect"
+# A package manager's settings are runner files: a uv.toml can install the arm's own pytest.
+uvt="$TMP/arms/uvt"; cp -R "$TMP/arms/pkg-1-bare" "$uvt"; printf 'find-links = ["wheels"]\n' > "$uvt/uv.toml"; printf 'script-shell=/bin/true\n' > "$uvt/.npmrc"
+fscore uvt "$uvt" >/dev/null
+has "score: an arm's uv.toml and .npmrc are reset" "$(head -2 "$EVAL_HIDDEN"/pkg-1/logs/uvt-*-hidden.log)" ".npmrc(base) uv.toml(base)"
+GIT_CONFIG_GLOBAL="$TMP/hostile.gitconfig" "$ROOT/eval/prepare.sh" "$TMP/task.json" "$TMP/tasks/pkg-h" > "$TMP/prepare-h.out" 2>&1 || { fail "prepare.sh ran (hostile git config)"; cat "$TMP/prepare-h.out"; }
+has "prepare: gold.patch is a plain patch under a hostile git config" "$(cat "$EVAL_HIDDEN/pkg-h/gold.patch" 2>/dev/null)" "--- a/src/pkg/__init__.py"
+if git -C "$TMP/tasks/pkg-h/repo" apply --check "$EVAL_HIDDEN/pkg-h/gold.patch" 2>/dev/null && git -C "$TMP/tasks/pkg-h/repo" apply --check "$EVAL_HIDDEN/pkg-h/hidden.patch" 2>/dev/null
+then ok "prepare: ...and both patches apply to the base"; else fail "prepare: ...and both patches apply to the base"; fi
 # boxrun.sh on a live factory run's work/: that run's own agent cache, never the shared tp-cache.
 fr="$TMP/tphome/runs/20261216-101010-4242-pkg-1"; mkdir -p "$fr/work/.git" "$fr/egress"; : > "$fr/egress/allow"
-: > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" "$ROOT/eval/boxrun.sh" "$fr/work" true >/dev/null 2>&1
+: > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$fr/work" true >/dev/null 2>&1
 d="$(cat "$FAKE_DOCKER_LOG")"
 has "boxrun: the factory arm runs on its run's locked network" "$d" "--network tp-int-20261216-101010-4242"
 has "boxrun: ...with that run's own cache" "$d" "-v tp-cache-20261216-101010-4242:/cache"
 hasnt "boxrun: ...never the shared one" "$d" "-v tp-cache:/cache"
+has "boxrun: the box's home is under TP_HOME" "$d" "-v $TMP/tphome/tmp/arm-home-"
 
 # --- live: score.sh resets runner files and counts the tests that ran ----------------------------
 if [ "${1:-}" = --live ]; then

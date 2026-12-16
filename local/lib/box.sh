@@ -165,6 +165,7 @@ cache_drop() { case "$1" in tp-cache-*|tp-gate-cache-*) docker volume rm -f "$1"
 # BOX_CACHE names the volume at /cache; empty, the box gets none. Sets BOX_OOM to 1 when the kernel
 # killed a process in the box for memory: a test killed so exits with its runner's code, not 137.
 BOX_OOM=0
+BOX_WAIT=0   # 1 where a signal trap takes the box down (run.sh): see box
 # Run in the box after the command: the box's count of such kills (cgroup v2, else v1) into $HOME.
 # shellcheck disable=SC2016  # expanded in the box, not here
 OOM_PROBE='"$@"; s=$?; k="$(sed -n "s/^oom_kill //p" /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null | head -1)"; rm -rf "$HOME/.tp-oom"; echo "${k:-0}" > "$HOME/.tp-oom"; exit "$s"'
@@ -188,16 +189,20 @@ box() {
   local extra=()
   while [ "$1" != -- ]; do extra+=("$1"); shift; done; shift
   [ -z "$BOX_CACHE" ] || extra+=(-v "$BOX_CACHE:/cache")
-  local status=0
-  docker run --rm --name "$name" --init \
-    --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+  local status=0 drun=(docker run --rm --name "$name" --init)
+  # Under run.sh's signal trap (BOX_WAIT=1) docker runs in the background and the shell waits: a
+  # Ctrl-C reaches the trap at once, which removes the box (docker's own client would take three).
+  [ "${BOX_WAIT:-0}" != 1 ] || drun+=(--sig-proxy=false)
+  drun+=(--user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
     --network "$net" --memory "$BOX_MEMORY" --pids-limit 2048 \
     -v "$work:/work" "${gitm[@]}" \
     -v "$home:/home/agent" -e HOME=/home/agent -e USER=agent \
     -v "$ids/passwd:/etc/passwd:ro" -v "$ids/group:/etc/group:ro" \
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
     ${extra[@]+"${extra[@]}"} \
-    "$IMAGE" sh -c "$OOM_PROBE" sh timeout --kill-after=30 "$limit" "$@" || status=$?
+    "$IMAGE" sh -c "$OOM_PROBE" sh timeout --kill-after=30 "$limit" "$@")
+  if [ "${BOX_WAIT:-0}" = 1 ]; then "${drun[@]}" & wait "$!" || status=$?
+  else "${drun[@]}" || status=$?; fi
   rm -rf "$scratch" "$ids" "$home.gitfile"
   BOX_OOM=0
   if [ -f "$home/.tp-oom" ] && [ ! -L "$home/.tp-oom" ]; then

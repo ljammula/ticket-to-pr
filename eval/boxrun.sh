@@ -19,7 +19,8 @@ dir="$(cd "${1:?usage: eval/boxrun.sh <dir> '<command>'}" && pwd)"; cmd="${2:?us
 # shellcheck source=local/lib/egress.sh
 . "$KIT/local/lib/egress.sh"
 need_docker
-home="$(mktemp -d)"; trap 'rm -rf "$home" "$home.git" "$home.ids"' EXIT
+# Under $TP_HOME, which the docker VM shares (a mktemp folder on a Mac would mount empty).
+mkdir -p "$TP_HOME/tmp"; home="$(mktemp -d "$TP_HOME/tmp/arm-home-XXXXXX")"; trap 'rm -rf "$home" "$home.git" "$home.ids"' EXIT
 env_args=()
 stamp="$(basename "$(dirname "$dir")" | cut -d- -f1-3)"   # run.sh names a run <stamp>-<id>, stamp = date-time-number
 if [ "$(basename "$dir")" = work ] && [ -f "$(dirname "$dir")/egress/allow" ] && docker network inspect "tp-int-$stamp" >/dev/null 2>&1; then

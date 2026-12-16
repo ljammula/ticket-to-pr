@@ -14,7 +14,7 @@
 #
 # Phases: the agent's box may reach the registries, the repo's extra hosts and its own model API
 # (AGENT_HOSTS from local/agents/<name>.sh); the gate's box only the registries and the repo's
-# hosts. The proxy reads the list on every connection, so switching phase is a file write.
+# hosts. Your own $TP_HOME/allow-hosts counts in both (and in eval scoring's gate). The proxy reads the list on every connection, so switching phase is a file write.
 
 EGRESS="${TP_EGRESS:-on}"
 

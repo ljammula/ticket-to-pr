@@ -123,8 +123,8 @@ build_parts() {
   rm -f "$d/.gate-tail"
 }
 
-# rm_tree <dir>: remove a folder a box wrote in (it may have left files read-only).
-rm_tree() { [ ! -e "$1" ] || { chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"; }; }
+# rm_tree <dir>: remove a folder a box wrote in (it may have left folders read-only or unlistable).
+rm_tree() { [ ! -e "$1" ] || { chmod -R u+rwx "$1" 2>/dev/null; rm -rf "$1"; }; }
 
 # checkout_tree <src> <base> <tree> <dir>: a fresh <dir> holding exactly <tree> (what the run commits)
 # in a git repo whose HEAD is <base> (LINT_BASE=HEAD) and whose index is <tree>, as if staged: a repo
@@ -145,6 +145,19 @@ checkout_tree() {
   # <src>'s ignore list (the runner's scratch files, a local kit), so the gate's new files are the change's.
   ex="$(git -C "$src" rev-parse --git-path info/exclude)"; case "$ex" in /*) ;; *) ex="$src/$ex" ;; esac
   [ ! -f "$ex" ] || { mkdir -p "$dir/.git/info" && cp "$ex" "$dir/.git/info/exclude"; }
+}
+
+# base_fetch <dest repo> <src repo> <src ref> <dest ref> <base>: <src ref>'s history, fetched over git's
+# pack protocol (a plain clone of a local repo copies all its objects: other branches, the stash,
+# commits a reset dropped, such as an old .env, and a box would read them), and the tags <base>
+# holds, which a repo that versions from git tags (setuptools-scm, git describe) needs. No other
+# tag or branch, no reflog. Fails unless <base> came along.
+base_fetch() {
+  local tags
+  git -C "$1" fetch -q --no-tags "$2" "+$3:$4" && git -C "$1" cat-file -e "$5^{commit}" 2>/dev/null || return 1
+  tags="$(git -C "$2" tag --merged "$5" 2>/dev/null)" || return 1
+  [ -z "$tags" ] || printf '%s\n' "$tags" | sed 's#.*#+refs/tags/&:refs/tags/&#' | tr '\n' '\0' \
+    | xargs -0 git -C "$1" fetch -q --no-tags "$2"
 }
 
 # worktree_tree <repo> <scratch index>: the tree a commit of <repo>'s working tree would hold
@@ -185,7 +198,7 @@ gate_infra() {
     124) why="it ran past its time limit (TP_GATE_TIMEOUT=${GATE_TIMEOUT}s)" ;;
     137) why="it was killed (exit 137): out of memory (TP_BOX_MEMORY or .ticket-to-pr/memory, now $BOX_MEMORY), or past its time limit" ;;
   esac; fi
-  local judged=0 up; grep -qE "$JUDGED" "$2/gate.log" 2>/dev/null && judged=1
+  local judged=0 up; [ "$(no_ansi 2>/dev/null < "$2/gate.log" | grep -cE "$JUDGED")" -gt 0 ] && judged=1
   hosts="$(refused_since "$2/egress/log.jsonl" "$3")"
   if [ -n "$hosts" ] && { [ -n "$why" ] || [ "$judged" = 0 ]; }; then
     why="${why:+$why; }the network lock refused $hosts (if the gate needs them: .ticket-to-pr/allow-hosts as committed on the default branch, or your checkout's copy when the repo keeps a local kit, never the agent's; or $TP_HOME/allow-hosts)"
@@ -222,6 +235,8 @@ on_signal() {
   exec 2>&9   # the terminal's stderr (main kept it): the signal may land inside a box's log redirect
   say "interrupted: taking down the run's containers, network and volumes"
   run_cleanup
+  # A ticket's work folder, as the box left it: no nested .git stays for your git to meet there.
+  [ -z "$CUR_RUN" ] || [ ! -d "$CUR_RUN/git" ] || [ ! -d "$CUR_RUN/work" ] || git_home "$CUR_RUN/work" "$CUR_RUN/git" || rm_tree "$CUR_RUN/work"
   [ -z "$CUR_RUN" ] || [ ! -d "$CUR_RUN" ] || say "Work kept in $CUR_RUN"
   exit 130
 }
@@ -246,20 +261,34 @@ take_note() {
 # (core.fsmonitor runs a program). Called after each box and service, before the host's git reads <work>.
 # A nested .git (any case, at a submodule's path or anywhere below) goes too: this Mac's git would
 # otherwise run git in it, under its config. rm -rf takes a link itself, never its target.
+# Fails, saying why, when a nested .git is still there or a folder cannot be read: the run must stop
+# (git_stop), since git run in the kept work folder would meet it.
 git_home() {
-  rm -rf "${1:?}/.git"
-  find "$1" -mindepth 2 -iname .git -prune -exec rm -rf {} + 2>/dev/null || true
-  printf 'gitdir: %s\n' "$2" > "$1/.git"
+  local w="${1:?}" left st=0
+  # The box may have made a folder read-only or unlistable (chmod a-w, chmod 111) so that rm -rf
+  # fails: folders are opened to their owner first (find takes no link it meets; file modes stay).
+  find "$w" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
+  rm -rf "$w/.git" 2>/dev/null || true
+  find "$w" -mindepth 2 -iname .git -prune -exec rm -rf {} + 2>/dev/null || true
+  printf 'gitdir: %s\n' "$2" > "$w/.git" || st=1
+  left="$(find "$w" -mindepth 2 -iname .git -print 2>&1)" || st=1
+  [ "$st" = 0 ] && [ -z "$left" ] && return 0
+  say "the box left a .git in the work folder that could not be removed: $(printf '%s\n' "${left:-$w/.git}" | head -1)"
+  return 1
 }
 
 # git_safe: this process's git (gh's too) runs no hook, no fsmonitor and no untracked cache, and never
 # looks into a submodule's folder (a nested repo the box made there), whatever a repo's config says:
-# GIT_CONFIG_* beats every config file. Once per process.
+# GIT_CONFIG_* beats every config file. Its diffs are plain, whatever your own config says (color,
+# no prefix: the guard reads them; an external diff tool is off by --no-ext-diff on each, and
+# GIT_EXTERNAL_DIFF is dropped). Once per process.
 GIT_SAFE=0
 git_safe() {
   [ "$GIT_SAFE" = 0 ] || return 0
   local n="${GIT_CONFIG_COUNT:-0}" kv
-  for kv in core.hooksPath=/dev/null core.fsmonitor= core.untrackedCache=false diff.ignoreSubmodules=all; do
+  unset GIT_EXTERNAL_DIFF
+  for kv in core.hooksPath=/dev/null core.fsmonitor= core.untrackedCache=false diff.ignoreSubmodules=all \
+      color.ui=never color.diff=never diff.noprefix=false diff.mnemonicPrefix=false; do
     export "GIT_CONFIG_KEY_$n=${kv%%=*}" "GIT_CONFIG_VALUE_$n=${kv#*=}"; n=$((n + 1))
   done
   export GIT_CONFIG_COUNT="$n"; GIT_SAFE=1
@@ -380,13 +409,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   fi
   # The clone's git directory stays out of the work folder, which the agent and the repo's services
   # (a bind of ..) can write: only the gitfile git_home writes is there (the box gets a scratch copy).
-  # It holds the base branch's history only, fetched over git's pack protocol: a plain clone of a
-  # local repo copies all its objects (other branches, the stash, commits a reset dropped, such as
-  # an old .env), and the box would read them. No tags, no other branch, no reflog.
+  # It holds the base branch's history only, and the tags in it (base_fetch).
   local gitd; gitd="$(cd "$run" && pwd -P)/git"
-  mkdir -p "$work"; git init -q --separate-git-dir="$gitd" "$work"; git_home "$work" "$gitd"
-  if ! git -C "$work" fetch -q --no-tags "$repo" "+refs/$([ -n "$origin" ] && echo remotes/origin || echo heads)/$default:refs/remotes/origin/$default" ||
-     ! git -C "$work" cat-file -e "$base^{commit}" 2>/dev/null; then
+  mkdir -p "$work"; git init -q --separate-git-dir="$gitd" "$work"; git_home "$work" "$gitd" || { rm_tree "$run"; return 1; }
+  if ! base_fetch "$work" "$repo" "refs/$([ -n "$origin" ] && echo remotes/origin || echo heads)/$default" "refs/remotes/origin/$default" "$base"; then
     say "NOT DONE $ticket: could not copy $default from $repo"; rm -rf "$run"; return 1
   fi
   git -C "$work" remote add origin "${origin:-$repo}"
@@ -453,7 +479,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     if [ "$1" = down ]; then
       [ -z "$proj" ] || { services_down "$run/compose.yml" "$proj"; svc_on=0; }
       [ -z "$sroot" ] || rm_tree "$sroot" 2>/dev/null || true   # a service may have left files it owns
-      git_home "$work" "$gitd"; return 0
+      git_home "$work" "$gitd"; return
     fi
     [ -n "$proj" ] && [ "$svc_on" = 0 ] || return 0
     svc_n=$((svc_n + 1)); sroot="$run/services-$svc_n"; mkdir -p "$sroot/.ticket-to-pr"
@@ -512,7 +538,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     if ! svc up >/dev/null; then end_run; say "NOT DONE $tid: the services in .ticket-to-pr/compose.yml did not start again for the agent ($1). Work kept in $run"; return 1; fi
     BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
       "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || say "agent exited non-zero ($1); see $run/$1.log"
-    svc down
+    svc down || { git_stop; return 1; }
     rpi_out "$work"
     if [ -n "$kit" ] && ! kit_out "$kit" "$work" "$base"; then
       end_run; say "NOT DONE $tid: the agent replaced a kit folder with a link (see above): nothing of it is used. Work kept in $run"; return 1
@@ -523,6 +549,13 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   end_run() {
     [ "$CUR_FINISH" != 1 ] || secrets_add "$home" "$run" ${env_args[@]+"${env_args[@]}"}
     run_cleanup
+  }
+  # git_stop: git_home could not clear a .git the box left in the work folder. Nothing is pushed,
+  # and the work folder goes: git run there (by you, after "Work kept in") would run that repo's config.
+  git_stop() {
+    end_run; rm_tree "$work" 2>/dev/null || true
+    if [ -e "$work" ]; then say "NOT DONE $tid: nothing pushed, no PR. Do not run git in $work: remove it (chmod -R u+rwx, then rm -rf). Logs in $run"
+    else say "NOT DONE $tid: nothing pushed, no PR; the work folder was removed so no git command meets that .git. Logs in $run"; fi
   }
   # take <name> <dest>: move an agent's note file out of the work tree (take_note).
   take() { take_note "$work/$1" "$2"; }
@@ -703,7 +736,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
         gsvc=0; BOX_CACHE="$gc" box "tp-gate-$stamp" "$run/gate-tree" "$run/gate-home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
           ./scripts/check.sh > "$run/gate-$attempt.log" 2>&1 || gs=$?
       else gs=1; echo "the repo's services (.ticket-to-pr/compose.yml) did not start again for the gate" > "$run/gate-$attempt.log"; fi
-      svc down; cp "$run/gate-$attempt.log" "$run/gate.log"
+      svc down || true; cp "$run/gate-$attempt.log" "$run/gate.log"   # services never see the work folder; checked before the commit
       cache_drop "$gc"; rm_tree "$run/gate-tree"
       if [ "$gs" = 0 ]; then gate_ok=1; break; fi
       if [ "$gsvc" = 1 ]; then
@@ -731,7 +764,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     # Its git reads go to the git directory itself, not through the work folder's gitfile.
     if svc up >/dev/null; then red="$(BOX_CACHE="$rc" red_on_base "$gitd" "$base" "$tree" "$run" "$net" "${gate_env[@]}")"
     else red="unknown (the repo's services did not start again)"; fi
-    svc down; cache_drop "$rc"
+    svc down || true; cache_drop "$rc"
     red_v="$(red_verdict "$red" "$ttype")"
     say "red on base: $red ($red_v)"
   fi
@@ -766,7 +799,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # 6. commit, push, PR: runs no code from the change (hooks off, host git config only).
   # Commit the tree the guard passed, not whatever the gate left behind (lockfiles, caches), and
   # nothing that holds the agent's own credential.
-  git_home "$work" "$gitd"
+  git_home "$work" "$gitd" || { git_stop; return 1; }
   git -C "$work" diff -a --no-ext-diff --no-textconv --no-color --no-renames "$base" "$tree" > "$run/change.diff"
   if leak_stop "$run/change.diff" "$run/summary.md"; then return 1; fi
   rm -f "$run/change.diff"
@@ -850,8 +883,17 @@ gate_only() {  # gate_only <repo>
   mkdir -p "$run/home"
   CUR_STAMP="$stamp" CUR_RUN="$run" CUR_HOME="" CUR_PROJ="" CUR_FINISH=0
   base="$(git -C "$repo" rev-parse -q --verify 'HEAD^{commit}')" || { say "GATE NOT RUN: $repo has no commit yet"; return 1; }
-  { tree="$(worktree_tree "$repo" "$run/index")" && checkout_tree "$repo" "$base" "$tree" "$run/work"; } \
-    || { say "GATE NOT RUN: could not copy the working tree of $repo"; return 1; }
+  # The gate's checkout comes from what a ticket's clone holds (base_fetch: HEAD's history and the
+  # tags in it, no other branch or stash) plus the working tree's own new objects, so a gate that
+  # needs a tag, or that a stray branch would satisfy, fails here as it would for a ticket.
+  local src="$run/src" ex
+  ex="$(git -C "$repo" rev-parse --git-path info/exclude)"; case "$ex" in /*) ;; *) ex="$repo/$ex" ;; esac
+  { tree="$(worktree_tree "$repo" "$run/index")" && git init -q "$src" &&
+    base_fetch "$src" "$repo" HEAD refs/tp/base "$base" && git -C "$src" update-ref --no-deref HEAD "$base" &&
+    git -C "$repo" rev-list --objects "$tree" --not "$base" | git -C "$repo" pack-objects -q --stdout | git -C "$src" unpack-objects -q &&
+    { [ ! -f "$ex" ] || cp "$ex" "$src/.git/info/exclude"; } && checkout_tree "$src" "$base" "$tree" "$run/work"; } \
+    || { rm_tree "$src"; say "GATE NOT RUN: could not copy the working tree of $repo"; return 1; }
+  rm_tree "$src"
   local kit f; kit="$(kit_dir "$repo")" || true
   [ -z "$kit" ] || kit_copy "$kit" "$run/work"
   # A local kit's settings are ignored with the rest of .ticket-to-pr/: your checkout's copy, as a ticket takes it.
@@ -895,12 +937,20 @@ gate_only() {  # gate_only <repo>
   return "$status"
 }
 
-# sub_clean <days>: remove the run folders under $TP_HOME/runs not changed for <days> days.
+# sub_clean <days>: remove the run folders under $TP_HOME/runs not changed for <days> days (0: all).
+# While another run is going, a folder stamped after it started stays: it may be that run's.
 sub_clean() {
-  local d n=0
+  local d n=0 age=() since keep=""
   [ -d "$TP_HOME/runs" ] || { say "no run folders in $TP_HOME/runs"; return 0; }
-  while IFS= read -r d; do rm_tree "$d" && n=$((n + 1)); done \
-    < <(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 -type d -mtime +"$(( $1 - 1 ))")
+  [ "$1" = 0 ] || age=(-mtime +"$(( $1 - 1 ))")
+  since="$(others_since)"
+  [ -z "$since" ] || keep="$(stamp_at $(( $(date +%s) - since - 2 )))" || keep=00000000-000000   # unknown: every stamped folder stays
+  while IFS= read -r d; do
+    if [ -n "$keep" ]; then case "$(basename "$d")" in
+      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*) [ "$(basename "$d" | cut -c1-15)" \< "$keep" ] || continue ;;
+    esac; fi
+    rm_tree "$d" && n=$((n + 1))
+  done < <(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 -type d ${age[@]+"${age[@]}"})
   say "removed $n run folder(s) not changed for $1 days from $TP_HOME/runs"
   # Containers, internal networks and volumes that ended runs left behind (local/lib/doctor.sh).
   clean_leftovers || true
@@ -928,6 +978,15 @@ sub_update() {
   if [ -z "$1" ]; then say "not in a git repo: only the kit was checked"; return 0; fi
   local c=(); [ "$3" = 0 ] || c=(--check)
   exec "$kit/install.sh" --update ${c[@]+"${c[@]}"} "$1"
+}
+
+# need_tools <open_pr 0|1>: stop before any work when a tool the run needs is missing: jq (the
+# network lock's log, compose files, the agents' sign-ins: without it those checks pass on nothing)
+# and, when it opens PRs, gh (else found missing only after the push).
+need_tools() {
+  command -v jq >/dev/null 2>&1 || die "jq is not installed, and the run reads the network lock's log, compose files and sign-ins with it: brew install jq"
+  [ "$1" = 0 ] || command -v gh >/dev/null 2>&1 \
+    || die "gh is not installed, and the run opens its PRs with it: brew install gh, then gh auth login (or run with --no-pr)"
 }
 
 # load_agent <name>: source local/agents/<name>.sh and check it defines the contract.
@@ -966,7 +1025,7 @@ main() {
   case "$GATE_CACHE_MODE" in run|shared) ;; *) die "TP_GATE_CACHE is run (the default) or shared, not '$GATE_CACHE_MODE'" ;; esac
   case "$AGENT_CACHE_MODE" in run|shared) ;; *) die "TP_AGENT_CACHE is run (the default) or shared, not '$AGENT_CACHE_MODE'" ;; esac
   if [ "$sub" = clean ]; then
-    case "${older:-14d}" in [1-9]d|[1-9][0-9]d|[1-9][0-9][0-9]d) ;; *) die "--older-than takes a number of days, such as 14d" ;; esac
+    case "${older:-14d}" in [0-9]d|[1-9][0-9]d|[1-9][0-9][0-9]d) ;; *) die "--older-than takes a number of days, such as 14d (0d: every run folder)" ;; esac
     [ $# = 0 ] || die "usage: ticket-to-pr clean [--older-than 14d]"
     older="${older:-14d}"; sub_clean "${older%d}"; return
   fi
@@ -983,12 +1042,13 @@ main() {
   if [ "$gate" = 1 ]; then
     [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [<repo-dir>]"
     [ -x "$repo/scripts/check.sh" ] || [ -n "$(kit_dir "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
-    need_docker; repo_memory "$repo"; ensure_image "$rebuild"
-    exec 9>&2; trap on_signal INT TERM HUP; gate_only "$repo"; return
+    need_tools 0; need_docker; repo_memory "$repo"; ensure_image "$rebuild"
+    exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP; gate_only "$repo"; return
   fi
   [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
   [ "$PLAN_TO_PR$open_pr" != 10 ] || die "--plan-pr opens a PR: drop --no-pr"
+  need_tools "$open_pr"
   load_agent "$agent"
   TP_MODEL="${TP_MODEL:-}"
   case "$TP_MODEL" in *[!A-Za-z0-9._:/-]*) die "--model takes a model name such as sonnet or gpt-5.6-luna" ;; esac
@@ -1000,7 +1060,7 @@ main() {
   agent_check
   need_docker; repo_memory "$repo"; ensure_image "$rebuild"
   local failed=0 waiting=0 rc
-  exec 9>&2; trap on_signal INT TERM HUP   # an interrupted run takes down what it started (run_cleanup)
+  exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP   # an interrupted run takes down what it started (run_cleanup)
   for t in "$@"; do
     rc=0; work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
     CUR_STAMP=""

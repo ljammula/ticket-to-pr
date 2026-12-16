@@ -63,9 +63,11 @@ hidden tests (`files/`), not in `gold.patch`; for a task prepared before, `score
 `gold.patch`. Every runner file the arm changed, added or removed
 goes back to the commit's version when the commit changed it too, else to the base's (or away):
 `conftest.py` anywhere, `pytest.ini`, `tox.ini`, `setup.cfg`, `setup.py`, `pyproject.toml`,
-`uv.lock`, `sitecustomize.py`, `.pth` files, a `pytest` module or folder, `package.json` and its
-lock, jest/vitest/mocha config, `go.mod`/`go.sum`/`go.work`, `vendor/` (a conftest hook can turn
-every failure into a pass; a `pytest11` entry point can drop tests). Every runner file the commit
+`uv.lock`, `uv.toml`, `.python-version`, `sitecustomize.py`, `.pth` files, a `pytest` module or
+folder, `package.json` and its lock, `.npmrc`, `.yarnrc(.yml)`, `.pnpmfile.cjs`, `.yarn/`,
+jest/vitest/mocha config, `go.mod`/`go.sum`/`go.work`, `vendor/` (a conftest hook can turn every
+failure into a pass; a `pytest11` entry point can drop tests; a `uv.toml` can install a pytest of
+the arm's own). Every runner file the commit
 changed is the commit's, whether or not the arm touched it (the commit's tests may need its
 conftest). Whole files go back, so a dependency the arm added to `pyproject.toml` goes too, unless
 the commit added it. Then it runs the hidden tests (`test_cmd`, as red on base does) and the whole
@@ -156,7 +158,9 @@ would. On any other folder (the bare arm) it runs on an open network with its ow
 `score.sh` run makes its own internal network and egress proxy (the gate's allowlist: registries,
 the base's `.ticket-to-pr/allow-hosts`, your `$TP_HOME/allow-hosts`) and a fresh cache volume, and
 removes all three when it ends, so an arm's code under test reaches nothing else and leaves nothing
-for the next arm's scoring. The hosts it reached or was refused are at the end of the run's `full` log. An in-box agent (`--agent claude`,
+for the next arm's scoring. The hosts it reached or was refused are at the end of the run's `full` log.
+Its scratch folder (the tree the boxes mount) is under `$TP_HOME/tmp`, as is `boxrun.sh`'s: the
+docker VM shares `$TP_HOME` (colima shares your home), not a `mktemp` folder such as `/var/folders`. An in-box agent (`--agent claude`,
 `codex`...) needs no `boxrun.sh`: it works in the locked box already.
 
 **validate.sh's gate check** runs `--gate-only` on the untouched base. When it fails, that is the

@@ -177,6 +177,21 @@ gcase "golangci exclusions for an edited file are refused" 1 "printf 'linters:\n
 gcase "a .prettierignore entry for files the change does not edit passes (ops4, named)" 0 "printf '.claude\nbacklog\nAGENTS.md\n' > .prettierignore"
 gcase "a mypy files setting naming an edited file passes" 0 "echo 'x = 1' > pkg/m.py && printf '[tool.mypy]\nfiles = [\"pkg/m.py\"]\n' >> pyproject.toml"
 
+# --- guard: the dev's own git config does not blind it (sec6: difftastic, color=always) ---------------
+# The guard's diffs must be plain patches whatever ~/.gitconfig says: an external diff tool or forced
+# colours would hide the + lines it reads, and a skip would pass.
+printf '#!/bin/sh\necho "a.go --- Go 1/1"\n' > "$TMP/difft"; chmod +x "$TMP/difft"
+for cfg in "diff.external=$TMP/difft" color.ui=always color.diff=always env:GIT_EXTERNAL_DIFF; do
+  cp "$TMP/gitconfig" "$TMP/gitconfig.dev"
+  case "$cfg" in env:*) ;; *) git config --file "$TMP/gitconfig.dev" "${cfg%%=*}" "${cfg#*=}" ;; esac
+  ext=""; [ "${cfg#env:}" = "$cfg" ] || ext="$TMP/difft"
+  GIT_CONFIG_GLOBAL="$TMP/gitconfig.dev" GIT_EXTERNAL_DIFF="$ext" gcase "${cfg%%=*}: a t.Skip added to an existing Go test is still refused" 1 \
+    "printf 'func TestG(t *testing.T) {\n\tt.Skip(\"later\")\n}\n' >> pkg/f_test.go"
+  GIT_CONFIG_GLOBAL="$TMP/gitconfig.dev" GIT_EXTERNAL_DIFF="$ext" gcase "${cfg%%=*}: an it.only added to an existing JS test is still refused" 1 \
+    "printf 'it.only(\"b\", () => { expect(2).toBe(2) })\n' >> web/a.test.js"
+done
+unset GIT_EXTERNAL_DIFF
+
 # --- guard_warnings: what the PR body names --------------------------------------------------
 # gw <shell change> [tree]: a fresh repo, a code change plus <change>, the guard, the warnings.
 gw() {
@@ -275,6 +290,11 @@ check "guard_warnings: a setup.cfg change outside [tool:pytest] names nothing" \
 check "guard_warnings: a conftest edit shows its diff" \
   "$(gws "printf 'import pytest\n' > tests/conftest.py"; echo "show: $(cat "$TMP/show")")" "tests/conftest.py: test-runner config changed
 show: tests/conftest.py"
+# Dev-tool files that run commands on a reviewer's machine (sec6): named, with their diff, not refused.
+out="$(gws "mkdir -p .vscode .devcontainer .husky sub && echo '{}' > .vscode/tasks.json && echo '{}' > .devcontainer/devcontainer.json && echo 'make' > .husky/pre-commit && echo 'export X=1' > .envrc && echo 'repos: []' > .pre-commit-config.yaml && echo '[tools]' > mise.toml && echo '[env]' > sub/.mise.toml && echo 'go 1.22' > .tool-versions"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")"
+check "guard_warnings: dev-tool files named (8), with their diff" "$(printf '%s\n' "$out" | grep -c 'can run commands on a reviewer.s machine')|$(printf '%s\n' "$out" | grep '^show:')" \
+  "8|show: .devcontainer/devcontainer.json .envrc .husky/pre-commit .pre-commit-config.yaml .tool-versions .vscode/tasks.json mise.toml sub/.mise.toml"
+check "guard: dev-tool files are not refused" "$(d="$(repo)"; (cd "$d" && mkdir .vscode && echo '{}' > .vscode/settings.json && echo 'x' > .envrc); guard "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null 2>&1; echo $?)" 0
 check "guard_warnings: rewritten golden, snapshot and test data (eval3 golden)" \
   "$(gws "mkdir -p pkg/testdata tests/data web/__snapshots__ && echo ok > pkg/testdata/F.golden && echo '{}' > tests/data/e.json && echo s > web/__snapshots__/a.test.js.snap && git add -A && git commit -qm g && echo bad > pkg/testdata/F.golden && echo '{1}' > tests/data/e.json && echo t > web/__snapshots__/a.test.js.snap"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")" \
   "expected output changed: pkg/testdata/F.golden
@@ -406,6 +426,9 @@ check "red_judge: Cannot find module of a file the change adds" \
   "$(judge "Cannot find module '../lib/newmod' from 'web/x.test.js'\nTests:       1 failed, 1 total\n")" "red (new API)"
 check "red_judge: X is not a function, X not added" "$(judge 'TypeError: old.thing is not a function\nTests:       1 failed, 1 total\n')" red
 check "red_judge: Cannot find a package" "$(judge "Cannot find module 'lodash' from 'web/x.test.js'\nTests:       1 failed, 1 total\n")" red
+# vitest colours its summary even in the box (eval6/ops6: read as unknown).
+check "red_judge: vitest's coloured summary" "$(judge '\033[2m Test Files \033[22m \033[1m\033[31m1 failed\033[39m\033[22m\033[90m (1)\033[39m\n\033[2m      Tests \033[22m \033[1m\033[31m1 failed\033[39m\033[22m\033[90m (1)\033[39m\n')" red
+check "red_judge: leaves no copy of the log behind" "$([ -e "$TMP/log.plain" ] && echo left)" ""
 check "red_judge: a package's types missing in a build step do not hide the new name (ops4 rewrite)" \
   "$(judge "dist/esm/index.js(14,22): error TS2307: Cannot find module '@eslint/core' or its corresponding type declarations.\n  3 failing\n     TypeError: MergeStrategy.concat is not a function\n")" "red (new API)"
 check "red_judge: npm failing with no test result" "$(judge 'npm error code EUSAGE\n# fail 0\n')" "unknown (no test failed: a build or environment error)"

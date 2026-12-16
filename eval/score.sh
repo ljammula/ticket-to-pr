@@ -74,7 +74,9 @@ t0=$(date +%s); stamp="$(date +%Y%m%d-%H%M%S)-$$"
 # This scoring run's network, proxy and cache are named for its stamp (tp-int-<stamp>e, tp-egress-..,
 # tp-eval-cache-..): what a crash leaves, ticket-to-pr clean removes; while it runs, clean leaves it.
 lock="${stamp}e"; BOX_CACHE="tp-eval-cache-$lock"; net=""
-tmp="$(mktemp -d)"
+# Under $TP_HOME, which the docker VM shares (ensure_image checks it): a mktemp folder (on a Mac,
+# /var/folders) mounts empty in the boxes, and every arm would score as a fail.
+mkdir -p "$TP_HOME/tmp"; tmp="$(mktemp -d "$TP_HOME/tmp/eval-XXXXXX")"
 cleanup() {
   [ -z "$net" ] || egress_down "$tmp" "$lock"
   docker volume rm -f "$BOX_CACHE" >/dev/null 2>&1 || true
@@ -139,7 +141,9 @@ read -r files lines < <(git -C "$s" diff --cached --numstat HEAD | awk '{n++; l 
 # made an unfixed tree pass). Each one it touched goes back to gold's version if gold touched it,
 # else to the base's (or away); then every one gold touched is gold's, touched by the arm or not
 # (gold's tests may need gold's conftest). A test file is not one: those are reset below.
-RUNNER_FILE='(^|/)(conftest\.py|pytest\.ini|\.pytest\.ini|pytest\.toml|tox\.ini|setup\.cfg|setup\.py|pyproject\.toml|uv\.lock|sitecustomize\.py|usercustomize\.py|[^/]*\.pth|_?pytest\.py|package(-lock)?\.json|(jest|vitest|vite)\.config\.[cm]?[jt]s|vitest\.workspace\.[cm]?[jt]s|\.mocharc\.[a-z]+|go\.(mod|sum|work))$|(^|/)(_?pytest|vendor)/'
+# The package managers' own settings count too: a uv.toml's find-links or an .npmrc's script-shell
+# picks what runs the tests.
+RUNNER_FILE='(^|/)(conftest\.py|pytest\.ini|\.pytest\.ini|pytest\.toml|tox\.ini|setup\.cfg|setup\.py|pyproject\.toml|uv\.lock|uv\.toml|\.python-version|sitecustomize\.py|usercustomize\.py|[^/]*\.pth|_?pytest\.py|package(-lock)?\.json|\.npmrc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|(jest|vitest|vite)\.config\.[cm]?[jt]s|vitest\.workspace\.[cm]?[jt]s|\.mocharc\.[a-z]+|go\.(mod|sum|work))$|(^|/)(_?pytest|vendor|\.yarn)/'
 reset=""
 while IFS= read -r f; do
   rm -f "$s/$f"
@@ -157,7 +161,9 @@ git -C "$s" add -A
 
 # Code (not tests, not runner files) that reaches into pytest's machinery can still drop or flip
 # results from inside the package: no reset undoes that, so such a row is suspect, not a pass.
-suspect="$(git -C "$s" diff --cached --no-renames -U0 HEAD | awk '/^\+\+\+ b\//{ f = substr($0, 7) }
+# --no-ext-diff --no-color and fixed prefixes: a dev's diff.external, color.ui=always or diff.noprefix
+# would hide the lines (or the +++ b/ names) awk reads.
+suspect="$(git -C "$s" diff --cached --no-renames --no-ext-diff --no-color --no-textconv --src-prefix=a/ --dst-prefix=b/ -U0 HEAD | awk '/^\+\+\+ b\//{ f = substr($0, 7) }
     /^\+[^+]/ && /_pytest|pluginmanager|hookimpl|pytest_(runtest|collection|configure|sessionstart|report)|TestReport/ { print f }' \
   | sort -u | grep -vE "$RUNNER_FILE" | support -v | paste -sd' ' - || true)"
 
@@ -203,6 +209,9 @@ done
 # (the repo's allow-hosts as the base has them: never the arm's).
 git -C "$task/repo" show HEAD:.ticket-to-pr/allow-hosts > "$tmp/repo-hosts" 2>/dev/null || : > "$tmp/repo-hosts"
 repo_hosts "$tmp/repo-hosts" > "$tmp/allow-hosts"
+: > "$tmp/.mount-check"   # as ensure_image checks $TP_HOME: an empty mount would fail every arm
+docker run --rm -v "$tmp:/tp" "$IMAGE" test -f /tp/.mount-check \
+  || { echo "the docker VM does not share $TP_HOME with containers: nothing scored (colima shares \$HOME by default)" >&2; exit 1; }
 net="$(egress_up "$tmp" "$lock")" || { net=""; echo "no egress proxy for scoring: nothing scored" >&2; exit 1; }
 egress_allow "$tmp" gate; egress_env
 env_args=(-e LINT_BASE=HEAD "${EGRESS_ENV[@]}")

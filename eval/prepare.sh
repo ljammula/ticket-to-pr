@@ -72,8 +72,10 @@ done <<<"$kept"
 tests=(); not_tests=()
 while IFS= read -r f; do tests+=(":(literal)$f"); not_tests+=(":(exclude,literal)$f"); done \
   < <(git -C "$src" diff --name-only "$base" "$commit" | support)
-git -C "$src" diff --binary "$base" "$commit" -- "${tests[@]}" > "$hid/hidden.patch"
-git -C "$src" diff --binary "$base" "$commit" -- . "${not_tests[@]}" > "$hid/gold.patch"
+# A patch git apply takes, whatever the dev's git config (diff.external, color.ui=always, noprefix).
+patch_of() { git -C "$src" diff --binary --no-ext-diff --no-color --no-textconv --src-prefix=a/ --dst-prefix=b/ "$base" "$commit" -- "$@"; }
+patch_of "${tests[@]}" > "$hid/hidden.patch"
+patch_of . "${not_tests[@]}" > "$hid/gold.patch"
 
 # 3. The kit, as a person would install it for the local runner: install.sh's own defaults for
 # the gate (a Makefile's targets when the repo has them), no reviewer.
