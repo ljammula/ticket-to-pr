@@ -315,5 +315,36 @@ check "--commit over a local kit stops" "$st" 1
 has   "  and says how to switch" "$out" "--uninstall"
 check "  and writes nothing to the repo" "$(git -C "$d" status --porcelain)" "$before"
 
+# get.sh --local: the PATH line names your shell's file, and on a Mac docker is pointed at Homebrew's
+# compose plugin (a new ~/.docker/config.json, or the line to add to yours). Every tool is faked.
+git clone -q "$ROOT" "$TMP/gkit"
+gget() {  # gget <home> <shell> [fake bin]: get.sh --local into a fresh repo, its output
+  local r; r="$(mktemp -d "$TMP/gr.XXXXXX")"; git init -q "$r"
+  (cd "$r" && HOME="$1" SHELL="$2" PATH="${3:+$3:}$PATH" TICKET_TO_PR_HOME="$TMP/gkit" TICKET_TO_PR_REF=none \
+    TICKET_TO_PR_BIN="$1/bin" bash "$ROOT/get.sh" --local --review none </dev/null 2>&1)
+}
+mkdir -p "$TMP/gh1" "$TMP/gh2"
+has   "get.sh, Linux, bash: the PATH line goes to ~/.bashrc" "$(gget "$TMP/gh1" /bin/bash)" ">> ~/.bashrc"
+has   "get.sh, zsh: to ~/.zshrc" "$(gget "$TMP/gh2" /usr/bin/zsh)" ">> ~/.zshrc"
+fb="$TMP/fakemac"; mkdir -p "$fb" "$TMP/brew/lib/docker/cli-plugins" "$TMP/gm/.colima/ticket-to-pr"
+touch "$TMP/gm/.colima/ticket-to-pr/colima.yaml"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/brew/lib/docker/cli-plugins/docker-compose"
+printf '#!/bin/sh\necho Darwin\n' > "$fb/uname"
+# shellcheck disable=SC2016  # the fake expands its own $1 and $HOME
+printf '#!/bin/sh\n[ "$1" = --prefix ] && echo %s\nexit 0\n' "$TMP/brew" > "$fb/brew"
+# shellcheck disable=SC2016  # the fake expands its own $1 and $HOME
+printf '#!/bin/sh\n[ "$1" = compose ] && [ ! -s "$HOME/.docker/config.json" ] && exit 1\nexit 0\n' > "$fb/docker"
+chmod +x "$fb"/* "$TMP/brew/lib/docker/cli-plugins/docker-compose"
+out="$(gget "$TMP/gm" /bin/bash "$fb")"
+has   "get.sh, Mac, bash: the PATH line goes to ~/.bash_profile" "$out" ">> ~/.bash_profile"
+has   "get.sh, Mac: no docker config: writes one" "$out" "docker compose: wrote ~/.docker/config.json"
+check "  naming Homebrew's plugin folder" "$(cat "$TMP/gm/.docker/config.json" 2>/dev/null | tr -d ' \n')" "{\"cliPluginsExtraDirs\":[\"$TMP/brew/lib/docker/cli-plugins\"]}"
+echo '{"auths": {}}' > "$TMP/gm/.docker/config.json"
+# shellcheck disable=SC2016  # the fake expands its own $1
+printf '#!/bin/sh\n[ "$1" = compose ] && exit 1\nexit 0\n' > "$fb/docker"
+out="$(gget "$TMP/gm" /bin/bash "$fb")"
+has   "get.sh, Mac: a config of yours: the line to add" "$out" "add  \"cliPluginsExtraDirs\": [\"$TMP/brew/lib/docker/cli-plugins\"]  to ~/.docker/config.json"
+check "  and yours is untouched" "$(cat "$TMP/gm/.docker/config.json")" '{"auths": {}}'
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

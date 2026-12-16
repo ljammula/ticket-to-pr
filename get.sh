@@ -2,8 +2,8 @@
 # One command to install ticket-to-pr in a repo. From the repo's folder:
 #   curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local
 # It fetches the kit (or updates it), and with --local on a Mac installs what the runner needs
-# (brew: colima docker docker-compose jq gh; the colima VM "ticket-to-pr"), skipping anything
-# already there. Then it runs install.sh with the same options; the repo defaults to the current
+# (brew: colima docker docker-compose jq gh; the colima VM "ticket-to-pr"; docker's plugin folder for
+# compose), skipping anything already there. Then it runs install.sh with the same options; the repo defaults to the current
 # folder. TICKET_TO_PR_HOME moves the kit (default ~/.ticket-to-pr); TICKET_TO_PR_REF picks a branch or tag.
 set -euo pipefail
 
@@ -41,6 +41,17 @@ if [ "$local_only" = 1 ] && [ "$(uname -s)" = Darwin ]; then
     brew list --formula "$t" >/dev/null 2>&1 || command -v "$t" >/dev/null || missing+=("$t")
   done
   if [ "${#missing[@]}" -gt 0 ]; then say "brew install ${missing[*]}"; brew install "${missing[@]}"; fi
+  # Homebrew's docker-compose is a docker plugin that docker finds only where ~/.docker/config.json
+  # names Homebrew's plugin folder: a new config gets that line; one you have is yours to edit.
+  plugins="$(brew --prefix)/lib/docker/cli-plugins"
+  if ! docker compose version >/dev/null 2>&1 && [ -x "$plugins/docker-compose" ]; then
+    if [ ! -e "$HOME/.docker/config.json" ]; then
+      mkdir -p "$HOME/.docker"; printf '{\n  "cliPluginsExtraDirs": ["%s"]\n}\n' "$plugins" > "$HOME/.docker/config.json"
+      say "docker compose: wrote ~/.docker/config.json with Homebrew's plugin folder"
+    else
+      say "docker compose does not run yet: add  \"cliPluginsExtraDirs\": [\"$plugins\"]  to ~/.docker/config.json"
+    fi
+  fi
   if [ ! -f "$HOME/.colima/ticket-to-pr/colima.yaml" ]; then
     say "creating the runner's VM (colima start ticket-to-pr), a few minutes"
     colima start ticket-to-pr --cpu 4 --memory 4 --disk 60
@@ -57,8 +68,10 @@ if [ "$local_only" = 1 ]; then
     mkdir -p "$bin"
     printf '#!/bin/sh\n# The ticket-to-pr command (added by ticket-to-pr get.sh). Delete this file to remove it.\nexec "%s/local/run.sh" "$@"\n' "$kit" > "$cmd"
     chmod +x "$cmd"; say "command: ticket-to-pr ($cmd)"
+    # Your shell's startup file: zsh's, else bash's (a login shell's on a Mac, ~/.bashrc elsewhere).
+    case "${SHELL##*/}" in zsh) rc=.zshrc ;; bash) if [ "$(uname -s)" = Darwin ]; then rc=.bash_profile; else rc=.bashrc; fi ;; *) rc=.profile ;; esac
     case ":$PATH:" in *":$bin:"*) ;;
-      *) say "add it to your PATH, then open a new terminal: echo 'export PATH=\"$bin:\$PATH\"' >> ~/.zshrc" ;; esac
+      *) say "add it to your PATH, then open a new terminal: echo 'export PATH=\"$bin:\$PATH\"' >> ~/$rc" ;; esac
   fi
   # The ticket-to-pr skill, for the agents this Mac has (Claude Code, Codex, Copilot CLI): a link to
   # the kit's copy, so updates reach it. Anything already at that name is left alone.
