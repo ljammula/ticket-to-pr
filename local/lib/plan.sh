@@ -83,12 +83,12 @@ plain_tree() {
 # plan_md_only <folder> <name>: a plan is markdown, and it lands in your checkout (and a plan PR),
 # where your own go test ./..., pytest or jest would run a notes_test.go, conftest.py or x.test.js
 # the agent put there. So only plain *.md files stay (any case), never a dotfile or dot-folder, nor an
-# agent's instruction file (CLAUDE.md, AGENTS.md, GEMINI.md: your own agent would obey one there),
-# none executable. What goes is named on the terminal and in $PLAN_DROPPED (run.sh: the run folder).
+# agent's instruction file (CLAUDE.md, AGENTS.md, GEMINI.md, and *.local.md and *.override.md such
+# as CLAUDE.local.md and AGENTS.override.md: your own agent would obey one there), none executable. What goes is named on the terminal and in $PLAN_DROPPED (run.sh: the run folder).
 plan_md_only() {
   local gone
   gone="$(cd "$1" && find . -mindepth 1 \( -name '.*' -o ! -type d \( ! -iname '*.md' -o -iname claude.md \
-    -o -iname agents.md -o -iname agent.md -o -iname gemini.md \) \) -prune -print -exec rm -rf {} + | cut -c3- | term_text)"
+    -o -iname agents.md -o -iname agent.md -o -iname gemini.md -o -iname '*.local.md' -o -iname '*.override.md' \) \) -prune -print -exec rm -rf {} + | cut -c3- | term_text)"
   find "$1" -type f -exec chmod 644 {} +
   [ -n "$gone" ] || return 0
   say "the plan folder $2 held files that are not plain markdown, removed (your tests could run them): $(printf '%s\n' "$gone" | head -10 | paste -sd, - | sed 's/,/, /g')"
@@ -192,20 +192,39 @@ plan_only() {
 
 # The open plan PR for a branch in this repo (never a fork's), as
 # "number<TAB>url<TAB>approved(0|1)<TAB>built(0|1)", or nothing. A plan PR's title starts with
-# "Plan: " until its code is pushed; then it is built.
+# "Plan: " until its code is pushed; then it is built. Approved: the label is on, and whoever added
+# it last can write to the repo (anyone who can triage could add it).
 plan_pr() {  # plan_pr <work> <branch>
-  (cd "$1" && gh pr list --head "$2" --state open --json number,url,labels,title,isCrossRepository \
+  local row n url lab built repo who
+  row="$(cd "$1" && gh pr list --head "$2" --state open --json number,url,labels,title,isCrossRepository \
      --jq "[.[] | select(.isCrossRepository | not)][0] | select(.) | [.number, .url,
            ([.labels[].name] | index(\"$PLAN_LABEL\") != null | if . then 1 else 0 end),
-           (.title | startswith(\"Plan: \") | if . then 0 else 1 end)] | @tsv")
+           (.title | startswith(\"Plan: \") | if . then 0 else 1 end)] | @tsv")" || return 1
+  [ -n "$row" ] || return 0
+  IFS=$'\t' read -r n url lab built <<< "$row"
+  if [ "$lab" = 1 ]; then
+    repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)"
+    who="$(gh api --paginate "repos/$repo/issues/$n/events" \
+      --jq ".[] | select(.event == \"labeled\" and .label.name == \"$PLAN_LABEL\") | .actor.login" 2>/dev/null | tail -1)"
+    if [ -z "$who" ] || [ -z "$(plan_writers "$repo" "$who")" ]; then
+      lab=0; say "the $PLAN_LABEL label on $url was added by ${who:-someone unknown}, who cannot write to the repo: not counted"
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$n" "$url" "$lab" "$built"
 }
 
-# plan_seen <work> <pr>: when the runner last read the PR's comments (its "seen" marker), or 1970.
+# plan_seen <work> <pr>: when the runner last read the PR's comments (its "seen" marker, in a
+# comment by someone who can write to the repo: anyone else's could skip comments), or 1970.
 plan_seen() {
-  local repo; repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)"
-  gh api --paginate "repos/$repo/issues/$2/comments" \
-    --jq '.[] | .body | capture("<!-- ticket-to-pr seen=(?<t>[0-9TZ:-]+) -->")? | .t' 2>/dev/null \
-    | sort | tail -1 | grep . || echo 1970-01-01T00:00:00Z
+  local repo all writers="" u t
+  repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)"
+  all="$(gh api --paginate "repos/$repo/issues/$2/comments" \
+    --jq '.[] | {u: .user.login, t: (.body | capture("<!-- ticket-to-pr seen=(?<t>[0-9TZ:-]+) -->")? | .t)} | "\(.u)\t\(.t)"' 2>/dev/null)"
+  # shellcheck disable=SC2046  # one login per word
+  [ -z "$all" ] || writers="$(plan_writers "$repo" $(printf '%s\n' "$all" | cut -f1 | sort -u))"
+  printf '%s\n' "$all" | while IFS=$'\t' read -r u t; do
+    [ -z "$u" ] || ! printf '%s\n' "$writers" | grep -qxF -- "$u" || printf '%s\n' "$t"
+  done | sort | tail -1 | grep . || echo 1970-01-01T00:00:00Z
 }
 
 now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }

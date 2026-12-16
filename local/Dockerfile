@@ -11,9 +11,11 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ss
     REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
     GIT_SSL_CAINFO=/etc/ssl/certs/ca-certificates.crt UV_NATIVE_TLS=1
 
+# python3-dev and build-essential: a Python package with a C extension and no wheel for this
+# platform builds from source (its headers and a compiler), in the agent's box and in the gate.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git jq ca-certificates curl make python3 python3-venv \
-      postgresql-client \
+      python3-dev build-essential postgresql-client \
  && rm -rf /var/lib/apt/lists/*
 
 # Go: pinned, and checked against go.dev's SHA-256. 1.27.3 matches the work repos; govulncheck

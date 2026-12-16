@@ -211,6 +211,31 @@ check "plan_waiting: a built plan does not wait" "$(plan_waiting "$co" T-7 && ec
 has "plan_note: a plan PR's plan is in its history only" "$(plan_note 12 1)" "earlier commits"
 check "plan_note: a reviewed plan" "$(plan_note "" 1)" "Plan: reviewed and approved before the build; on the author's machine, not committed."
 check "plan_note: an unreviewed plan" "$(plan_note "" 0)" "Plan: not reviewed (no risky path); on the author's machine, not committed."
+# --- review 10: a plan PR's label and the runner's seen marker count only from people who can write ---
+# shellcheck disable=SC2329  # called by plan_pr, plan_seen and plan_writers
+gh() {
+  local a p="" q=""
+  for a in "$@"; do case "$a" in repos/*) [ -n "$p" ] || p="$a" ;; esac; done
+  while [ $# -gt 0 ]; do [ "$1" != --jq ] || q="$2"; shift; done
+  case "$p" in
+    "") if [ -n "$q" ] && [ "$q" != .nameWithOwner ]; then jq -r "$q" <<< "$GH_PRS"; else echo o/r; fi ;;
+    */permission) case "$p" in */dev/*) echo write ;; *) echo read ;; esac ;;
+    */events) jq -r "$q" <<< "$GH_EVENTS" ;;
+    */comments) jq -r "$q" <<< "$GH_COMMENTS" ;;
+  esac
+}
+GH_PRS='[{"number":5,"url":"https://github.com/o/r/pull/5","labels":[{"name":"plan-approved"}],"title":"Plan: x","isCrossRepository":false}]'
+GH_EVENTS='[{"event":"labeled","label":{"name":"plan-approved"},"actor":{"login":"dev"}},{"event":"unlabeled","label":{"name":"plan-approved"},"actor":{"login":"dev"}},{"event":"labeled","label":{"name":"plan-approved"},"actor":{"login":"drive-by"}}]'
+out="$(plan_pr "$TMP" ticket/x-plan 2>&1)"
+has   "plan_pr: a label a non-writer added last: not approved" "$out" "$(printf '5\thttps://github.com/o/r/pull/5\t0\t0')"
+has   "  and says who added it" "$out" "added by drive-by, who cannot write to the repo"
+GH_EVENTS='[{"event":"labeled","label":{"name":"plan-approved"},"actor":{"login":"drive-by"}},{"event":"labeled","label":{"name":"plan-approved"},"actor":{"login":"dev"}}]'
+check "plan_pr: a label a writer added: approved" "$(plan_pr "$TMP" ticket/x-plan 2>&1)" "$(printf '5\thttps://github.com/o/r/pull/5\t1\t0')"
+GH_COMMENTS='[{"user":{"login":"dev"},"body":"<!-- ticket-to-pr seen=2026-01-01T00:00:00Z -->\nok"},{"user":{"login":"drive-by"},"body":"<!-- ticket-to-pr seen=2026-12-31T00:00:00Z -->"},{"user":{"login":"dev"},"body":"looks fine"}]'
+check "plan_seen: a marker a non-writer posted is not the runner's" "$(plan_seen "$TMP" 5)" 2026-01-01T00:00:00Z
+GH_COMMENTS='[{"user":{"login":"drive-by"},"body":"<!-- ticket-to-pr seen=2026-12-31T00:00:00Z -->"}]'
+check "plan_seen: none from a writer: from the start" "$(plan_seen "$TMP" 5)" 1970-01-01T00:00:00Z
+unset -f gh
 # Every plan waits for review unless the ticket says plan: auto (or skip).
 pm="$TMP/pm.md"
 for c in ":review" "review:review" "auto:auto" "AUTO # build now:auto" "skip:skip" "no:skip" "yes:review" "maybe:review"; do
@@ -243,6 +268,8 @@ build_context "$TMP/ctx" "$TMP/ca1"
 check "build_context: the Dockerfile and only the .crt files" "$(cd "$TMP/ctx" && find . -type f | LC_ALL=C sort | paste -sd, -)" "./Dockerfile,./ca/b.crt,./ca/zscaler-root.crt"
 build_context "$TMP/ctx2" "$TMP/nope"
 check "build_context: no certificates, an empty ca/ for the Dockerfile's COPY" "$([ -d "$TMP/ctx2/ca" ] && find "$TMP/ctx2/ca" -type f | wc -l | tr -d ' ')" 0
+# review 10: the image builds C extensions (a package with no wheel for the platform): headers and a compiler.
+has   "Dockerfile: python3-dev and build-essential" "$(grep -A2 'apt-get install' "$ROOT/local/Dockerfile")" "python3-dev build-essential"
 
 # --- the short command: repo from the current folder, tickets by id, TP_AGENT ----------------------
 sr="$(cd "$TMP" && pwd -P)/short"; git init -q "$sr"; mkdir -p "$sr/backlog" "$sr/scripts" "$sr/sub"
@@ -520,6 +547,13 @@ RED_ON_BASE=warn
 mkdir -p "$TMP/tc-go/pkg/a" "$TMP/tc-py"; : > "$TMP/tc-go/go.mod"; : > "$TMP/tc-py/pyproject.toml"
 check "test_cmd: go runs the test files' packages" "$(test_cmd "$TMP/tc-go" pkg/a/x_test.go pkg/a/y_test.go)" "go test -count=1 ./pkg/a "
 has   "test_cmd: python runs pytest on the files"  "$(test_cmd "$TMP/tc-py" tests/test_x.py)" "python -m pytest -q -p no:cacheprovider tests/test_x.py"
+# review 10: red on base installs as the Python gate does: requirements files, test extras, groups.
+printf '[project]\nname = "x"\n\n[dependency-groups]\ntest = ["pytest-cov"]\n"lint" = ["ruff"]\n\n[tool.x]\ny = 1\n' > "$TMP/tc-py/pyproject.toml"
+out="$(test_cmd "$TMP/tc-py" tests/test_x.py)"
+has   "test_cmd: python installs every requirements*.txt" "$out" 'for f in requirements*.txt; do [ ! -f "$f" ] || uv pip install -q -r "$f"; done'
+has   "  the testing extra" "$out" '".[dev,test,tests,testing]"'
+has   "  and the dependency groups" "$out" "uv pip install -q --group test --group lint || true"
+check "  as valid shell" "$(bash -n <(printf '%s\n' "$out") 2>&1 && echo ok)" ok
 printf 'make t --\n' > "$TMP/tc-py/.ticket-to-pr-test"; mkdir -p "$TMP/tc-py/.ticket-to-pr"; mv "$TMP/tc-py/.ticket-to-pr-test" "$TMP/tc-py/.ticket-to-pr/test-cmd"
 check "test_cmd: the repo's own command wins"       "$(test_cmd "$TMP/tc-py" tests/test_x.py)" "make t -- tests/test_x.py"
 
@@ -1178,6 +1212,7 @@ pm="$TMP/pm"; P="$pm/.agents/artifacts/t-1"; mkdir -p "$P/sub" "$P/.claude/comma
 echo '# Outline' > "$P/05-structure-outline.md"; echo kept > "$P/Notes.MD"; echo deep > "$P/sub/deep.md"; chmod +x "$P/sub/deep.md"
 printf 'package plans\nfunc init() {}\n' > "$P/notes_test.go"; echo 'import os' > "$P/conftest.py"; echo 'test()' > "$P/sub/x.test.js"
 echo hidden > "$P/.hidden.md"; echo cmd > "$P/.claude/commands/x.md"; echo obey > "$P/CLAUDE.md"; echo obey > "$P/sub/agents.md"
+echo obey > "$P/CLAUDE.local.md"; echo obey > "$P/sub/AGENTS.override.md"
 echo nl > "$P/odd$(printf '\nname').md"; ln -s "$tn/home/.ssh/id_ed25519" "$P/locked/evil.md"; chmod 000 "$P/locked"
 out="$(PLAN_DROPPED="$pm/dropped"; plain_tree "$pm" .agents/artifacts/t-1 2>&1)"; st=$?
 check "plan folder: only plain markdown stays (any case, in sub-folders)" \
@@ -1185,7 +1220,7 @@ check "plan folder: only plain markdown stays (any case, in sub-folders)" \
 check "plan folder: nothing executable" "$(find "$P" -type f -perm -100 | wc -l | tr -d ' ')" 0
 has   "plan folder: says what went" "$out" "held files that are not plain markdown, removed (your tests could run them): "
 has   "  the test files among them" "$out" "notes_test.go"
-check "plan folder: the dropped list, for the plan PR" "$(LC_ALL=C sort "$pm/dropped" | paste -sd, -)" ".claude,.hidden.md,CLAUDE.md,conftest.py,notes_test.go,sub/agents.md,sub/x.test.js"
+check "plan folder: the dropped list, for the plan PR" "$(LC_ALL=C sort "$pm/dropped" | paste -sd, -)" ".claude,.hidden.md,CLAUDE.local.md,CLAUDE.md,conftest.py,notes_test.go,sub/AGENTS.override.md,sub/agents.md,sub/x.test.js"
 PLAN_DROPPED="$pm/dropped" plan_parts "$pm/parts" "$pm/t.md" backlog/T-1.md T-1 /dev/null ext "" 2>/dev/null
 has   "plan PR: names what was removed, as code" "$(cat "$pm/parts/note")" 'Removed from the plan folder, as not plain markdown: `'
 # The reviewer's repro (sec9): a Go test and a conftest.py in the plan reach no checkout.

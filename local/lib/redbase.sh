@@ -74,13 +74,25 @@ go_test_cmd() {
   if [ "$n" = 1 ]; then printf '%s' "$cmd"; else printf 's=0; %s(exit $s)' "$all"; fi
 }
 
+# py_install <dir>: the Python gate's install (stacks/python/check.sh), as a shell string: uv.lock,
+# else every requirements*.txt, the project with its test extras, and pyproject's dependency groups
+# (a pytest-cov that tox.ini's addopts need comes from one of these).
+py_install() {
+  local gs=""
+  [ ! -f "$1/pyproject.toml" ] || gs="$(awk '/^[ \t]*\[/ { on = ($0 ~ /^[ \t]*\[dependency-groups\][ \t]*(#.*)?$/); next }
+    on && /^[ \t]*["'"'"']?[A-Za-z0-9][A-Za-z0-9._-]*["'"'"']?[ \t]*=/ { sub(/^[ \t]*/, ""); sub(/[ \t]*=.*/, ""); gsub(/["'"'"']/, ""); printf " --group %s", $0 }' "$1/pyproject.toml")"
+  # shellcheck disable=SC2016  # the box's $f
+  printf 'if [ -f uv.lock ]; then uv sync -q --frozen --all-extras --all-groups; else uv venv -q --allow-existing .venv && { for f in requirements*.txt; do [ ! -f "$f" ] || uv pip install -q -r "$f"; done; [ ! -f pyproject.toml ] && [ ! -f setup.py ] || uv pip install -q -e ".[dev,test,tests,testing]" || uv pip install -q -e .; %s}; fi; ' \
+    "${gs:+uv pip install -q$gs || true; }"
+}
+
 # test_cmd <dir> <files...>: the command that runs these test files in <dir>, as a shell string.
 test_cmd() {
   local dir="$1"; shift
   if [ -f "$dir/.ticket-to-pr/test-cmd" ]; then printf '%s %s' "$(head -1 "$dir/.ticket-to-pr/test-cmd")" "$*"; return; fi
   go_test_cmd "$dir" 0 "$@" && return
   if [ -f "$dir/pyproject.toml" ] || [ -f "$dir/setup.py" ] || ls "$dir"/requirements*.txt >/dev/null 2>&1; then
-    printf 'if [ -f uv.lock ]; then uv sync -q --frozen --all-extras --all-groups; else uv venv -q --allow-existing .venv && { uv pip install -q -e ".[dev,test,tests]" || uv pip install -q -e .; }; fi; . .venv/bin/activate; python -c "import pytest" 2>/dev/null || uv pip install -q pytest; python -m pytest -q -p no:cacheprovider %s' "$*"; return
+    printf '%s. .venv/bin/activate; python -c "import pytest" 2>/dev/null || uv pip install -q pytest; python -m pytest -q -p no:cacheprovider %s' "$(py_install "$dir")" "$*"; return
   fi
   if [ -f "$dir/package.json" ]; then node_test_cmd "$dir" "$*"; return; fi
   return 1

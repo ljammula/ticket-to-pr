@@ -467,6 +467,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     in_repo="$rel"
     grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$work/$rel" || { say "$rel is not status: ready"; return 1; }
   else
+    # Not committed (a local kit's backlog is excluded): the same rule, on your file.
+    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$ticket" || { say "$rel is not status: ready"; return 1; }
     cp "$ticket" "$work/.ticket.md"; rel=".ticket.md"
   fi
   tid="$(field id "$ticket" | tr -cd '[:alnum:]-')"; tid="${tid:-$(basename "$ticket" .md | tr -cd '[:alnum:]-')}"; tid="${tid:-ticket}"
@@ -726,6 +728,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
     guard "$work" "$base" "$pdir" > "$run/guard-$attempt.log" 2>&1 || refused=1
     if [ -z "$refused" ]; then
+      # The guard checked the plan too, but the commit leaves it out: so do the gate and red on base.
+      [ -z "$pdir" ] || plan_keep "$work" "$tid" "$pdir"
       tree="$(git -C "$work" write-tree)"   # the guarded change: exactly this is committed
       gl="$(gitlinks "$work" "$base" "$tree")"
       [ -z "$gl" ] || { refused=1; echo "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)" > "$run/guard-$attempt.log"; }

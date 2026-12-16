@@ -69,7 +69,7 @@ doctor` prints the same steps.
 
 ## Run a ticket
 
-1. Copy `.ticket-to-pr/kit/backlog/TEMPLATE.md` (committed kit: `backlog/TEMPLATE.md`) to
+1. `mkdir -p backlog`, copy `.ticket-to-pr/kit/backlog/TEMPLATE.md` (committed kit: `backlog/TEMPLATE.md`) to
    `backlog/T-001-short-name.md`, fill it in, set `status: ready`.
 2. From the repo: `ticket-to-pr T-001`. On Actions: **Actions > Ticket to PR > Run workflow**, or
    `gh workflow run ticket.yml -f ticket=backlog/T-001-short-name.md -f agent=claude`.

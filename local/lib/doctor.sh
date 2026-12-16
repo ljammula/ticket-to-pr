@@ -169,7 +169,8 @@ doctor_image() {
   fi
   [ "${1:-1}" = 1 ] || return 0   # docker is down: the image cannot be read
   id="$(ca_id "$d")"
-  have="$(docker image inspect -f '{{ index .Config.Labels "ticket-to-pr.ca" }}' "$IMAGE" 2>/dev/null || echo missing)"
+  # Docker 29 prints an empty line before a missing image's error: no newline in the answer.
+  have="$( { docker image inspect -f '{{ index .Config.Labels "ticket-to-pr.ca" }}' "$IMAGE" 2>/dev/null || echo missing; } | tr -d '\n')"
   [ "$have" != "<no value>" ] && [ -n "$have" ] || have=none
   if [ "$have" = missing ]; then warn "image $IMAGE is not built: the next run builds it (a few minutes)"
   elif [ "$have" != "$id" ]; then warn "image $IMAGE trusts other certificates than $d: the next run rebuilds it"

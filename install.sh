@@ -261,12 +261,30 @@ fi
 # A local kit goes whole: it is the kit's folder, never committed. Your tickets, plans and runner
 # settings in .ticket-to-pr/ and backlog/ stay, and stay ignored while anything is left there.
 if [ "$uninstall" = 1 ] && [ "$kit_mode" = local ]; then
-  if [ "$check" = 1 ]; then echo "would remove .ticket-to-pr/kit/ (the local kit, with any edits to its files)"
-  else rm -rf "$target/.ticket-to-pr/kit"; echo "removed   .ticket-to-pr/kit/ (the local kit)"; rmdir "$target/.ticket-to-pr" 2>/dev/null || true; fi
+  # Its gate is tuned per repo: an edited one stays, and is listed, as in a committed kit.
+  keep=""
+  if [ -f "$dest/scripts/check.sh" ]; then
+    keep=scripts/check.sh
+    gt="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$dest/scripts/check.sh")"
+    gs="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$dest/scripts/check.sh")"
+    sed -e "s|@TARGETS@|$gt|" -e "s|@STACK@|$gs|" "$here/stacks/make/check.sh" > "$gen/make-check.sh"
+    for f in "$here"/stacks/go/check.sh "$here"/stacks/python/check.sh "$here"/stacks/node/check.sh "$gen/make-check.sh"; do
+      ! cmp -s "$f" "$dest/scripts/check.sh" || keep=""
+    done
+  fi
+  if [ "$check" = 1 ]; then echo "would remove .ticket-to-pr/kit/ (the local kit${keep:+, but its edited $keep})"
+  else
+    [ -z "$keep" ] || mv "$dest/$keep" "$gen/kept-check.sh"
+    rm -rf "$dest"; echo "removed   .ticket-to-pr/kit/ (the local kit${keep:+, but its edited $keep})"
+    [ -z "$keep" ] || { mkdir -p "$dest/scripts"; mv "$gen/kept-check.sh" "$dest/$keep"; }
+    rmdir "$target/.ticket-to-pr" 2>/dev/null || true
+  fi
+  [ -z "$keep" ] || echo "kept      .ticket-to-pr/kit/$keep (not the kit's copy: edited since install; remove it by hand if you want)"
   for line in "${IGNORED[@]}"; do
     grep -qxF "$line" "$ign_file" 2>/dev/null || continue
     dir="$target/${line//\//}"
     if [ -n "$(find "$dir" -mindepth 1 -maxdepth 1 ! -name kit 2>/dev/null | head -1)" ]; then echo "kept      $ign_label line $line (${line#/} has your files)"; continue; fi
+    if [ -n "$keep" ] && [ "$line" = /.ticket-to-pr/ ]; then echo "kept      $ign_label line $line (the edited gate is there)"; continue; fi
     if [ "$check" = 1 ]; then echo "would drop $ign_label line $line"
     else grep -vxF "$line" "$ign_file" > "$gen/exclude" || true; cp "$gen/exclude" "$ign_file"; echo "dropped   $ign_label line $line"; fi
   done
@@ -459,7 +477,7 @@ cat <<MSG
 
 Local kit: in .ticket-to-pr/kit/, ignored by git (.git/info/exclude), never committed. Each
 ticket's clone gets a copy; its PR carries only the change. Tickets go in backlog/ (also ignored):
-copy .ticket-to-pr/kit/backlog/TEMPLATE.md.
+mkdir -p backlog, then copy .ticket-to-pr/kit/backlog/TEMPLATE.md there.
 
 Next, in this order:
   1. .ticket-to-pr/kit/scripts/check.sh: $(if [ -n "$targets" ]; then echo "it runs make $targets. Check those are the repo's full

@@ -17,8 +17,12 @@ say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
 # term_text: stdin as text for the terminal: an agent's summary or a gate's log loses colour and
 # cursor codes (no_ansi's pattern, redbase.sh) and every control character but newline and tab, so it
-# cannot rewrite or hide what you read there.
-term_text() { LC_ALL=C sed $'s/\x1b\\[[0-9;?]*[ -/]*[@-~]//g' | LC_ALL=C tr -d '\000-\010\013-\037\177'; }
+# cannot rewrite or hide what you read there; nor UTF-8's C1 controls (U+0080-009F, a terminal may
+# take U+009B for ESC [) and bidi overrides (U+202A-202E, U+2066-2069), which reorder what you see.
+term_text() {
+  LC_ALL=C sed -e $'s/\x1b\\[[0-9;?]*[ -/]*[@-~]//g' -e $'s/\xc2[\x80-\x9f]//g' \
+    -e $'s/\xe2\x80[\xaa-\xae]//g' -e $'s/\xe2\x81[\xa6-\xa9]//g' | LC_ALL=C tr -d '\000-\010\013-\037\177'
+}
 
 need_docker() {
   # Prefer the runner's own colima VM (colima start ticket-to-pr), which shares $HOME. After a
@@ -110,7 +114,8 @@ build_context() {
 ensure_image() {
   local ca id have
   ca="$(ca_dir)"; id="$(ca_id "$ca")"
-  have="$(docker image inspect -f '{{ index .Config.Labels "ticket-to-pr.ca" }}' "$IMAGE" 2>/dev/null || echo missing)"
+  # Docker 29 prints an empty line before a missing image's error: no newline in the answer.
+  have="$( { docker image inspect -f '{{ index .Config.Labels "ticket-to-pr.ca" }}' "$IMAGE" 2>/dev/null || echo missing; } | tr -d '\n')"
   [ -n "$have" ] && [ "$have" != "<no value>" ] || have=none   # an image from before the label: no extra certificates
   if [ "${1:-0}" = 1 ] || [ "$have" = missing ] || [ "$have" != "$id" ]; then
     say "building $IMAGE (first run takes a few minutes)$([ "$id" = none ] || echo "; trusting the certificates in $ca")"

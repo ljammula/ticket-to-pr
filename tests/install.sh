@@ -296,6 +296,15 @@ check "local kit: uninstall removes the kit" "$([ -e "$d/.ticket-to-pr/kit" ] &&
 has   "local kit: uninstall keeps the tickets' exclude line" "$out" "kept      exclude line /backlog/"
 has   "local kit: and drops the kit's" "$out" "dropped   exclude line /.ticket-to-pr/"
 check "local kit: the ticket is still ignored" "$(git -C "$d" status --porcelain)" ""
+# review 10: an edited gate in a local kit stays, listed, and stays ignored.
+d="$(repo lk-edited 'test:\n\ttrue\n' go.mod)"; "$ROOT/install.sh" --local "$d" >/dev/null 2>&1
+echo "# tuned" >> "$d/.ticket-to-pr/kit/scripts/check.sh"
+out="$("$ROOT/install.sh" --uninstall --check "$d" 2>&1)"
+has   "local kit: uninstall --check names the edited gate it keeps" "$out" "kept      .ticket-to-pr/kit/scripts/check.sh"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+has   "local kit: uninstall keeps an edited gate and says so" "$out" "kept      .ticket-to-pr/kit/scripts/check.sh"
+check "  the gate is there, the rest of the kit is not" "$(cd "$d/.ticket-to-pr" && find . -type f | paste -sd, -)|$(tail -1 "$d/.ticket-to-pr/kit/scripts/check.sh")" "./kit/scripts/check.sh|# tuned"
+check "  and git still ignores it" "$(git -C "$d" status --porcelain | grep ticket-to-pr)" ""
 # A repo with a committed kit stays committed on --local.
 d="$(repo lk-committed 'test:\n\ttrue\n' go.mod)"; install "$d" >/dev/null; git -C "$d" add -A; git -C "$d" commit -qm kit
 out="$("$ROOT/install.sh" --local --review none "$d" 2>&1)"

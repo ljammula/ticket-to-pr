@@ -17,6 +17,8 @@ BOX_CACHE=tp-live-cache
 . "$HERE/lib/egress.sh"   # compose_up: the services get the same checks as a ticket's
 # shellcheck source=local/lib/guard.sh
 . "$HERE/lib/guard.sh"    # secret_in: no log with a key's value reaches the PR
+# shellcheck source=local/lib/prbody.sh
+. "$HERE/lib/prbody.sh"   # inert: the log in a fence nothing in it can close
 
 main_live() {
   local yes=0 comment=1
@@ -45,7 +47,8 @@ main_live() {
   git -C "$repo" cat-file -e "$sha:scripts/check-live.sh" 2>/dev/null || die "PR #$pr has no scripts/check-live.sh"
 
   say "PR #$pr at ${sha:0:12}: these commits will run with keys $(echo "$names" | tr '\n' ' ')"
-  git -C "$repo" log --oneline "origin/$default..$sha" >&2
+  # The subjects are the PR author's text: no escape code may redraw what you are about to approve.
+  git -C "$repo" --no-pager log --format='%h %s' "origin/$default..$sha" | term_text >&2
   git -C "$repo" diff --stat "origin/$default...$sha" | tail -1 >&2
   if [ "$yes" != 1 ]; then
     printf 'Have you reviewed exactly this code? Run it with the keys [y/N] ' >&2
@@ -86,6 +89,8 @@ main_live() {
   box "tp-live-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${env_args[@]}" -- \
     ./scripts/check-live.sh > "$run/live.log" 2>&1 || status=$?
   [ -z "$proj" ] || services_down "$run/compose.yml" "$proj"
+  # The PR's code ran in this copy (it could plant git hooks or config there): none of it stays.
+  { chmod -R u+rwx "$work" 2>/dev/null; rm -rf "$work"; } || say "could not remove $work: delete it yourself"
 
   local verdict=passed; [ "$status" = 0 ] || verdict="failed (exit $status)"
   say "live tests $verdict on ${sha:0:12}; log $run/live.log"
@@ -95,7 +100,10 @@ main_live() {
     {
       echo "[live] $verdict on \`${sha:0:12}\`: \`scripts/check-live.sh\` with keys $(echo "$names" | tr '\n' ' '), run after review."
       if [ -n "$hit" ]; then echo; echo "The log is not posted: it holds the value of a key."
-      else echo; echo '<details><summary>Log (end)</summary>'; echo; echo '```'; tail -40 "$run/live.log"; echo '```'; echo '</details>'; fi
+      else
+        tail -40 "$run/live.log" > "$run/live-end.log"
+        echo; echo '<details><summary>Log (end)</summary>'; echo; inert "$run/live-end.log"; echo '</details>'
+      fi
     } > "$run/comment.md"
     [ -z "$hit" ] || say "the log holds the value of ${hit#*$'\t'}: the PR comment says only $verdict (revoke that key if the log went anywhere)"
     (cd "$repo" && gh pr comment "$pr" --body-file "$run/comment.md" >/dev/null)

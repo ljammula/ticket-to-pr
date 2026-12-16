@@ -156,7 +156,7 @@ ticket --> plan --> waits in backlog/plans/<id>/   (your checkout, gitignored; e
 folder holds the plan, your feedback and `built.md`; running the ticket again plans it afresh.
 A plan folder holds only plain `*.md` files: before it reaches your checkout or a plan PR, the runner removes
 anything else the agent left there (a `conftest.py` or `notes_test.go` that your own tests would run, dotfiles, an
-agent instruction file such as `CLAUDE.md`) and says what it removed. A repo whose own config runs code in every
+agent instruction file such as `CLAUDE.md` or `CLAUDE.local.md`) and says what it removed. A repo whose own config runs code in every
 markdown file (pytest `--doctest-glob='*.md'`, `--markdown-docs`) should leave `backlog/plans` out of it.
 
 | `plan:` in the ticket | What happens |
@@ -171,8 +171,8 @@ On a plan PR, rerun the ticket (without `--plan-pr`):
 
 | On the draft PR | The next run |
 |---|---|
-| New comments | Revises the plan, pushes it, comments. |
-| Label `plan-approved` | Builds on the same branch, takes the plan files off it (the merge brings only code), counts the comments as decisions, marks the PR ready. |
+| New comments (from people who can write to the repo) | Revises the plan, pushes it, comments. |
+| Label `plan-approved`, added last by someone who can write to the repo | Builds on the same branch, takes the plan files off it (the merge brings only code), counts the comments as decisions, marks the PR ready. |
 | Nothing new | Says the plan is waiting, stops. |
 | Code already there | Says so, stops. Merge or close the PR first. |
 

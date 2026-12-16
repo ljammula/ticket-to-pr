@@ -124,6 +124,25 @@ box() {
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-5.md" 0 2>&1)"; st=$?
 check "plan-paths emptied by the agent: the plan still waits for review, one session only" "$st|$(grep -c '^tp-agent' "$TMP/boxes")" "2|1"
 has   "  naming the risky path" "$out" "PLAN READY T-5: it needs your review (a.go)"
+# review 10: --approve builds the waiting plan; a test file the build leaves in the plan folder
+# reaches neither the gate nor red on base, as the commit leaves the plan out.
+: > "$TMP/boxes"
+box() {
+  echo "$1" >> "$TMP/boxes"
+  case "$1" in
+    tp-agent-*) echo '// b' >> "$2/a.go"; printf 'package t5\n' > "$2/.agents/artifacts/t-5/red_test.go" ;;
+    *) [ ! -e "$2/.agents" ] || echo "plan folder in $1" >> "$TMP/boxes" ;;
+  esac; return 0
+}
+out="$(PLAN_APPROVE=1 PLAN_TO_PR=0 RED_ON_BASE=warn; work_ticket ext "$lk" "$lk/backlog/T-5.md" 0 2>&1)"; st=$?
+check "--approve: built in one session" "$st|$(grep -c '^tp-agent' "$TMP/boxes")" "0|1"
+check "  the gate and red on base never see the plan folder" "$(grep -c '^plan folder' "$TMP/boxes")" 0
+has   "  red on base judges the commit: no test changed" "$out" "red on base: none"
+# A ticket that is not committed (a local kit's backlog) runs only at status: ready too.
+printf 'id: T-6\ntitle: six\ntype: feature\nstatus: done\nplan: skip\n' > "$lk/backlog/T-6.md"; : > "$TMP/boxes"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-6.md" 0 2>&1)"; st=$?
+check "a local ticket at status: done: not run, no box" "$st|$(wc -l < "$TMP/boxes" | tr -d ' ')" "1|0"
+has   "  says why" "$out" "backlog/T-6.md is not status: ready"
 
 # --- base_branch: origin/HEAD unset (git remote add, not clone): origin is asked -----------------
 to="$TMP/trunk.git"; git init -q --bare "$to"; git -C "$to" symbolic-ref HEAD refs/heads/trunk
@@ -193,6 +212,24 @@ out="$( ( . "$ROOT/local/live.sh"; set +e
 has   "live.sh: the box's copy holds the PR and the default branch" "$out" "refs: refs/remotes/origin/main refs/remotes/origin/pr/1"
 has   "  checked out at the PR" "$out" "head: $(git -C "$lv" rev-parse origin/pr/1)"
 hasnt "  and not your other branch's commits" "$out" "private commit: there"
+# review 10: the log's end in a fence nothing in it closes; the PR's subjects reach your terminal
+# without escape codes; the PR's copy is gone after the box.
+out="$(live "$(printf 'x\n```\n@team <!-- y')")"
+has   "live.sh: the log in a longer fence" "$out" '````text'
+hasnt "  no comment opener" "$out" "<!-- y"
+git -C "$lv" checkout -q main; git -C "$lv" commit -q --allow-empty -m "$(printf 'ok\033[2J \342\200\256gnp.exe\302\233')"
+git -C "$lv" push -q origin HEAD:refs/pull/2/head
+lh="$(mktemp -d "$TMP/lh.XXXXXX")"
+out="$( ( . "$ROOT/local/live.sh"; set +e
+    need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
+    # shellcheck disable=SC2329  # called by main_live
+    box() { return 0; }
+    TP_HOME="$lh" LIVE_KEY=sk-live-0123456789abcdef main_live --yes --no-comment "$lv" 2 2>&1 >/dev/null ) | od -c)"
+has   "live.sh: a PR's subject is shown" "$out" "o   k"
+hasnt "  without its escape code" "$out" "033"
+hasnt "  or its bidi override" "$out" "342 200 256"
+hasnt "  or a C1 control" "$out" "302 233"
+check "live.sh: the PR's copy is removed after the box" "$(ls -d "$lh"/runs/*/work 2>/dev/null)" ""
 
 # --- hints follow the OS: brew and colima on a Mac only -----------------------------------------------
 # shellcheck disable=SC2329  # called by the hints
@@ -231,6 +268,12 @@ has   "doctor: Linux: the compose plugin package" "$(DOC_FAIL=0; doctor_compose 
 docker() { [ "$1 $2" = "compose version" ] && echo 2.40.3; }
 check "doctor: compose runs" "$(DOC_FAIL=0; doctor_compose "$mr")" "✅ docker compose 2.40.3"
 unset -f uname brew docker
+
+# --- review 10: Docker 29 prints an empty line before a missing image's error -----------------------
+# shellcheck disable=SC2329  # called by doctor_image
+docker() { [ "$1 $2" != "image inspect" ] || { echo; return 1; }; }
+has   "doctor: a missing image (Docker 29) is not built" "$(TP_CA_DIR="$TMP/noca" doctor_image 2>&1)" "is not built: the next run builds it"
+unset -f docker
 
 echo; echo "$fails failed"
 [ "$fails" = 0 ]
