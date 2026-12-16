@@ -73,6 +73,16 @@ outcome() { awk '/^## /{on = ($0 ~ /^## How we.ll know it worked/); next} on' "$
 
 field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
 
+# keep_exec <work> <base>: an agent's editor can rewrite a file through a temp file and drop its
+# executable bit (seen in the box: run.sh came back 0600). Put back the bit on files that had it.
+keep_exec() {
+  local f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    chmod +x "$1/$f"; say "kept the executable bit on $f"
+  done < <(git -C "$1" diff --raw --no-renames "$2" | awk -F'\t' '$1 ~ /^:100755 100644 / {print $2}')
+}
+
 # The files the agent and the gate need, read from the commit the run works on, not the checkout.
 KIT_FILES="AGENTS.md .claude/skills/tdd/SKILL.md .claude/skills/before-done/SKILL.md"
 
@@ -377,6 +387,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     mv "$work/.ticket-summary.md" "$run/.summary.tmp" 2>/dev/null || true
     mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
     [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
+    keep_exec "$work" "$base"
     if ! guard "$work" "$base" "$pdir"; then why="guard"; break; fi
     tree="$(git -C "$work" write-tree)"   # the guarded change: exactly this is committed
     git -C "$work" reset -q

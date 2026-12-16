@@ -509,6 +509,11 @@ chmod 644 "$gx/run.sh"; echo 'echo hi' >> "$gx/run.sh"
 out="$( (guard "$gx" "$gxb") 2>&1 )"; st=$?
 check "guard: 100755 to 100644 is refused" "$st" 1
 has   "guard: and names the file" "$out" "dropped the executable bit: run.sh"
+git -C "$gx" reset -q
+out="$(keep_exec "$gx" "$gxb" 2>&1)"
+has   "keep_exec: names the file it fixed" "$out" "kept the executable bit on run.sh"
+check "keep_exec: run.sh is executable again" "$([ -x "$gx/run.sh" ] && echo yes)" yes
+check "keep_exec: then the guard passes" "$( (guard "$gx" "$gxb") >/dev/null 2>&1; echo $?)" 0
 git -C "$gx" reset -q; git -C "$gx" checkout -q -- .
 printf '#!/bin/sh\n' > "$gx/new.sh"; chmod 755 "$gx/new.sh"; echo 'echo hi' >> "$gx/other.sh"
 out="$( (guard "$gx" "$gxb") 2>&1 )"; st=$?
