@@ -9,6 +9,7 @@ agent_check() {
 }
 
 agent_prepare() {  # agent_prepare <home> <run>
+  box_path_ok "$1" .codex/auth.json || die "$1/.codex leads through a link: not written"
   mkdir -p "$1/.codex"
   ( umask 077; cp "$HOME/.codex/auth.json" "$1/.codex/auth.json"; cp "$HOME/.codex/auth.json" "$2/.auth.orig" )
   AGENT_ENV=()
@@ -29,9 +30,12 @@ agent_finish() {  # agent_finish <home> <run>
   # Only when the box refreshed it, so a newer sign-in on this Mac is never overwritten. The box
   # wrote it, so it comes back only as a plain JSON file of the same account: a link (to a file
   # of this Mac's) or another account's sign-in (this Mac's codex would then work for someone
-  # else) stays out.
+  # else) stays out. A .codex the box made a link (to this Mac's ~/.codex) is never read through.
   local got="$2/.auth.new"
-  rm -rf "$got"; mv "$1/.codex/auth.json" "$got" 2>/dev/null || true   # the rename takes a link, not its target
+  rm -rf "$got"
+  if ! box_path_ok "$1" .codex; then
+    say "warning: the box made .codex a link: not followed, ~/.codex/auth.json is unchanged"
+  else mv "$1/.codex/auth.json" "$got" 2>/dev/null || true; fi   # the rename takes a link, not its target
   if [ -L "$got" ] || { [ -e "$got" ] && [ ! -f "$got" ]; }; then
     say "warning: the box left .codex/auth.json as something other than a file: ~/.codex/auth.json is unchanged"
   elif [ -f "$got" ] && ! cmp -s "$got" "$2/.auth.orig"; then
@@ -41,5 +45,6 @@ agent_finish() {  # agent_finish <home> <run>
       say "warning: the box left a Codex sign-in that is not a refresh of yours (not JSON, or another account): ~/.codex/auth.json is unchanged"
     fi
   fi
-  rm -rf "$1/.codex" "$2/.auth.orig" "$got"
+  box_rm "$1" .codex || true   # a link there goes, its target stays
+  rm -rf "$2/.auth.orig" "$got"
 }

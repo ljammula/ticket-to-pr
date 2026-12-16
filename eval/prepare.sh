@@ -10,10 +10,11 @@
 #   $EVAL_HIDDEN/<name of out-dir>/  NEVER shown to an agent, and kept out of the task folder so
 #                         nothing an agent is pointed at sits beside it: files/ (the commit's test
 #                         files), hidden.patch (its test changes), gold.patch (its source changes),
-#                         test_files.txt, deleted_tests.txt. EVAL_HIDDEN defaults to
+#                         test_files.txt, deleted_tests.txt, task.json (the task as given: its
+#                         clone, commit, base, subject, files). EVAL_HIDDEN defaults to
 #                         ~/.local/share/ticket-to-pr-eval/hidden; score.sh and validate.sh look there.
 #   <out-dir>/ticket.md   the backlog ticket (also in repo/backlog/)
-#   <out-dir>/task.json   the task, as given
+#   <out-dir>/task.json   id, type, title and ticket only: nothing that names the gold commit
 #
 # task.json is a line from eval/mine.py plus the ticket, which a person writes from the gold diff
 # as a user-facing issue (behaviour, public names the hidden tests call, acceptance criteria; no
@@ -35,7 +36,9 @@ mkdir -p "$out"; out="$(cd "$out" && pwd)"
 hid="${EVAL_HIDDEN:-$HOME/.local/share/ticket-to-pr-eval/hidden}/$(basename "$out")"
 [ ! -e "$hid" ] || { echo "$hid exists: remove it to rebuild the task" >&2; exit 1; }
 mkdir -p "$hid/files"; chmod 700 "$hid"
-cp "$task_json" "$out/task.json"
+# Clone, commit, base, subject and file list lead to the answer: they stay with the hidden tests.
+cp "$task_json" "$hid/task.json"
+jq '{id, type, title, ticket} | with_entries(select(.value != null))' "$task_json" > "$out/task.json"
 
 # The test rule is the kit's own (guard.sh), so the eval and the guard agree on what a test is.
 # shellcheck source=local/lib/guard.sh

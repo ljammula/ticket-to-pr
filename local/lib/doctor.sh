@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ticket-to-pr doctor: is this Mac and this repo ready to run tickets? It changes nothing: each
+# ticket-to-pr doctor: is this machine and this repo ready to run tickets? It changes nothing: each
 # problem line says how to fix it. Sourced by run.sh, never run.
 
 DOC_FAIL=0
@@ -161,6 +161,65 @@ doctor_network() {
   rm -rf "$tmp"
 }
 
+# secret_hint <NAME>: how to store a sign-in token once on this machine. The runner reads the macOS
+# keychain, then the environment; Linux has no keychain it reads, so there it is an env var.
+secret_hint() {
+  if command -v security >/dev/null 2>&1; then
+    printf 'security add-generic-password -s ticket-to-pr -a %s -w' "$1"
+  else
+    printf "put the line export %s=<token> in ~/.config/ticket-to-pr.env with an editor (not echo: it stays in history), chmod 600 it, and add '. ~/.config/ticket-to-pr.env' to ~/.bashrc" "$1"
+  fi
+}
+
+# leftovers: what runs that ended without cleaning up left in Docker, "container|network|volume
+# <name>" per line: anything named for a run's stamp (tp-[kind-]YYYYMMDD-HHMMSS-...): egress proxies,
+# boxes, compose services and their volumes, internal networks (each takes a /16 of Docker's address
+# pools), per-run caches. The shared caches (tp-cache, tp-gate-cache) are kept. Empty while another
+# ticket-to-pr run is going (its own would show).
+LEFTOVER_RE='^tp-([a-z]+-){0,2}[0-9]{8}-[0-9]{6}-'
+leftovers() {
+  others_running && return 0
+  docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "$LEFTOVER_RE" | sed 's/^/container /'
+  docker network ls --format '{{.Name}}' 2>/dev/null | grep -E "$LEFTOVER_RE" | sed 's/^/network /'
+  docker volume ls --format '{{.Name}}' 2>/dev/null | grep -E "$LEFTOVER_RE" | sed 's/^/volume /'
+  return 0
+}
+
+# others_running: a ticket-to-pr run other than this one is going on this machine.
+# This run's own subshells, and the shell that started it, carry run.sh in their command lines too:
+# a process counts only if it neither descends from this one nor is one of its parents.
+others_running() {
+  ps -A -o pid= -o ppid= -o command= 2>/dev/null | awk -v me="$$" '
+    { pp[$1] = $2; if ($0 ~ /local\/run\.sh/) r[$1] = 1 }
+    END { for (q = me; q > 1; q = pp[q]) up[q] = 1
+          for (p in r) { if (p in up) continue; q = p; while (q > 1 && q != me) q = pp[q]; if (q != me) n++ }
+          exit (n ? 0 : 1) }'
+}
+
+# clean_leftovers: remove what leftovers lists (for ticket-to-pr clean). Refuses while a run is going.
+clean_leftovers() {
+  local kind name
+  if others_running; then say "a ticket-to-pr run is going: its containers stay; clean again after it ends"; return 1; fi
+  leftovers | while read -r kind name; do   # containers come first, so their networks are free
+    case "$kind" in
+      container) docker rm -f -v "$name" ;;
+      network) docker network rm "$name" ;;
+      volume) docker volume rm -f "$name" ;;
+    esac >/dev/null 2>&1 || true
+  done
+  say "removed what earlier runs left in Docker; left: $(leftovers | wc -l | tr -d ' ')"
+}
+
+# doctor_leftovers: count them, and say how to remove them.
+doctor_leftovers() {
+  local l
+  if others_running; then good "another ticket-to-pr run is going: leftovers not counted"; return 0; fi
+  l="$(leftovers)"
+  if [ -z "$l" ]; then good "no leftovers of earlier runs in Docker"; return 0; fi
+  warn "left in Docker by runs that ended without cleaning up: $(printf '%s\n' "$l" | grep -c '^container tp-egress-') egress proxies, $(printf '%s\n' "$l" | grep -c '^container ') containers in all, $(printf '%s\n' "$l" | grep -c '^network ') networks (each a /16 of Docker's address pools: new runs fail when they run out), $(printf '%s\n' "$l" | grep -c '^volume ') volumes"
+  hint "ticket-to-pr clean (or by hand: docker rm -f \$(docker ps -aq -f name=tp-egress-); docker network prune)"
+}
+
 # doctor <repo or empty> <agent>: every check, then a verdict. Exit 1 when something blocks a run.
 doctor() {
   local repo="$1" agent="$2" up=1
@@ -173,6 +232,7 @@ doctor() {
   doctor_command
   doctor_docker || up=0
   doctor_image "$up"
+  [ "$up" = 0 ] || doctor_leftovers
   doctor_agent "$agent"
   if [ -n "$repo" ]; then doctor_repo "$repo"; else warn "not in a git repo: repo checks skipped (cd into the repo)"; fi
   doctor_network "$repo" "$agent"

@@ -6,7 +6,7 @@
 # Requests" (github.com/settings/personal-access-tokens/new, Repository access: "Public
 # repositories", no repository permissions). It can spend Copilot requests and nothing else: it
 # cannot read or push code. A classic or OAuth token (ghp_, gho_) can reach your repos, so it is
-# refused. Store it once:
+# refused. Store it once (Linux: export it from a file only you can read; see secret_hint):
 #   security add-generic-password -s ticket-to-pr -a COPILOT_GITHUB_TOKEN -w
 # Quota: every prompt and every autopilot continuation spends premium requests (the free plan has
 # about 50 a month). run.sh --model picks the model (Copilot Free has no model picker and refuses
@@ -14,7 +14,7 @@
 
 agent_check() {
   : "${COPILOT_GITHUB_TOKEN:=$(keychain COPILOT_GITHUB_TOKEN || true)}"
-  [ -n "$COPILOT_GITHUB_TOKEN" ] || die "no Copilot token: create a fine-grained token with only the Copilot Requests permission, then security add-generic-password -s ticket-to-pr -a COPILOT_GITHUB_TOKEN -w (local/agents/copilot.sh)"
+  [ -n "$COPILOT_GITHUB_TOKEN" ] || die "no Copilot token: create a fine-grained token with only the Copilot Requests permission, then $(secret_hint COPILOT_GITHUB_TOKEN) (local/agents/copilot.sh)"
   case "$COPILOT_GITHUB_TOKEN" in
     github_pat_*) ;;
     *) die "COPILOT_GITHUB_TOKEN must be a fine-grained token (github_pat_...) with only Copilot Requests: a classic or OAuth token can reach your repos from the box" ;;
@@ -55,5 +55,5 @@ agent_command() {  # agent_command <prompt>
 }
 
 agent_finish() {  # agent_finish <home> <run>
-  rm -rf "$1/.copilot"
+  box_rm "$1" .copilot || true   # never through a link the box planted (local/lib/egress.sh)
 }

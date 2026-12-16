@@ -163,8 +163,8 @@ for f in docs/engineering-standards.md doc/engineering-standards.md doc/design-g
 done
 check "guard leaves doc/notes.md alone" "$(echo doc/notes.md | grep -cE "$PROTECTED")" 0
 check "guard patterns match in ticket.yml" "$(sed -n "s/^  PROTECTED: '\(.*\)'$/\1/p" "$ROOT/.github/workflows/ticket.yml")" "$PROTECTED"
-# The test-file and skip patterns too (YAML doubles a single quote inside '...').
-for v in TEST_FILE SKIP_ADDED; do
+# The test-file, skip and pytest-hook patterns too (YAML doubles a single quote inside '...').
+for v in TEST_FILE SKIP_ADDED PYTEST_HOOK IMPORTORSKIP; do
   check "guard $v matches in ticket.yml" "$(sed -n "s/^  $v: '\(.*\)'$/\1/p" "$ROOT/.github/workflows/ticket.yml" | sed "s/''/'/g")" \
     "$(bash -c ". '$ROOT/local/lib/guard.sh'; printf '%s' \"\$$v\"")"
 done

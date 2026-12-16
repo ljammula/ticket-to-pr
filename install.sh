@@ -466,7 +466,8 @@ Next, in this order:
      lint and unit tests (change MAKE_TARGETS if not)."; else echo "if the repo already has a full check (a CI job), make check.sh run
      that instead. See INSTALL.md."; fi)
   2. Optional: .ticket-to-pr/compose.yml for local services the tests need (no keys).
-  3. Prove it: ticket-to-pr --gate-only, until it prints GATE PASSED.
+  3. Prove it: ticket-to-pr --gate-only, until it prints GATE PASSED; its TP-NOTE lines say what it
+     did not judge (old failures, lint issue counts).
   4. .ticket-to-pr/kit/AGENTS.md: the agent reads the repo's own AGENTS.md (if any), then this one.
      Describe the repo there if the repo has no AGENTS.md of its own.
   5. Run tickets, from the repo: ticket-to-pr T-001   (and ticket-to-pr doctor, any time)
@@ -484,7 +485,8 @@ Next, in this order:
      instead; else point the cd at the code. See INSTALL.md."; fi)
   2. Optional: .ticket-to-pr/compose.yml for local services the tests need (no keys).
      Optional: scripts/check-live.sh for tests that need keys, and .ticket-to-pr/secrets naming them.
-  3. Prove it in the box: $here/local/run.sh --gate-only <repo>, until it prints GATE PASSED.
+  3. Prove it in the box: $here/local/run.sh --gate-only <repo>, until it prints GATE PASSED; its
+     TP-NOTE lines say what it did not judge (old failures, lint issue counts).
   4. AGENTS.md: describe the repo, its layout and its conventions above the ticket section.
   5. Commit on a branch, open a PR, merge it.
   6. Run tickets, from the repo: ticket-to-pr T-001 (or $here/local/run.sh <repo> T-001; see $here/local/README.md)

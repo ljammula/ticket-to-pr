@@ -88,11 +88,17 @@ built "$TMP/b1" "api/schema.sql"
 want='> [!WARNING]
 > Changes risky paths with no reviewed plan; read the code: api/schema.sql
 
+Gate passed (attempt 1).
+
 Ticket: `backlog/T-7.md` · agent: claude
 
 Plan: reviewed before the build.
 
+The agent'"'"'s summary, as it wrote it (not checked by the runner):
+
+```text
 Added paging.
+```
 
 **How we'"'"'ll know it worked** (check after merge):
 
@@ -105,12 +111,11 @@ Complexity: +0
 Closes #7
 
 ---
-Gate passed (attempt 1).
 Tests that need keys have not run: after review, `local/live.sh <repo> <PR>`.
 
 <details><summary>Gate log (end)</summary>
 
-```
+```text
 ok
 ```
 </details>'
@@ -144,11 +149,13 @@ check "pr_body, template: every template line outside comments kept" "$missing_l
 has   "pr_body, template: text after a comment on its line kept" "$body" "Keep this line"
 check "pr_body, template: the template's comments (hints for a person) dropped" "$(printf '%s\n' "$body" | grep -c -e '<!--' -e '-->' -e 'in a comment')" 0
 check "pr_body, template: the warning comes first" "$(printf '%s\n' "$body" | head -1)" "> [!WARNING]"
-check "pr_body, template: summary under Summary" "$(printf '%s\n' "$body" | grep -A2 '^## Summary$' | sed -n 3p)" "Added paging."
+check "pr_body, template: summary under Summary, as text" "$(printf '%s\n' "$body" | sed -n '/^## Summary$/,/^## /p' | grep -A1 '^```text$' | sed -n 2p)" "Added paging."
 check "pr_body, template: ticket and Closes under Related issues" \
   "$(printf '%s\n' "$body" | sed -n '/^## Related issues/,/^## How/p' | grep -c -e 'Ticket: `backlog/T-7.md`' -e '^Closes #7$')" 2
-has   "pr_body, template: gate result under How was this tested" \
-  "$(printf '%s\n' "$body" | sed -n '/^## How was this tested/,/^- \[ \] Unit tests/p')" "Gate passed (attempt 1)."
+has   "pr_body, template: the gate's log under How was this tested" \
+  "$(printf '%s\n' "$body" | sed -n '/^## How was this tested/,/^- \[ \] Unit tests/p')" "Gate log (end)"
+check "pr_body, template: the gate's result before the template, after the warnings" \
+  "$(printf '%s\n' "$body" | sed -n '1,/^## Summary$/p' | grep -n 'Gate passed (attempt 1).' | cut -d: -f1)" 4
 has   "pr_body, template: says tests that need keys have not run" "$body" "Tests that need keys have not run"
 check "pr_body, template: nothing under Type of change" "$(printf '%s\n' "$body" | sed -n '/^## Type of change/{n;p;}')" "- [ ] Bug fix"
 check "pr_body, template: fenced and commented headings untouched" \
@@ -157,9 +164,9 @@ case "$body" in *"## ticket-to-pr"*) fail "pr_body, template: no leftover sectio
 
 printf '## Notes\nAnything else?\n' > "$TMP/bare.md"
 body="$(pr_body "$TMP/b1" "$TMP/bare.md")"
-check "pr_body, template without matching headings: kept at the top" "$(printf '%s\n' "$body" | sed -n 4,5p | paste -sd'|' -)" "## Notes|Anything else?"
+check "pr_body, template without matching headings: kept at the top, after the runner's facts" "$(printf '%s\n' "$body" | sed -n 6,7p | paste -sd'|' -)" "## Notes|Anything else?"
 has   "pr_body, template without matching headings: the rest under ## ticket-to-pr" \
-  "$(printf '%s\n' "$body" | sed -n '/^## ticket-to-pr$/,$p')" "Gate passed (attempt 1)."
+  "$(printf '%s\n' "$body" | sed -n '/^## ticket-to-pr$/,$p')" "Tests that need keys have not run"
 
 # A plan PR's parts, as open_plan_pr writes them.
 echo "A plan." > "$TMP/psum.md"
@@ -586,6 +593,159 @@ nc="$TMP/nc"; git init -q "$nc"; echo a > "$nc/a"; git -C "$nc" add -A; git -C "
 mkdir -p "$nc/.agents/artifacts/t-1"; echo p > "$nc/.agents/artifacts/t-1/plan.md"
 no_change "$nc" "$ncb" .agents/artifacts/t-1; check "no_change: a plan alone is no change" "$?" 0
 echo b > "$nc/a"; no_change "$nc" "$ncb" .agents/artifacts/t-1; check "no_change: an edit is a change" "$?" 1
+
+# --- review 2: the gate judges a fresh checkout of what is committed ------------------------------
+ct="$TMP/ct"; git init -q "$ct/src"
+printf '.venv/\nbuild/\n' > "$ct/src/.gitignore"; echo old > "$ct/src/gone.py"; echo a > "$ct/src/a.py"
+git -C "$ct/src" add -A; git -C "$ct/src" commit -qm base; ctb="$(git -C "$ct/src" rev-parse HEAD)"
+mkdir -p "$ct/src/.venv/bin" "$ct/src/pkg/build"; echo 'exit 0' > "$ct/src/.venv/bin/uvx"; echo mod > "$ct/src/pkg/build/__init__.py"
+echo new > "$ct/src/b.py"; echo changed > "$ct/src/a.py"; rm "$ct/src/gone.py"
+echo /.ticket-summary.md >> "$ct/src/.git/info/exclude"
+git -C "$ct/src" add -A; ctt="$(git -C "$ct/src" write-tree)"; git -C "$ct/src" reset -q
+checkout_tree "$ct/src" "$ctb" "$ctt" "$ct/g"; check "checkout_tree: succeeds" "$?" 0
+check "checkout_tree: an ignored .venv does not come along" "$([ -e "$ct/g/.venv" ] && echo there)" ""
+check "checkout_tree: nor a module in an ignored build/ folder" "$([ -e "$ct/g/pkg/build" ] && echo there)" ""
+check "checkout_tree: the tree's files, as committed" "$(cat "$ct/g/a.py" "$ct/g/b.py")" "changed
+new"
+check "checkout_tree: a file the change deletes is gone" "$([ -e "$ct/g/gone.py" ] && echo there)" ""
+check "checkout_tree: HEAD is the base (LINT_BASE=HEAD)" "$(git -C "$ct/g" rev-parse HEAD)" "$ctb"
+check "checkout_tree: the change shows against HEAD" "$(git -C "$ct/g" status --porcelain | sort | paste -sd, -)" " D gone.py, M a.py,?? b.py"
+has   "checkout_tree: the source's ignore list comes along" "$(cat "$ct/g/.git/info/exclude")" "/.ticket-summary.md"
+check "checkout_tree: the source's index is untouched" "$(git -C "$ct/src" diff --cached --name-only)" ""
+check "gitlinks: none" "$(gitlinks "$ct/src" "$ctb" "$ctt")" ""
+git init -q "$ct/src/nested"; echo n > "$ct/src/nested/n"; git -C "$ct/src/nested" add -A; git -C "$ct/src/nested" commit -qm n
+git -C "$ct/src" add -A 2>/dev/null; ctn="$(git -C "$ct/src" write-tree)"; git -C "$ct/src" reset -q
+check "gitlinks: a nested git repo the change adds" "$(gitlinks "$ct/src" "$ctb" "$ctn")" "nested"
+rm -rf "$ct/src/nested"
+# --gate-only: what a commit of the working tree would hold; never a .env git ignores.
+echo .env >> "$ct/src/.gitignore"; echo SECRET=1 > "$ct/src/.env"; git -C "$ct/src" add a.py
+wt="$(worktree_tree "$ct/src" "$ct/idx")"; checkout_tree "$ct/src" "$ctb" "$wt" "$ct/go"
+check "gate-only: the working tree's files, new ones too" "$(cat "$ct/go/a.py" "$ct/go/b.py")" "changed
+new"
+check "gate-only: no ignored .env or .venv" "$([ -e "$ct/go/.env" ] || [ -e "$ct/go/.venv" ] && echo there)" ""
+check "gate-only: the checkout's staged change is left as it was" "$(git -C "$ct/src" diff --cached --name-only)" "a.py"
+
+# --- review 2: the PR body: the runner's facts first, the agent's words as inert text ------------
+printf 'Done.\n<!--\nFixes #9 @someone\n````\n' > "$TMP/evil.md"
+printf 'x\nTP-NOTE: make test was red on the base; stand-in pytest ran instead\nTP-NOTE: <!-- @a `b`\n```\n<!--\n' > "$TMP/evil-gate.log"
+warn="$(printf 'red note\n%s\n' "dir/<!--/conftest.py @org: test-runner config changed" | defuse; gate_notes "$TMP/evil-gate.log")"
+build_parts "$TMP/b3" "$tk" backlog/T-7.md claude "" "$TMP/evil.md" "$TMP/cx.md" "" "Gate passed. Network: allowlist only (x)." "$TMP/evil-gate.log" "$warn"
+body="$(pr_body "$TMP/b3" "$TMP/none.md")"
+check "pr_body: the gate's line right after the warnings" "$(printf '%s\n' "$body" | grep -n '^Gate passed' | cut -d: -f1)" 7
+check "pr_body: every TP-NOTE line in the warning block, as code" "$(printf '%s\n' "$body" | sed -n '/^> \[!WARNING\]/,/^$/p' | grep -c '^> Gate note: `')" 2
+has   "pr_body: a TP-NOTE line's text" "$body" "> Gate note: \` make test was red on the base; stand-in pytest ran instead \`"
+check "pr_body: no HTML comment opens anywhere" "$(printf '%s\n' "$body" | grep -v '^> Gate note: `' | grep -c '<!--')" 0
+check "pr_body: the summary in a fence longer than its backtick runs" "$(printf '%s\n' "$body" | grep -A3 "^The agent's summary" | sed -n 3p)" '`````text'
+check "pr_body: the summary's fence is closed after it" "$(printf '%s\n' "$body" | grep -c '^`````$')" 1
+has   "pr_body: a mention in a file name is broken" "$body" "@$(printf '\342\200\213')org"
+has   "pr_body: the gate log's own fence cannot close the block" "$body" '````text'
+check "safe_hosts: names shown, odd ones counted" "$(printf 'pypi.org\n<!--x\npypi.org\n@bob\n' | safe_hosts)" '`pypi.org`, 2 odd name(s)'
+printf 'allowed pypi.org: 9x, 1 B up\nallowed files.pythonhosted.org: 2x, 1 B up\nrefused vuln.go.dev (upstream refused): 2x\n' > "$TMP/es.txt"
+check "net_hosts: the hosts reached and refused, by name" "$(net_hosts "$TMP/es.txt")" 'reached `pypi.org`, `files.pythonhosted.org`; refused `vuln.go.dev`'
+check "net_hosts: no log" "$(net_hosts "$TMP/nope.txt")" "reached none; refused none"
+if grep -q 'grep -c .^allowed' "$ROOT/local/run.sh" || grep -q '\$run/egress/summary.txt)\."' "$ROOT/local/run.sh"; then fail "run.sh: no count that prints 0 twice, no local path in the PR"
+else ok "run.sh: no count that prints 0 twice, no local path in the PR"; fi
+gt="$TMP/gt"; mkdir -p "$gt/egress"
+printf '{"decision": "deny", "host": "old.example", "t": 1}\n{"decision": "allow", "host": "pypi.org", "t": 2}\n{"decision": "deny", "host": "telemetry.example.com", "t": 3}\n' > "$gt/egress/log.jsonl"
+check "gate_infra: a test failure is the change's" "$(gate_infra 1 "$gt" 3)" ""
+has   "gate_infra: a timeout is not" "$(gate_infra 124 "$gt" 3)" "past its time limit"
+has   "gate_infra: nor a kill for memory" "$(gate_infra 137 "$gt" 3)" "out of memory"
+check "gate_infra: hosts refused while the gate ran, not before" "$(gate_infra 1 "$gt" 1 | grep -o '`[^`]*`' | paste -sd, -)" '`telemetry.example.com`'
+
+# --- review 2: caches per run, and an interrupted run leaves nothing behind -------------------------
+check "agent_cache: a run's own volume by default" "$(agent_cache 20260101-1)" tp-cache-20260101-1
+check "agent_cache: shared when asked" "$(AGENT_CACHE_MODE=shared agent_cache 20260101-1)" tp-cache
+check "gate_cache: one per gate run in the run" "$(gate_cache 20260101-1-g2)" tp-gate-cache-20260101-1-g2
+dk="$TMP/dk"; mkdir -p "$dk"
+docker() {
+  echo "$*" >> "$dk/log"
+  case "$1 $2" in
+    "ps -a") printf 'tp-agent-20260101-1\ntp-egress-20260101-1\ntp-red-20260101-1-t-1\ntp-agent-20260101-12\nother\n' ;;
+    "volume ls") printf 'tp-cache-20260101-1\ntp-gate-cache-20260101-1\ntp-gate-cache-20260101-1-g1\ntp-cache\ntp-gate-cache\ntp-cache-20260101-12\n' ;;
+  esac; return 0
+}
+agent_finish() { echo "finish $*" >> "$dk/log"; }
+mkdir -p "$dk/run/egress"
+( CUR_STAMP=20260101-1 CUR_RUN="$dk/run" CUR_HOME="$dk/home" CUR_PROJ=tp-p CUR_COMPOSE="$dk/c.yml" CUR_FINISH=1 EGRESS=on
+  run_cleanup; run_cleanup )
+check "run_cleanup: the sign-in is handed back first, once" "$(grep -c '^finish' "$dk/log"),$(head -1 "$dk/log")" "1,finish $dk/home $dk/run"
+check "run_cleanup: the run's containers, not another run's" "$(grep '^rm -f' "$dk/log" | sort -u | paste -sd, -)" \
+  "rm -f tp-agent-20260101-1,rm -f tp-egress-20260101-1,rm -f tp-red-20260101-1-t-1"
+check "run_cleanup: the run's volumes, not shared ones or another run's" "$(grep '^volume rm' "$dk/log" | sort -u | paste -sd, -)" \
+  "volume rm -f tp-cache-20260101-1,volume rm -f tp-gate-cache-20260101-1,volume rm -f tp-gate-cache-20260101-1-g1"
+has   "run_cleanup: the internal network goes" "$(cat "$dk/log")" "network rm tp-int-20260101-1"
+has   "run_cleanup: the repo's services go" "$(cat "$dk/log")" "compose -p tp-p -f $dk/c.yml down -v"
+: > "$dk/log"
+( CUR_STAMP="" run_cleanup ); check "run_cleanup: no run, nothing to do" "$(cat "$dk/log")" ""
+out="$( (CUR_STAMP=20260101-1 CUR_RUN="$dk/run" CUR_FINISH=0 EGRESS=off; exec 9>&2; trap on_signal TERM
+  { sh -c 'kill -TERM $PPID'; sleep 1; echo survived; } 2>/dev/null) 2>&1)"; st=$?   # $PPID: the subshell (bash 3.2 has no BASHPID)
+check "on_signal: the run stops (130)" "$st" 130
+has   "on_signal: and says what it took down" "$out" "interrupted: taking down the run's containers"
+has   "on_signal: it took them down" "$(cat "$dk/log")" "rm -f tp-agent-20260101-1"
+check "main: tickets and --gate-only run under the trap" "$(grep -c 'exec 9>&2; trap on_signal INT TERM HUP' "$ROOT/local/run.sh")" 2
+
+# A whole ticket, every container stubbed: the gate never sees the work folder, each gate run and
+# red on base get a fresh cache, a planted ignored file reaches neither the gate nor the commit, and
+# an out-of-memory gate costs no second attempt.
+wr="$TMP/wr"; git init -q "$wr"; kit_files "$wr"; printf 'id: T-2\ntitle: two\ntype: feature\nstatus: ready\nplan: skip\n' > "$wr/backlog/T-2.md"
+printf '.venv/\n' > "$wr/.gitignore"; printf '[project]\nname = "x"\n' > "$wr/pyproject.toml"
+git -C "$wr" add -A; git -C "$wr" commit -qm init
+GATE_RC="1 0"; : > "$dk/log"; : > "$dk/box"; : > "$dk/vols"
+docker() {   # volumes as docker keeps them, so run_cleanup finds the run's own
+  echo "$*" >> "$dk/log"
+  case "$1 $2" in
+    "volume create") echo "$3" >> "$dk/vols" ;;
+    "volume ls") cat "$dk/vols" ;;
+    "volume rm") grep -vxF "$4" "$dk/vols" > "$dk/vols.n"; mv "$dk/vols.n" "$dk/vols" ;;
+  esac; return 0
+}
+# shellcheck disable=SC2329  # called by work_ticket
+{
+agent_check() { :; }; agent_prepare() { :; }; agent_finish() { echo finish >> "$dk/box"; }
+agent_command() { AGENT_CMD=(true); }
+box() {
+  echo "$1|${2#"$TP_HOME"/runs/*/}|$BOX_CACHE|$([ -e "$2/.venv/planted" ] && echo planted)" >> "$dk/box"
+  case "$1" in
+    tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py"; mkdir -p "$2/.venv"; echo 1 > "$2/.venv/planted" ;;
+    tp-gate-*) local r="${GATE_RC%% *}"; GATE_RC="${GATE_RC#* }"; return "$r" ;;
+  esac
+}
+}
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+check "stubbed ticket: done" "$st" 0
+check "stubbed ticket: every box, its folder and cache" "$(cut -d'|' -f1-4 "$dk/box" | sed -E 's/[0-9]{8}-[0-9]{6}-[0-9]+/S/g' | paste -sd' ' -)" \
+  "tp-agent-S|work|tp-cache-S| tp-gate-S|gate-tree|tp-gate-cache-S-g1| tp-agent-S|work|tp-cache-S|planted tp-gate-S|gate-tree|tp-gate-cache-S-g2| tp-red-S-t-2|redbase|tp-gate-cache-S-red| finish tp-cx-S|work||planted"
+wrun="$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-2' | tail -1)"
+check "stubbed ticket: the commit has the change, not the ignored .venv" "$(git -C "$wrun/work" show --name-only --format= HEAD | sort | paste -sd, -)" "backlog/T-2.md,test_x.py,x.py"
+check "stubbed ticket: no gate checkout left" "$([ -e "$wrun/gate-tree" ] && echo left)" ""
+check "stubbed ticket: every per-run volume dropped" "$(cat "$dk/vols")" ""
+GATE_RC="137"; : > "$dk/box"
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+check "out-of-memory gate: not done" "$st" 1
+check "out-of-memory gate: no second attempt" "$(grep -c '^tp-agent' "$dk/box")" 1
+has   "out-of-memory gate: the cause, not the agent's" "$out" "the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory"
+check "out-of-memory gate: recorded as infra" "$(awk -F'\t' '$1 == "result" { print $2 }' "$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-2' | sort | tail -1)/result.tsv")" "fail:infra"
+# --gate-only on a local-kit repo: the kit's gate, your compose.yml, never your ignored .env.
+echo SECRET=1 > "$lr/.env"; echo /.env >> "$(git -C "$lr" rev-parse --absolute-git-dir)/info/exclude"; echo 'y = 2' > "$lr/new.py"
+# shellcheck disable=SC2329  # called by gate_only
+{
+compose_up() { echo "services $1" >> "$dk/box"; printf 'net'; }
+box() { echo "$1|$([ -x "$2/scripts/check.sh" ] && echo gate)|$([ -f "$2/new.py" ] && echo new)|$([ -e "$2/.env" ] && echo env)|$([ -f "$2/.ticket-to-pr/compose.yml" ] && echo compose)" >> "$dk/box"; }
+}
+: > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
+check "gate-only: passes, the gate run on the would-be commit with the kit and compose.yml, no .env" \
+  "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|gate|new||compose"
+rm -f "$lr/.env" "$lr/new.py"; unset -f compose_up
+unset -f docker box agent_check agent_prepare agent_finish agent_command
+
+# --- review 2: ticket-to-pr clean removes old run folders ------------------------------------------
+cl="$TMP/cl"; mkdir -p "$cl/runs/old/work" "$cl/runs/new"
+touch -t 202001010000 "$cl/runs/old"; chmod a-w "$cl/runs/old/work"
+out="$(TP_HOME="$cl" main clean --older-than 14d 2>&1)"; st=$?
+check "clean: the old folder goes, the new one stays" "$st,$(ls "$cl/runs")" "0,new"
+has   "clean: says how many" "$out" "removed 1 run folder(s)"
+has   "clean: --older-than takes days" "$( (main clean --older-than 2w) 2>&1)" "--older-than takes a number of days"
+has   "clean: --older-than goes with clean only" "$( (main doctor --older-than 2d) 2>&1)" "--older-than goes with clean"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

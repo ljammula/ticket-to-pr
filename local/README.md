@@ -32,6 +32,7 @@ Optional repo files (`.ticket-to-pr/compose.yml`, `memory`, `plan-paths`, `secre
 ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, default model
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
 ticket-to-pr --gate-only                 # just the gate
+ticket-to-pr clean --older-than 14d      # remove run folders not changed for 14 days (the default)
 ```
 
 A ticket is its id or its file: markdown with `status: ready`. `ticket-to-pr doctor` checks the Mac and the repo
@@ -45,7 +46,7 @@ and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get
 | `--approve` | Build a plan you reviewed. |
 | `--plan-pr` | Put the plan in a draft PR for a coworker. |
 | `--rebuild` | Rebuild the container image, after a kit update. |
-| `--gate-only` | Run the gate on the working tree as it is, with the repo's services. |
+| `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. |
 
 A run works on the default branch as origin has it, not your checkout; its logs and clone stay in
 `~/.cache/ticket-to-pr/runs/`. Each ticket ends with one line:
@@ -54,11 +55,21 @@ A run works on the default branch as origin has it, not your checkout; its logs 
 PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto)
 DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
+NOT DONE T-001 after 9 min: the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory ...
 NO CHANGE T-001 after 2 min: the agent changed no file, so there is no PR. Its summary (perhaps the answer to a question):
 ```
 
-A ticket that is really a question ends in `NO CHANGE`, with the agent's summary printed under it. Each run's
-`result.tsv` records its time in `minutes` (rounded up) and, last, in `seconds`.
+A ticket that is really a question ends in `NO CHANGE`, with the agent's summary printed under it. A gate that
+ran past `TP_GATE_TIMEOUT` (124), was killed for memory (137) or hit a host the network lock refused is not the
+agent's to fix: the run stops there, names the cause, and spends no second attempt. Each run's `result.tsv`
+records its time in `minutes` (rounded up) and, last, in `seconds`. Ctrl-C, a closed terminal or `kill` stops a
+run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is handed back, and the
+work folder stays.
+
+**What the gate judges.** Each gate run, and red on base, gets a fresh checkout of exactly the tree the PR will
+commit (HEAD at the base commit, so lint judges only the change), a fresh home and a fresh cache volume. Files
+git ignores in the agent's folder (a `.venv`, a module under an ignored `build/`) never reach the gate, and a
+nested git repo the agent adds stops the ticket: the commit would carry neither.
 
 **Local or committed kit.** A local kit (default with `--local`) is the repo's ignored `.ticket-to-pr/kit/`.
 Each run copies it into its clone and commits none of it: the kit's `AGENTS.md` goes after the repo's own, and
@@ -67,8 +78,12 @@ change, and the gate is copied in fresh before it runs, so the agent cannot weak
 (`--commit`, or Actions) is read from the default branch; if it is not merged there, the run stops before any
 agent starts and names the missing files. There, a ticket merged in `backlog/` is set to `in-review` by its PR.
 
-**PR bodies.** If the default branch has a PR template (`.github/`, the root or `docs/`), the body uses it with
-its HTML comments dropped and no checkbox ticked: the agent's summary (at most 8 lines) under the heading about
+**PR bodies.** The runner's facts come first: warnings (red on base, what the guard let through, each
+`TP-NOTE:` line the stack's gate printed), then the gate's result and the hosts the network lock let through and
+refused, by name. The agent's summary follows as quoted text in a code block, so nothing in it (an HTML comment,
+`Fixes #N`, an @mention) can hide the rest or act; the gate log's end is shown the same way. If the default
+branch has a PR template (`.github/`, the root or `docs/`), the body uses it with
+its HTML comments dropped and no checkbox ticked, after the runner's facts: the agent's summary under the heading about
 a summary or description, the ticket and `Closes #N` under the issue or context, the gate's result and the
 ticket's outcome under testing or verification, the rest in a `## ticket-to-pr` section. With no template the
 body is the runner's own layout.
@@ -193,8 +208,11 @@ passes without the change does not test it. The result is one of:
   a block: the PR says it was not judged.
 
 Chore, docs and refactor tickets are not judged. `red (new API)` shows the test needs the new code, not that it
-asserts anything. Go runs from the nearest `go.mod`, with only the tests the changed files define; Python runs
-`pytest` on the files; Node `npm test`; or `.ticket-to-pr/test-cmd` (the test files are appended as arguments).
+asserts anything. The base tree gets the change's test files plus any data files it adds (fixtures, snapshots),
+so a test that only reads its own new fixture comes out `green`, not `red`; code and build files stay at base.
+Go runs from the nearest `go.mod`, with only the tests the changed files define; Python runs `pytest` on the
+files; Node runs the repo's package manager (from its lockfile; `npm install` with none) and `npm test`; or
+`.ticket-to-pr/test-cmd` (the test files are appended as arguments).
 
 ### Private Go modules
 
@@ -203,11 +221,11 @@ its root:
 
 ```text
 Mac: go mod download with your sign-in     container: loads them into the     agent and gate run
-(what the default branch's go.mod needs) -> shared module cache (tp-cache) -> with GOPRIVATE set
+(what the default branch's go.mod needs) -> the run's cache volumes        -> with GOPRIVATE set
 ```
 
 A private module the agent adds fails to download, and its name never goes to a public proxy: add it on the
-default branch first. Every repo's runs on this Mac share the cache volume.
+default branch first. Each gate run starts from a copy of what was loaded, nothing a gate wrote.
 
 ## Settings
 
@@ -224,7 +242,8 @@ Environment variables, all optional:
 | `TP_EGRESS` | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
 | `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
 | `TP_RED_ON_BASE` | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
-| `TP_GATE_CACHE` | `run` | the gate's cache: `run`, a fresh volume per run, dropped at its end; `shared`, one volume (`tp-gate-cache`) for every run: faster, but each gate then trusts what earlier tickets' tests left in it. Never the agent's `tp-cache` |
+| `TP_AGENT_CACHE` | `run` | the agent box's cache: `run`, the run's own volume, dropped at its end; `shared`, one volume (`tp-cache`) for every run and repo: faster, but each agent then runs what earlier tickets' agents left in it (a hostile ticket could plant code there) |
+| `TP_GATE_CACHE` | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume (`tp-gate-cache`) for every run: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |
 
 Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner restarts the VM with that plus 1 GB
 for services (about a minute). It never shrinks it; to shrink, run `colima stop ticket-to-pr`, then

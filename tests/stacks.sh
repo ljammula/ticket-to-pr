@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Tests for the stack gates (stacks/*/check.sh): throwaway repos, a base commit and a change, the
+# gate run with LINT_BASE=HEAD as the runner runs it. Offline by default (the make gate with a
+# test runner made of shell); --live also runs the Go, Node, Python and make gates in the box
+# (docker, the image TP_IMAGE, and a network that reaches the Go, npm and PyPI registries).
+#   bash tests/stacks.sh [--live]
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+[ -z "${STACKS_KEEP:-}" ] || { trap - EXIT; echo "repos and logs kept in $TMP"; }
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig"
+git config --global user.name test; git config --global user.email test@example.com
+git config --global init.defaultBranch main
+
+fails=0
+ok()   { printf 'ok   %s\n' "$1"; }
+fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+# gate <name> <want status 0|1> <want text> <stack> <setup function> [box|host]: a repo with the
+# stack's gate at scripts/check.sh (stack make:<stack> for the make gate running `make test`),
+# <setup> base committed, then <setup> change left uncommitted; the gate's status (0 or not) and
+# output must match. The output is kept in $TMP/<setup>.log.
+gate() {
+  local d="$TMP/$5" st out
+  [ -f "$d.st" ] || run_gate "$@"   # a second check of the same setup reads the first run's log
+  st="$(cat "$d.st")"; out="$(cat "$d.log")"
+  if [ "$st" = "$2" ] && case "$out" in *"$3"*) true ;; *) false ;; esac; then ok "$1"
+  else fail "$1"; printf '  want status %s and text: %s\n  got status %s; log %s, last lines:\n' "$2" "$3" "$st" "$d.log"; tail -8 "$d.log" | sed 's/^/    /'; fi
+}
+run_gate() {
+  local d="$TMP/$5" st=0
+  mkdir -p "$d/scripts"; git init -q "$d"
+  case "$4" in
+    make:*) sed -e "s|@TARGETS@|test|" -e "s|@STACK@|${4#make:}|" "$ROOT/stacks/make/check.sh" > "$d/scripts/check.sh" ;;
+    *) cp "$ROOT/stacks/$4/check.sh" "$d/scripts/check.sh" ;;
+  esac
+  chmod +x "$d/scripts/check.sh"
+  (cd "$d" && "$5" base) && git -C "$d" add -A && git -C "$d" commit -qm base
+  (cd "$d" && "$5" change)
+  if [ "${6:-box}" = host ]; then (cd "$d" && LINT_BASE=HEAD ./scripts/check.sh) > "$d.log" 2>&1 || st=1
+  else mkdir -p "$d.home"; box "tp-stacks-$$-$5" "$d" "$d.home" bridge 1200 -e LINT_BASE=HEAD -- ./scripts/check.sh > "$d.log" 2>&1 || st=1; fi
+  echo "$st" > "$d.st"
+}
+# downgrades: every line of every gate log that says a check was skipped or downgraded must be a
+# TP-NOTE line, which the runner copies into the PR's top warning.
+downgrades() {
+  local stray
+  stray="$(grep -hE 'OLD FAILURE|ADVISORY|ran instead|no stand-in|nothing (stands in|lints|typechecks)' "$TMP"/*.log \
+    | grep -vE '^(TP-NOTE: |== )' || true)"
+  if [ -z "$stray" ]; then ok "every downgrade in the gate logs is a TP-NOTE line"
+  else fail "every downgrade in the gate logs is a TP-NOTE line"; printf '%s\n' "$stray" | sed 's/^/    /'; fi
+}
+
+# --- make gate, no stack: a red `make test` on the base compares failing tests (offline) ------
+# A test runner in shell: it prints TAP for the names in tests.txt, "not ok" for those in broken.txt.
+sh_runner() {
+  printf 'test:\n\t@sh run.sh\n' > Makefile
+  # shellcheck disable=SC2016  # run.sh's own variables
+  printf 'n=0; st=0\nwhile read -r t; do n=$((n+1))\n  if grep -qx "$t" broken.txt; then echo "not ok $n - $t"; st=1; else echo "ok $n - $t"; fi\ndone < tests.txt\nexit $st\n' > run.sh
+}
+mk_same() { if [ "$1" = base ]; then sh_runner; printf 'add\nmul\nold\n' > tests.txt; echo old > broken.txt
+  else printf 'add\nmul\nold\nsub\n' > tests.txt; fi; }   # a new passing test; the old failure stays
+mk_more() { if [ "$1" = base ]; then mk_same base; else printf 'old\nmul\n' > broken.txt; fi; }   # breaks mul
+mk_moved() { if [ "$1" = base ]; then mk_same base; else printf 'new\nadd\nmul\nold\n' > tests.txt; fi; }  # renumbered
+mk_blind() { if [ "$1" = base ]; then printf 'test:\n\t@echo something went wrong; exit 1\n' > Makefile
+  else echo change > f.txt; fi; }
+mk_green() { if [ "$1" = base ]; then sh_runner; printf 'add\n' > tests.txt; : > broken.txt
+  else printf 'add\nmul\n' > tests.txt; fi; }
+mk_clean() { if [ "$1" = base ]; then mk_same base; fi; }   # nothing changed: --gate-only
+
+gate "make, no stack: red base, same failing tests: passes"      0 "TP-NOTE: OLD FAILURE, NOT JUDGED: make test" make: mk_same host
+gate "  ... and names the comparison"                            0 "no new failing test" make: mk_same host
+gate "make, no stack: the change breaks another test: fails"     1 $'fail with this change and pass on the base:\nmul' make: mk_more host
+gate "make, no stack: renumbered TAP output is not a new failure" 0 "no new failing test" make: mk_moved host
+gate "make, no stack: red base naming no tests: fails, says why"  1 "cannot tell whether this change adds failures" make: mk_blind host
+gate "make, no stack: green base, still green: passes"           0 "ALL CHECKS PASSED" make: mk_green host
+gate "make, no stack: --gate-only on a red base: passes"         0 "TP-NOTE: OLD FAILURE, NOT JUDGED: make test" make: mk_clean host
+
+# --- live: the stack gates in the box --------------------------------------------------------
+if [ "${1:-}" = --live ]; then
+  # shellcheck source=local/lib/box.sh
+  . "$ROOT/local/lib/box.sh"
+  IMAGE="${TP_IMAGE:-ticket-to-pr-agent:5}"; BOX_CACHE=tp-stacks-test
+  ensure_cache "$BOX_CACHE" >/dev/null 2>&1 || fail "live: docker volume"
+
+  gomod() { printf 'module ex.com/%s\n\ngo 1.22\n' "$1" > "$2"; }
+  go_two() {   # a root module and a nested one, sub/, each with a passing test
+    gomod root go.mod; printf 'package root\n\nfunc One() int { return 1 }\n' > root.go
+    printf 'package root\n\nimport "testing"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > root_test.go
+    mkdir -p sub; gomod sub sub/go.mod
+    printf 'package sub\n\nfunc helper() int { return 2 }\n\n// Two is two.\nfunc Two() int { return helper() }\n' > sub/sub.go
+    printf 'package sub\n\nimport "testing"\n\nfunc TestTwo(t *testing.T) {\n\tif Two() != 2 {\n\t\tt.Fatal()\n\t}\n}\n' > sub/sub_test.go
+  }
+  go_sub_broken() { if [ "$1" = base ]; then go_two
+    else printf '\n// Three does not compile.\nfunc Three() int { return "three" }\n' >> sub/sub.go; fi; }
+  go_sub_test() { if [ "$1" = base ]; then go_two
+    else printf 'package sub\n\nimport "testing"\n\nfunc TestThree(t *testing.T) {\n\tif Two() != 3 {\n\t\tt.Fatal("two is not three")\n\t}\n}\n' > sub/three_test.go; fi; }
+  go_sub_ok() { if [ "$1" = base ]; then go_two
+    else printf '\n// Three is three.\nfunc Three() int { return 3 }\n' >> sub/sub.go
+         printf 'package sub\n\nimport "testing"\n\nfunc TestThree(t *testing.T) {\n\tif Three() != 3 {\n\t\tt.Fatal()\n\t}\n}\n' > sub/three_test.go; fi; }
+  go_unused() { if [ "$1" = base ]; then go_two   # the change drops helper's last caller; helper's line is untouched
+    else sed -i.o 's/return helper()/return 2/' sub/sub.go && rm sub/sub.go.o; fi; }
+  go_clean() { [ "$1" != base ] || { go_two; printf 'package root\n\nfunc lint()   {}\n' > fmt.go; }; }   # --gate-only
+
+  gate "Go: a change that does not compile in a nested module fails" 1 "in module sub" go go_sub_broken
+  gate "Go: a failing test in a nested module fails"         1 "two is not three" go go_sub_test
+  gate "Go: a good change in a nested module passes"         0 "ALL CHECKS PASSED" go go_sub_ok
+  gate "Go: code the change leaves unused on an untouched line fails" 1 'func helper is unused' go go_unused
+  gate "Go: --gate-only counts the whole repo's lint issues" 0 "TP-NOTE: nothing changed since the base" go go_clean
+  gate "  ... gofmt included"                                0 "and 1 file(s) not gofmt -s clean" go go_clean
+  go_sub_lint() { if [ "$1" = base ]; then go_two
+    else printf 'package sub\n\nimport "os"\n\n// Rm removes x.\nfunc Rm() { os.Remove("x") }\n' > sub/rm.go; fi; }
+  gate "Go: a new lint issue in a nested module fails"       1 "Error return value of \`os.Remove\` is not checked" go go_sub_lint
+  mk_go_sub() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n\texit 1\n' > Makefile; else go_sub_test change; fi; }
+  gate "make (Go): the stand-in tests run in a nested module" 1 "two is not three" make:go mk_go_sub
+  gate "  ... and say they stood in"                          1 "TP-NOTE: go test -race in each judged module ran instead" make:go mk_go_sub
+
+  # Node: tsc errors compared with the base's (the typecheck is red on the base).
+  ts_base() {
+    printf '{ "name": "ts", "version": "1.0.0", "type": "module",\n  "scripts": { "typecheck": "tsc --noEmit", "test": "node --test" },\n  "devDependencies": { "typescript": "^5" } }\n' > package.json
+    printf '{ "compilerOptions": { "strict": true, "noEmit": true, "allowImportingTsExtensions": true, "module": "nodenext", "target": "es2022" }, "include": ["src/**/*.ts", "test/**/*.ts"] }\n' > tsconfig.json
+    mkdir -p src test; echo node_modules > .gitignore
+    printf 'export const legacy: number = "old debt";\n' > src/legacy.ts
+    printf 'export function total(prices: number[]): number {\n  return prices.reduce((a, b) => a + b, 0);\n}\n' > src/price.ts
+    printf 'import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { total } from "../src/price.ts";\ntest("total", () => { assert.equal(total([1, 2]), 3); });\n' > test/price.test.ts
+  }
+  ts_new() { if [ "$1" = base ]; then ts_base
+    else printf 'export function total(prices: number[]): number {\n  const label: string = 1;\n  return prices.reduce((a, b) => a + b, 0) + label.length * 0;\n}\n' > src/price.ts; fi; }
+  ts_moved() { if [ "$1" = base ]; then ts_base   # the old error moves down two lines: not new
+    else printf '// legacy\n// values\nexport const legacy: number = "old debt";\n' > src/legacy.ts; fi; }
+  gate "Node: a new tsc error on a base already red fails"   1 "error TS2322: Type 'number' is not assignable to type 'string'" node ts_new
+  gate "Node: an old tsc error that moved is not new"        0 "TP-NOTE: OLD FAILURE, NOT JUDGED: typecheck fails on the base too" node ts_moved
+
+  # make with Node: a red `make test` on the base compares node --test's failing tests.
+  mk_node() {
+    printf 'test:\n\tnode --test\n' > Makefile; echo node_modules > .gitignore
+    printf '{ "name": "mk", "version": "1.0.0", "type": "module", "scripts": { "test": "node --test" } }\n' > package.json
+    printf 'export const add = (a, b) => a + b;\nexport const mul = (a, b) => a * b;\n' > a.js
+    printf 'import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { add, mul } from "./a.js";\ntest("add", () => assert.equal(add(1, 2), 3));\ntest("mul", () => assert.equal(mul(2, 3), 6));\n' > a.test.js
+    printf 'import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("known broken", () => assert.equal(1, 2));\n' > old.test.js
+  }
+  mk_node_broke() { if [ "$1" = base ]; then mk_node; else sed -i.o 's/a \* b/a + b/' a.js && rm a.js.o; fi; }
+  mk_node_ok() { if [ "$1" = base ]; then mk_node
+    else printf 'import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { add } from "./a.js";\ntest("add 0", () => assert.equal(add(0, 0), 0));\n' > b.test.js; fi; }
+  gate "make (Node): the change breaks another test: fails"  1 $'pass on the base:\nmul' make:node mk_node_broke
+  gate "make (Node): a new passing test on a red base passes" 0 "no new failing test" make:node mk_node_ok
+
+  # Python: ruff's "from line N" moves with the code; --gate-only counts the whole repo.
+  py_f811() { if [ "$1" = base ]; then printf '[project]\nname="p"\nversion="0"\n' > pyproject.toml; mkdir -p p tests
+         printf 'def f():\n    return 1\n\n\ndef f():\n    return 2\n' > p/__init__.py
+         printf 'import p\n\n\ndef test_f():\n    assert p.f() == 2\n' > tests/test_f.py
+    else printf '"""P."""\n\n\n%s' "$(cat p/__init__.py)" > p/__init__.py; printf '\n' >> p/__init__.py; fi; }
+  py_clean() { [ "$1" != base ] || py_f811 base; }
+  gate "Python: an old F811 whose 'from line N' moved is not new" 0 "1 issue(s) the base already had" python py_f811
+  gate "Python: --gate-only counts the whole repo's ruff issues" 0 "the repo has 1 ruff issue(s)" python py_clean
+fi
+
+downgrades
+echo
+if [ "$fails" = 0 ]; then echo "all stack gate tests passed"; else echo "$fails stack gate test(s) FAILED"; exit 1; fi

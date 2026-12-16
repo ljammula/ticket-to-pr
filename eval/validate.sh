@@ -4,7 +4,8 @@
 #   eval/validate.sh <task-dir>
 #
 #   1. fail-to-pass: the base tree with the hidden tests fails, the base plus the gold patch with
-#      them passes; each three times, so a flaky task is dropped rather than scored.
+#      them passes; each three times, so a flaky task is dropped rather than scored. The first gold
+#      run writes counts.tsv (the tests that ran) to the hidden folder; the later two must match it.
 #   2. the stock gate: local/run.sh --gate-only on the untouched repo/. A failure here is not the
 #      task's fault: it is what onboarding this repo costs, so it is recorded, not hidden. Make the
 #      per-repo edit a person would (.ticket-to-pr/kit/scripts/check.sh), write what you changed in
@@ -19,6 +20,12 @@ out="$task/validate.txt"; tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
 hid="$task/hidden"; [ -d "$hid" ] || hid="${EVAL_HIDDEN:-$HOME/.local/share/ticket-to-pr-eval/hidden}/$(basename "$task")"   # as score.sh finds it
 f2p=-; flaky=-
+# A task prepared before task.json moved: its gold commit and clone go to the hidden folder.
+if [ -f "$task/task.json" ] && jq -e '.commit // .clone' "$task/task.json" >/dev/null 2>&1; then
+  [ -f "$hid/task.json" ] || cp "$task/task.json" "$hid/task.json"
+  jq '{id, type, title, ticket} | with_entries(select(.value != null))' "$hid/task.json" > "$tmp/task.json"
+  cat "$tmp/task.json" > "$task/task.json"; echo "moved the gold commit's details from $task/task.json to $hid/task.json" >&2
+fi
 key=gate_stock; [ ! -f "$task/onboarding.md" ] || key=gate_after_onboarding
 if [ "${EVAL_GATE_ONLY:-0}" != 1 ]; then
   export SCORES="$task/validate.tsv"; rm -f "$SCORES"
@@ -28,9 +35,12 @@ if [ "${EVAL_GATE_ONLY:-0}" != 1 ]; then
   git -C "$tmp/gold" apply "$hid/gold.patch" 2>/dev/null \
     || (cd "$tmp/gold" && patch -p1 -s < "$hid/gold.patch") \
     || { echo "gold.patch does not apply to the base" > "$out"; cat "$out"; exit 1; }
+  # The first gold run records how many tests ran (counts.tsv), which every later score must reach.
+  rm -f "$hid/counts.tsv"
   for i in 1 2 3; do
-    EVAL_MODEL=none "$EVAL/score.sh" "$task" "$tmp/base" "base-$i" >/dev/null
-    EVAL_MODEL=none "$EVAL/score.sh" "$task" "$tmp/gold" "gold-$i" >/dev/null
+    if [ "$i" = 1 ]; then c="$hid/counts.tsv"; else c=""; fi
+    EVAL_MODEL=none EVAL_COUNTS_AUTO=0 EVAL_COUNTS_OUT="$c" "$EVAL/score.sh" "$task" "$tmp/gold" "gold-$i" >/dev/null
+    EVAL_MODEL=none EVAL_COUNTS_AUTO=0 "$EVAL/score.sh" "$task" "$tmp/base" "base-$i" >/dev/null
   done
   # Base: the hidden tests must not pass. Gold: everything must pass, every time.
   base_pass="$(awk -F'\t' '$1 ~ /^base-/ && $3 == "pass"' "$SCORES" | wc -l | tr -d ' ')"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests of the box's egress proxy rules (local/egress/egress.py): python3 tests/egress.py"""
-import os, sys, tempfile, importlib.util
+import asyncio, json, os, sys, tempfile, importlib.util
 
 d = tempfile.mkdtemp()
 os.environ["ALLOW_FILE"] = f"{d}/allow"
@@ -48,6 +48,43 @@ check("public_ip: public", e.public_ip("8.8.8.8"), True)
 open(f"{d}/allow", "a").write("192.168.1.79:8080\n")
 check("private IP entry", decide("192.168.1.79", 8080), None)  # names only through CONNECT
 check("private IP entry is loaded", ("192.168.1.79", 8080) in e.load_allow()[2], True)
+
+# Through a corporate proxy (UPSTREAM_PROXY): the name is still checked here first.
+check("upstream_ip: unresolved here", e.upstream_ip([]), "unresolved-via-upstream")
+check("upstream_ip: public", e.upstream_ip(["93.184.216.34"]), "upstream")
+check("upstream_ip: any private refuses", e.upstream_ip(["93.184.216.34", "10.0.0.5"]), None)
+check("upstream_ip: metadata", e.upstream_ip(["169.254.169.254"]), None)
+check("upstream_ip: loopback v6", e.upstream_ip(["::1"]), None)
+
+async def via_upstream(ips):
+    """CONNECT internal.example.com:443 through egress.py chained to a fake upstream, with the name
+    resolving here to ips: (the status line the box gets, CONNECT lines the upstream saw, last log line)."""
+    seen = []
+    async def upstream(r, w):
+        seen.append((await r.readuntil(b"\r\n\r\n")).split(b"\r\n", 1)[0].decode())
+        w.write(b"HTTP/1.1 200 OK\r\n\r\n"); await w.drain(); w.close()
+    up = await asyncio.start_server(upstream, "127.0.0.1", 0)
+    px = await asyncio.start_server(e.handle, "127.0.0.1", 0)
+    async def fake_resolve(host, port):
+        return ips
+    e.resolve, e.UPSTREAM = fake_resolve, "127.0.0.1:%d" % up.sockets[0].getsockname()[1]
+    r, w = await asyncio.open_connection("127.0.0.1", px.sockets[0].getsockname()[1])
+    w.write(b"CONNECT internal.example.com:443 HTTP/1.1\r\n\r\n"); await w.drain()
+    status = (await r.readuntil(b"\r\n")).decode().strip()
+    w.close(); await asyncio.sleep(0.1)
+    up.close(); px.close()
+    return status, seen, json.loads(open(os.environ["LOG_FILE"]).read().splitlines()[-1])
+
+open(f"{d}/allow", "w").write("internal.example.com\n")
+st, seen, last = asyncio.run(via_upstream(["10.1.2.3"]))
+check("upstream: a name resolving to a private address is refused", (st.split()[1], seen, last["reason"]),
+      ("403", [], "resolves to a private address"))
+st, seen, last = asyncio.run(via_upstream([]))
+check("upstream: an unresolved name goes to the upstream", (st.split()[1], seen), ("200", ["CONNECT internal.example.com:443 HTTP/1.1"]))
+check("upstream: and is logged unresolved-via-upstream", (last["decision"], last["ip"]), ("allow", "unresolved-via-upstream"))
+st, seen, last = asyncio.run(via_upstream(["93.184.216.34"]))
+check("upstream: a public name goes to the upstream", (st.split()[1], last["ip"]), ("200", "upstream"))
+
 os.remove(f"{d}/allow")
 check("missing file allows nothing", decide("api.anthropic.com"), None)
 print(f"{fails} failed"); sys.exit(1 if fails else 0)

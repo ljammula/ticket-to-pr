@@ -19,6 +19,9 @@ Rules (each closes a known bypass of agent sandbox proxies):
   - an empty file allows nothing
   - the proxy resolves the name itself and dials the address it checked; private, loopback,
     link-local, multicast and reserved addresses are refused unless the entry is host:port
+  - through UPSTREAM_PROXY too: a name that resolves here to any such address is refused; one that
+    does not resolve here (usual behind a corporate proxy) goes to the upstream by name, logged as
+    ip "unresolved-via-upstream": the upstream then decides where it lands
   - every decision is logged as one JSON line with bytes each way
 """
 import asyncio, ipaddress, json, os, re, socket, sys, time
@@ -101,6 +104,23 @@ def public_ip(ip):
     return a.is_global and not a.is_multicast
 
 
+async def resolve(host, port):
+    """The addresses host resolves to here; [] when it does not resolve (or DNS does not answer)."""
+    try:
+        infos = await asyncio.wait_for(
+            asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM), 10)
+    except (OSError, asyncio.TimeoutError):
+        return []
+    return [i[4][0] for i in infos]
+
+
+def upstream_ip(ips):
+    """A public entry sent through the upstream: what to log as its ip, or None to refuse."""
+    if not ips:
+        return "unresolved-via-upstream"
+    return "upstream" if all(public_ip(i) for i in ips) else None
+
+
 async def pipe(r, w, counter, key):
     try:
         while True:
@@ -168,7 +188,14 @@ async def handle(cr, cw):
             log(decision="deny", reason="not allowed", host=host, port=port)
             cw.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
             return
+        ips = await resolve(host, port)
         if UPSTREAM and kind == "public":
+            # Checked here first: the upstream would connect a name that resolves to this network.
+            ip = upstream_ip(ips)
+            if ip is None:
+                log(decision="deny", reason="resolves to a private address", host=host, ips=ips, upstream=True)
+                cw.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                return
             uh, _, up = UPSTREAM.rpartition(":")
             ur, uw = await asyncio.wait_for(asyncio.open_connection(uh, int(up)), 15)
             uw.write(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
@@ -178,13 +205,11 @@ async def handle(cr, cw):
                 log(decision="deny", reason="upstream refused", host=host)
                 cw.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
                 return
-            ip = "upstream"
         else:
-            infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            ips = [i[4][0] for i in infos]
             ok = [i for i in ips if kind == "private" or public_ip(i)]
             if not ok:
-                log(decision="deny", reason="resolves to a private address", host=host, ips=ips)
+                log(decision="deny", reason="does not resolve" if not ips else "resolves to a private address",
+                    host=host, ips=ips)
                 cw.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
                 return
             ip = ok[0]

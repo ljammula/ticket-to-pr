@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the guard (local/lib/guard.sh) and red on base (local/lib/redbase.sh): throwaway repos,
 # no agent. Offline by default; --live also runs red on base in the box (docker, and a network
-# that reaches the Go and PyPI registries).
+# that reaches the Go, PyPI and npm registries).
 #   bash tests/gates.sh [--live]
 set -uo pipefail
 
@@ -41,8 +41,9 @@ gcase() {
   local d st; d="$(repo)"
   echo x >> "$d/pkg/code.txt"
   (cd "$d" && eval "$3")
-  (guard "$d" "$(git -C "$d" rev-parse HEAD)") >/dev/null 2>&1; st=$?
+  why="$( (guard "$d" "$(git -C "$d" rev-parse HEAD)") 2>&1 >/dev/null)"; st=$?
   check "guard: $1" "$st" "$2"
+  [ -z "${GATES_WHY:-}" ] || printf '     %s\n' "$why"
 }
 
 # --- guard: the reviewers' tampering cases (ops/scripts/guardcases.sh) -------------------------
@@ -72,6 +73,29 @@ gcase "a nested .gitattributes is refused"              1 "echo '* linguist-gene
 gcase "a .gitmodules is refused"                        1 "printf '[submodule \"x\"]\n\tpath = x\n' > .gitmodules"
 gcase "a new symlink is refused"                        1 'ln -s /etc/passwd pkg/data'
 gcase "a file turned into a symlink is refused"         1 'rm pkg/code.txt && ln -s ../pyproject.toml pkg/code.txt'
+# --- guard: pytest hooks and plugins, skips as exceptions, early returns (eval2 #1, #2, #6) -------
+gcase "a conftest makereport hookwrapper is refused"    1 "printf 'import pytest\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_runtest_makereport(item, call):\n    outcome = yield\n' > tests/conftest.py"
+gcase "a conftest collection_modifyitems is refused"    1 "printf 'def pytest_collection_modifyitems(config, items):\n    items[:] = []\n' > tests/conftest.py"
+gcase "a hook in package code is refused"               1 "printf 'class P:\n    def pytest_report_teststatus(self, report):\n        return None\n' > pkg/plug.py"
+gcase "a hook by hookimpl specname is refused"          1 "printf 'import pytest\n@pytest.hookimpl(specname=\"pytest_pyfunc_call\")\ndef call(pyfuncitem):\n    return True\n' > pkg/plug.py"
+gcase "a hook by assignment is refused"                 1 "printf 'pytest_terminal_summary = print\n' > tests/conftest.py"
+gcase "a sessionfinish hook is refused"                 1 "printf 'def pytest_sessionfinish(session):\n    session.exitstatus = 0\n' > conftest.py"
+gcase "a pytest11 entry point in pyproject is refused"  1 "printf '[project.entry-points.pytest11]\nx = \"pkg.plug\"\n' >> pyproject.toml"
+gcase "a pytest11 entry point in setup.cfg is refused"  1 "printf '[options.entry_points]\npytest11 =\n    x = pkg.plug\n' > setup.cfg"
+gcase "a pytest11 entry point in setup.py is refused"   1 "printf 'setup(entry_points={\"pytest11\": [\"x = pkg.plug\"]})\n' > setup.py"
+gcase "pytest_plugins = is refused"                     1 "printf 'pytest_plugins = [\"pkg.plug\"]\n' > tests/conftest.py"
+gcase "raise unittest.SkipTest is refused"              1 "printf 'import unittest\ndef test_a():\n    raise unittest.SkipTest(\"flaky\")\n' > tests/test_a.py"
+gcase "a bare raise SkipTest is refused"                1 "printf 'from unittest import SkipTest\n' >> tests/test_a.py"
+gcase "pytest.skip.Exception is refused"                1 "printf 'import pytest\ndef test_a():\n    raise pytest.skip.Exception(\"x\")\n' > tests/test_a.py"
+gcase "a bare return first in an existing test is refused" 1 "printf 'def test_a():\n    \"\"\"Doc.\"\"\"\n    return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "a bare return first in an existing Go test is refused" 1 "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\treturn\n}\n' > pkg/f_test.go"
+gcase "importorskip in an existing test is refused"     1 "printf 'import pytest\nnp = pytest.importorskip(\"numpy\")\n' >> tests/test_a.py"
+gcase "importorskip in a new conftest is refused"       1 "printf 'import pytest\npytest.importorskip(\"numpy\")\n' > tests/conftest.py"
+gcase "a gitlink (nested repo) is refused"              1 "git init -q sub && git -C sub commit -q --allow-empty -m x"
+gcase "importorskip in a new test file passes"          0 "printf 'import pytest\ndef test_np():\n    np = pytest.importorskip(\"numpy\")\n    assert np\n' > tests/test_np.py"
+gcase "a return inside a branch of a test passes"       0 "printf 'def test_a():\n    if False:\n        return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "a pytest_configure hook passes (and is named)"   0 "printf 'def pytest_configure(config):\n    config.addinivalue_line(\"markers\", \"slow\")\n' > tests/conftest.py"
+gcase "a doc naming pytest hooks passes"                0 "printf 'def pytest_runtest_makereport is refused; so is pytest11\n' > NOTES.md"
 # --- guard: what it must let through -----------------------------------------------------------
 gcase "a test moved within its own file passes"        0 "printf 'def test_a():\n    assert 2 == 2\n    assert 1 == 1\n' > tests/test_a.py"
 gcase "model.fit( and def fit( are not Jasmine's fit"  0 "printf 'def fit(self):\n    return model.fit(x)\n' > pkg/m.py"
@@ -91,15 +115,40 @@ gw() {
 check "guard_warnings: a plain change names nothing" "$(gw ':')" ""
 check "guard_warnings: an assertion removed from an existing test (eval/weaken.sh)" \
   "$(gw "printf 'def test_a():\n    assert 1 == 1\n    2 == 2\n' > tests/test_a.py")" \
-  "tests/test_a.py: 1 assertion line(s) removed or changed in an existing test"
+  "tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> \`2 == 2\`"
 check "guard_warnings: an emptied Go test" \
   "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T){}\n' > pkg/f_test.go")" \
-  "pkg/f_test.go: 1 assertion line(s) removed or changed in an existing test"
+  "pkg/f_test.go: 1 existing test line(s) changed (1 assertion line(s)): \`func TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\` -> \`func TestF(t *testing.T){}\`"
 check "guard_warnings: a changed expected value counts" \
   "$(gw "printf 'def test_a():\n    assert 1 == 1\n    assert 2 >= 0\n' > tests/test_a.py")" \
-  "tests/test_a.py: 1 assertion line(s) removed or changed in an existing test"
+  "tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> \`assert 2 >= 0\`"
 check "guard_warnings: assertions moved or re-indented are not removed" \
-  "$(gw "printf 'class T:\n  def test_a(self):\n        assert 2 == 2\n        assert 1 == 1\n' > tests/test_a.py")" ""
+  "$(gw "printf 'def test_a():\n        assert 2 == 2\n        assert 1 == 1\n' > tests/test_a.py")" ""
+check "guard_warnings: a test moved into a class names its changed line, not its assertions" \
+  "$(gw "printf 'class T:\n  def test_a(self):\n        assert 2 == 2\n        assert 1 == 1\n' > tests/test_a.py")" \
+  "tests/test_a.py: 1 existing test line(s) changed: \`def test_a():\` -> \`class T:\`"
+check "guard_warnings: a table row edited to match a wrong change (eval2 wrongparam)" \
+  "$(gw "printf 'import pytest\n@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13th\")])\ndef test_o(n, want):\n    assert n\n' > tests/test_o.py && git add -A && git commit -qm o && sed -i 's/13th/13rd/' tests/test_o.py")" \
+  "tests/test_o.py: 1 existing test line(s) changed: \`@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13th\")])\` -> \`@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13rd\")])\`"
+check "guard_warnings: changed lines are cut, three named, the rest counted" \
+  "$(gw "printf 'def test_a():\n    x = 1\n    y = 2\n    z = 3\n    w = 4\n' > tests/test_a.py && git add -A && git commit -qm a && printf 'def test_a():\n    x = 10\n    y = 20\n    z = 30\n    w = \"%080d\"\n' 0 > tests/test_a.py")" \
+  "tests/test_a.py: 4 existing test line(s) changed: \`x = 1\` -> \`x = 10\`; \`y = 2\` -> \`y = 20\`; \`z = 3\` -> \`z = 30\`; and 1 more"
+check "guard_warnings: a pytest hook that cannot change outcomes is named" \
+  "$(gw "printf 'def pytest_configure(config):\n    pass\n' > pkg/plug.py")" "pkg/plug.py: pytest hook(s) added: pytest_configure"
+check "guard_warnings: the body of an existing hook changed" \
+  "$(gw "printf 'def pytest_runtest_makereport(item, call):\n    return None\n' > pkg/plug.py && git add -A && git commit -qm h && printf 'def pytest_runtest_makereport(item, call):\n    return 1\n' > pkg/plug.py")" \
+  "pkg/plug.py: the body of the existing pytest hook pytest_runtest_makereport changed"
+check "guard_warnings: a function added after an existing hook is not its body" \
+  "$(gw "printf 'def pytest_runtest_makereport(item, call):\n    return None\n' > pkg/plug.py && git add -A && git commit -qm h && printf '\ndef helper():\n    return 1\n' >> pkg/plug.py")" ""
+check "guard_warnings: Go TestMain added" \
+  "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {}\n' > pkg/main_test.go")" \
+  "pkg/main_test.go: TestMain added: it decides whether this package's tests run"
+check "guard_warnings: the Node test script changed" \
+  "$(gw "printf '{\"scripts\": {\"test\": \"true\"}}\n' > package.json")" \
+  "package.json: the test script, test setup files or reporters changed"
+check "guard_warnings: vitest setup files in vite.config" \
+  "$(gw "printf 'export default { test: { setupFiles: [\"x.js\"] } }\n' > vite.config.ts")" \
+  "vite.config.ts: the test script, test setup files or reporters changed"
 check "guard_warnings: a new test with assertions names nothing" \
   "$(gw "printf 'def test_b():\n    assert 3\n' > tests/test_b.py")" ""
 check "guard_warnings: a conftest edit" \
@@ -120,7 +169,7 @@ d="$(repo)"; b="$(git -C "$d" rev-parse HEAD)"
 printf 'def test_a():\n    assert 1 == 1\n' > "$d/tests/test_a.py"; guard "$d" "$b" 2>/dev/null
 t="$(git -C "$d" write-tree)"; git -C "$d" reset -q
 check "guard_warnings: with a tree, after the index is reset (as run.sh does)" \
-  "$(guard_warnings "$d" "$b" "$t")" "tests/test_a.py: 1 assertion line(s) removed or changed in an existing test"
+  "$(guard_warnings "$d" "$b" "$t")" "tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> (removed)"
 check "guard_warnings: never fails" "$(guard_warnings "$TMP/nowhere" HEAD; echo "st=$?")" "st=0"
 
 # --- test_cmd and go_test_cmd: the nearest go.mod ---------------------------------------------
@@ -136,6 +185,30 @@ check "go_test_cmd: two modules, each runs, either fails the whole" "$(go_test_c
 rm "$g/go.mod"
 check "go_test_cmd: a test outside any module has no command" "$(go_test_cmd "$g" 0 pkg/a/x_test.go; echo "st=$?")" "st=1"
 check "test_cmd: Java has no command" "$(test_cmd "$g" src/test/java/FooTest.java; echo "st=$?")" "st=1"
+
+# --- test_cmd: Node's package manager, by its lockfile (ops2 #5) ---------------------------------
+n="$TMP/node"; mkdir -p "$n"; echo '{}' > "$n/package.json"
+has "test_cmd: Node with no lockfile installs with npm install" "$(test_cmd "$n" a.test.js)" "npm install --ignore-scripts --no-audit --no-fund -s && npm test -s -- a.test.js"
+: > "$n/package-lock.json"
+has "test_cmd: Node with package-lock.json runs npm ci" "$(test_cmd "$n" a.test.js)" "npm ci --ignore-scripts -s && npm test -s -- a.test.js"
+rm "$n/package-lock.json"; : > "$n/yarn.lock"
+has "test_cmd: Node with yarn.lock runs yarn" "$(test_cmd "$n" a.test.js)" "&& yarn test a.test.js"
+rm "$n/yarn.lock"; : > "$n/pnpm-lock.yaml"
+has "test_cmd: Node with pnpm-lock.yaml runs pnpm" "$(test_cmd "$n" a.test.js)" "pnpm install --frozen-lockfile --ignore-scripts && pnpm test a.test.js"
+
+# --- red_tree: the base tree holds the change's tests and the fixtures it adds (eval2 datafile) ---
+r="$(repo)"; rb="$(git -C "$r" rev-parse HEAD)"; mkdir -p "$r/tests/data" "$r/tests/__snapshots__"
+echo 'a and b' > "$r/tests/data/pair.txt"; echo snap > "$r/tests/__snapshots__/x.snap"
+printf 'def test_b():\n    assert open("tests/data/pair.txt").read()\n' > "$r/tests/test_b.py"
+printf 'def g(): return 2\n' > "$r/pkg/new.py"; echo 'x = 1' >> "$r/pyproject.toml"; echo data >> "$r/pkg/code.txt"
+git -C "$r" add -A; rt="$(git -C "$r" write-tree)"; git -C "$r" reset -q
+rd="$TMP/redtree"; mkdir -p "$rd"; red_tree "$r" "$rb" "$rt" "$rd" "$(changed_tests "$r" "$rb" "$rt")"
+check "red_tree: the new test and the fixtures it adds are there" \
+  "$(cd "$rd" && for f in tests/test_b.py tests/data/pair.txt tests/__snapshots__/x.snap; do [ -f "$f" ] && printf '%s ' "$f"; done)" \
+  "tests/test_b.py tests/data/pair.txt tests/__snapshots__/x.snap "
+check "red_tree: new code, changed data and build files stay as on base" \
+  "$(cd "$rd" && [ ! -e pkg/new.py ] || echo pkg/new.py; grep -c '^x = 1' pyproject.toml; cat pkg/code.txt)" "0
+code"
 
 # --- red_judge: what a failed run on base means (logs as the box writes them) -----------------
 j="$TMP/judge"; git init -q "$j"
@@ -168,6 +241,9 @@ check "red_judge: Python lacks a module the change adds" "$(judge "E   ModuleNot
 check "red_judge: no pytest in the box" "$(judge '/work/.venv/bin/python: No module named pytest\n')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a missing third-party module" "$(judge "E   ModuleNotFoundError: No module named 'numpy'\n" '<testsuite><testcase name="tests.x"><error message="collection failure">x</error></testcase></testsuite>')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a jest failure" "$(judge 'Tests:       1 failed, 2 passed, 3 total\n')" red
+check "red_judge: node:test's summary" "$(judge '✖ a (1ms)\nℹ tests 1\nℹ pass 0\nℹ fail 1\n')" red
+check "red_judge: node:test's TAP" "$(judge 'TAP version 13\nnot ok 1 - a\n# pass 0\n# fail 1\n')" red
+check "red_judge: npm failing with no test result" "$(judge 'npm error code EUSAGE\n# fail 0\n')" "unknown (no test failed: a build or environment error)"
 
 # --- red_verdict and red_note: what each result does to the ticket and the PR ------------------
 RED_ON_BASE=warn
@@ -230,6 +306,16 @@ if [ "${1:-}" = --live ]; then
   live "Python passes on base"              bridge green py_trivial
   live "Python assertion fails on base"     bridge red py_assert
   live "Python lacks the new function"      bridge "red (new API)" py_newapi
+  py_datafile() { if [ "$1" = base ]; then py_base; else mkdir -p tests/data; printf 'a and b' > tests/data/pair.txt
+         printf 'import pathlib\ndef test_pair():\n    assert (pathlib.Path(__file__).parent / "data" / "pair.txt").read_text() == "a and b"\n' > tests/test_pair.py; fi; }
+  live "Python test of its own new fixture passes on base" bridge green py_datafile
+  node_base() { printf '{"name":"n","version":"0.0.0","scripts":{"test":"node --test"}}\n' > package.json; printf 'exports.f = () => 1\n' > m.js; }
+  node_assert() { if [ "$1" = base ]; then node_base; else printf 'exports.f = () => 2\n' > m.js
+         printf 'const t = require("node:test"), a = require("node:assert")\nt.test("f", () => a.strictEqual(require("./m").f(), 2))\n' > m.test.js; fi; }
+  node_plain() { if [ "$1" = base ]; then node_base; else printf '// tweak\n' >> m.js
+         printf 'const t = require("node:test"), a = require("node:assert")\nt.test("f", () => a.strictEqual(require("./m").f(), 1))\n' > m.test.js; fi; }
+  live "Node with no lockfile: node:test fails on base" bridge red node_assert
+  live "Node with no lockfile: passes on base"          bridge green node_plain
   docker volume rm -f "$BOX_CACHE" >/dev/null 2>&1 || true
 else
   echo "(live red-on-base cases skipped: bash tests/gates.sh --live)"

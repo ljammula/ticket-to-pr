@@ -2,8 +2,11 @@
 # PR bodies for run.sh: the runner writes its parts as files in a folder, and pr_body joins them,
 # into the repo's pull request template when it has one. Sourced, never run.
 #
-# Parts (each optional): lead (warnings, first), ticket, summary, outcome, cx (complexity), closes,
-# note, verify (the gate's result and what has not run).
+# Parts (each optional): lead (warnings and the runner's facts, first), ticket, summary, outcome, cx
+# (complexity), closes, note, verify (what has not run, the gate's log).
+#
+# Text the change or the agent wrote (its summary, the gate's log, file names) goes in as text that
+# cannot hide what follows it or act: no HTML comment, no @mention, no fence it can close.
 
 # pr_template <work> <rev>: the repo's PR template at <rev>, as GitHub picks it: .github/, then the
 # root, then docs/. Templates in a PULL_REQUEST_TEMPLATE/ folder are chosen by URL, so not here.
@@ -18,6 +21,55 @@ pr_template() {
 template_at() {
   local f; f="$(pr_template "$1" "$2")"
   [ -z "$f" ] || git -C "$1" show "$2:$f"
+}
+
+# inert <file>: the file as a fenced block that nothing in it can close: the fence is longer than any
+# run of backticks in it. "<!--" is broken too, for a renderer that reads one anyway.
+inert() {
+  local n
+  n="$(awk '{ s = $0; while (match(s, /`+/)) { if (RLENGTH > m) m = RLENGTH; s = substr(s, RSTART + RLENGTH) } } END { print m + 0 }' "$1")"
+  [ "$n" -ge 3 ] || n=2
+  local f; f="$(printf '%*s' $((n + 1)) '' | tr ' ' '`')"
+  echo "${f}text"; awk '{ gsub(/<!--/, "<! --"); print }' "$1"; echo "$f"
+}
+
+# code_span <text>: one line of text as inline code (no markdown, HTML or mention inside), the
+# backticks around it longer than any run in it.
+code_span() {
+  local n f
+  n="$(printf '%s\n' "$1" | awk '{ s = $0; while (match(s, /`+/)) { if (RLENGTH > m) m = RLENGTH; s = substr(s, RSTART + RLENGTH) } } END { print m + 0 }')"
+  f="$(printf '%*s' $((n + 1)) '' | tr ' ' '`')"
+  printf '%s %s %s' "$f" "$1" "$f"
+}
+
+# defuse: lines of plain markdown (warnings that name the change's files) with no HTML ("<" as an
+# entity) and no @mention (a zero-width space after each @).
+defuse() { sed -e 's/</\&lt;/g' -e "s/@/@$(printf '\342\200\213')/g"; }
+
+# safe_hosts: host names, one a line, as "`a`, `b`": names only (the box chose them), the first 8,
+# then how many more; anything else is counted, not shown.
+safe_hosts() {
+  awk '!seen[$0]++' | awk '
+    /^[A-Za-z0-9][A-Za-z0-9._:-]*$/ && length($0) <= 100 { if (n < 8) out = out (n ? ", " : "") "`" $0 "`"; n++; next }
+    NF { odd++ }
+    END { if (n > 8) out = out ", " (n - 8) " more"; if (odd) out = out (out != "" ? ", " : "") odd " odd name(s)"; printf "%s", out }'
+}
+
+# net_hosts <egress summary>: "reached `a`, `b`; refused `c`" from egress_summary's lines.
+net_hosts() {
+  local ok no
+  ok="$(sed -n 's/^allowed \([^ ]*\): .*/\1/p' "$1" 2>/dev/null | safe_hosts)"
+  no="$(sed -n 's/^refused \([^ ]*\) .*/\1/p' "$1" 2>/dev/null | safe_hosts)"
+  printf 'reached %s; refused %s' "${ok:-none}" "${no:-none}"
+}
+
+# gate_notes <gate log>: each "TP-NOTE: " line the stack gate printed (a check it skipped or
+# downgraded), for the warning block. The change's tests write to the same log, so each is shown as
+# inline code, at most 10, each cut at 300 characters.
+gate_notes() {
+  local l
+  grep '^TP-NOTE: ' "$1" 2>/dev/null | cut -c10-309 | tr -d '\r' | awk '!seen[$0]++' | head -10 \
+    | while IFS= read -r l; do echo "Gate note: $(code_span "$l")"; done
 }
 
 # trim: drop blank lines at the start and the end.

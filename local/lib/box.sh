@@ -6,6 +6,7 @@
 TP_HOME="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
 IMAGE="${TP_IMAGE:-ticket-to-pr-agent:6}"   # bump when the Dockerfile changes
 BOX_CACHE="${BOX_CACHE:-tp-cache}"          # live.sh uses its own: agents must not plant code it runs
+AGENT_CACHE_MODE="${TP_AGENT_CACHE:-run}"   # a ticket's agent box (agent_cache): its own unless shared
 GATE_CACHE_MODE="${TP_GATE_CACHE:-run}"     # the gate's (gate_cache): never mounted in an agent's box
 AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
 GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
@@ -93,7 +94,7 @@ ensure_image() {
     docker build -q --label "ticket-to-pr.ca=$id" -t "$IMAGE" "$ctx" >/dev/null || { rm -rf "$ctx"; die "building $IMAGE failed"; }
     rm -rf "$ctx"
   fi
-  ensure_cache "$BOX_CACHE"
+  [ -z "$BOX_CACHE" ] || ensure_cache "$BOX_CACHE"
   # Docker mounts an empty folder when the VM does not share a path: check that it does.
   mkdir -p "$TP_HOME"; local mark; mark="$(mktemp "$TP_HOME/.mount-check.XXXXXX")"
   docker run --rm -v "$TP_HOME:/tp" "$IMAGE" test -f "/tp/$(basename "$mark")" || {
@@ -107,16 +108,37 @@ ensure_cache() {
   docker run --rm --user 0 -v "$1:/cache" "$IMAGE" chown "$(id -u):$(id -g)" /cache
 }
 
-# gate_cache <stamp>: the gate's cache volume for a run. By default the run's own, fresh, and dropped
-# at its end (gate_cache_drop): the gate runs the change's tests, which could otherwise plant code
-# (a module source, a build cache entry) that a later ticket's gate trusts. TP_GATE_CACHE=shared
-# keeps one volume, tp-gate-cache, across runs: faster, but each gate trusts earlier tickets' tests.
+# agent_cache <stamp>: the agent box's cache volume for a run. By default the run's own, dropped at
+# its end (cache_drop): an agent runs the ticket's code, and a hostile ticket could otherwise plant
+# code (a package, a build cache entry) that a later ticket's agent, in another repo, runs.
+# TP_AGENT_CACHE=shared keeps one volume, tp-cache, across runs: faster, but each agent trusts
+# what earlier tickets' agents left in it.
+agent_cache() { if [ "$AGENT_CACHE_MODE" = shared ]; then printf 'tp-cache'; else printf 'tp-cache-%s' "$1"; fi; }
+
+# gate_cache <stamp>: the gate's cache volume for a run, or, given <stamp>-<suffix>, for one gate run
+# in it. By default fresh, and dropped at its end (cache_drop): the gate runs the change's tests,
+# which could otherwise plant code (a module source, a build cache entry) that the next gate, its
+# red-on-base run or a later ticket's gate trusts. TP_GATE_CACHE=shared keeps one volume,
+# tp-gate-cache, across runs: faster, but each gate trusts earlier tickets' tests.
 gate_cache() { if [ "$GATE_CACHE_MODE" = shared ]; then printf 'tp-gate-cache'; else printf 'tp-gate-cache-%s' "$1"; fi; }
-gate_cache_drop() { case "$1" in tp-gate-cache-*) docker volume rm -f "$1" >/dev/null 2>&1 || true ;; esac; }
+
+# gate_cache_fresh <seed> <volume>: a new volume holding what <seed> holds (the private Go modules
+# loaded before any agent ran, nothing a gate wrote). Nothing to do when they are one (shared).
+gate_cache_fresh() {
+  [ "$1" != "$2" ] || return 0
+  docker volume rm -f "$2" >/dev/null 2>&1 || true
+  docker volume create "$2" >/dev/null &&
+    docker run --rm --user 0 -v "$1:/seed:ro" -v "$2:/cache" "$IMAGE" \
+      sh -c 'cp -a /seed/. /cache/ && chown "$0" /cache' "$(id -u):$(id -g)"
+}
+
+# cache_drop <volume>: remove a run's own cache volume; a shared one (no stamp in its name) stays.
+cache_drop() { case "$1" in tp-cache-*|tp-gate-cache-*) docker volume rm -f "$1" >/dev/null 2>&1 || true ;; esac; }
 
 # box <name> <workdir> <home> <network> <timeout> [docker args...] -- <command...>
 # A container that sees only <workdir> at /work and <home>. The clone's own .git is masked by a
 # throwaway copy taken at the base commit, so nothing the box does to git reaches this Mac's git.
+# BOX_CACHE names the volume at /cache; empty, the box gets none.
 box() {
   local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
   local scratch="$home.git" ids="$home.ids"
@@ -128,6 +150,7 @@ box() {
   printf 'root:x:0:\nagent:x:%s:\n' "$(id -g)" > "$ids/group"
   local extra=()
   while [ "$1" != -- ]; do extra+=("$1"); shift; done; shift
+  [ -z "$BOX_CACHE" ] || extra+=(-v "$BOX_CACHE:/cache")
   local status=0
   docker run --rm --name "$name" --init \
     --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
@@ -136,7 +159,6 @@ box() {
     -v "$home:/home/agent" -e HOME=/home/agent -e USER=agent \
     -v "$ids/passwd:/etc/passwd:ro" -v "$ids/group:/etc/group:ro" \
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
-    -v "$BOX_CACHE:/cache" \
     ${extra[@]+"${extra[@]}"} \
     "$IMAGE" timeout --kill-after=30 "$limit" "$@" || status=$?
   rm -rf "$scratch" "$ids"

@@ -24,6 +24,7 @@ local_model_entry() {
 }
 
 agent_prepare() {  # agent_prepare <home> <run>
+  box_path_ok "$1" .config/opencode/opencode.json || die "$1/.config/opencode leads through a link: not written"
   mkdir -p "$1/.config/opencode"
   jq -n --arg url "$TP_LOCAL_MODEL_URL" --arg model "$TP_MODEL" --arg key "${TP_LOCAL_MODEL_KEY:-}" '{
     "$schema": "https://opencode.ai/config.json",
@@ -43,4 +44,5 @@ agent_command() {  # agent_command <prompt>
   AGENT_CMD=(opencode run "$1")
 }
 
-agent_finish() { rm -rf "$1/.config/opencode"; }  # agent_finish <home> <run>
+# A .config the box made a link (to this Mac's ~/.config) is never removed through (local/lib/egress.sh).
+agent_finish() { box_rm "$1" .config/opencode || true; }  # agent_finish <home> <run>

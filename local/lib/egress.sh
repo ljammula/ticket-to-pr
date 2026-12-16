@@ -38,16 +38,24 @@ egress_env() {
 }
 
 # egress_up <run> <stamp> [compose project]: the internal network and its proxy; prints the network.
-# The repo's services move to the internal network under their compose service names, and off every
+# Start the repo's services after it, with compose_up on that network. Given a project already up
+# (the older way, which gave them a route out until here), the repo's services move to the internal network under their compose service names, and off every
 # other one: on <proj>_default they had a route out (a database can run programs). On a failure it
 # takes down what it made.
 egress_up() {
-  local run="$1" stamp="$2" proj="${3:-}" int="tp-int-$2" c svc n mode
+  local run="$1" stamp="$2" proj="${3:-}" int="tp-int-$2" c svc n mode err
   mkdir -p "$run/egress"; : > "$run/egress/allow"; : > "$run/egress/log.jsonl"
   # inhibit_ipv4: the bridge gets no address on this machine, so a box cannot reach the host through
   # the network's gateway (any port listening on 0.0.0.0 would answer there, past the proxy).
-  docker network create --internal -o com.docker.network.bridge.inhibit_ipv4=true "$int" >/dev/null \
-    || { say "could not create the internal network $int (Docker 26 or later is needed)"; return 1; }
+  if ! err="$(docker network create --internal -o com.docker.network.bridge.inhibit_ipv4=true "$int" 2>&1 >/dev/null)"; then
+    # Each run's network takes a /16: runs that ended without cleaning up use up Docker's pools.
+    if printf '%s' "$err" | grep -qiE 'address pool|fully subnetted'; then
+      say "Docker has no free network address pools (left over from earlier runs): run \`ticket-to-pr clean\` (or \`docker rm -f \$(docker ps -aq -f name=tp-egress-); docker network prune\`)"
+    else
+      say "could not create the internal network $int: $err (Docker 26 or later is needed)"
+    fi
+    return 1
+  fi
   if docker network inspect -f '{{json .IPAM.Config}}' "$int" | grep -q '"Gateway"'; then
     egress_down "$run" "$stamp"
     say "this Docker gave $int a gateway on the host, so the box could reach it: Docker 26 or later is needed"; return 1
@@ -85,6 +93,98 @@ egress_up() {
   say "the egress proxy did not start: $(docker logs "tp-egress-$stamp" 2>&1 | tail -3)"
   egress_down "$run" "$stamp" "$proj"; return 1
 }
+
+# compose_up <compose file> <project> <repo dir> [network]: start the repo's services, locked, and
+# print the network the boxes join. The file is rendered first (docker compose config) and refused if
+# any service could reach this machine: network_mode host/service/container, privileged, cap_add,
+# devices, pid/ipc/uts/userns/cgroup host, unconfined security_opt, a bind mount, env_file, secret or
+# build context outside <repo dir> (links resolved) or a socket, external or host-device volumes.
+# Published ports are dropped (boxes reach services by name). With <network> (egress_up's), every
+# service is attached to it alone from the start, so none ever has a route out. Relative paths are
+# the repo's .ticket-to-pr/, and the host's environment is not interpolated (no secret leaks in).
+# Non-zero on a refusal or when a service does not come up: the run must stop.
+compose_up() {
+  local file="$1" proj="$2" repo="$3" net="${4:-}" cfg locked bad svc what path st
+  cfg="$(compose_env docker compose -p "$proj" -f "$file" --project-directory "$repo/.ticket-to-pr" \
+    config --format json --no-env-resolution 2>&1)" \
+    || { say "the repo's compose file does not render (docker compose config): $(printf '%s' "$cfg" | tail -3)"; return 1; }
+  bad="$(printf '%s' "$cfg" | jq -r "$COMPOSE_REFUSE")" || { say "could not read the rendered compose file"; return 1; }
+  while IFS="$(printf '\t')" read -r svc what path; do
+    [ -n "$path" ] || continue
+    compose_path_ok "$path" "$repo" \
+      || bad="$bad${bad:+$'\n'}$svc: $what $path is outside the repo, a link to a file, or a socket"
+  done <<PATHS
+$(printf '%s' "$cfg" | jq -r "$COMPOSE_PATHS")
+PATHS
+  if [ -n "$bad" ]; then
+    say "refused .ticket-to-pr/compose.yml: a service could reach this machine past the box:"
+    printf '%s\n' "$bad" | sed 's/^/  /' >&2; return 1
+  fi
+  printf '%s' "$cfg" | jq -r '.services | to_entries[] | select(.value.ports)
+    | "service \(.key): its published ports are dropped (boxes reach it by name)"' >&2
+  locked="$(mktemp "${TMPDIR:-/tmp}/tp-compose.XXXXXX")"
+  printf '%s' "$cfg" | jq --arg net "$net" '
+    .services |= with_entries(.key as $k | .value |= (del(.ports)
+      | if $net == "" or .network_mode == "none" then . else .networks = {tp_lock: {aliases: [$k]}} end))
+    | if $net == "" then . else .networks = {tp_lock: {name: $net, external: true}} end' > "$locked" \
+    && compose_env docker compose --progress quiet -p "$proj" -f "$locked" up -d --wait >&2
+  st=$?; rm -f "$locked"
+  [ "$st" = 0 ] || { say "the repo's services did not come up (docker compose up, exit $st)"; return 1; }
+  printf '%s' "${net:-${proj}_default}"
+}
+
+# compose_env <command...>: run it without this shell's environment (a compose file's ${VAR} must not
+# pull a token such as CLAUDE_CODE_OAUTH_TOKEN into a service), keeping what docker itself needs.
+compose_env() {
+  env -i PATH="$PATH" HOME="$HOME" ${DOCKER_HOST:+DOCKER_HOST="$DOCKER_HOST"} \
+    ${DOCKER_CONTEXT:+DOCKER_CONTEXT="$DOCKER_CONTEXT"} ${DOCKER_CONFIG:+DOCKER_CONFIG="$DOCKER_CONFIG"} "$@"
+}
+
+# compose_path_ok <path> <repo dir>: the path, links resolved, is inside the repo and is no socket.
+# A path that does not exist yet (docker would create it) is judged by the part that does.
+compose_path_ok() {
+  local p="$1" rest="" d root
+  case "$p" in /*) ;; *) return 1 ;; esac
+  case "$p/" in */../*) return 1 ;; esac
+  root="$(cd "$2" && pwd -P)" || return 1
+  while [ ! -e "$p" ] && [ ! -L "$p" ]; do rest="/${p##*/}$rest"; p="${p%/*}"; [ -n "$p" ] || p=/; done
+  [ ! -S "$p" ] || return 1
+  if [ -d "$p" ]; then d="$(cd "$p" && pwd -P)" || return 1
+  else [ ! -L "$p" ] || return 1; d="$(cd "$(dirname "$p")" && pwd -P)/$(basename "$p")" || return 1; fi
+  case "$d$rest/" in "$root"/*) return 0 ;; *) return 1 ;; esac
+}
+
+# The rendered compose file's refusals, one "service: why" per line (jq).
+# shellcheck disable=SC2016  # jq, not the shell, expands these
+COMPOSE_REFUSE='
+  (.services // {} | to_entries[] | .key as $s | .value as $v | (
+    (if ($v.network_mode // "" | test("^(host|service:|container:)")) then "network_mode \($v.network_mode)" else empty end),
+    (if $v.privileged == true then "privileged" else empty end),
+    (if ($v.cap_add // []) | length > 0 then "cap_add \($v.cap_add | join(","))" else empty end),
+    (if ($v.devices // []) | length > 0 then "devices" else empty end),
+    (if $v.gpus then "gpus" else empty end),
+    (("pid", "ipc", "uts", "userns_mode", "cgroup") as $k
+      | select(($v[$k] // "") | test("^(host|container:)")) | "\($k) \($v[$k])"),
+    (($v.security_opt // [])[] | select(test("unconfined|label[:=]disable")) | "security_opt \(.)"),
+    (($v.volumes_from // [])[] | select(startswith("container:")) | "volumes_from \(.)"),
+    (($v.volumes // [])[] | select(.type != "bind" and .type != "volume" and .type != "tmpfs") | "a \(.type) mount"),
+    (if ($v.build | type) == "object" and ($v.build.ssh or $v.build.secrets or $v.build.additional_contexts)
+     then "build with ssh, secrets or additional_contexts" else empty end)
+  ) | "\($s): \(.)"),
+  (.volumes // {} | to_entries[] | select(.value.external or (.value.driver // "local") != "local" or .value.driver_opts)
+    | "volume \(.key): external, or another driver or driver_opts (a host folder or share)"),
+  ((.secrets // {}), (.configs // {}) | to_entries[] | select(.value.environment or .value.external)
+    | "secret or config \(.key): from this machine environment, or external")'
+
+# The host paths the rendered compose file would read or mount: "service<TAB>what<TAB>path" (jq).
+# shellcheck disable=SC2016
+COMPOSE_PATHS='
+  (.services // {} | to_entries[] | .key as $s | .value as $v | (
+    (($v.volumes // [])[] | select(.type == "bind") | "\($s)\tbind mount\t\(.source)"),
+    (($v.env_file // [])[] | "\($s)\tenv_file\t\(.path? // .)"),
+    (if ($v.build | type) == "object" then "\($s)\tbuild context\t\($v.build.context // "-")"
+     elif ($v.build | type) == "string" then "\($s)\tbuild context\t\($v.build)" else empty end))),
+  ((.secrets // {}), (.configs // {}) | to_entries[] | select(.value.file) | "\(.key)\tfile\t\(.value.file)")'
 
 # repo_hosts <file>: a repo's allow-hosts, public names only. A host:port line would let the box reach
 # a private address (this machine, the LAN), and a repo's default branch must not decide that: such
@@ -133,7 +233,27 @@ egress_summary() {
   local log="$1/egress/log.jsonl"
   [ -s "$log" ] || { echo "no connections"; return; }
   jq -rs '
-    (map(select(.decision=="allow")) | group_by(.host) | map("allowed \(.[0].host): \(length)x, \(map(.up)|add) B up") | .[]),
+    (map(select(.decision=="allow")) | group_by(.host) | map("allowed \(.[0].host): \(length)x, \(map(.up)|add) B up\(if any(.[]; .ip == "unresolved-via-upstream") then " (not resolvable here: the upstream proxy chose the address)" else "" end)") | .[]),
     (map(select(.decision=="deny")) | group_by(.host // .target // .reason) | map("refused \(.[0].host // .[0].target // "-") (\(.[0].reason)): \(length)x") | .[])
   ' "$log"
+}
+
+# box_path_ok <home> <path under it>: no part of <home>/<path> is a link (nor ..). The box wrote
+# <home>: a link it planted there (.codex -> this Mac's ~/.codex) would make a read, a copy back or an
+# rm act on this Mac's own files. Every agent file checks with it before touching <home>.
+box_path_ok() {
+  local p="$1" rest="$2/" part
+  [ ! -L "$p" ] || return 1
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"; rest="${rest#*/}"
+    case "$part" in ''|.) continue ;; ..) return 1 ;; esac
+    p="$p/$part"; [ ! -L "$p" ] || return 1
+  done
+}
+
+# box_rm <home> <path under it>: remove it, never through a link above it (rm does not follow the
+# last part itself, so a link there is removed, not its target). Warns and leaves it otherwise.
+box_rm() {
+  if box_path_ok "$1" "$(dirname "$2")"; then rm -rf "${1:?}/$2"
+  else say "warning: the box left a link in the path $2 of $1: left as it is, nothing followed"; return 1; fi
 }

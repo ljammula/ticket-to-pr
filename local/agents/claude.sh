@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034  # AGENT_ENV and AGENT_CMD are read by run.sh, which sources this file
-# Claude Code. Sign-in: a token from `claude setup-token`, kept in the keychain
-# (security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w) or the environment.
+# Claude Code. Sign-in: a token from `claude setup-token`, kept in the macOS keychain
+# (security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w) or the environment
+# (on Linux: export CLAUDE_CODE_OAUTH_TOKEN from a file only you can read; see secret_hint).
 # The contract every agent file meets is in local/agents/README.md.
 
 agent_check() {
   : "${CLAUDE_CODE_OAUTH_TOKEN:=$(keychain CLAUDE_CODE_OAUTH_TOKEN || true)}"
-  [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || die "no Claude token: run claude setup-token, then security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w"
+  [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || die "no Claude token: run claude setup-token, then $(secret_hint CLAUDE_CODE_OAUTH_TOKEN)"
   export CLAUDE_CODE_OAUTH_TOKEN
 }
 
 agent_prepare() {  # agent_prepare <home> <run>
+  box_path_ok "$1" .claude.json || die "$1/.claude.json leads through a link: not written"
   jq -n '{projects: {"/work": {hasTrustDialogAccepted: true}}}' > "$1/.claude.json"
   AGENT_ENV=(CLAUDE_CODE_OAUTH_TOKEN)
   # The hosts its box may reach (local/lib/egress.sh): the API, and the sign-in's token refresh.
@@ -25,5 +27,5 @@ agent_command() {  # agent_command <prompt>
 }
 
 agent_finish() {  # agent_finish <home> <run>
-  rm -f "$1/.claude.json"
+  box_rm "$1" .claude.json || true   # never through a link the box planted (local/lib/egress.sh)
 }

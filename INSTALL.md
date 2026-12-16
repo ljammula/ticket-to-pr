@@ -44,17 +44,43 @@ It never overwrites a file that exists. It:
 ## 2. Make `scripts/check.sh` the repo's real gate
 
 Every ticket must pass `scripts/check.sh` before its PR opens. It runs in a container with no keys. The kit's
-gate per stack:
+gate per stack, and what each check judges ("new" means compared with the base, line numbers aside, so moved code
+is not new):
 
-| Stack | `check.sh` runs |
-|---|---|
-| Go | `go mod tidy`, gofmt, go vet and golangci-lint on what the change adds (old debt is reported, not judged), build, tests with race and coverage, govulncheck (advisory) |
-| Python | uv, ruff and ruff format on the changed files (only issues the base lacked fail), mypy compared with the base, pytest, pip-audit (advisory) |
-| Node | the repo's lint, typecheck, build and test scripts (a lint or typecheck already red on the base judges only new errors), then the package manager's audit (advisory) |
+| Stack | Check | Judges |
+|---|---|---|
+| Go | modules | the root module and every module holding a file the change touches (nearest `go.mod`); each runs the checks below. With nothing changed, every module |
+| | `go mod tidy -diff` | fails only if the base passes it |
+| | `go vet ./...` | whole module: fails on a finding the base lacks, or if only the base passes |
+| | gofmt | the changed files; a file already unformatted on the base is not judged |
+| | golangci-lint | issues on the lines the change edits (`--new-from-rev`) |
+| | unused code | `unused` on the whole packages the change touches: a helper whose last caller it removed fails, though its line is unchanged |
+| | build, tests | `go build`, `go test -race` with coverage (`COVERAGE_MIN` per module): everything, old failures included |
+| | govulncheck | advisory: never fails |
+| Python | ruff, ruff format | the changed files: only issues the base lacked fail (F811's "from line N" moves with the code) |
+| | mypy | if configured: fails on an error the base lacks, or if it passes on the base |
+| | pytest, pip-audit | pytest: everything; pip-audit: advisory |
+| Node | lint script | whole repo; if it fails on the base too, ESLint judges only new errors in the changed files |
+| | typecheck | the `typecheck` script, else `tsc --noEmit`: fails on a `TSnnnn` error the base lacks (path, code and message compared), or if only the base passes |
+| | build, test, audit | the scripts as they are; the audit is advisory |
+
+Every check that is skipped or downgraded (an old failure not judged, a stand-in, a missing tool, an advisory that
+failed or did not run) prints one line starting `TP-NOTE: `, which the runner copies into the PR's top warning.
+
+Known gaps: golangci-lint judges only edited lines, so a linter other than `unused` (or `go vet`) that flags an
+unchanged line because of the change is missed; ruff, ESLint and gofmt look only at the changed files; a new file
+that repeats an error the base already has elsewhere (a new test in a repo whose typecheck lacks `@types/node`)
+counts as new.
+
+**What `--gate-only` proves.** On an untouched tree there is no change: build, tests, `go vet`, mypy and the
+repo's own scripts and make targets run whole, and one red on the base is reported as an old failure, not judged.
+Lint and format have nothing to judge, so they count the whole repo's issues instead and report the count in a
+`TP-NOTE` (Go: golangci-lint and gofmt; Python: ruff and ruff format). A gate that passes here can still fail a
+ticket on the issues it adds.
 
 | The repo | Do |
 |---|---|
-| has a Makefile | `check.sh` already runs `check` (or `lint`) and `test`, else `verify` or `ci`, then the stack's audit (advisory); the install prints them. A target already red on the base is reported as an old failure and the stack's own checks run in its place. If they are not the full lint and unit tests, edit `MAKE_TARGETS` or rerun with `--make "<targets>"`. A target that starts containers (`docker compose up`) cannot run in the container: give it services or leave it out. |
+| has a Makefile | `check.sh` already runs `check` (or `lint`) and `test`, else `verify` or `ci`, then the stack's audit (advisory); the install prints them. A target already red on the base is reported as an old failure and replaced: on Go and Python by the stack's own lint (new issues in the changed code) or tests (`go test -race` in each judged module, or pytest); on Node or no stack, a red test target's failing tests are compared with the base's (TAP, node --test, Jest, Vitest, go test, pytest, cargo names, else the failure count) and a new failing test fails the gate, as does output naming neither; a red lint target has no stand-in there, so nothing lints the change. If they are not the full lint and unit tests, edit `MAKE_TARGETS` or rerun with `--make "<targets>"`. A target that starts containers (`docker compose up`) cannot run in the container: give it services or leave it out. |
 | has a full check elsewhere (a CI job) | Replace the body of `check.sh` with the same commands, then add the stack's audit (`govulncheck`, `pip-audit`, `npm audit`). Do not weaken or duplicate the repo's checks. |
 | has no check | Keep the kit's `check.sh`; point its `cd` at the code. Go: set `COVERAGE_MIN` to today's coverage. |
 | needs a database or broker | Add `.ticket-to-pr/compose.yml` with the services, no secrets. The container reaches each by service name (`db:5432`), not `localhost`. |
@@ -77,7 +103,8 @@ ticket-to-pr-agent:6` and set `TP_IMAGE`.
 
 ## 3. Prove the gate passes
 
-Run `ticket-to-pr --gate-only` until it prints `GATE PASSED`. If it fails on the default branch as it is, do not
+Run `ticket-to-pr --gate-only` until it prints `GATE PASSED`, and read its `TP-NOTE` lines in the log: they list
+what the gate did not judge (step 2 says what `--gate-only` proves). If it fails on the default branch as it is, do not
 hide it: bump a dependency with a new advisory in this PR; anything bigger becomes the first ticket, "make the
 gate pass on main".
 
@@ -158,7 +185,7 @@ committed: review the diff, open a PR.
 **Uninstall from the Mac**, when no repo uses it (the brew tools stay):
 
 ```bash
-docker rmi ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm tp-cache tp-gate-cache tp-live-cache; docker volume ls -q --filter name=tp-gate-cache- | xargs -r docker volume rm
+docker rmi ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm tp-cache tp-gate-cache tp-live-cache; ticket-to-pr clean; docker volume ls -q --filter name=tp-gate-cache- --filter name=tp-cache- | xargs -r docker volume rm
 colima delete ticket-to-pr
 rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr ~/.local/bin/ticket-to-pr   # runs, certificates, kit, command
 rm -f ~/.claude/skills/ticket-to-pr ~/.codex/skills/ticket-to-pr ~/.copilot/skills/ticket-to-pr

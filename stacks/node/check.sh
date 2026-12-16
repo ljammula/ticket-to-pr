@@ -14,17 +14,26 @@ base="$(git merge-base "$LINT_BASE" HEAD 2>/dev/null || true)"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
 step() { printf '\n== %s\n' "$1"; }
+note() { echo "TP-NOTE: $*"; }   # a check skipped or downgraded: the runner copies these lines into the PR's top warning
 has_script() { node -e "process.exit((require('./package.json').scripts||{})[process.argv[1]] ? 0 : 1)" "$1"; }
 changed() {  # changed <pathspec>...: files added or changed since the base, tracked or not
   { if [ -n "$base" ]; then git diff --name-only --diff-filter=ACMR "$base" -- "$@"; else git ls-files -- "$@"; fi
     git ls-files --others --exclude-standard -- "$@"; } | sort -u | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done
 }
 at_base() { [ -n "$base" ] && git show "$base:$1" 2>/dev/null; }  # at_base <file>: its text at the base
-# new_issues <base issues> <issues now>: the lines now that the base did not have, matched on
-# "path: rule message" without line numbers, so moved code is not new and a second copy is.
+# new_issues <base issues> <issues now>: the lines now that the base did not have, matched without
+# line numbers ("path:12:3: " and "line 12"), so moved code is not new and a second copy is.
 new_issues() {
-  awk 'FILENAME == ARGV[1] { sub(/:[0-9]+(:[0-9]+)?: /, ": "); n[$0]++; next }
-       { k = $0; sub(/:[0-9]+(:[0-9]+)?: /, ": ", k); if (n[k]-- > 0) next; print }' "$1" "$2"
+  awk 'function key(s) { sub(/:[0-9]+(:[0-9]+)?: /, ": ", s); gsub(/line [0-9]+/, "line N", s); return s }
+       FILENAME == ARGV[1] { n[key($0)]++; next } { if (n[key($0)]-- > 0) next; print }' "$1" "$2"
+}
+# ts_errors: the TypeScript errors in a typecheck's output, as "path: error TSnnnn: message" (no
+# line or column, plain or --pretty); with none, every other non-blank line.
+ts_errors() {
+  awk '{ gsub(/\033\[[0-9;]*[A-Za-z]/, "") } /error TS[0-9]+:/ { ts = 1 } { l[NR] = $0 }
+       END { for (i = 1; i <= NR; i++) { s = l[i]
+         if (ts && s !~ /error TS[0-9]+:/) continue; if (s ~ /^[ \t]*$/) continue
+         sub(/\([0-9]+,[0-9]+\): /, ": ", s); sub(/:[0-9]+:[0-9]+ - /, ": ", s); print s } }'
 }
 # base_tree: a copy of the base commit in $tmp/base (node_modules linked in), made once, through a
 # scratch index (the repo's own index is not touched).
@@ -33,13 +42,27 @@ base_tree() {
   GIT_INDEX_FILE="$tmp/index" git read-tree "$base" && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$tmp/b/" \
     && { [ ! -d node_modules ] || ln -s "$PWD/node_modules" "$tmp/b/node_modules"; } && mv "$tmp/b" "$tmp/base"
 }
+is_base() { [ "$(git rev-parse HEAD)" = "$base" ] && [ -z "$(git status --porcelain)" ]; }
 # was_red <command...>: the command fails on the base too, so its failure is old, not this
 # change's. A clean checkout of the base is the base: no second run.
 was_red() {
   [ -n "$base" ] || return 1
-  [ "$(git rev-parse HEAD)" != "$base" ] || [ -n "$(git status --porcelain)" ] || return 0
+  ! is_base || return 0
   base_tree || return 1
   ! (cd "$tmp/base" && "$@") >/dev/null 2>&1
+}
+# typecheck_new <command...>: the command (a typecheck) failed: fail the gate when it passes on the
+# base or when its errors include one the base lacks (line numbers aside, so moved code is not new).
+typecheck_new() {
+  local wst=0 new
+  [ -n "$base" ] || return 1
+  if is_base; then note "OLD FAILURE, NOT JUDGED: typecheck fails on the base. Fix it in its own ticket."; return 0; fi
+  base_tree || return 1
+  (cd "$tmp/base" && "$@") 2>&1 | sed "s#$tmp/base#$PWD#g" > "$tmp/tc-was" || wst=$?
+  [ "$wst" != 0 ] || { echo "typecheck passes on the base and fails with this change"; return 1; }
+  new="$(new_issues <(ts_errors < "$tmp/tc-was") <(ts_errors < "$tmp/tc-now"))"
+  if [ -n "$new" ]; then echo; echo "typecheck errors new with this change (the base has the others):"; echo "$new"; return 1; fi
+  note "OLD FAILURE, NOT JUDGED: typecheck fails on the base too; its errors were compared with the base's: none new. Fix it in its own ticket."
 }
 # eslint_new: ESLint errors in the changed files that the base did not have. 0 when there are none.
 eslint_lines() {  # ESLint's JSON on stdin as "path:line:col: rule message", errors only
@@ -76,19 +99,22 @@ step "lint (the repo's script; a failure counts only if the base passes it)"
 if ! has_script lint; then echo "no lint script"
 elif ! $pm run lint; then
   was_red "$pm" run lint || { [ -z "$base" ] || echo "the lint script passes on the base and fails with this change"; exit 1; }
-  echo "OLD FAILURE, NOT JUDGED: the lint script fails on the base too. Fix it in its own ticket."
-  if [ -x node_modules/.bin/eslint ]; then step "eslint (errors new in the changed files: stands in for the lint script)"; eslint_new
-  else echo "no node_modules/.bin/eslint: nothing stands in for the lint script"; fi
+  if [ -x node_modules/.bin/eslint ]; then
+    note "OLD FAILURE, NOT JUDGED: the lint script fails on the base too; eslint on the changed files (new errors only) stands in. Fix it in its own ticket."
+    step "eslint (errors new in the changed files: stands in for the lint script)"; eslint_new
+  else note "OLD FAILURE, NOT JUDGED: the lint script fails on the base too, and with no node_modules/.bin/eslint nothing stands in: this change is not linted"; fi
 fi
 
-step "typecheck (a failure counts only if the base passes it)"
+step "typecheck (errors new since the base)"
 tc=()
 if has_script typecheck; then tc=("$pm" run typecheck)
 elif [ -f tsconfig.json ] && [ -x node_modules/.bin/tsc ]; then tc=(node_modules/.bin/tsc --noEmit); fi
-if [ "${#tc[@]}" = 0 ]; then echo "no typecheck script or tsconfig.json"
-elif ! "${tc[@]}"; then
-  was_red "${tc[@]}" || { [ -z "$base" ] || echo "typecheck passes on the base and fails with this change"; exit 1; }
-  echo "OLD FAILURE, NOT JUDGED: typecheck fails on the base too. Fix it in its own ticket."
+if [ "${#tc[@]}" = 0 ]; then
+  if [ -f tsconfig.json ]; then note "tsconfig.json but no typecheck script and no node_modules/.bin/tsc: nothing typechecks this change"
+  else echo "no typecheck script or tsconfig.json"; fi
+elif ! "${tc[@]}" > "$tmp/tc-now" 2>&1; then
+  cat "$tmp/tc-now"; typecheck_new "${tc[@]}" || exit 1
+else cat "$tmp/tc-now"
 fi
 
 step "build"
@@ -105,6 +131,6 @@ case "$pm" in
   pnpm) pnpm audit --prod --audit-level high || ast=$? ;;
   yarn) yarn npm audit --environment production --severity high || ast=$? ;;
 esac
-[ "$ast" = 0 ] || echo "ADVISORY: the audit found vulnerabilities or could not run (exit $ast, above); the gate goes on. Fix them in their own ticket."
+[ "$ast" = 0 ] || note "ADVISORY: the audit found vulnerabilities or could not run (exit $ast, in the gate log); the gate goes on. Fix them in their own ticket."
 
 echo; echo "ALL CHECKS PASSED"

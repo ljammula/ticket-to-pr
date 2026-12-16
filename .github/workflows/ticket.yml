@@ -47,7 +47,10 @@ env:
   # Paths the agent may not change; AGENTS.md lists the same paths for the agent.
   # Test files and skip markers of Go, Python and Node: same patterns as local/lib/guard.sh.
   TEST_FILE: '(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?|(^|/)__tests__/[^/]*\.[cm]?[jt]sx?|(Test|Tests|IT|TestCase)\.(java|kt)|(^|/)src/test/.*\.(java|kt|scala|groovy))$'
-  SKIP_ADDED: '\bt\.Skip|pytest\.(mark\.(skip|xfail)|skip\(|xfail\(|importorskip\()|unittest\.(skip|expectedFailure)|@expectedFailure|\.skipTest\(|\b(it|test|describe|context|suite)(\.concurrent)?\.(skip|only|todo)\b|@(Disabled[A-Za-z]*|Ignore)\b|(^|[^.[:alnum:]_])[xf](it|test|describe|context)\([[:space:]]*[''"`]'
+  SKIP_ADDED: '\bt\.Skip|pytest\.(mark\.(skip|xfail)|skip\(|xfail\(|(skip|xfail)\.Exception)|unittest\.(skip|expectedFailure)|@expectedFailure|\.skipTest\(|\bSkipTest\b|\b(Skipped|XFailed)\(|\b(it|test|describe|context|suite)(\.concurrent)?\.(skip|only|todo)\b|@(Disabled[A-Za-z]*|Ignore)\b|(^|[^.[:alnum:]_])[xf](it|test|describe|context)\([[:space:]]*[''"`]'
+  # pytest hooks and plugins that can change outcomes or collection; importorskip outside a new test.
+  PYTEST_HOOK: '^(def[[:space:]]+)?pytest_(runtest_[a-z_]*|collect[a-z_]*|pycollect_[a-z_]*|ignore_collect|report_(teststatus|to_serializable|from_serializable)|make_[a-z_]*|pyfunc_call|terminal_summary|sessionfinish|cmdline_[a-z_]*|load_initial_conftests)\b|specname[[:space:]]*=[[:space:]]*.pytest_|^pytest_plugins[[:space:]]*\+?=|PYTEST_PLUGINS|\bpytest11\b'
+  IMPORTORSKIP: '\bimportorskip\b'
   PROTECTED: '^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|(GNU)?[Mm]akefile$)|(^|/)(engineering-standards\.md|design-guide/.*|\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
 
 jobs:
@@ -234,6 +237,18 @@ jobs:
           if git diff --cached -U0 -- . ':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst' | grep -E '^\+' | grep -E "$SKIP_ADDED"; then
             echo "::error::the agent added a skipped or focused test"; exit 1
           fi
+          # Trimmed added lines of a diff, without file headers.
+          added() { grep -E '^\+' | grep -vE '^\+\+\+ ' | cut -c2- | sed -E 's/^[[:space:]]+//'; }
+          new_tests=(); while IFS= read -r f; do new_tests+=(":(exclude,literal)$f"); done \
+            < <(git diff --cached --no-renames --name-only --diff-filter=A | grep -E "$TEST_FILE" || true)
+          if git diff --cached -U0 -- . ':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst' "${new_tests[@]}" | added | grep -E "$IMPORTORSKIP"; then
+            echo "::error::the agent added pytest.importorskip outside a new test file"; exit 1
+          fi
+          if git diff --cached -U0 -- '*.py' '*.toml' '*.cfg' '*.ini' | added | grep -E "$PYTEST_HOOK"; then
+            echo "::error::the agent added a pytest hook or plugin that can change test outcomes or collection"; exit 1
+          fi
+          bad="$(git diff --cached --no-renames --raw | awk '$2 == "160000"' || true)"
+          [ -z "$bad" ] || { echo "::error::the agent added or changed a submodule (gitlink): $bad"; exit 1; }
 
       - uses: actions/setup-go@v7
         with:

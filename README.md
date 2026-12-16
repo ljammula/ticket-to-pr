@@ -35,8 +35,15 @@ creates the runner's VM. With `--local` the kit stays in `.ticket-to-pr/kit/` (i
 `.git/info/exclude`; nothing is committed, no install PR); `--commit` puts it in the repo to share, as Actions
 does.
 
+**On Linux** `get.sh --local` installs nothing for you: have Docker 26 or later with the compose plugin
+(reachable without sudo: your user in the `docker` group), jq, git, gh and curl on `PATH`. There is no
+keychain the runner reads, so keep agent tokens in your environment (below). Behind a corporate proxy set
+`TP_UPSTREAM_PROXY=host:port`, and put its root certificate (`.crt`) in `$TP_HOME/ca` (default
+`~/.cache/ticket-to-pr/ca`) so the boxes trust it.
+
 Then make `scripts/check.sh` the repo's real check, prove it with `ticket-to-pr --gate-only` (until `GATE
-PASSED`) and run `ticket-to-pr doctor`. [INSTALL.md](INSTALL.md) has the steps. To hand the install to your
+PASSED`; it gates what a commit of your working tree would hold, never ignored files such as `.env`) and run
+`ticket-to-pr doctor`. `ticket-to-pr clean` removes old run folders and anything ended runs left in Docker. [INSTALL.md](INSTALL.md) has the steps. To hand the install to your
 coding agent:
 
 > Install ticket-to-pr on `<path to repo>` by following
@@ -49,6 +56,10 @@ coding agent:
 | Claude | `claude setup-token`, then `security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w` |
 | Codex | `codex login` |
 | Copilot | A fine-grained token with only **Copilot Requests**, saved as `COPILOT_GITHUB_TOKEN` the same way. Steps: top of [`local/agents/copilot.sh`](local/agents/copilot.sh). |
+
+On Linux, instead of `security`: put `export CLAUDE_CODE_OAUTH_TOKEN=<token>` (or `COPILOT_GITHUB_TOKEN`) in
+`~/.config/ticket-to-pr.env` with an editor, `chmod 600` it, and source it from `~/.bashrc`. `ticket-to-pr
+doctor` prints the same steps.
 
 ## Run a ticket
 

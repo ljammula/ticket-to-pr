@@ -17,6 +17,22 @@ changed_tests() {
   git -C "$1" diff --no-renames --name-only --diff-filter=AM "$2" "$3" | grep -E "$TEST_FILE" || true
 }
 
+# Files a test may read that the change adds (data, fixtures, snapshots) go into the base tree too:
+# without them a test fails on base for want of its own fixture, not of the change. Not these:
+# the stack's code and build files, and the runner's own settings.
+CODE_FILE='\.(go|py|pyi|pyx|pxd|[cm]?[jt]sx?|java|kt|kts|scala|groovy|rs|rb|php|c|h|cc|cpp|hpp|cs|swift|vue|svelte|sh)$|(^|/)(go\.(mod|sum|work)|package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-(lock|workspace)\.yaml|bun\.lockb?|pyproject\.toml|setup\.cfg|requirements[^/]*\.txt|uv\.lock|poetry\.lock|Pipfile(\.lock)?|Cargo\.(toml|lock)|tsconfig[^/]*\.json|\.babelrc|babel\.config\.[^/]*|[^/]*\.config\.[cm]?[jt]s|pytest\.ini|tox\.ini|\.npmrc|\.yarnrc(\.yml)?|\.(python|node)-version|\.nvmrc|\.tool-versions)$|^\.ticket-to-pr/'
+
+# red_tree <work> <base> <tree> <dir> <test files>: the base commit in <dir>, with the change's test
+# files and the non-code files it adds.
+red_tree() {
+  local work="$1" base="$2" tree="$3" dir="$4" files="$5" f
+  git -C "$work" archive "$base" | tar -x -C "$dir"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    mkdir -p "$dir/$(dirname "$f")"; git -C "$work" show "$tree:$f" > "$dir/$f"
+  done < <(printf '%s\n' "$files"; git -C "$work" diff --no-renames --name-only --diff-filter=A "$base" "$tree" | grep -vE "$TEST_FILE|$CODE_FILE")
+}
+
 # go_test_cmd <dir> <red: 0|1> <files...>: go test on the files' packages, run from each file's
 # nearest go.mod (a nested module is not a package of the root one). With red=1: -json, and only
 # the tests the files define. Fails unless every file is Go and inside a module.
@@ -62,8 +78,24 @@ test_cmd() {
   if [ -f "$dir/pyproject.toml" ] || [ -f "$dir/setup.py" ] || ls "$dir"/requirements*.txt >/dev/null 2>&1; then
     printf 'if [ -f uv.lock ]; then uv sync -q --frozen --all-extras --all-groups; else uv venv -q --allow-existing .venv && { uv pip install -q -e ".[dev,test,tests]" || uv pip install -q -e .; }; fi; . .venv/bin/activate; python -c "import pytest" 2>/dev/null || uv pip install -q pytest; python -m pytest -q -p no:cacheprovider %s' "$*"; return
   fi
-  if [ -f "$dir/package.json" ]; then printf 'npm ci --ignore-scripts -s && npm test -s -- %s' "$*"; return; fi
+  if [ -f "$dir/package.json" ]; then node_test_cmd "$dir" "$*"; return; fi
   return 1
+}
+
+# node_test_cmd <dir> <files>: install with the repo's package manager (its lockfile says which;
+# pnpm and yarn through the image's corepack), then its test script on the files.
+node_test_cmd() {
+  local pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '
+  if [ -f "$1/pnpm-lock.yaml" ]; then
+    printf '%spnpm install --frozen-lockfile --ignore-scripts && pnpm test %s' "$pre" "$2"
+  elif [ -f "$1/yarn.lock" ]; then
+    # Yarn 1 and Yarn 2+ spell a frozen install and no scripts differently.
+    printf '%sif yarn --version | grep -q "^1\\."; then yarn install --frozen-lockfile --ignore-scripts; else YARN_ENABLE_SCRIPTS=false yarn install --immutable; fi && yarn test %s' "$pre" "$2"
+  elif [ -f "$1/package-lock.json" ] || [ -f "$1/npm-shrinkwrap.json" ]; then
+    printf 'npm ci --ignore-scripts -s && npm test -s -- %s' "$2"
+  else
+    printf 'npm install --ignore-scripts --no-audit --no-fund -s && npm test -s -- %s' "$2"
+  fi
 }
 
 # red_on_base <work> <base> <tree> <run> <net> [docker args...]: prints one line:
@@ -75,14 +107,11 @@ test_cmd() {
 #                  error, no test result): not judged; red_note says so on the PR
 red_on_base() {
   local work="$1" base="$2" tree="$3" run="$4" net="$5"; shift 5
-  local files dir="$run/redbase" f cmd status=0
+  local files dir="$run/redbase" cmd status=0
   files="$(changed_tests "$work" "$base" "$tree")"
   [ -n "$files" ] || { echo none; return; }
   rm -rf "$dir" "$run/redbase-junit.xml"; mkdir -p "$dir"
-  git -C "$work" archive "$base" | tar -x -C "$dir"
-  while IFS= read -r f; do
-    mkdir -p "$dir/$(dirname "$f")"; git -C "$work" show "$tree:$f" > "$dir/$f"
-  done <<< "$files"
+  red_tree "$work" "$base" "$tree" "$dir" "$files"
   # shellcheck disable=SC2086  # one test path per word: the repo's own file names
   if [ -f "$dir/.ticket-to-pr/test-cmd" ] || ! cmd="$(go_test_cmd "$dir" 1 $files)"; then
     cmd="$(test_cmd "$dir" $files)" || { rm -rf "$dir"; echo "unknown (no test command)"; return; }
@@ -108,8 +137,9 @@ red_judge() {
               grep -oE "(has no attribute|cannot import name|NameError: name) '[A-Za-z_][A-Za-z0-9_]*'" "$log" | sed -E "s/.* '//; s/'\$//"
               grep -oE "No module named '[A-Za-z_][A-Za-z0-9_.]*'" "$log" | sed -E "s/.* '//; s/'\$//; s/^/module:/"
             } | sort -u)"
-  # A test that ran and failed: go test (text or -json), pytest's report, jest, vitest, mocha.
-  if grep -qE '"Action":"fail"[^}]*"Test":"|^[[:space:]]*--- FAIL: |Tests:?[[:space:]]+[0-9]+ failed|[0-9]+ failing' "$log" \
+  # A test that ran and failed: go test (text or -json), pytest's report, jest, vitest, mocha,
+  # node:test's summary and TAP ("ℹ fail 1", "# fail 1", "not ok 1").
+  if grep -qE '"Action":"fail"[^}]*"Test":"|^[[:space:]]*--- FAIL: |Tests:?[[:space:]]+[0-9]+ failed|[0-9]+ failing|^(ℹ|#) fail [1-9]|^[[:space:]]*not ok [0-9]' "$log" \
      || { [ -f "$junit" ] && grep -q '<failure' "$junit"; }; then failed=1; fi
   if [ -n "$names" ]; then
     code="$(git -C "$work" diff --no-renames --name-only "$base" "$tree" | grep -vE "$TEST_FILE" || true)"

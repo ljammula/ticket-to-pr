@@ -38,10 +38,14 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 
 - Repos call the workflows at `@v2`; `v1` is frozen. A change reaches every repo when the `v2`
   tag moves, so nothing moves `v2` without the proof below.
-- The guard patterns (protected paths, test files, skip markers) exist twice: `local/lib/guard.sh`
-  and `env:` in `.github/workflows/ticket.yml`; `tests/install.sh` checks they match. Change both
-  together. The local guard also refuses `.gitattributes`, `.gitmodules`, new symlinks and runner
-  settings that drop tests, and prints `guard_warnings`; the Actions guard does not yet.
+- The guard patterns (protected paths, test files, skip markers, pytest hooks and plugins,
+  `importorskip`) exist twice: `local/lib/guard.sh` and `env:` in `.github/workflows/ticket.yml`;
+  `tests/install.sh` checks they match. Change both together. Both guards refuse protected paths,
+  deleted tests, skip markers, pytest hooks that change outcomes or collection, pytest plugins
+  (`pytest11`, `pytest_plugins`), `importorskip` outside a new test file, and gitlinks. Only the
+  local guard also refuses `.gitattributes`, `.gitmodules`, new symlinks, runner settings that drop
+  tests, build constraints on Go tests and an existing test made to return first, and prints
+  `guard_warnings` (changed test lines, hooks, runner config, lockfiles); the Actions guard does not.
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and
   only `publish` holds `TICKET_BOT_TOKEN`; locally the container holds only the agent's own sign-in.
   Keep it that way.
