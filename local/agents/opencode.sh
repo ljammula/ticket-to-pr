@@ -49,11 +49,16 @@ agent_command() {  # agent_command <prompt>
 }
 
 # agent_usage <log>: the tokens and cost in opencode run --format json's step_finish events
-# (summed), for local/lib/spend.sh. A model with no price in the config costs 0 there.
+# (summed), for local/lib/spend.sh. A model with no price in the config costs 0 there. The box wrote
+# the log, of any size: only its last GiB is read (a longer log's earlier steps are not counted), in
+# lines of at most 8 MiB, only those that can hold the event reach jq, and jq sums as it reads.
 agent_usage() {
-  jq -R -n -r '[inputs | fromjson? | objects | select(.type == "step_finish") | .part | objects] | select(length > 0)
-    | def n(f): [.[] | try f catch empty | numbers | select(. >= 0)] | if length > 0 then add else "-" end;
-    [n(.tokens.input), n(.tokens.output), n(.tokens.cache.read), n(.tokens.cache.write), n(.cost)] | @tsv' "$1"
+  tail -c 1073741824 "$1" | LC_ALL=C fold -b -w 8388608 | LC_ALL=C grep -aF '"step_finish"' | jq -R -n -r \
+   'def v(f): [(try f catch empty) | numbers | select(. >= 0)] | add;
+    def plus($a; $b): if $b == null then $a elif $a == "-" then $b else $a + $b end;
+    def sum(f): reduce f as $x (null; [(. // [$x[] | "-"]), $x] | transpose | map(plus(.[0]; .[1])));
+    sum(inputs | fromjson? | objects | select(.type == "step_finish") | .part | objects
+      | [v(.tokens.input), v(.tokens.output), v(.tokens.cache.read), v(.tokens.cache.write), v(.cost)]) | values | @tsv'
 }
 
 # A .config the box made a link (to this Mac's ~/.config) is never removed through (local/lib/egress.sh).

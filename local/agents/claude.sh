@@ -31,12 +31,16 @@ agent_command() {  # agent_command <prompt>
 }
 
 # agent_usage <log>: the spend in claude -p --output-format json's result line (usage and
-# total_cost_usd; summed if the log holds several), for local/lib/spend.sh. Numbers only.
+# total_cost_usd; summed if the log holds several), for local/lib/spend.sh. Numbers only. The box
+# wrote the log, of any size: only its last GiB is read, in lines of at most 8 MiB, only those that
+# can hold a result reach jq, and jq sums as it reads (the result line ends the log).
 agent_usage() {
-  jq -R -n -r '[inputs | fromjson? | objects | select(.type == "result")] | select(length > 0)
-    | def n(f): [.[] | try f catch empty | numbers | select(. >= 0)] | if length > 0 then add else "-" end;
-    [n(.usage.input_tokens), n(.usage.output_tokens), n(.usage.cache_read_input_tokens),
-     n(.usage.cache_creation_input_tokens), n(.total_cost_usd)] | @tsv' "$1"
+  tail -c 1073741824 "$1" | LC_ALL=C fold -b -w 8388608 | LC_ALL=C grep -aF '"result"' | jq -R -n -r \
+   'def v(f): [(try f catch empty) | numbers | select(. >= 0)] | add;
+    def plus($a; $b): if $b == null then $a elif $a == "-" then $b else $a + $b end;
+    def sum(f): reduce f as $x (null; [(. // [$x[] | "-"]), $x] | transpose | map(plus(.[0]; .[1])));
+    sum(inputs | fromjson? | objects | select(.type == "result") | [v(.usage.input_tokens), v(.usage.output_tokens),
+      v(.usage.cache_read_input_tokens), v(.usage.cache_creation_input_tokens), v(.total_cost_usd)]) | values | @tsv'
 }
 
 agent_finish() {  # agent_finish <home> <run>
