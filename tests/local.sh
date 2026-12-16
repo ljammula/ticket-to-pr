@@ -325,6 +325,12 @@ check "dispatch: update --check" "$(stub_sub "$dr" update --check)" "update|$dr|
 check "dispatch: uninstall, repo named" "$(stub_sub "$TMP" uninstall "$dr")" "uninstall|$dr|0"
 has   "dispatch: --check alone is refused" "$(stub_sub "$dr" --check T-001)" "--check goes with update or uninstall"
 has   "dispatch: doctor takes no ticket" "$(stub_sub "$dr" doctor T-001)" "usage: ticket-to-pr doctor"
+for flag in "--agent|a name" "--model|a model name"; do
+  out="$(stub_sub "$dr" "${flag%%|*}")"; st=$?
+  has   "dispatch: ${flag%%|*} with no value is named" "$out" "error: ${flag%%|*} takes ${flag#*|}"
+  check "dispatch: ${flag%%|*} with no value exits 1" "$st" 1
+  case "$out" in *unbound*) fail "dispatch: ${flag%%|*} with no value is not an unbound variable" ;; *) ok "dispatch: ${flag%%|*} with no value is not an unbound variable" ;; esac
+done
 
 # A plan left waiting is counted apart from a done ticket, and its next steps are the short command.
 cr="$(cd "$TMP" && pwd -P)/count-repo"; git init -q "$cr"; mkdir -p "$cr/scripts" "$cr/backlog"
