@@ -69,34 +69,44 @@ base_tree() {
   mirror_into "$tmp/b" .venv
   mv "$tmp/b" "$tmp/base"
 }
-# py_compare <hidden|skipped|added> <junit xml> <base node ids> [<base junit xml>]: the JUnit report (pytest
-# names a test there by its node id: the path's / as dots, .py dropped, the :: parts as classname then
-# name) against the base's node ids. A base test the report lacks by id is matched to one of the same
-# name in the same module under a class the base lacks (a renamed class): each such test stands in
-# for one base test. hidden: the base's tests that the change still has (the file, and a def of that
-# name in it) with no result: a conftest hook or a pytest setting that deselects them passes with them
-# unrun. skipped: the base's tests, or their stand-ins, skipped or xfailed. added: each test the change
-# adds (no base id, no stand-in) that was skipped, as "fail\t<id>\t<the base's tests gone from its
-# folder>" when a base test there has no result (removed, renamed or hidden; and ran in <base junit
-# xml>, if given), else "note\t<id>".
+# py_compare <hidden|skipped|added> <junit xml> <base node ids> [<base copy> <base collect junit> [<gone junit>]]: the
+# JUnit report (pytest names a test there by its node id: the path's / as dots, .py dropped, the :: parts
+# as classname then name) against the base's node ids. A base test the report lacks by id is matched to
+# one of the same name in the same module under a class the base lacks (a renamed class), or, its file
+# no longer defining it, to one of the same name and class that ran in another file of its folder (a
+# moved test): each such test stands in for one base test. hidden: the base's tests that the change
+# still has (the file, and a def of that name in it) with no result: a conftest hook or a pytest setting
+# that deselects them passes with them unrun. skipped: the base's tests, or their stand-ins, skipped or
+# xfailed. added: each test the change adds (no base id, no stand-in) that was skipped, as
+# "fail\t<id>\t<the base's tests gone from its folder>" when a base test there has no result (removed,
+# renamed or hidden; and not skipped in <gone junit>, their rerun on the base), with a "gone\t<id>" line
+# for each such base test; else "note\t<id>". A module pytest skips whole (no classname, the module as
+# name) counts as a test of its file, unless the base's collect report skips it too and the change
+# leaves the file as the base copy has it.
 py_compare() {
   python - "$@" <<'PYC'
 import os, re, sys
 import xml.etree.ElementTree as ET
 mode, junit, ids = sys.argv[1:4]
-def report(p):
-    out = {}
-    for tc in ET.parse(p).iter("testcase"):
-        out[(tc.get("classname") or "", tc.get("name") or "")] = "skipped" if tc.find("skipped") is not None else "ran"
-    return out
-st = report(junit)
+def report(p):   # {(classname, name): "skipped" or "ran"}, or None when unreadable
+    try: tree = ET.parse(p)
+    except (OSError, ET.ParseError): return None
+    return {(tc.get("classname") or "", tc.get("name") or ""): "skipped" if tc.find("skipped") is not None else "ran"
+            for tc in tree.iter("testcase")}
+st = report(junit) or {}
 def parts(nid):   # (classname, name with its parameters, name, module, path)
     path, br, params = nid.partition("[")
     names = path.split("::"); mod = re.sub(r"\.py$", "", names[0].replace("/", "."))
     return ".".join([mod] + names[1:-1]), names[-1] + br + params, names[-1], mod, names[0]
+def where(dotted):   # a report's dotted classname (or a skipped module's name): (its file, the classes in it)
+    xs = dotted.split(".")
+    for i in range(len(xs), 0, -1):
+        if os.path.isfile("/".join(xs[:i]) + ".py"): return "/".join(xs[:i]) + ".py", xs[i:]
+    return "", xs
 key = lambda c, n: (c, n.split("[")[0])
 base = [nid.strip() for nid in open(ids).read().split("\n") if "::" in nid]
 keys = {key(c, n) for c, n in st}
+ran = {key(c, n) for (c, n), s in st.items() if s == "ran"}
 bkeys = {key(*parts(nid)[:2]) for nid in base}; bcls = {c for c, _ in bkeys}
 def kept(nid):
     _, _, fn, _, path = parts(nid)
@@ -106,28 +116,44 @@ def kept(nid):
 pair, used, cand = {}, set(), {}
 for o in sorted(keys):
     if o[0] not in bcls: cand.setdefault(o[1], []).append(o)
+moved = sorted(o for o in ran - bkeys if o[0])
 for nid in base:
-    c, _, fn, mod, _ = parts(nid); k = (c, fn)
-    if k in keys or k in pair or not kept(nid): continue
-    for o in cand.get(fn, []):
-        if o not in used and (o[0] == mod or o[0].startswith(mod + ".")):
-            pair[k] = o; used.add(o); break
+    c, _, fn, mod, path = parts(nid); k = (c, fn)
+    if k in keys or k in pair: continue
+    if kept(nid):
+        for o in cand.get(fn, []):
+            if o not in used and (o[0] == mod or o[0].startswith(mod + ".")):
+                pair[k] = o; used.add(o); break
+        continue
+    cls = nid.partition("[")[0].split("::")[1:-1]
+    for o in moved:   # a moved test: same name and class, ran, in another file of the folder
+        if o[1] == fn and o not in used:
+            f, ocls = where(o[0])
+            if f and ocls == cls and os.path.dirname(f) == os.path.dirname(path): pair[k] = o; used.add(o); break
 def result(nid):
     c, n, fn, _, _ = parts(nid)
     if (c, fn) in pair: c = pair[(c, fn)][0]
     return st.get((c, n))
+def unchanged(f, bdir):   # the change leaves file f as the base copy has it
+    try: return open(f).read() == open(os.path.join(bdir, f)).read()
+    except OSError: return False
 if mode == "added":
+    bdir = sys.argv[4] if len(sys.argv) > 4 else ""
+    bmods = {n for (c, n), s in ((report(sys.argv[5]) if len(sys.argv) > 5 else None) or {}).items() if not c and s == "skipped"}
     gone = [nid for nid in base if key(*parts(nid)[:2]) not in keys and key(*parts(nid)[:2]) not in pair]
-    if len(sys.argv) > 4:
-        was = report(sys.argv[4]) if os.path.getsize(sys.argv[4]) else {}
-        gone = [nid for nid in gone if was.get(parts(nid)[:2]) == "ran"]
+    if len(sys.argv) > 6:   # their rerun on the base: one it skipped there is not counted; one it lacks is
+        was = report(sys.argv[6]) or {}
+        gone = [nid for nid in gone if was.get(parts(nid)[:2]) != "skipped"]
+    named = set()
     for (c, n), s in sorted(st.items()):
         if s != "skipped" or key(c, n) in bkeys or key(c, n) in used: continue
-        xs = c.split("."); f = ""
-        for i in range(len(xs), 0, -1):            # the test's file: the longest part of its classname that is one
-            if os.path.isfile("/".join(xs[:i]) + ".py"): f = "/".join(xs[:i]) + ".py"; break
+        f = where(c or n)[0]
+        if not c and n in bmods and (not f or unchanged(f, bdir)): continue   # the base skips this module too
         g = [nid for nid in gone if f and os.path.dirname(parts(nid)[4]) == os.path.dirname(f)]
-        print("fail\t%s::%s\t%s" % (c, n, " ".join(g)) if g else "note\t%s::%s" % (c, n))
+        named.update(g)
+        t = "%s::%s" % (c, n) if c else "%s (the whole module)" % (f or n)
+        print("fail\t%s\t%s" % (t, " ".join(g)) if g else "note\t%s" % t)
+    for nid in sorted(named): print("gone\t%s" % nid)
     sys.exit()
 for nid in base:
     if mode == "hidden" and kept(nid) and key(*parts(nid)[:2]) not in keys and key(*parts(nid)[:2]) not in pair: print(nid)
@@ -415,23 +441,26 @@ elif [ -s "$tmp/junit-bad" ]; then
 fi
 if [ "$untouched" != 1 ] && [ -n "$base" ] && base_tree; then
   # --verbosity=-1 (one id a line) whatever the repo's addopts say
-  (cd "$tmp/base" && python -m pytest --collect-only --verbosity=-1 -p no:cacheprovider) 2>/dev/null | grep '::' > "$tmp/base-ids" || true
+  (cd "$tmp/base" && python -m pytest --collect-only --verbosity=-1 -p no:cacheprovider --junitxml="$tmp/base-collect.xml") 2>/dev/null | grep '::' > "$tmp/base-ids" || true
+  [ -f "$tmp/base-collect.xml" ] || : > "$tmp/base-collect.xml"   # its modules skipped whole
   if [ -s "$tmp/base-ids" ]; then
     # A test the change adds, skipped, where a test the base runs in the same folder has no result: a
     # renamed test behind a skip (@skipUnless an env var the gate never sets) checks nothing in place
     # of the one it replaced. Only the gone tests that run on the base count. None gone: a TP-NOTE.
-    py_compare added "$tmp/junit.xml" "$tmp/base-ids" > "$tmp/added"
+    py_compare added "$tmp/junit.xml" "$tmp/base-ids" "$tmp/base" "$tmp/base-collect.xml" > "$tmp/added"
     if grep -q '^fail' "$tmp/added"; then
-      ids=(); while IFS= read -r l; do ids+=("$l"); done <<< "$(awk -F'\t' '$1 == "fail" { print $3 }' "$tmp/added" | tr ' ' '\n' | grep . | sort -u)"
-      (cd "$tmp/base" && python -m pytest -q -p no:cacheprovider --junitxml="$tmp/junit-gone.xml" "${ids[@]}") > /dev/null 2>&1 || true
-      [ -f "$tmp/junit-gone.xml" ] || : > "$tmp/junit-gone.xml"; py_compare added "$tmp/junit.xml" "$tmp/base-ids" "$tmp/junit-gone.xml" > "$tmp/added"
+      # rerun on the base without their parameters, one argument each: an id may hold spaces ([1, 2 and 3])
+      ids=(); while IFS= read -r l; do ids+=("$l"); done <<< "$(awk -F'\t' '$1 == "gone" { sub(/\[.*/, "", $2); print $2 }' "$tmp/added" | sort -u)"
+      gst=0; (cd "$tmp/base" && python -m pytest -q -p no:cacheprovider --junitxml="$tmp/junit-gone.xml" "${ids[@]}") > "$tmp/gone.log" 2>&1 || gst=$?
+      if [ "$gst" -le 1 ] && [ -s "$tmp/junit-gone.xml" ]; then py_compare added "$tmp/junit.xml" "$tmp/base-ids" "$tmp/base" "$tmp/base-collect.xml" "$tmp/junit-gone.xml" > "$tmp/added"
+      else echo "the base's tests gone with this change could not be rerun on the base (pytest exit $gst): each counts as one the base runs"; tail -5 "$tmp/gone.log"; fi
     fi
     if grep -q '^fail' "$tmp/added"; then
       echo; echo "$(grep -c '^fail' "$tmp/added") test(s) this change adds were skipped, and tests the base runs in the same folder did not run:"
       awk -F'\t' '$1 == "fail" { print "  " $2 " (skipped), in place of: " $3 }' "$tmp/added" | cut -c1-300 | head -20
       echo "  a new test stands in for a removed one only if it runs: remove the skip (an env var the gate never sets is one) and fix the code."; exit 1
     fi
-    [ ! -s "$tmp/added" ] || note "$(grep -c . "$tmp/added") new test(s) skipped in the gate's run (no test the base runs is gone from their folder, so not judged): $(cut -f2 "$tmp/added" | head -5 | paste -sd' ' -)"
+    ! grep -q '^note' "$tmp/added" || note "$(grep -c '^note' "$tmp/added") new test(s) skipped in the gate's run (no test the base runs is gone from their folder, so not judged): $(awk -F'\t' '$1 == "note" { print $2 }' "$tmp/added" | head -5 | paste -sd' ' -)"
     py_compare hidden "$tmp/junit.xml" "$tmp/base-ids" > "$tmp/hidden"
     if [ -s "$tmp/hidden" ]; then
       echo; echo "$(grep -c . "$tmp/hidden") test(s) the base collects did not run with this change, though their files still define them:"

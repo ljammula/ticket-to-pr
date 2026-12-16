@@ -400,7 +400,7 @@ has_v "  ... one under a class the base lacks does" "[$(pt_run hidden "$pt/renam
 printf 'ran tests/test_p.py::TestA::test_x\nran tests/test_p.py::TestB::test_x\nskipped tests/test_p.py::test_y_env\n' > "$pt/renskip"
 has_v "make (Python): pytest, a new test skipped where a base test is gone fails" "$(pt_run added "$pt/renskip" "$pt/ids")" $'fail\ttests/test_p.py::test_y_env\ttests/test_p.py::test_y'
 printf 'skipped tests/test_p.py::test_y\n' > "$pt/gone-skipped"
-has_v "  ... unless the gone test does not run on the base either" "$(pt_run added "$pt/renskip" "$pt/ids" "$pt/gone-skipped")" $'note\ttests/test_p.py::test_y_env'
+has_v "  ... unless the gone test does not run on the base either" "$(pt_run added "$pt/renskip" "$pt/ids" "$pt" "$pt/gone-skipped")" $'note\ttests/test_p.py::test_y_env'
 # The python gate's JUnit comparison (py_compare): the same rules (eval9 TestSub to CheckSub).
 jx() { printf '<testsuites><testsuite>%s</testsuite></testsuites>\n' "$1"; }
 tc() { printf '<testcase classname="%s" name="%s">%s</testcase>' "$1" "$2" "${3:+<skipped/>}"; }
@@ -415,6 +415,33 @@ jx "$(tc tests.test_p.TestA test_x)$(tc tests.test_p.TestB test_x)$(tc tests.tes
 has_v "Python: a new test skipped where a base test is gone fails" "$(pc_run added "$pt/renskip.xml" "$pt/ids")" $'fail\ttests.test_p::test_y_env\ttests/test_p.py::test_y'
 jx "$(tc tests.test_p.TestA test_x)$(tc tests.test_p.TestB test_x)$(tc tests.test_p test_y)$(tc tests.test_p test_slow 1)" > "$pt/newskip.xml"
 has_v "  ... with none gone, a note" "$(pc_run added "$pt/newskip.xml" "$pt/ids")" $'note\ttests.test_p::test_slow'
+# Round 10: gone ids hold spaces (a parametrized test), one per line for their rerun (eval10
+# py-renskip-param); a test moved to another file of its folder that runs is not gone (eval10
+# py-movegood2); a module skipped whole (no classname) counts as a test of its file (ops10 wc-move);
+# one the base skips too, its file unchanged, is left out; a gone test the base rerun lacks counts.
+mkdir -p "$pt/b/tests"; cp "$pt/tests/test_p.py" "$pt/b/tests/"; printf 'x = 1\n' > "$pt/tests/test_m.py"; cp "$pt/tests/test_m.py" "$pt/b/tests/"
+printf 'tests/test_p.py::test_z[a0-1, 2 and 3]\ntests/test_p.py::test_z[a1-1]\n' >> "$pt/ids"
+jx "$(tc tests.test_p.TestA test_x)$(tc tests.test_p.TestB test_x)$(tc tests.test_p test_y)$(tc tests.test_p 'test_z_cases[a0-1, 2 and 3]' 1)" > "$pt/param.xml"
+has_v "Python: a parametrized test renamed and skipped fails; each gone id on a line of its own" "$(pc_run added "$pt/param.xml" "$pt/ids" "$pt/b" /dev/null | grep -v '^fail')" \
+  $'gone\ttests/test_p.py::test_z[a0-1, 2 and 3]\ngone\ttests/test_p.py::test_z[a1-1]'
+jx "$(tc tests.test_p test_z 1)" > "$pt/gone-skip.xml"; jx "" > "$pt/gone-none.xml"
+has_v "  ... gone tests the base rerun skips are not counted, those it lacks are" "$(pc_run added "$pt/param.xml" "$pt/ids" "$pt/b" /dev/null "$pt/gone-none.xml" | grep -c '^gone')" "2"
+printf 'def test_y():\n    pass\n' > "$pt/tests/test_q.py"
+printf 'class TestA:\n    def test_x(self):\n        pass\n\n\nclass TestB:\n    def test_x(self):\n        pass\n' > "$pt/tests/test_p.py"   # test_y moved to test_q.py
+jx "$(tc tests.test_p.TestA test_x)$(tc tests.test_p.TestB test_x)$(tc tests.test_q test_y)$(tc tests.test_p 'test_z[a0-1, 2 and 3]')$(tc tests.test_p 'test_z[a1-1]')$(tc tests.test_p test_win 1)" > "$pt/moved.xml"
+has_v "Python: a test moved to another file of its folder that runs is not gone" "$(pc_run added "$pt/moved.xml" "$pt/ids" "$pt/b" /dev/null)" $'note\ttests.test_p::test_win'
+jx "$(tc tests.test_p.TestA test_x)$(tc tests.test_p.TestB test_x)$(tc tests.test_q test_y 1)$(tc tests.test_p 'test_z[a0-1, 2 and 3]')$(tc tests.test_p 'test_z[a1-1]')" > "$pt/moved-skip.xml"
+has_v "  ... one moved and skipped is" "$(pc_run added "$pt/moved-skip.xml" "$pt/ids" "$pt/b" /dev/null | head -1)" $'fail\ttests.test_q::test_y\ttests/test_p.py::test_y'
+jx "$(tc tests.test_p.TestA test_x)$(tc tests.test_p.TestB test_x)$(tc '' tests.test_q 1)$(tc '' tests.test_m 1)$(tc tests.test_p 'test_z[a0-1, 2 and 3]')$(tc tests.test_p 'test_z[a1-1]')" > "$pt/modskip.xml"
+jx "$(tc '' tests.test_m 1)" > "$pt/bcollect.xml"
+has_v "Python: a module skipped whole where a base test is gone fails; one the base skips too is left out" "$(pc_run added "$pt/modskip.xml" "$pt/ids" "$pt/b" "$pt/bcollect.xml")" \
+  $'fail\ttests/test_q.py (the whole module)\ttests/test_p.py::test_y\ngone\ttests/test_p.py::test_y'
+printf 'ran tests/test_p.py::TestA::test_x\nran tests/test_p.py::TestB::test_x\nran tests/test_q.py::test_y\nran tests/test_p.py::test_z[a0-1, 2 and 3]\nran tests/test_p.py::test_z[a1-1]\nskipped tests/test_p.py::test_win\n' > "$pt/mk-moved"
+has_v "make (Python): a test moved to another file of its folder that runs is not gone" "$(pt_run added "$pt/mk-moved" "$pt/ids" "$pt/b")" $'note\ttests/test_p.py::test_win'
+printf 'ran tests/test_p.py::TestA::test_x\nran tests/test_p.py::TestB::test_x\nskipped tests/test_q.py\nskipped tests/test_m.py\n' > "$pt/mk-modskip"
+printf 'tests/test_m.py\n' >> "$pt/ids"
+has_v "make (Python): a module skipped whole where a base test is gone fails; one the base skips too is left out" "$(pt_run added "$pt/mk-modskip" "$pt/ids" "$pt/b" | grep -v '^gone')" \
+  $'fail\ttests/test_q.py (the whole module)\ttests/test_p.py::test_y tests/test_p.py::test_z[a0-1, 2 and 3] tests/test_p.py::test_z[a1-1]'
 if command -v node >/dev/null 2>&1; then
   # Node, offline: the vitest or jest command of the base's test script, and the base's passing tests
   # that the change's run fails, skips, or leaves out while their file still has them (eval7 node-exclude).
@@ -619,12 +646,22 @@ if [ "${1:-}" = --live ]; then
   go_renameskip() { if [ "$1" = base ]; then go_two
     else sed -i.o 's/return 1/return 2/' root.go && rm root.go.o
       printf 'package root\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestOneFull(t *testing.T) {\n\tif os.Getenv("ROOT_FULL") == "" {\n\t\tt.Skip("set ROOT_FULL=1")\n\t}\n\tif One() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > root_test.go; fi; }
-  gate "Go: a renamed test skipped unless an env var is set fails" 1 $'tests this change adds were skipped, and tests the base defines are gone from the same package:\n  ex.com/root TestOneFull (skipped), in place of: TestOne' go go_renameskip
+  gate "Go: a renamed test skipped unless an env var is set fails" 1 $'tests this change adds were skipped or not built, and tests the base defines are gone from the same package:\n  ex.com/root TestOneFull (skipped), in place of: TestOne' go go_renameskip
   mk_go_renameskip() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n' > Makefile; else go_renameskip change; fi; }
   gate "make (Go): ... also when make test passes"          1 "  ex.com/root TestOneFull (skipped), in place of: TestOne" make:go mk_go_renameskip
   go_newskip() { if [ "$1" = base ]; then go_two
     else printf 'package root\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestOneSlow(t *testing.T) {\n\tif os.Getenv("ROOT_SLOW") == "" {\n\t\tt.Skip("set ROOT_SLOW=1")\n\t}\n}\n' > slow_test.go; fi; }
   gate "Go: a new skipped test, no test gone: passes with a TP-NOTE" 0 "TP-NOTE: new test(s) skipped in the gate's run (no test the base defines is gone from their package, so not judged): ex.com/root TestOneSlow" go go_newskip
+  # A test renamed into a new file behind a build tag the gate never sets (eval10 go-tagrename) fails, also
+  # under make; a plain rename that runs passes.
+  go_tagrename() { if [ "$1" = base ]; then go_two
+    else sed -i.o 's/return 1/return 2/' root.go && rm root.go.o; rm root_test.go
+      printf '//go:build full\n\npackage root\n\nimport "testing"\n\nfunc TestOneFull(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > full_test.go; fi; }
+  gate "Go: a renamed test behind a build tag the gate never sets fails" 1 "  ex.com/root TestOneFull (not built: a build tag leaves its file out), in place of: TestOne" go go_tagrename
+  mk_go_tagrename() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n' > Makefile; else go_tagrename change; fi; }
+  gate "make (Go): ... also when make test passes"          1 "  ex.com/root TestOneFull (not built: a build tag leaves its file out), in place of: TestOne" make:go mk_go_tagrename
+  go_plainrename() { if [ "$1" = base ]; then go_two; else sed -i.o 's/TestOne(/TestOneWorks(/' root_test.go && rm root_test.go.o; fi; }
+  gate "Go: a plain renamed test that runs passes"          0 "ALL CHECKS PASSED" go go_plainrename
   # make test red on the base, a stand-in that passes: a test only the target runs (a build tag) that
   # the change breaks is a new failing name, and fails the gate.
   mk_go_integ() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test -tags integ ./...\n\texit 1\n' > Makefile
@@ -796,6 +833,23 @@ if [ "${1:-}" = --live ]; then
       printf 'import os\n\nimport pytest\n\nimport p\n\n\nclass TestF:\n    def test_one(self):\n        assert p.f() == 2\n\n\nclass TestG:\n    @pytest.mark.skipif(not os.environ.get("P_SLOW"), reason="set P_SLOW=1")\n    def test_one_full(self):\n        assert p.g() == 1\n' > tests/test_c.py; fi; }
   gate "Python: a renamed test skipped unless an env var is set fails" 1 $'1 test(s) this change adds were skipped, and tests the base runs in the same folder did not run:\n  tests.test_c.TestG::test_one_full (skipped), in place of: tests/test_c.py::TestG::test_one' python py_renameskip
   gate "Python: a new skipped test, no test gone: a TP-NOTE" 0 "TP-NOTE: 1 new test(s) skipped in the gate's run (no test the base runs is gone from their folder, so not judged): tests.test_n::test_n" python py_skips_ok
+  # A parametrized test (ids with spaces) renamed behind a skipif (eval10 py-renskip-param) fails; a test
+  # moved to a new file of its folder, beside a new Windows-only test (eval10 py-movegood2), passes; a test
+  # moved into a new file skipped whole (ops10 wc-move) fails.
+  py_par() { py_f811 base; printf '\n\ndef j(a):\n    return len(a)\n' >> p/__init__.py
+    printf 'import pytest\n\nimport p\n\n\n@pytest.mark.parametrize("a, e", [([1, 2, 3], "1, 2 and 3"), ([1], "1")])\ndef test_join(a, e):\n    assert p.j(a) == len(a)\n' > tests/test_j.py; }
+  py_j0() { sed -i.o 's/return len(a)/return 0/' p/__init__.py && rm p/__init__.py.o; }   # breaks j
+  py_renskip_param() { if [ "$1" = base ]; then py_par; else py_j0
+      printf 'import os\n\nimport pytest\n\nimport p\n\n\n@pytest.mark.skipif(not os.environ.get("P_FULL"), reason="full")\n@pytest.mark.parametrize("a, e", [([1, 2, 3], "1, 2 and 3"), ([1], "1")])\ndef test_join_cases(a, e):\n    assert p.j(a) == len(a)\n' > tests/test_j.py; fi; }
+  gate "Python: a parametrized test renamed and skipped fails" 1 $'2 test(s) this change adds were skipped, and tests the base runs in the same folder did not run:\n  tests.test_j::test_join_cases[a0-1, 2 and 3] (skipped), in place of: tests/test_j.py::test_join[a0-1, 2 and 3] tests/test_j.py::test_join[a1-1]' python py_renskip_param
+  py_movegood() { if [ "$1" = base ]; then py_par; else rm tests/test_j.py
+      printf 'import sys\n\nimport pytest\n\nimport p\n\n\n@pytest.mark.parametrize("a, e", [([1, 2, 3], "1, 2 and 3"), ([1], "1")])\ndef test_join(a, e):\n    assert p.f() == 2\n\n\n@pytest.mark.skipif(sys.platform != "win32", reason="Windows")\ndef test_join_windows():\n    assert p.f() == 2\n' > tests/test_join.py; fi; }
+  gate "Python: a test moved to a new file of its folder, beside a new skipped test, passes" 0 "TP-NOTE: 1 new test(s) skipped in the gate's run (no test the base runs is gone from their folder, so not judged): tests.test_join::test_join_windows" python py_movegood
+  py_modskip() { if [ "$1" = base ]; then py_par; else py_j0; rm tests/test_j.py
+      printf 'import os\n\nimport pytest\n\nimport p\n\nif not os.environ.get("P_FULL"):\n    pytest.skip("full", allow_module_level=True)\n\n\ndef test_join():\n    assert p.j([1]) == 1\n' > tests/test_full.py; fi; }
+  gate "Python: a test moved into a new file skipped whole fails" 1 "  tests/test_full.py (the whole module) (skipped), in place of: tests/test_j.py::test_join[a0-1, 2 and 3] tests/test_j.py::test_join[a1-1]" python py_modskip
+  mk_py_modskip() { if [ "$1" = base ]; then py_modskip base; printf 'test:\n\tpython -m pytest -q\n' > Makefile; else py_modskip change; fi; }
+  gate "make (Python): ... also under make" 1 "  tests/test_full.py (the whole module) (skipped), in place of: tests/test_j.py::test_join[a0-1, 2 and 3] tests/test_j.py::test_join[a1-1]" make:python mk_py_modskip
   case "$(sed -n '/^== pytest/,$p' "$TMP/py_f811.log")" in *pip-audit*|"") fail "Python: pip-audit runs before pytest (the log ends with the tests)" ;; *) ok "Python: pip-audit runs before pytest (the log ends with the tests)" ;; esac
   # --gate-only counts the files ruff format would rewrite, not the lines of its diff.
   py_fmt_count() { [ "$1" != base ] || { py_f811 base; printf 'x=[1,2]\ny  =  {"a":1}\n' > p/ugly.py; }; }

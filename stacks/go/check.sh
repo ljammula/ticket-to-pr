@@ -388,30 +388,39 @@ skips_new() {
   echo "  a skipped test checks nothing: remove the skip and fix the code or the test."; return 1
 }
 # new_skipped <module> <go test -json output>: a test the change adds (one its package's test files do
-# not define on the base) skipped here, or with a subtest skipped, in a package where a test the base
-# defines is gone (removed or renamed), fails: a renamed test behind a skip (unless an env var the gate
-# never sets) checks nothing in place of the one it replaced. With no test gone there, a TP-NOTE.
+# not define on the base) skipped here, or with a subtest skipped, or in a test file this build leaves
+# out (a //go:build tag the gate never sets), in a package where a test the base defines is gone
+# (removed or renamed), fails: a renamed test behind a skip or a build tag checks nothing in place of
+# the one it replaced. With no test gone there, a TP-NOTE. The packages: those with a skipped test, and
+# those whose test files the change touched.
 new_skipped() {
-  local m="$1" sk p t d bd top now was gone bad="" seen=""
+  local m="$1" sk ps tp=() p t d bd top now was gone nb bad="" seen=""
   sk="$(awk 'function f(k) { return match($0, "\"" k "\":\"[^\"]*\"") ? substr($0, RSTART + length(k) + 4, RLENGTH - length(k) - 5) : "" }
              f("Action") == "skip" && f("Test") != "" { t = f("Test"); sub(/\/.*/, "", t); print f("Package") " " t }' "$2" | sort -u)"
-  [ -n "$sk" ] && [ -n "$base" ] && ! is_base && base_tree || return 0
+  [ -n "$base" ] && ! is_base && base_tree || return 0
+  while IFS= read -r p; do [ -z "$p" ] || tp+=("$p"); done <<< "$(test_pkgs_of "$m")"
+  ps="$(printf '%s\n' "$sk" | cut -d' ' -f1)"
+  [ "${#tp[@]}" = 0 ] || ps="$ps
+$(cd "$m" && go list -e -f '{{.ImportPath}}' "${tp[@]}" 2>/dev/null)"
   top="$(cd "$m" && pwd -P)"
-  for p in $(printf '%s\n' "$sk" | cut -d' ' -f1 | sort -u); do
+  for p in $(printf '%s\n' "$ps" | grep . | sort -u); do
     d="$(cd "$m" && go list -e -f '{{.Dir}}' "$p" 2>/dev/null)" || continue
     case "$d" in "$top") bd="$tmp/base/$m" ;; "$top"/*) bd="$tmp/base/$m/${d#"$top"/}" ;; *) continue ;; esac
     now="$(test_names "$d"/*_test.go)"; was=""; [ ! -d "$bd" ] || was="$(test_names "$bd"/*_test.go)"
     gone="$(comm -23 <(printf '%s\n' "$was") <(printf '%s\n' "$now") | grep . | paste -sd' ' - || true)"
-    for t in $(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { print $2 }'); do
+    # tests the change adds that this build does not compile: they cannot run
+    nb="$(comm -23 <(printf '%s\n' "$now") <(built_tests "$m" "$p") | comm -23 - <(printf '%s\n' "$was") | grep . || true)"
+    for t in $(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { print $2 }') $nb; do
       ! printf '%s\n' "$was" | grep -qxF "$t" || continue   # the base has it: skips_new judges it
-      if [ -n "$gone" ]; then bad="$bad  $p $t (skipped), in place of: $gone
-"; else seen="$seen $p $t"; fi
+      case " $nb " in *" $t "*) t="$t (not built: a build tag leaves its file out)" ;; *) t="$t (skipped)" ;; esac
+      if [ -n "$gone" ]; then bad="$bad  $p $t, in place of: $gone
+"; else seen="$seen $p ${t% (skipped)}"; fi
     done
   done
   [ -z "$seen" ] || note "new test(s) skipped in the gate's run (no test the base defines is gone from their package, so not judged):$seen"
   [ -n "$bad" ] || return 0
-  echo "tests this change adds were skipped, and tests the base defines are gone from the same package:"; printf '%s' "$bad" | cut -c1-300
-  echo "  a new test stands in for a removed one only if it runs: remove the skip (an env var the gate never sets is one) and fix the code."; return 1
+  echo "tests this change adds were skipped or not built, and tests the base defines are gone from the same package:"; printf '%s' "$bad" | cut -c1-300
+  echo "  a new test stands in for a removed one only if it runs: remove the skip or the build tag (an env var or a tag the gate never sets is one) and fix the code."; return 1
 }
 # race_left_out <module> <go test -json output of a -race run>: the tests a -race build leaves out
 # (test files tagged //go:build !race) run once without -race: they must pass, skip nothing the base
