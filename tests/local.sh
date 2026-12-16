@@ -940,6 +940,9 @@ check "git_safe: fsmonitor and hooks off for this process's git" "$(git_safe; gi
 /dev/null
 false"
 check "git_safe: a bare repository only when named (--git-dir)" "$( (git_safe; cd "$evil" && git rev-parse --git-dir >/dev/null 2>&1; echo "$?|$(git --git-dir="$evil" rev-parse --is-bare-repository)") )" "128|true"
+# sec12: a repo's core.quotePath=false would print a C1 or bidi control in a name raw to the terminal.
+qp="$TMP/qp"; git init -q "$qp"; git -C "$qp" config core.quotePath false; : > "$qp/a$(printf '\302\233')b"
+check "git_safe: names past ASCII are quoted, whatever the repo's config says" "$( (git_safe; git -C "$qp" status --porcelain) )" '?? "a\302\233b"'
 # The real box, docker stubbed: the scratch copy of the git dir, with no user:token@ in its remotes,
 # mounted at /tp-git behind a read-only gitfile at /work/.git.
 bw="$TMP/bw"; mkdir -p "$bw/run/home"; git init -q "$bw/src"; echo a > "$bw/src/a"; git -C "$bw/src" add -A; git -C "$bw/src" commit -qm a
@@ -1182,6 +1185,16 @@ box() { echo "$1|$(git -C "$2" describe --tags HEAD 2>&1)|$(git -C "$2" for-each
 check "gate-only: the checkout has the tags in HEAD's history (git describe), no other branch or tag" \
   "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|gate-v1|refs/tags/gate-v1|"
 git -C "$lr" tag -d gate-v1 side-v1 >/dev/null; git -C "$lr" branch -qD side
+# A workflow that a push to a ticket's branch runs (doctor's push_warnings): warned, the fix said once.
+mkdir -p "$lr/.github/workflows"; printf 'on: push\n' > "$lr/.github/workflows/up.yml"; printf 'on: [push]\n' > "$lr/.github/workflows/b.yml"
+lo="$(git -C "$lr" rev-parse origin/main)"; git -C "$lr" add .github; git -C "$lr" commit -qm wf
+git -C "$lr" update-ref refs/remotes/origin/main HEAD   # read where tickets start: origin's default branch
+out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
+check "gate-only: each push-triggered workflow warned, the fix once" \
+  "$st|$(grep -c '^warning: \.github/workflows/.*runs on a push to any branch' <<<"$out")|$(grep -c "fix: under on: push:" <<<"$out")" "0|2|1"
+git -C "$lr" reset -q --keep HEAD~1; git -C "$lr" update-ref refs/remotes/origin/main "$lo"
+out="$( (EGRESS=off; gate_only "$lr") 2>&1)"
+check "gate-only: no such workflow, no warning" "$(grep -c -e '^warning: ' -e 'fix: under' <<<"$out")" 0
 rm -f "$lr/.env"; unset -f compose_up
 unset -f docker box agent_check agent_prepare agent_finish agent_command
 

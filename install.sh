@@ -328,11 +328,21 @@ if [ "$update" = 1 ]; then
       echo "differs   $rel (tuned per repo; compare with ${src#"$here"/} by hand)"
     fi
   done
-  # The Actions stub is the repo's own file; only say when it lacks the model input.
-  tw="$target/.github/workflows/ticket.yml"
-  if [ -f "$tw" ] && ! grep -q 'inputs\.model' "$tw"; then
-    echo "old       .github/workflows/ticket.yml (no model input; copy the agent options and model from template/.github/workflows/ticket.yml by hand)"
-  fi
+  # The Actions stubs are the repo's own files: one still as an older kit wrote it is replaced, as the
+  # gate is (gate_versions); an edited one is only named where it lacks what the kit's now has.
+  for src in "$tpl"/.github/workflows/*.yml; do
+    rel=".github/workflows/${src##*/}"; w="$target/$rel"
+    if [ "$kit_mode" = local ] || [ ! -f "$w" ] || cmp -s "$src" "$w"; then continue; fi
+    h="$(git hash-object "$w")"; c="$(gate_versions "template/$rel" | awk -v h="$h" '$2 == h { print $1; exit }')"
+    if [ -n "$c" ]; then changed=1
+      if [ "$check" = 1 ]; then echo "stale     $rel (kit $c, current $(kit_at "template/$rel"))"
+      else cp "$src" "$w"; echo "updated   $rel (kit $c, now $(kit_at "template/$rel"); it was unedited)"; fi
+    elif [ "$rel" = .github/workflows/ticket.yml ] && ! grep -q 'inputs\.model' "$w"; then
+      echo "old       $rel (no model input; copy the agent options and model from template/$rel by hand)"
+    elif [ "$rel" = .github/workflows/claude.yml ] && ! grep -qF "'<!-- ticket-to-pr'" "$w"; then
+      echo "old       $rel (runs @claude on draft PRs and on the runner's own comments, with the repo's secrets; copy its ready job from template/$rel by hand)"
+    fi
+  done
   if [ "$check" = 1 ]; then
     if [ "$changed" = 1 ]; then echo; echo "Stale: run install.sh --update $target, then review and open a PR."; exit 1; fi
     echo; echo "Kit files are current."

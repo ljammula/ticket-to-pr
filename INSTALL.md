@@ -62,7 +62,10 @@ It never overwrites a file that exists. It:
 The runner (and the Actions path) opens its PRs as drafts, for a person to mark ready after reading the change:
 make the repo's CI jobs that hold secrets or run the change's code on the open network skip drafts
 (`if: github.event.pull_request.draft == false`, with `ready_for_review` among the `pull_request` types; see
-[local/README.md](local/README.md#ci-and-drafts)). The kit's `ci.yml` gate and `claude-review.yml` already do.
+[local/README.md](local/README.md#ci-and-drafts)). The kit's `ci.yml` gate and `claude-review.yml` already do, and
+its `claude.yml` (`@claude` fixes, which can push with the repo's secrets) runs on neither a draft nor a comment
+the runner posted (those start with `<!-- ticket-to-pr` and may quote the agent's words); `install.sh --update`
+names an older `claude.yml` that still does, and replaces it where you never edited it.
 `TP_PR_READY=1` (on Actions, the repo variable `TP_PR_READY`) opens them ready instead: only for a repo whose CI
 holds no secrets and runs nothing on the open network.
 
@@ -70,7 +73,8 @@ A draft holds back only `pull_request` jobs. A workflow with `on: push` (or `on:
 branch filter runs as soon as the runner pushes a ticket's `ticket/...` branch, before any PR, with the repo's
 secrets: give each such trigger `branches: [main]` (or `branches-ignore: ['ticket/**']`). `ticket-to-pr doctor`
 lists the workflows on the default branch whose push trigger lets `ticket/**` through, and those it cannot read
-for sure (a flow mapping such as `on: {push: ...}`): check those by hand.
+for sure (a flow mapping such as `on: {push: ...}`): check those by hand. `--gate-only` (step 3) warns of them too.
+The kit's own workflows already filter their push triggers.
 
 ## 2. Make `scripts/check.sh` the repo's real gate
 
@@ -95,11 +99,19 @@ is not new):
 | Node | lint script | whole repo; if it fails on the base too, ESLint judges only new errors in the changed files. The lint, format and typecheck scripts come from the base's `package.json`: a change that edits them, adds a pre/post script, or edits `.npmrc`, `.yarnrc*`, `.pnpmfile.cjs`, `pnpm-workspace.yaml` or `.yarn/` fails; edits to the build or test scripts or `tsconfig` get a `TP-NOTE` |
 | | format | the format check script (`format:check` and the like, or one running `prettier --check`), else the `format` script: fails if it fails or rewrites a file (put back after), unless the base fails it too; then only a file it rewrites that the base leaves alone fails |
 | | typecheck | the `typecheck` script, else `tsc --noEmit`: fails on a `TSnnnn` error the base lacks (path, code and message compared), or if only the base passes |
-| | build, test, audit | the scripts as they are; the audit is advisory and runs before the tests. With vitest or jest, the test script runs again with a JSON report on the change and on the base: a test that passes on the base and now is skipped, or did not run while its file still has it, fails the gate (a config `exclude` or `roots`), and so does any test that fails with the change unless the base fails that same test, even when the script exits 0. A test regrouped under a `describe` is matched by file and title. A test gone from its file may be paired, one for one, with a new test that ran and passed in a file the change added or edited and matches it (a renamed or moved test, named in a `TP-NOTE`): the same title, or a like title (one contains the other) in the same file or a file of the same base name, in every round; a skipped stand-in fails, and so does a test moved into a file the runner never collects (a changed file with no result for it that defines its title, or that has its file's name or a like title). Non-test code that adds `expect.extend`, `vi.mock`, `jest.mock` or reads `VITEST`/`JEST_WORKER_ID` gets a `TP-NOTE`. Other runners get a `TP-NOTE` |
+| | build, test, audit | the scripts as they are; the audit is advisory and runs before the tests. With vitest or jest, the test script runs again with a JSON report on the change and on the base: a test that passes on the base and now is skipped, or did not run while its file still has it, fails the gate (a config `exclude` or `roots`), and so does any test that fails with the change unless the base fails that same test, even when the script exits 0. A test regrouped under a `describe` is matched by file and title. A test gone from its file may be paired, one for one, with a new test that ran and passed in a file the change added or edited and matches it (a renamed or moved test, named in a `TP-NOTE`): the same title, or a like title (one contains the other) in the same file or a file of the same base name, in every round; a skipped stand-in fails. A gone test with no stand-in fails when the change adds a skipped or todo test, or an edited test file has a new test with no result (one the runner never runs there), where a renamed copy could hide; otherwise it is taken as deleted, with a `TP-NOTE`. Non-test code that adds `expect.extend`, `vi.mock`, `jest.mock` or reads `VITEST`/`JEST_WORKER_ID` gets a `TP-NOTE`. Other runners get a `TP-NOTE` |
 | | Node version | one: the box's. A `TP-NOTE` names an `.nvmrc`, `.node-version` or `engines.node` it does not meet |
 
 Every check that is skipped or downgraded (an old failure not judged, a stand-in, a missing tool, an advisory that
 failed or did not run, make targets with no lint target) prints one line starting `TP-NOTE: `, which the runner copies into the PR's top warning.
+
+Before the gate, the runner's guard refuses what no gate run can judge (the full list is in
+[AGENTS.md](AGENTS.md#rules)), among it: a test taken out, skipped or focused (in JS also by an option,
+`{ skip | only | todo | fails }`, and `.serial`, `.failing`, `.skipIf`, `.runIf`); a `return` added to an
+existing test (one after an assertion passes only inside a branch that asserts, `if`/`else`/`switch`/`try`/
+`catch`, never in the test's own body or a loop); and file names with a control character, a C1 control or a
+bidi override. A bare `test.js` or `test-*.js` counts as a test file only at the top or in `test/`, `tests/` or
+`__tests__/`, or by ava's own patterns in a repo that uses ava.
 
 Known gaps: golangci-lint judges only edited lines, so a linter other than `unused` (or `go vet`) that flags an
 unchanged line because of the change is missed; ruff, ESLint and gofmt look only at the changed files; a new file

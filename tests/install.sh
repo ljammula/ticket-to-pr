@@ -338,6 +338,24 @@ out="$("$nk/install.sh" --update --check "$ogu" 2>&1)"
 has   "a kit with no history: an older gate reads as edited" "$out" "edited    scripts/check.sh"
 has   "  and says why" "$out" "not a git checkout"
 
+# --- workflow stubs from an older kit (review 12): claude.yml before it skipped drafts ----------------
+# An unedited stub from an older kit is replaced, as the gate is; an edited one is only named.
+wk="$TMP/wfkit"; mkdir -p "$wk"; cp -R "$ROOT/install.sh" "$ROOT/template" "$ROOT/stacks" "$wk/"
+git -C "$wk" init -q; grep -v "ticket-to-pr'" "$ROOT/template/.github/workflows/claude.yml" > "$wk/template/.github/workflows/claude.yml"
+git -C "$wk" add -A; git -C "$wk" commit -qm old; w_old="$(git -C "$wk" rev-parse --short HEAD)"
+wu="$(repo wf-un '' go.mod)"; "$wk/install.sh" --review none "$wu" >/dev/null 2>&1
+we="$(repo wf-ed '' go.mod)"; "$wk/install.sh" --review none "$we" >/dev/null 2>&1; echo "# mine" >> "$we/.github/workflows/claude.yml"
+cp "$ROOT/template/.github/workflows/claude.yml" "$wk/template/.github/workflows/"; git -C "$wk" commit -qam new
+out="$("$wk/install.sh" --update --check "$wu" 2>&1)"; st=$?
+check "update --check: an unedited claude.yml from an older kit is stale" "$st|$(grep -c "^stale     .github/workflows/claude.yml (kit $w_old" <<<"$out")" "1|1"
+out="$("$wk/install.sh" --update "$wu" 2>&1)"
+has   "update replaces it" "$out" "updated   .github/workflows/claude.yml (kit $w_old"
+check "  with the kit's, which skips drafts and the runner's comments" "$(cmp -s "$ROOT/template/.github/workflows/claude.yml" "$wu/.github/workflows/claude.yml" && echo same)" same
+hasnt "  then nothing more to say of it" "$("$wk/install.sh" --update --check "$wu" 2>&1)" "workflows/claude.yml"
+out="$("$wk/install.sh" --update "$we" 2>&1)"
+has   "update: an edited claude.yml without the skip is named" "$out" "old       .github/workflows/claude.yml (runs @claude on draft PRs and on the runner's own comments"
+check "  and left as it was" "$(tail -1 "$we/.github/workflows/claude.yml")" "# mine"
+
 # --- push triggers that run on a ticket's branch (review 12) ----------------------------------------
 eval "$(sed -n '/^push_trigger()/,/^}/p; /^push_workflows()/,/^}/p' "$ROOT/local/lib/doctor.sh")"
 pt() { printf '%b' "$2" | push_trigger | { read -r got; check "push trigger: $3" "$got" "$1"; }; }

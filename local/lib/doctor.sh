@@ -362,12 +362,15 @@ push_warnings() {
   done
 }
 
+# The fix for what push_warnings names, said once after its lines (doctor, --gate-only).
+PUSH_FIX="under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); see INSTALL.md, step 1 (drafts)"
+
 # doctor_workflows <repo>: push_warnings, with the fix.
 doctor_workflows() {
   local l n=0
   while IFS= read -r l; do warn "$l"; n=$((n + 1)); done < <(push_warnings "$1")
   if [ "$n" = 0 ]; then good "no workflow runs on a push to a ticket's branch"
-  else hint "under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); see INSTALL.md, step 1 (drafts)"; fi
+  else hint "$PUSH_FIX"; fi
 }
 
 # doctor_network <repo or empty> <agent>: the hosts each phase's box may reach, as a run builds the

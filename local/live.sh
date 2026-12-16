@@ -98,6 +98,8 @@ main_live() {
     # A key's value (12 characters or more) anywhere in the log: no log on the PR, only the verdict.
     local hit=""; hit="$(secret_in "$run/live.log")" || hit=""
     {
+      # The runner's marker first: claude.yml's fix job and plan feedback skip the runner's own comments.
+      echo "<!-- ticket-to-pr live -->"
       echo "[live] $verdict on \`${sha:0:12}\`: \`scripts/check-live.sh\` with keys $(echo "$names" | tr '\n' ' '), run after review."
       if [ -n "$hit" ]; then echo; echo "The log is not posted: it holds the value of a key."
       else

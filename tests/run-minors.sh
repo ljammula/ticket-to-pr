@@ -384,6 +384,7 @@ has   "live.sh: a key's value in the log: the verdict only" "$out" "The log is n
 hasnt "  and not the value" "$out" "sk-live-0123456789abcdef"
 out="$(live 'assertion failed: 2 != 3')"
 has   "live.sh: no key in the log: its end is posted" "$out" "assertion failed: 2 != 3"
+check "  the comment starts with the runner's marker (claude.yml skips it)" "$(head -1 <<<"$out")" "<!-- ticket-to-pr live -->"
 # review 9: the box with the keys gets the PR's history and the default branch's, never your other
 # branches (an old .env on one) or their objects.
 git -C "$lv" checkout -q -b private; echo 'KEY=old' > "$lv/.env"; git -C "$lv" add -f .env; git -C "$lv" commit -qm env

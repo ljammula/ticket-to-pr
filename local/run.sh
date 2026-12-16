@@ -303,15 +303,17 @@ head_copy() {
 # looks into a submodule's folder (a nested repo the box made there), whatever a repo's config says:
 # GIT_CONFIG_* beats every config file. Its diffs are plain, whatever your own config says (color,
 # no prefix: the guard reads them; an external diff tool is off by --no-ext-diff on each, and
-# GIT_EXTERNAL_DIFF is dropped). It uses a bare repository only when named (--git-dir): one it finds by
-# itself, a folder of the change's, would run that folder's config. Once per process.
+# GIT_EXTERNAL_DIFF is dropped). Names it prints are quoted past ASCII (core.quotePath), so a C1 or
+# bidi control in one never reaches a terminal raw. It uses a bare repository only when named
+# (--git-dir): one it finds by itself, a folder of the change's, would run that folder's config.
+# Once per process.
 GIT_SAFE=0
 git_safe() {
   [ "$GIT_SAFE" = 0 ] || return 0
   local n="${GIT_CONFIG_COUNT:-0}" kv
   unset GIT_EXTERNAL_DIFF
   for kv in core.hooksPath=/dev/null core.fsmonitor= core.untrackedCache=false diff.ignoreSubmodules=all \
-      safe.bareRepository=explicit color.ui=never color.diff=never diff.noprefix=false diff.mnemonicPrefix=false; do
+      safe.bareRepository=explicit color.ui=never color.diff=never diff.noprefix=false diff.mnemonicPrefix=false core.quotePath=true; do
     export "GIT_CONFIG_KEY_$n=${kv%%=*}" "GIT_CONFIG_VALUE_$n=${kv#*=}"; n=$((n + 1))
   done
   export GIT_CONFIG_COUNT="$n"; GIT_SAFE=1
@@ -963,8 +965,11 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
 # fresh checkout of what a commit of the working tree would hold (never what git ignores, such as a
 # .env or a .venv), with the services from .ticket-to-pr/compose.yml. Used when installing the kit.
 gate_only() {  # gate_only <repo>
-  local repo="$1" stamp run net="bridge" proj="" status=0 GATE_CACHE base tree
+  local repo="$1" stamp run net="bridge" proj="" status=0 GATE_CACHE base tree pw l
   git_safe
+  # A workflow a push to a ticket's branch runs (doctor.sh): warned here too, as installing runs this.
+  pw="$(push_warnings "$repo" | term_text)"
+  [ -z "$pw" ] || { while IFS= read -r l; do say "warning: $l"; done <<<"$pw"; say "  fix: $PUSH_FIX"; }
   stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"; run="$TP_HOME/runs/$stamp-gate-only"
   GATE_CACHE="$(gate_cache "$stamp")"
   mkdir -p "$run/home"
