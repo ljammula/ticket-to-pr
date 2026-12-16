@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # What a change may not do, checked after the agent and before the gate. Sourced, never run.
 
-# Paths the agent may not change. Same list as the Actions workflow, plus the local runner's
-# config and the lint and type settings of Python and Node repos.
+# The Actions gate (ticket.yml) fetches this file at its kit-ref and runs guard too: one copy.
+# Paths the agent may not change, including the lint and type settings of Python and Node repos.
 PROTECTED='^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|(GNU)?[Mm]akefile$)|(^|/)(engineering-standards\.md|design-guide/.*|\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
 TEST_FILE='(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?)$'
 DOC_FILES=(':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst')   # not checked for skip markers

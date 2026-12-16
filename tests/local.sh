@@ -498,8 +498,8 @@ check "guard: pytest.skip( is a runtime skip, allowed" "$(guard_line x_test.py '
 for f in notes.md notes.txt notes.rst; do
   check "guard: b.Skip quoted in $f is ignored" "$(guard_line "$f" 'no b.Skip, no it.skip.each([1])')" 0
 done
-check "guard and ticket.yml share one SKIP_ADDED" \
-  "$(grep -h -o "SKIP_ADDED[=:] *'[^']*'" "$ROOT/local/lib/guard.sh" "$ROOT/.github/workflows/ticket.yml" | sed -E "s/^SKIP_ADDED[=:] *//" | sort -u | wc -l | tr -d ' ')" 1
+check "ticket.yml's gate runs local/lib/guard.sh, not a copy of its patterns" \
+  "$(grep -c 'local/lib/guard.sh' "$ROOT/.github/workflows/ticket.yml") $(grep -cE 'SKIP_ADDED|PROTECTED:' "$ROOT/.github/workflows/ticket.yml")" "1 0"
 
 # --- a lost executable bit is named by the guard, not found later as "Permission denied" -----------
 gx="$TMP/guardmode"; git init -q "$gx"; git -C "$gx" config core.fileMode true
