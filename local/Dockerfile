@@ -14,7 +14,7 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ss
 ARG GOLANGCI_LINT_VERSION=v2.14.0
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git jq ca-certificates curl make python3 python3-venv \
+ && apt-get install -y --no-install-recommends git jq ca-certificates curl make python3 python3-venv shellcheck \
       postgresql-client \
  && rm -rf /var/lib/apt/lists/*
 
