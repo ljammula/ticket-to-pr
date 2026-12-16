@@ -221,9 +221,10 @@ test_report() {
 # moved when a new test in a file the change added or edited (<changed files>, one a line) ran and
 # passed and matches it (the same title, or a title one contains the other's in the same file or a file
 # of the same name): paired one to one, the pairing printed as a "TP-NOTE: " line; if the only match is
-# skipped, it is lost. It is lost too where a changed file the runner gave no result for defines its
-# title, or shares its file's name or a like title (moved where the runner does not look). Otherwise it
-# was deleted, which is not owed.
+# skipped, it is lost. Unpaired, it is lost where a renamed copy could hide, whatever its new title: a
+# changed file with no result for its title defines it, a new test in a changed file is skipped or todo,
+# or a changed file defines a test new there that gave no result (the runner never runs it). Otherwise
+# it was deleted, which is not owed, with a TP-NOTE.
 tests_lost() {
   # shellcheck disable=SC2016  # JavaScript
   node -e 'const fs = require("fs"), path = require("path")
@@ -261,12 +262,17 @@ tests_lost() {
     const score = (t, n) => (n.title === t.title ? 4 : 0) + (n.file === t.file ? 2 : 0) + (n.title.includes(t.title) || t.title.includes(n.title) ? 1 : 0)
     const titles = f => { let src = ""; try { src = fs.readFileSync(f, "utf8") } catch (e) {}
       return [...src.matchAll(/(^|[^\w$.])(test|it)(\.\w+)*\s*\(\s*([\x27"`])((?:\\.|(?!\4)[^\\])*)\4/g)].map(m => m[5]) }
-    // hidden <gone test> <loose>: a changed JS file that defines its title with no result for it there;
-    // loose, also one with no result at all that has the name of its file or a like title (moved, unrun)
-    const ran = new Set([...now.values()].map(n => n.file))
-    const hidden = (t, loose) => [...edited].filter(f => /\.[cm]?[jt]sx?$/.test(f)).find(f => { const ts = titles(f)
-      if (ts.includes(t.title) && ![...now.values()].some(n => n.file === f && n.title === t.title)) return true
-      return loose && !ran.has(f) && ts.length > 0 && (stem(f) === stem(t.file) || ts.some(x => like(x, t.title))) })
+    const js = [...edited].filter(f => /\.[cm]?[jt]sx?$/.test(f)), unq = s => s.replace(/\\(.)/g, "$1")
+    const result = (f, title) => [...now.values()].some(n => n.file === f && n.title === title)
+    // hidden <gone test>: a changed JS file that defines its title with no result for it there
+    const hidden = t => js.find(f => titles(f).map(unq).includes(t.title) && !result(f, t.title))
+    // where a renamed test can hide, whatever its new title: a new test the change skips (skip, todo),
+    // and a test file it adds or edits with no result for a test it adds there (one the runner never runs)
+    const skipped = fresh.filter(([, n]) => n.status !== "passed" && n.status !== "failed").map(([nk]) => nk)
+    const named = (f, x) => { const re = new RegExp("^" + unq(x).split(/\$\{[^}]*\}/).map(esc).join(".*") + "$")   // ${} matches any text
+      return [...now.values()].some(n => n.file === f && re.test(n.title)) }
+    const unrun = js.filter(f => { const old = titles(path.join(process.argv[3], f))
+      return titles(f).some(x => !old.includes(x) && !named(f, x)) })
     for (const pass of [true, false]) for (const [k, t] of gone) {
       if (moved.has(k)) continue
       let best = null
@@ -280,11 +286,16 @@ tests_lost() {
     for (const [k, t] of was) {
       if (t.status !== "passed") continue
       const n = now.get(k) || now.get(pair.get(k)); let what
-      const hid = !n && gone.some(([g]) => g === k) && (!moved.has(k) || moved.get(k)[1].title !== t.title) ? hidden(t, !moved.has(k)) : null
+      const gn = !n && gone.some(([g]) => g === k), hid = gn && (!moved.has(k) || moved.get(k)[1].title !== t.title) ? hidden(t) : null
+      const some = (l, one, many) => l.slice(0, 3).join(", ") + (l.length > 3 ? " and " + (l.length - 3) + " more" : "") + (l.length > 1 ? many : one)
       if (hid) what = "is gone, and " + hid + ", which the change adds or edits and which looks like where it moved, gave no test result for it: the test runner does not run it there"
       else if (!n && moved.has(k)) { const [nk, m] = moved.get(k)
         if (m.status === "passed") console.log("TP-NOTE: " + k + " passes on the base and is gone with this change: taken as renamed or moved to " + nk + ", new, which passes")
         else what = "is gone, and " + nk + ", new with the change, which could stand in for it, is " + m.status }
+      // unpaired, it counts as deleted only where no renamed copy of it could be hiding
+      else if (gn && skipped.length) what = "is gone, no new passing test stands in for it by title or file name, and " + some(skipped, ", new with the change, is skipped (skip or todo)", ", new with the change, are skipped (skip or todo)") + ": a renamed test can hide behind a skip"
+      else if (gn && unrun.length) what = "is gone, no new passing test stands in for it by title or file name, and " + some(unrun, ", which the change adds or edits, gives", ", which the change adds or edits, give") + " no test result for a test it adds: the test runner does not run it there, where a renamed test can hide"
+      else if (gn) console.log("TP-NOTE: " + k + " passes on the base and is gone with this change, and no new test stands in for it: taken as deleted")
       else if (!n) { if (defines(t.file, t.title)) what = "did not run" }
       else if (n.status === "failed") what = "fails"
       else if (n.status !== "passed") what = "is " + n.status
@@ -404,7 +415,8 @@ $pm test
 # The tests that ran: a config the change edits (a vitest exclude, jest roots) passes with tests
 # dropped. The base's vitest or jest command runs here and on the base with a JSON report; a test
 # that passes on the base must pass here too, not be skipped, and not go missing while its file has it
-# (renamed or moved, a new passing test stands in: a TP-NOTE); a test that fails here must fail on the
+# (renamed or moved, a new passing test stands in: a TP-NOTE; gone beside a new skip or a new test that
+# never ran, it is lost); a test that fails here must fail on the
 # base too (`$pm test` may exit 0 with tests failed).
 if [ -n "$base" ] && ! is_base; then
   step "the tests that ran (the base's passing vitest or jest tests pass here too; none fails that the base does not fail)"
