@@ -59,11 +59,12 @@ LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, tests deleted or
 # taken out of a kept file (a move to another test file, or a rename, is fine), skipped tests (also
-# by importorskip, an early return or a TestMain that runs none or drops its result), runner
-# settings (vitest's and jest's too), pytest hooks and plugins that drop or relabel tests, formatter or
-# linter ignores for files the change edits, symlinks, gitlinks and folders git takes for a repository. A conditional skip in a new test is a warning. The plan dir is
-# staged even where gitignored, and is checked like the rest, but a change to it alone is not a
-# change: the build must change code.
+# by importorskip, a return added to a test the base had, or a TestMain that runs none or drops its
+# result), runner settings (vitest's and jest's too), pytest hooks and plugins that drop or relabel
+# tests, formatter or linter ignores for files the change edits, symlinks, gitlinks and folders git
+# takes for a repository. A conditional skip in a new test is a warning. The plan dir is staged even
+# where gitignored, and is checked like the rest, but a change to it alone is not a change: the
+# build must change code.
 guard() {
   local work="$1" base="$2" pdir="${3:-}" changed bad
   git -C "$work" add -A
@@ -139,11 +140,11 @@ guard() {
     bad="$(main_check "$bad" "$(blob "$work" "" "$f")")" \
       || { say "the agent added or changed a TestMain that does not run the tests or hides their result ($bad): $f"; return 1; }
   done < <(printf '%s\n' "$ns" | awk -F'\t' '$1 == "A" || $1 == "M" { print $2 }' | grep -E '_test\.go$')
-  # A test made to return before its first line passes without testing anything.
+  # A return added to a test the base had (eval10 condret): the test passes without testing.
   while IFS= read -r f; do
-    bad="$(comm -13 <(git -C "$work" show "$base:$f" | early_returns "$f" | sort) <(git -C "$work" show ":$f" | early_returns "$f" | sort))"
-    [ -z "$bad" ] || { say "the agent made an existing test return before it tests anything: $f: $bad"; return 1; }
-  done < <(git -C "$work" diff --cached --no-renames --name-only --diff-filter=M "$base" | grep -E '(^|/)test_[^/]*\.py$|_test\.(py|go)$')
+    bad="$(test_inserts "$work" "$base" "" "$f" | awk -F'\t' '$1 == "ret" && n++ < 3 { print $2 " (line " $3 ": " $4 ")" }' | paste -sd';' -)"
+    [ -z "$bad" ] || { say "the agent added a return to an existing test, which then passes without testing what it did (add a new test instead): $f: $bad"; return 1; }
+  done < <(git -C "$work" diff --cached --no-renames --name-only --diff-filter=M "$base" | insert_files)
 }
 
 # js_select <file name>: the lines of that file (on stdin) that choose which test files vitest or
@@ -169,22 +170,164 @@ js_select() {
     }'
 }
 
-# early_returns <file name>: the tests in the file on stdin (Python or Go) whose first statement is a
-# bare return. A docstring or a comment before it does not count as a statement.
-early_returns() {
+# test_lines <file name>: on a Go, Python or JS/TS test file on stdin, one line per line of it,
+# "<n>\t<test>\t<r>": <test> names the test the line is in, if any (a Go test function; a Python
+# test function, after its classes; the titles of the it/test/describe calls around it, joined by
+# " > "); r is 1 where the line returns from the test itself (or from a t.Run subtest, or an
+# it/test/describe callback), 0 where it does not or returns from a function nested in it.
+test_lines() {
   case "$1" in
-    *.go) awk '/^func[[:space:]]+(Test|Fuzz|Benchmark)[A-Za-z0-9_]*\(.*\{[[:space:]]*$/ { n = $2; sub(/\(.*/, "", n); b = 1; next }
-               b && /^[[:space:]]*(\/\/.*)?$/ { next }
-               b { if ($0 ~ /^[[:space:]]*return[[:space:]]*$/) print n; b = 0 }' ;;
-    *) awk -v q3="'''" -v d3='"""' '
-         /^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test/ { n = $0; sub(/^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+/, "", n); sub(/\(.*/, "", n); s = 1; b = 0 }
-         s { if ($0 ~ /:[[:space:]]*(#.*)?$/) { s = 0; b = 1 }; next }
-         b && doc { if (index($0, doc)) doc = ""; next }
-         b && /^[[:space:]]*(#.*)?$/ { next }
-         b { t = $0; sub(/^[[:space:]]*[rRbBuU]?/, "", t); d = substr(t, 1, 3)
-             if (d == q3 || d == d3) { if (!index(substr(t, 4), d)) doc = d; next }
-             if ($0 ~ /^[[:space:]]*return[[:space:]]*(None)?[[:space:]]*(#.*)?$/) print n; b = 0 }' ;;
+    *.py) awk "$TEST_LINES_PY" ;;
+    *.go) awk -v lang=go "$TEST_LINES_BRACE" ;;
+    *) awk -v lang=js "$TEST_LINES_BRACE" ;;
   esac
+}
+# Python: structure by indentation; strings, comments and bracketed continuation lines skipped.
+# shellcheck disable=SC2016  # an awk program
+TEST_LINES_PY='
+  function key(   i, k) {
+    k = ""; for (i = 1; i <= sp; i++) { if (sk[i] == "class") { k = k sn[i] "."; continue }
+      return (sn[i] ~ /^test/) ? k sn[i] : "" }
+    return ""
+  }
+  # tret: whether the innermost def is the test itself (its outermost def), not a function in it.
+  function tret(   i) { for (i = sp; i >= 1; i--) if (sk[i] == "def") return (key() != "" && i == tpos()); return 0 }
+  function tpos(   i) { for (i = 1; i <= sp; i++) if (sk[i] == "def") return i; return 0 }
+  {
+    s = $0; r = 0
+    if (tq != "") { k = index(s, tq); if (!k) { print NR "\t" key() "\t0"; next }; s = substr(s, k + 3); tq = ""; cont = 1 }
+    gsub(/"""([^"]|"[^"]|""[^"])*"""|\047\047\047([^\047]|\047[^\047]|\047\047[^\047])*\047\047\047/, "\"\"", s)
+    gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047/, "\"\"", s)
+    if (match(s, /"""|\047\047\047/)) { tq = substr(s, RSTART, 3); s = substr(s, 1, RSTART - 1) }
+    sub(/#.*/, "", s)
+    if (!cont && pd <= 0 && s ~ /[^[:space:]]/) {
+      match(s, /^[[:space:]]*/); ind = RLENGTH
+      while (sp > 0 && si[sp] >= ind) sp--
+      if (match(s, /^[[:space:]]*(async[[:space:]]+)?(def|class)[[:space:]]+[A-Za-z0-9_]+/)) {
+        n = substr(s, RSTART, RLENGTH); w = (n ~ /class[[:space:]]+[A-Za-z0-9_]+$/) ? "class" : "def"
+        sub(/.*[[:space:]]/, "", n); sp++; si[sp] = ind; sk[sp] = w; sn[sp] = n
+      }
+      if (s ~ /^[[:space:]]*return([^A-Za-z0-9_]|$)|[:;][[:space:]]*return([^A-Za-z0-9_]|$)/) r = tret()
+    }
+    cont = 0
+    t = s; pd += gsub(/[[({]/, "", t); t = s; pd -= gsub(/[])}]/, "", t); if (pd < 0) pd = 0
+    print NR "\t" key() "\t" r
+  }'
+# Go and JS: structure by braces. A brace opens a test (a Go TestXxx, BenchmarkXxx or FuzzXxx
+# function, not TestMain; an Example's output check catches its returns), a function (another function, a func literal, an arrow or
+# function expression, a method), or a block. A function passed straight to t.Run, or to it/test/describe
+# (and their .each, .only...), is a test. Strings, runes, template literals and comments skipped.
+# shellcheck disable=SC2016  # an awk program
+TEST_LINES_BRACE='
+  function path(   i, p) { p = ""; for (i = 1; i <= fp; i++) if (fk[i] == "test" && fn[i] != "") p = p (p == "" ? "" : " > ") fn[i]; return p }
+  function inret(   i) { for (i = fp; i >= 1; i--) if (fk[i] == "test" || fk[i] == "func") return fk[i] == "test"; return 0 }
+  function brace(seg,   k, n) {
+    k = "block"
+    if (lang == "go") {
+      # interface{} and struct{...} in a signature: the brace that opens the function comes after
+      # (a "type" frame: the header goes on after its closing brace).
+      if (seg ~ /(^|[^A-Za-z0-9_])(interface|struct)[[:space:]]*$/) { fp++; fk[fp] = "type"; fs[fp] = seg; return }
+      if (fp == 0 && match(seg, /^func[[:space:]]*(\([^)]*\)[[:space:]]*)?(Test|Benchmark|Fuzz)[A-Za-z0-9_]*[[:space:]]*\(/)) {
+        n = substr(seg, RSTART, RLENGTH); sub(/[[:space:]]*\($/, "", n); sub(/.*[[:space:])]/, "", n)
+        if (n == "TestMain") { fp++; fk[fp] = "func"; fn[fp] = ""; return }   # not a test: main_check judges it
+        fp++; fk[fp] = "test"; fn[fp] = n; if (kk == "") kk = path(); return }
+      if (seg ~ /(^|[^A-Za-z0-9_])func([^A-Za-z0-9_]|$)/) k = "func"
+    } else if (seg ~ /=>[[:space:]]*$|(^|[^A-Za-z0-9_$])function([^A-Za-z0-9_$].*)?\)[[:space:]]*(:[^(){}=]*)?$/) k = "func"
+    else if (match(seg, /(^|[,{;:])[[:space:]]*(async[[:space:]]+|static[[:space:]]+|get[[:space:]]+|set[[:space:]]+)?\*?[[:space:]]*[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*\([^()]*\)[[:space:]]*(:[^(){}=]*)?$/)) {
+      n = seg; sub(/[[:space:]]*\(.*$/, "", n); sub(/.*[^A-Za-z0-9_$]/, "", n)
+      if (n !~ /^(if|for|while|switch|catch|with|function)$/) k = "func"
+    }
+    if (k == "func" && cp > 0 && !cc[cp] && pd > cd[cp] && fp == cf[cp]) { fp++; fk[fp] = "test"; fn[fp] = ct[cp]; if (kk == "") kk = path(); return }
+    # Any other brace inside an open paren is a literal (an object, a default, a destructured
+    # parameter): the header it sits in goes on after it.
+    if (k == "block" && pd > sd) { fp++; fk[fp] = "type"; fs[fp] = seg; return }
+    fp++; fk[fp] = k; fn[fp] = ""
+  }
+  {
+    # A signature over several lines (an open paren at the line end) is read as one.
+    s = $0; if (pd <= sd) { seg = ""; sd = pd }; r = 0; k0 = path(); kk = ""; L = length(s)
+    for (k = 1; k <= L; k++) {
+      c = substr(s, k, 1)
+      if (bc) { if (c == "*" && substr(s, k + 1, 1) == "/") { bc = 0; k++ }; continue }
+      if (q != "") {
+        if (c == "\\" && q != "`r") { k++; continue }
+        if (c == substr(q, 1, 1)) { if (cp > 0 && grab) { ct[cp] = str; grab = 0 }; q = ""; seg = seg c; continue }
+        if (grab) str = str c
+        continue
+      }
+      if (c == "/" && substr(s, k + 1, 1) == "/") break
+      if (c == "/" && substr(s, k + 1, 1) == "*") { bc = 1; k++; continue }
+      if (cp > 0 && cc[cp] && c !~ /[[:space:](]/) cp--
+      if (c == "\"" || c == "\047" || c == "`") {
+        q = c; if (lang == "go" && c == "`") q = "`r"
+        grab = (cp > 0 && !cc[cp] && ct[cp] == "" && pd == cd[cp] + 1); str = ""; seg = seg c; continue
+      }
+      if (c ~ /[A-Za-z_$]/ && (k == 1 || substr(s, k - 1, 1) !~ /[A-Za-z0-9_$]/)) {
+        match(substr(s, k), /^[A-Za-z0-9_$]+/); w = substr(s, k, RLENGTH); k += RLENGTH - 1; seg = seg w
+        # A return after the test has already failed (t.Errorf(...); return), or one that hands the
+        # runner an assertion (return expect(...).resolves...), skips nothing; it is still named
+        # on the PR as a line added to the test.
+        if (substr(s, k + 1) ~ /^[[:space:]]*\(/ && (lang == "go" && substr(s, k - RLENGTH, 1) == "." && w ~ /^(Error|Errorf|Fail|FailNow|Fatal|Fatalf)$/ || lang != "go" && w == "fail")) ff[fp] = 1
+        if (w == "return" && inret() && !ff[fp] && !(lang != "go" && substr(s, k + 1) ~ /^[[:space:]]+(await[[:space:]]+)?(expect|assert)[^A-Za-z0-9_$]/)) r = 1
+        continue
+      }
+      if (c == "(") {
+        if (cp > 0 && cc[cp]) cc[cp] = 0
+        else if ((lang == "go" && seg ~ /(^|[^A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*\.Run[[:space:]]*$/) \
+          || (lang != "go" && seg ~ /(^|[^.A-Za-z0-9_$])(it|test|describe|context|suite|specify)(\.[A-Za-z_$]+)*[[:space:]]*$/)) {
+          cp++; cd[cp] = pd; cf[cp] = fp; ct[cp] = ""; cc[cp] = 0
+        }
+        pd++; seg = seg c; continue
+      }
+      if (c == ")") { pd--; if (cp > 0 && !cc[cp] && pd <= cd[cp]) cc[cp] = 1; seg = seg c; continue }
+      # if t.Failed() { return }: the test has already failed.
+      if (c == "{") { brace(seg); ff[fp] = (lang == "go" && seg ~ /\.Failed\(\)/); if (fk[fp] != "type") { seg = ""; sd = pd }; continue }
+      if (c == "}") { ff[fp] = 0; if (fk[fp] == "type") seg = fs[fp] "{}"; else { seg = ""; sd = pd }; if (fp > 0) fp--; continue }
+      if (c == ";") { seg = ""; sd = pd; continue }
+      seg = seg c
+    }
+    if (q == "\"" || q == "\047") q = ""
+    # A line that opens a test (or holds all of one) is in it.
+    print NR "\t" (k0 != "" ? k0 : kk != "" ? kk : path()) "\t" r
+  }'
+
+# test_inserts <work> <base> <tree or ""> <file>: what the change adds inside the tests the file had
+# on the base, one a line: "ret\t<test>\t<line>\t<text>" for a return from the test itself, more of
+# them than the test had (guard refuses: an early return passes without testing), and
+# "add\t<test>\t<line>\t<text>" for any other line the change inserts there (not one moved, nor one
+# that stands for a changed or removed line: changed_lines names those).
+test_inserts() {
+  local work="$1" base="$2" tree="$3" f="$4" range=(--cached "$2")
+  [ -z "$tree" ] || range=("$base" "$tree")
+  awk -F'\t' '
+    function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+    FILENAME == ARGV[1] { bk[$1] = $2; br[$1] = $3; if ($2 != "") had[$2] = 1; next }
+    FILENAME == ARGV[2] { nk[$1] = $2; nr[$1] = $3; next }
+    /^(\+\+\+|---) / { next }
+    /^@@/ { h++; split($0, w, " "); split(substr(w[2], 2), o, ","); split(substr(w[3], 2), n, ","); ol = o[1] + 0; nl = n[1] + 0; next }
+    /^-/ { nrm++; rt[nrm] = trim(substr($0, 2)); rh[nrm] = h; if (br[ol] == 1) gone[bk[ol]]++; ol++; next }
+    /^\+/ { na++; at[na] = trim(substr($0, 2)); ah[na] = h; an[na] = nl; nl++; next }
+    END {
+      for (j = 1; j <= na; j++) { t = nk[an[j]]; if (t == "" || !(t in had) || nr[an[j]] != 1) continue
+        if (gone[t] > 0) { gone[t]--; continue }
+        print "ret\t" t "\t" an[j] "\t" at[j]; isret[j] = 1 }
+      # As changed_lines pairs them: a removed line with an added one of the same text (moved), then
+      # with the next added line of its hunk (changed).
+      for (i = 1; i <= nrm; i++) if (rt[i] != "") for (j = 1; j <= na; j++) if (!used[j] && at[j] == rt[i]) { used[j] = 1; pair[i] = 1; break }
+      for (i = 1; i <= nrm; i++) if (!pair[i] && rt[i] != "") for (j = 1; j <= na; j++) if (!used[j] && ah[j] == rh[i] && at[j] != "") { used[j] = 1; break }
+      for (j = 1; j <= na; j++) { t = nk[an[j]]
+        if (used[j] || isret[j] || t == "" || !(t in had) || at[j] ~ /^[]{}();,[:space:]]*$/) continue
+        print "add\t" t "\t" an[j] "\t" at[j] }
+    }' <(git -C "$work" show "$base:$f" 2>/dev/null | test_lines "$f") <(blob "$work" "$tree" "$f" | test_lines "$f") \
+       <(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f")
+}
+
+# insert_files: the test files among the paths on stdin whose tests test_inserts judges: Go, Python
+# and JS/TS test files, and JS in a test folder (mocha's test/).
+insert_files() {
+  while IFS= read -r f; do
+    case "$(test_kind "$f"):$(test_lang "$f")" in test:go|test:py|test:js|helper:js) echo "$f" ;; esac
+  done
 }
 
 # repo_shaped: the folders, among the paths on stdin (relative, one a line; the top is not one), that
@@ -631,6 +774,13 @@ guard_warnings() {
     changed_lines <<<"$d" | while read -r c rest; do
       echo "$f: $c existing test line(s) changed$([ "$n" = 0 ] || echo " ($n assertion line(s))"): $rest"
     done
+    # Lines inserted into a test the base had (an assertion added, or code that changes what it
+    # checks): named, with the file's diff.
+    [ -z "$(insert_files <<<"$f")" ] || test_inserts "$work" "$base" "$tree" "$f" | awk -F'\t' -v f="$f" '
+      function cut(s) { gsub(/`/, "\047", s); return "`" (length(s) > 60 ? substr(s, 1, 57) "..." : s) "`" }
+      $1 == "add" { c++; if (!($2 in t)) { t[$2] = 1; tn = tn (tn == "" ? "" : ", ") $2 }; if (c <= 3) o = o (c > 1 ? "; " : "") cut($4) }
+      END { if (c) print f ": " c " line(s) added to existing test(s) " tn ": " o (c > 3 ? "; and " c - 3 " more" : "") }' \
+      | while IFS= read -r n; do echo "$n"; show "$f"; done
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "M" { print $2 }' | while IFS= read -r f; do
              case "$(test_kind "$f")" in (test|helper) echo "$f" ;; esac; done)
   # Tests taken out of a file: moved to another changed test file (as a file renamed), or gone.
