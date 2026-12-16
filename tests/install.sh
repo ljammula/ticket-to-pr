@@ -84,6 +84,47 @@ out="$("$d/scripts/check.sh" 2>&1)"; st=$?
 check "a failing target fails the gate" "$st" 2
 case "$out" in *"ALL CHECKS PASSED"*) fail "a failing target: no pass line" ;; *) ok "a failing target: no pass line" ;; esac
 
+# A target that already fails on the base is reported, not judged; one the change breaks fails.
+d="$(repo debt 'lint:\n\t@! grep -q debt old.txt\ntest:\n\t@! grep -q bad new.txt\n' go.mod)"; touch "$d/package.json"
+echo debt > "$d/old.txt"; echo fine > "$d/new.txt"; install "$d" >/dev/null
+git -C "$d" add -A && git -C "$d" commit -qm base
+out="$(cd "$d" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
+check "a target red on the base: the gate passes" "$st" 0
+has   "  and says it was not judged" "$out" "OLD FAILURE, NOT JUDGED: make lint fails on the base too"
+echo "more debt" >> "$d/old.txt"
+out="$(cd "$d" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
+check "a change to a target red on the base: still not judged" "$st" 0
+echo bad > "$d/new.txt"
+out="$(cd "$d" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
+check "a target the change breaks fails the gate" "$st" 2
+has   "  and says the base passes it" "$out" "make test passes on the base and fails with this change"
+
+# Dependency audits are advisory: one that cannot run (no network) never fails the gate.
+fake="$TMP/fakebin"; mkdir -p "$fake"
+# shellcheck disable=SC2016  # $1 is the fake go's own
+printf '#!/bin/sh\n[ "$1" = env ] && exit 0\necho "no network" >&2; exit 1\n' > "$fake/go"
+printf '#!/bin/sh\necho "audit: no network" >&2; exit 1\n' > "$fake/npm"; chmod +x "$fake/go" "$fake/npm"
+d="$(repo vuln 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; install "$d" >/dev/null
+out="$(cd "$d" && PATH="$fake:$PATH" ./scripts/check.sh 2>&1)"; st=$?
+check "govulncheck that cannot run: the make gate passes" "$st" 0
+has   "  and says it did not run" "$out" "ADVISORY NOT RUN: govulncheck could not run"
+d="$(repo audit 'check:\n\ttrue\ntest:\n\ttrue\n' package.json)"; install "$d" >/dev/null
+out="$(cd "$d" && PATH="$fake:$PATH" ./scripts/check.sh 2>&1)"; st=$?
+check "an npm audit that fails: the make gate passes" "$st" 0
+has   "  and reports it as advisory" "$out" "ADVISORY: the audit found vulnerabilities or could not run"
+
+# The repo's own golangci-lint config wins: the kit adds none beside it, and --update takes a
+# local kit's copy out (the runner copies the kit over the clone).
+d="$(repo ownlint '' go.mod)"; echo 'version: "2"' > "$d/.golangci.yaml"
+out="$("$ROOT/install.sh" --local --review none "$d" 2>&1)"
+check "the repo's .golangci.yaml: no kit .golangci.yml" "$([ -e "$d/.ticket-to-pr/kit/.golangci.yml" ] && echo there)" ""
+has   "  and says the repo's own is used" "$out" "kept      .golangci.yaml (the repo's own golangci-lint config"
+cp "$ROOT/template/.golangci.yml" "$d/.ticket-to-pr/kit/.golangci.yml"
+out="$("$ROOT/install.sh" --update --check "$d" 2>&1)"; st=$?
+check "  update --check: a kit copy beside it is stale" "$st" 1
+"$ROOT/install.sh" --update "$d" >/dev/null 2>&1
+check "  update removes the kit copy" "$([ -e "$d/.ticket-to-pr/kit/.golangci.yml" ] && echo there)" ""
+
 # --update leaves a make gate alone and does not call it stale.
 out="$("$ROOT/install.sh" --update --check "$TMP/sw" 2>&1)"
 case "$out" in *"differs   scripts/check.sh"*) fail "--update: a make gate is not reported as differing" ;; *) ok "--update: a make gate is not reported as differing" ;; esac
@@ -122,6 +163,11 @@ for f in docs/engineering-standards.md doc/engineering-standards.md doc/design-g
 done
 check "guard leaves doc/notes.md alone" "$(echo doc/notes.md | grep -cE "$PROTECTED")" 0
 check "guard patterns match in ticket.yml" "$(sed -n "s/^  PROTECTED: '\(.*\)'$/\1/p" "$ROOT/.github/workflows/ticket.yml")" "$PROTECTED"
+# The test-file and skip patterns too (YAML doubles a single quote inside '...').
+for v in TEST_FILE SKIP_ADDED; do
+  check "guard $v matches in ticket.yml" "$(sed -n "s/^  $v: '\(.*\)'$/\1/p" "$ROOT/.github/workflows/ticket.yml" | sed "s/''/'/g")" \
+    "$(bash -c ". '$ROOT/local/lib/guard.sh'; printf '%s' \"\$$v\"")"
+done
 
 # --- Makefile lookup: make's file order, and included files ----------------------------------------
 d="$(repo gnu 'build:\n\ttrue\n' go.mod)"; printf 'check:\n\ttrue\ntest:\n\ttrue\n' > "$d/GNUmakefile"

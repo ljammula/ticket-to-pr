@@ -28,6 +28,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `local/agents/<name>.sh` | One file per agent; the contract is in [`local/agents/README.md`](local/agents/README.md) | `run.sh --agent` |
 | `local/Dockerfile` | The container image; changing it needs `run.sh --rebuild` on every Mac | `run.sh` |
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions and of install.sh's gate choice | `lint.yml`, you |
+| `tests/gates.sh` | The guard's refusals and warnings and red on base, on throwaway repos (`--live`: red on base in the container) | `lint.yml`, you |
 | `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `lint.yml`, you |
 | `local/lib/redbase.sh` | Red on base: the change's tests must fail on the base commit | `run.sh` |
 | `eval/` | Factory against a bare agent on tasks mined from a repo's history, scored on the commit's hidden tests | you |
@@ -38,7 +39,9 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 - Repos call the workflows at `@v2`; `v1` is frozen. A change reaches every repo when the `v2`
   tag moves, so nothing moves `v2` without the proof below.
 - The guard patterns (protected paths, test files, skip markers) exist twice: `local/lib/guard.sh`
-  and `env:` in `.github/workflows/ticket.yml`. Change both together.
+  and `env:` in `.github/workflows/ticket.yml`; `tests/install.sh` checks they match. Change both
+  together. The local guard also refuses `.gitattributes`, `.gitmodules`, new symlinks and runner
+  settings that drop tests, and prints `guard_warnings`; the Actions guard does not yet.
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and
   only `publish` holds `TICKET_BOT_TOKEN`; locally the container holds only the agent's own sign-in.
   Keep it that way.
@@ -56,7 +59,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 actionlint .github/workflows/*.yml template/.github/workflows/*.yml
 bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
 shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
-bash tests/local.sh && bash tests/install.sh   # offline: no docker, no agent
+bash tests/local.sh && bash tests/install.sh && bash tests/gates.sh   # offline: no docker, no agent
 python3 tests/egress.py                        # the egress proxy's host rules, offline
 bash tests/egress-live.sh                      # the network lock, live: needs docker and the image
 bash tests/examples.sh   # each example: install, expect, gate (needs go and uv; --no-gate skips the gate)

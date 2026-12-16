@@ -137,6 +137,30 @@ doctor_repo() {
   fi
 }
 
+# doctor_network <repo or empty> <agent>: the hosts each phase's box may reach, as a run builds the
+# list (local/lib/egress.sh): the repo's from its default branch, yours from $TP_HOME/allow-hosts.
+doctor_network() {
+  local repo="$1" tmp base agent_list gate_list line
+  if [ "$EGRESS" != on ]; then warn "network lock is off (TP_EGRESS=$EGRESS): boxes reach anything"; return 0; fi
+  tmp="$(mktemp -d)"
+  if [ -n "$repo" ]; then
+    base="$(base_branch "$repo")"
+    git -C "$repo" rev-parse -q --verify "origin/$base^{commit}" >/dev/null 2>&1 && base="origin/$base"
+    git -C "$repo" show "$base:.ticket-to-pr/allow-hosts" > "$tmp/repo" 2>/dev/null && repo_hosts "$tmp/repo" > "$tmp/allow-hosts" 2>"$tmp/dropped"
+  fi
+  # The agent's hosts come from its agent_prepare, run here on throwaway folders.
+  mkdir -p "$tmp/home"
+  agent_list="$( (AGENT_OUTSIDE=0; load_agent "$2" && agent_prepare "$tmp/home" "$tmp" &&
+    if [ "$AGENT_OUTSIDE" = 1 ]; then echo "no lock: it works outside the box, on this machine"; else egress_list "$tmp/allow-hosts" agent; fi) 2>/dev/null | paste -sd' ' -)"
+  gate_list="$(egress_list "$tmp/allow-hosts" gate | paste -sd' ' -)"
+  good "network lock: each box reaches only these hosts (port 443 unless an entry names one)"
+  hint "agent ($2): ${agent_list:-could not read its hosts}"
+  hint "gate: $gate_list"
+  [ ! -f "$TP_HOME/allow-hosts" ] || hint "yours, in both: $TP_HOME/allow-hosts"
+  [ ! -s "$tmp/dropped" ] || while IFS= read -r line; do warn "$line"; done < "$tmp/dropped"
+  rm -rf "$tmp"
+}
+
 # doctor <repo or empty> <agent>: every check, then a verdict. Exit 1 when something blocks a run.
 doctor() {
   local repo="$1" agent="$2" up=1
@@ -151,6 +175,7 @@ doctor() {
   doctor_image "$up"
   doctor_agent "$agent"
   if [ -n "$repo" ]; then doctor_repo "$repo"; else warn "not in a git repo: repo checks skipped (cd into the repo)"; fi
+  doctor_network "$repo" "$agent"
   echo
   if [ "$DOC_FAIL" = 0 ]; then
     echo "Ready.$([ -n "$repo" ] && echo " Run a ticket: ticket-to-pr T-001")"

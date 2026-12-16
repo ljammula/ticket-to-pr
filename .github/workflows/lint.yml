@@ -23,7 +23,7 @@ jobs:
           bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
           shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
       - name: runner tests
-        run: bash tests/local.sh && bash tests/install.sh && python3 tests/egress.py
+        run: bash tests/local.sh && bash tests/install.sh && bash tests/gates.sh && python3 tests/egress.py
 
   examples:
     # Installs the kit into each example repo (examples/) and runs the gate it installs.

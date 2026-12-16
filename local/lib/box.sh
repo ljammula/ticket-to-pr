@@ -4,9 +4,9 @@
 # shellcheck disable=SC2034  # settings are read by the scripts that source this file
 
 TP_HOME="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
-IMAGE="${TP_IMAGE:-ticket-to-pr-agent:5}"   # bump when the Dockerfile changes
+IMAGE="${TP_IMAGE:-ticket-to-pr-agent:6}"   # bump when the Dockerfile changes
 BOX_CACHE="${BOX_CACHE:-tp-cache}"          # live.sh uses its own: agents must not plant code it runs
-GATE_CACHE="${TP_GATE_CACHE:-tp-gate-cache}" # the gate's: never mounted in an agent's box
+GATE_CACHE_MODE="${TP_GATE_CACHE:-run}"     # the gate's (gate_cache): never mounted in an agent's box
 AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
 GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
 BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; a repo may ask for more in .ticket-to-pr/memory
@@ -93,7 +93,7 @@ ensure_image() {
     docker build -q --label "ticket-to-pr.ca=$id" -t "$IMAGE" "$ctx" >/dev/null || { rm -rf "$ctx"; die "building $IMAGE failed"; }
     rm -rf "$ctx"
   fi
-  ensure_cache "$BOX_CACHE"; ensure_cache "$GATE_CACHE"
+  ensure_cache "$BOX_CACHE"
   # Docker mounts an empty folder when the VM does not share a path: check that it does.
   mkdir -p "$TP_HOME"; local mark; mark="$(mktemp "$TP_HOME/.mount-check.XXXXXX")"
   docker run --rm -v "$TP_HOME:/tp" "$IMAGE" test -f "/tp/$(basename "$mark")" || {
@@ -106,6 +106,13 @@ ensure_cache() {
   docker volume create "$1" >/dev/null
   docker run --rm --user 0 -v "$1:/cache" "$IMAGE" chown "$(id -u):$(id -g)" /cache
 }
+
+# gate_cache <stamp>: the gate's cache volume for a run. By default the run's own, fresh, and dropped
+# at its end (gate_cache_drop): the gate runs the change's tests, which could otherwise plant code
+# (a module source, a build cache entry) that a later ticket's gate trusts. TP_GATE_CACHE=shared
+# keeps one volume, tp-gate-cache, across runs: faster, but each gate trusts earlier tickets' tests.
+gate_cache() { if [ "$GATE_CACHE_MODE" = shared ]; then printf 'tp-gate-cache'; else printf 'tp-gate-cache-%s' "$1"; fi; }
+gate_cache_drop() { case "$1" in tp-gate-cache-*) docker volume rm -f "$1" >/dev/null 2>&1 || true ;; esac; }
 
 # box <name> <workdir> <home> <network> <timeout> [docker args...] -- <command...>
 # A container that sees only <workdir> at /work and <home>. The clone's own .git is masked by a

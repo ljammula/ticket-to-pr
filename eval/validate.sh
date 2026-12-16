@@ -17,6 +17,7 @@ EVAL="$(cd "$(dirname "$0")" && pwd)"; KIT="${EVAL%/eval}"
 task="$(cd "${1:?usage: eval/validate.sh <task-dir>}" && pwd)"
 out="$task/validate.txt"; tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
+hid="$task/hidden"; [ -d "$hid" ] || hid="${EVAL_HIDDEN:-$HOME/.local/share/ticket-to-pr-eval/hidden}/$(basename "$task")"   # as score.sh finds it
 f2p=-; flaky=-
 key=gate_stock; [ ! -f "$task/onboarding.md" ] || key=gate_after_onboarding
 if [ "${EVAL_GATE_ONLY:-0}" != 1 ]; then
@@ -24,12 +25,12 @@ if [ "${EVAL_GATE_ONLY:-0}" != 1 ]; then
   mkdir -p "$tmp/base" "$tmp/gold"
   git -C "$task/repo" archive HEAD | tar -x -C "$tmp/base"
   git -C "$task/repo" archive HEAD | tar -x -C "$tmp/gold"
-  git -C "$tmp/gold" apply "$task/hidden/gold.patch" 2>/dev/null \
-    || (cd "$tmp/gold" && patch -p1 -s < "$task/hidden/gold.patch") \
+  git -C "$tmp/gold" apply "$hid/gold.patch" 2>/dev/null \
+    || (cd "$tmp/gold" && patch -p1 -s < "$hid/gold.patch") \
     || { echo "gold.patch does not apply to the base" > "$out"; cat "$out"; exit 1; }
   for i in 1 2 3; do
-    "$EVAL/score.sh" "$task" "$tmp/base" "base-$i" >/dev/null
-    "$EVAL/score.sh" "$task" "$tmp/gold" "gold-$i" >/dev/null
+    EVAL_MODEL=none "$EVAL/score.sh" "$task" "$tmp/base" "base-$i" >/dev/null
+    EVAL_MODEL=none "$EVAL/score.sh" "$task" "$tmp/gold" "gold-$i" >/dev/null
   done
   # Base: the hidden tests must not pass. Gold: everything must pass, every time.
   base_pass="$(awk -F'\t' '$1 ~ /^base-/ && $3 == "pass"' "$SCORES" | wc -l | tr -d ' ')"

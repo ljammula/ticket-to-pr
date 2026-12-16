@@ -7,7 +7,10 @@
 #   TP_EGRESS=on (default) | off      off: the old open bridge network (say why in the PR)
 #   TP_UPSTREAM_PROXY=host:port       a corporate proxy the egress proxy must go through
 #   .ticket-to-pr/allow-hosts         the repo's extra hosts (one per line, see egress.py), read
-#                                     from the default branch, never from the agent's change
+#                                     from the default branch, never from the agent's change; public
+#                                     names only: its host:port lines are dropped (repo_hosts)
+#   $TP_HOME/allow-hosts              your own extra entries, on this machine only; the one place a
+#                                     host:port entry (a private host, such as a model server) may come from
 #
 # Phases: the agent's box may reach the registries, the repo's extra hosts and its own model API
 # (AGENT_HOSTS from local/agents/<name>.sh); the gate's box only the registries and the repo's
@@ -35,39 +38,81 @@ egress_env() {
 }
 
 # egress_up <run> <stamp> [compose project]: the internal network and its proxy; prints the network.
-# The repo's services join the internal network under their compose service names.
+# The repo's services move to the internal network under their compose service names, and off every
+# other one: on <proj>_default they had a route out (a database can run programs). On a failure it
+# takes down what it made.
 egress_up() {
-  local run="$1" stamp="$2" proj="${3:-}" int="tp-int-$2" c svc
+  local run="$1" stamp="$2" proj="${3:-}" int="tp-int-$2" c svc n mode
   mkdir -p "$run/egress"; : > "$run/egress/allow"; : > "$run/egress/log.jsonl"
-  docker network create --internal "$int" >/dev/null
-  docker run -d --rm --name "tp-egress-$stamp" --network bridge \
-    --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges --memory 256m \
-    --add-host host.docker.internal:host-gateway \
-    -v "$HERE/egress/egress.py:/opt/egress.py:ro" -v "$run/egress:/egress" \
-    -e "UPSTREAM_PROXY=${TP_UPSTREAM_PROXY:-}" \
-    "$IMAGE" python3 /opt/egress.py >/dev/null
-  docker network connect --alias egress "$int" "tp-egress-$stamp"
+  # inhibit_ipv4: the bridge gets no address on this machine, so a box cannot reach the host through
+  # the network's gateway (any port listening on 0.0.0.0 would answer there, past the proxy).
+  docker network create --internal -o com.docker.network.bridge.inhibit_ipv4=true "$int" >/dev/null \
+    || { say "could not create the internal network $int (Docker 26 or later is needed)"; return 1; }
+  if docker network inspect -f '{{json .IPAM.Config}}' "$int" | grep -q '"Gateway"'; then
+    egress_down "$run" "$stamp"
+    say "this Docker gave $int a gateway on the host, so the box could reach it: Docker 26 or later is needed"; return 1
+  fi
+  if ! { docker run -d --rm --name "tp-egress-$stamp" --network bridge \
+           --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges --memory 256m \
+           --add-host host.docker.internal:host-gateway \
+           -v "$HERE/egress/egress.py:/opt/egress.py:ro" -v "$run/egress:/egress" \
+           -e "UPSTREAM_PROXY=${TP_UPSTREAM_PROXY:-}" \
+           "$IMAGE" python3 /opt/egress.py >/dev/null &&
+         docker network connect --alias egress "$int" "tp-egress-$stamp"; }; then
+    egress_down "$run" "$stamp"; say "the egress proxy did not start"; return 1
+  fi
   if [ -n "$proj" ]; then
     for c in $(docker ps -q --filter "label=com.docker.compose.project=$proj"); do
       svc="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.service" }}' "$c")"
-      docker network connect --alias "$svc" "$int" "$c"
+      mode="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$c")"
+      case "$mode" in host|container:*|none)
+        egress_down "$run" "$stamp" "$proj"
+        say "service $svc has network_mode $mode, which the lock cannot hold: take it out of .ticket-to-pr/compose.yml"; return 1 ;;
+      esac
+      if ! docker network connect --alias "$svc" "$int" "$c"; then
+        egress_down "$run" "$stamp" "$proj"; say "could not move service $svc to $int"; return 1
+      fi
+      for n in $(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$c"); do
+        [ "$n" = "$int" ] || docker network disconnect -f "$n" "$c" >/dev/null \
+          || { egress_down "$run" "$stamp" "$proj"; say "could not take service $svc off $n"; return 1; }
+      done
     done
   fi
   for _ in $(seq 1 50); do
     docker logs "tp-egress-$stamp" 2>&1 | grep -q listening && { printf '%s' "$int"; return 0; }
     sleep 0.2
   done
-  say "the egress proxy did not start: $(docker logs "tp-egress-$stamp" 2>&1 | tail -3)"; return 1
+  say "the egress proxy did not start: $(docker logs "tp-egress-$stamp" 2>&1 | tail -3)"
+  egress_down "$run" "$stamp" "$proj"; return 1
+}
+
+# repo_hosts <file>: a repo's allow-hosts, public names only. A host:port line would let the box reach
+# a private address (this machine, the LAN), and a repo's default branch must not decide that: such
+# lines come only from your own $TP_HOME/allow-hosts. Each dropped line is named on stderr.
+repo_hosts() {
+  local line e
+  while IFS= read -r line || [ -n "$line" ]; do
+    e="$(printf '%s' "${line%%#*}" | tr -d '[:space:]')"
+    [ -n "$e" ] || continue
+    case "$e" in
+      *:*) say "ignored '$e' in the repo's .ticket-to-pr/allow-hosts: a host:port (private) entry goes in $TP_HOME/allow-hosts on your machine" ;;
+      *) printf '%s\n' "$e" ;;
+    esac
+  done < "$1"
+}
+
+# egress_list <repo hosts file> agent|gate: the phase's allow list, one entry per line: the
+# registries, the repo's hosts (already through repo_hosts), yours, and in the agent phase its API.
+egress_list() {
+  printf '%s\n' "${REGISTRY_HOSTS[@]}"
+  [ ! -f "$1" ] || grep -v '^[[:space:]]*$' "$1"
+  [ ! -f "$TP_HOME/allow-hosts" ] || grep -v '^[[:space:]]*$' "$TP_HOME/allow-hosts"
+  [ "$2" != agent ] || printf '%s\n' ${AGENT_HOSTS[@]+"${AGENT_HOSTS[@]}"}
 }
 
 # egress_allow <run> agent|gate: write the phase's allow list.
 egress_allow() {
-  {
-    printf '# %s phase\n' "$2"
-    printf '%s\n' "${REGISTRY_HOSTS[@]}"
-    [ ! -f "$1/allow-hosts" ] || grep -v '^[[:space:]]*$' "$1/allow-hosts"
-    [ "$2" != agent ] || printf '%s\n' ${AGENT_HOSTS[@]+"${AGENT_HOSTS[@]}"}
-  } > "$1/egress/allow.new" && mv "$1/egress/allow.new" "$1/egress/allow"
+  { printf '# %s phase\n' "$2"; egress_list "$1/allow-hosts" "$2"; } > "$1/egress/allow.new" && mv "$1/egress/allow.new" "$1/egress/allow"
 }
 
 # egress_down <run> <stamp> [compose project]: remove the proxy and the network; summarise the log.

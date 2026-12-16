@@ -46,13 +46,26 @@ plan_waiting() {
     [ -z "$(git -C "$1" ls-files -- "$PLANS/$2" 2>/dev/null)" ]
 }
 
+# plain_tree <work> <plan dir>: the agent wrote the plan folder, so before the host copies, reads or
+# writes into it: only plain files and folders stay (a link could aim a later copy or cat at
+# ~/.ssh), and the folder must really be inside <work>. Fails when it is not.
+plain_tree() {
+  local d="$1/$2" real top
+  [ -e "$d" ] || [ -L "$d" ] || return 0
+  real="$(cd "$d" 2>/dev/null && pwd -P)" && top="$(cd "$1" && pwd -P)" || real=""
+  case "$real" in "$top"/*) ;; *) say "the plan folder $2 leads outside the work tree"; return 1 ;; esac
+  find "$d" ! -type f ! -type d -exec rm -f {} +
+}
+
 save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout
+  plain_tree "$1" "$2" || return 1
   rm -rf "$4"; mkdir -p "$(dirname "$4")"; cp -R "$1/$2" "$4"
   if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$4/summary.md"; fi
 }
 
 # plan_out <work> <tid> <plan dir>: move the agent's plan to backlog/plans/<tid> and stage it there.
 plan_out() {
+  plain_tree "$1" "$3" || return 1
   [ -d "$1/$3" ] || return 0
   git -C "$1" rm -rq --cached --ignore-unmatch -- "$3" >/dev/null
   rm -rf "${1:?}/$PLANS/$2"; mkdir -p "$1/$PLANS"; mv "$1/$3" "$1/$PLANS/$2"
@@ -67,7 +80,9 @@ plan_keep() { git -C "$1" rm -rq --cached --ignore-unmatch -- "$3" "$PLANS/$2" >
 # backlog/plans/<id> (gitignored), keeping your feedback and the summary, with built.md naming
 # where the code went, so the plan no longer counts as waiting.
 plan_built() {
-  local tmp f; tmp="$(mktemp -d)"
+  local tmp f
+  plain_tree "$1" "$2" || { say "the built plan was not saved in $3"; return 0; }
+  tmp="$(mktemp -d)"
   cp -R "$1/$2" "$tmp/plan"
   for f in "$3"/feedback*.md "$3/summary.md"; do [ ! -f "$f" ] || cp "$f" "$tmp/plan/"; done
   rm -rf "$3"; mkdir -p "$(dirname "$3")"; mv "$tmp/plan" "$3"; rmdir "$tmp"
@@ -125,6 +140,7 @@ build_with_plan() {  # build_with_plan <plan dir>: added to the build prompt whe
 # plan_only <work> <base> <plan dir>: the planning session changed nothing outside the plan.
 plan_only() {
   local bad
+  plain_tree "$1" "$3" || return 1
   bad="$(git -C "$1" add -A && git -C "$1" diff --cached --name-only "$2" | grep -v "^$3/" || true)"
   git -C "$1" reset -q
   [ -z "$bad" ] || { say "the planning session changed files outside $3: $bad"; return 1; }

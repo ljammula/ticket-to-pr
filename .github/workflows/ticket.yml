@@ -46,8 +46,8 @@ on:
 env:
   # Paths the agent may not change; AGENTS.md lists the same paths for the agent.
   # Test files and skip markers of Go, Python and Node: same patterns as local/lib/guard.sh.
-  TEST_FILE: '(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?)$'
-  SKIP_ADDED: '\bt\.Skip|pytest\.mark\.skip|unittest\.skip|\b(it|test|describe)\.(skip|only)\(|\bx(it|describe)\('
+  TEST_FILE: '(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?|(^|/)__tests__/[^/]*\.[cm]?[jt]sx?|(Test|Tests|IT|TestCase)\.(java|kt)|(^|/)src/test/.*\.(java|kt|scala|groovy))$'
+  SKIP_ADDED: '\bt\.Skip|pytest\.(mark\.(skip|xfail)|skip\(|xfail\(|importorskip\()|unittest\.(skip|expectedFailure)|@expectedFailure|\.skipTest\(|\b(it|test|describe|context|suite)(\.concurrent)?\.(skip|only|todo)\b|@(Disabled[A-Za-z]*|Ignore)\b|(^|[^.[:alnum:]_])[xf](it|test|describe|context)\([[:space:]]*[''"`]'
   PROTECTED: '^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|(GNU)?[Mm]akefile$)|(^|/)(engineering-standards\.md|design-guide/.*|\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
 
 jobs:
@@ -224,11 +224,11 @@ jobs:
       - name: Apply the change and guard it
         run: |
           git apply --index --binary "$RUNNER_TEMP/change/change.patch"
-          changed="$(git diff --cached --name-only)"
+          changed="$(git diff --cached --no-renames --name-only)"
           echo "$changed"
           bad="$(echo "$changed" | grep -E "$PROTECTED" || true)"
           [ -z "$bad" ] || { echo "::error::the agent changed protected paths: $bad"; exit 1; }
-          deleted="$(git diff --cached --name-only --diff-filter=D | grep -E "$TEST_FILE" || true)"
+          deleted="$(git diff --cached --no-renames --name-only --diff-filter=D | grep -E "$TEST_FILE" || true)"
           [ -z "$deleted" ] || { echo "::error::the agent deleted tests: $deleted"; exit 1; }
           # Code only, as local/lib/guard.sh: a plan or a doc may quote the rule ("no t.Skip").
           if git diff --cached -U0 -- . ':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst' | grep -E '^\+' | grep -E "$SKIP_ADDED"; then

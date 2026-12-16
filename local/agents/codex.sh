@@ -22,10 +22,24 @@ agent_command() {  # agent_command <prompt>
   AGENT_CMD+=("$1")
 }
 
+# codex_account <file>: the sign-in's account (ChatGPT account id, or API key), or nothing.
+codex_account() { jq -er '[.tokens.account_id // "", .OPENAI_API_KEY // ""] | select(.[0] != "" or .[1] != "") | @json' "$1" 2>/dev/null; }
+
 agent_finish() {  # agent_finish <home> <run>
-  # Only when the box refreshed it, so a newer sign-in on this Mac is never overwritten.
-  if [ -f "$1/.codex/auth.json" ] && ! cmp -s "$1/.codex/auth.json" "$2/.auth.orig"; then
-    ( umask 077; cp "$1/.codex/auth.json" "$HOME/.codex/auth.json.tp-new" ) && mv "$HOME/.codex/auth.json.tp-new" "$HOME/.codex/auth.json"
+  # Only when the box refreshed it, so a newer sign-in on this Mac is never overwritten. The box
+  # wrote it, so it comes back only as a plain JSON file of the same account: a link (to a file
+  # of this Mac's) or another account's sign-in (this Mac's codex would then work for someone
+  # else) stays out.
+  local got="$2/.auth.new"
+  rm -rf "$got"; mv "$1/.codex/auth.json" "$got" 2>/dev/null || true   # the rename takes a link, not its target
+  if [ -L "$got" ] || { [ -e "$got" ] && [ ! -f "$got" ]; }; then
+    say "warning: the box left .codex/auth.json as something other than a file: ~/.codex/auth.json is unchanged"
+  elif [ -f "$got" ] && ! cmp -s "$got" "$2/.auth.orig"; then
+    if [ -n "$(codex_account "$2/.auth.orig")" ] && [ "$(codex_account "$got")" = "$(codex_account "$2/.auth.orig")" ]; then
+      ( umask 077; cp "$got" "$HOME/.codex/auth.json.tp-new" ) && mv "$HOME/.codex/auth.json.tp-new" "$HOME/.codex/auth.json"
+    else
+      say "warning: the box left a Codex sign-in that is not a refresh of yours (not JSON, or another account): ~/.codex/auth.json is unchanged"
+    fi
   fi
-  rm -rf "$1/.codex" "$2/.auth.orig"
+  rm -rf "$1/.codex" "$2/.auth.orig" "$got"
 }

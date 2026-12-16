@@ -48,13 +48,13 @@ gate per stack:
 
 | Stack | `check.sh` runs |
 |---|---|
-| Go | `go mod tidy`, gofmt, go vet, golangci-lint on new code, build, tests with race and coverage, govulncheck (advisory) |
-| Python | uv, ruff on changed files, mypy if configured, pytest, pip-audit |
-| Node | the repo's lint, typecheck, build and test scripts, then the package manager's audit |
+| Go | `go mod tidy`, gofmt, go vet and golangci-lint on what the change adds (old debt is reported, not judged), build, tests with race and coverage, govulncheck (advisory) |
+| Python | uv, ruff and ruff format on the changed files (only issues the base lacked fail), mypy compared with the base, pytest, pip-audit (advisory) |
+| Node | the repo's lint, typecheck, build and test scripts (a lint or typecheck already red on the base judges only new errors), then the package manager's audit (advisory) |
 
 | The repo | Do |
 |---|---|
-| has a Makefile | `check.sh` already runs `check` (or `lint`) and `test`, else `verify` or `ci`, then the stack's audit; the install prints them. If they are not the full lint and unit tests, edit `MAKE_TARGETS` or rerun with `--make "<targets>"`. A target that starts containers (`docker compose up`) cannot run in the container: give it services or leave it out. |
+| has a Makefile | `check.sh` already runs `check` (or `lint`) and `test`, else `verify` or `ci`, then the stack's audit (advisory); the install prints them. A target already red on the base is reported as an old failure and the stack's own checks run in its place. If they are not the full lint and unit tests, edit `MAKE_TARGETS` or rerun with `--make "<targets>"`. A target that starts containers (`docker compose up`) cannot run in the container: give it services or leave it out. |
 | has a full check elsewhere (a CI job) | Replace the body of `check.sh` with the same commands, then add the stack's audit (`govulncheck`, `pip-audit`, `npm audit`). Do not weaken or duplicate the repo's checks. |
 | has no check | Keep the kit's `check.sh`; point its `cd` at the code. Go: set `COVERAGE_MIN` to today's coverage. |
 | needs a database or broker | Add `.ticket-to-pr/compose.yml` with the services, no secrets. The container reaches each by service name (`db:5432`), not `localhost`. |
@@ -73,7 +73,7 @@ fi
 ```
 
 The container has `psql` and the Postgres client tools; for other system tools build an image `FROM
-ticket-to-pr-agent:5` and set `TP_IMAGE`.
+ticket-to-pr-agent:6` and set `TP_IMAGE`.
 
 ## 3. Prove the gate passes
 
@@ -158,7 +158,7 @@ committed: review the diff, open a PR.
 **Uninstall from the Mac**, when no repo uses it (the brew tools stay):
 
 ```bash
-docker rmi ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm tp-cache tp-gate-cache tp-live-cache
+docker rmi ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm tp-cache tp-gate-cache tp-live-cache; docker volume ls -q --filter name=tp-gate-cache- | xargs -r docker volume rm
 colima delete ticket-to-pr
 rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr ~/.local/bin/ticket-to-pr   # runs, certificates, kit, command
 rm -f ~/.claude/skills/ticket-to-pr ~/.codex/skills/ticket-to-pr ~/.copilot/skills/ticket-to-pr

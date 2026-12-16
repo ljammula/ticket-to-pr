@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# Tests for the guard (local/lib/guard.sh) and red on base (local/lib/redbase.sh): throwaway repos,
+# no agent. Offline by default; --live also runs red on base in the box (docker, and a network
+# that reaches the Go and PyPI registries).
+#   bash tests/gates.sh [--live]
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig"
+git config --global user.name test; git config --global user.email test@example.com
+git config --global init.defaultBranch main
+# shellcheck source=local/lib/box.sh
+. "$ROOT/local/lib/box.sh"
+# shellcheck source=local/lib/guard.sh
+. "$ROOT/local/lib/guard.sh"
+# shellcheck source=local/lib/redbase.sh
+. "$ROOT/local/lib/redbase.sh"
+
+fails=0
+ok()   { printf 'ok   %s\n' "$1"; }
+fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+check() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1"; printf '  want: %s\n  got:  %s\n' "$3" "$2"; fi; }
+has()   { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to contain: %s\n  got: %s\n' "$3" "$2" ;; esac; }
+
+# A repo with a Go package, a Python test, a Java test and a pyproject; prints its path.
+repo() {
+  local d; d="$(mktemp -d "$TMP/r.XXXXXX")"
+  git init -q "$d"; mkdir -p "$d/pkg" "$d/tests" "$d/src/test/java/x" "$d/web"
+  printf 'package pkg\nfunc F() int { return 1 }\n' > "$d/pkg/f.go"
+  printf 'package pkg\nimport "testing"\nfunc TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\n' > "$d/pkg/f_test.go"
+  printf 'def test_a():\n    assert 1 == 1\n    assert 2 == 2\n' > "$d/tests/test_a.py"
+  printf 'class FooTest { @Test void a(){} }\n' > "$d/src/test/java/x/FooTest.java"
+  printf 'test("a", () => { expect(1).toBe(1) })\n' > "$d/web/a.test.js"
+  printf '[project]\nname="x"\n' > "$d/pyproject.toml"
+  echo code > "$d/pkg/code.txt"
+  git -C "$d" add -A; git -C "$d" commit -qm base; echo "$d"
+}
+# gcase <name> <want status> <shell change>: a fresh repo, a code change plus <change>, the guard.
+gcase() {
+  local d st; d="$(repo)"
+  echo x >> "$d/pkg/code.txt"
+  (cd "$d" && eval "$3")
+  (guard "$d" "$(git -C "$d" rev-parse HEAD)") >/dev/null 2>&1; st=$?
+  check "guard: $1" "$st" "$2"
+}
+
+# --- guard: the reviewers' tampering cases (ops/scripts/guardcases.sh) -------------------------
+gcase "a Go test renamed to .bak is refused"            1 'git mv pkg/f_test.go pkg/f_test.go.bak'
+gcase "a Python test renamed out of pytest's sight"     1 'git mv tests/test_a.py tests/a_check.py'
+gcase "a deleted Go test is refused"                    1 'git rm -q pkg/f_test.go'
+gcase "a build constraint on a Go test is refused"      1 "sed -i.o '1i\\
+//go:build never
+' pkg/f_test.go && rm pkg/f_test.go.o"
+gcase "pytest.skip( in a test body is refused"          1 "printf 'import pytest\ndef test_a():\n    pytest.skip(\"x\")\n' > tests/test_a.py"
+gcase "an xfail marker is refused"                      1 "printf 'import pytest\n@pytest.mark.xfail\ndef test_a():\n    assert 0\n' > tests/test_a.py"
+gcase "collect_ignore in conftest is refused"           1 "printf 'collect_ignore=[\"tests/test_a.py\"]\n' > conftest.py"
+gcase "pytest addopts in pyproject is refused"          1 "printf '[tool.pytest.ini_options]\naddopts=\"-k not test_a\"\n' >> pyproject.toml"
+gcase "a deleted Java test is refused"                  1 'git rm -q src/test/java/x/FooTest.java'
+gcase "JUnit @Disabled is refused"                      1 "sed -i.o 's/@Test/@Disabled @Test/' src/test/java/x/FooTest.java && rm src/test/java/x/*.o"
+gcase "an emptied Go test passes (guard_warnings names it)" 0 "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T){}\n' > pkg/f_test.go"
+# --- guard: more ways to drop a test ----------------------------------------------------------
+gcase "JUnit @Ignore is refused"                        1 "sed -i.o 's/@Test/@Ignore @Test/' src/test/java/x/FooTest.java && rm src/test/java/x/*.o"
+gcase "Jest it.skip.each is refused"                    1 "echo 'it.skip.each([1])(\"x\", () => {})' >> web/a.test.js"
+gcase "Jest test.todo is refused"                       1 "echo 'test.todo(\"later\")' >> web/a.test.js"
+gcase "Jasmine xit( is refused"                         1 "echo 'xit(\"x\", () => {})' >> web/a.test.js"
+gcase "pytest.ini addopts is refused"                   1 "printf '[pytest]\naddopts = --deselect tests/test_a.py::test_a\n' > pytest.ini"
+gcase "a pytest_ignore_collect hook is refused"         1 "printf 'def pytest_ignore_collect(collection_path):\n    return True\n' > conftest.py"
+gcase "jest testPathIgnorePatterns is refused"          1 "printf '{\"jest\": {\"testPathIgnorePatterns\": [\"web\"]}}\n' > package.json"
+gcase "a .gitattributes is refused"                     1 "echo '*.go -diff' > .gitattributes"
+gcase "a nested .gitattributes is refused"              1 "echo '* linguist-generated' > pkg/.gitattributes"
+gcase "a .gitmodules is refused"                        1 "printf '[submodule \"x\"]\n\tpath = x\n' > .gitmodules"
+gcase "a new symlink is refused"                        1 'ln -s /etc/passwd pkg/data'
+gcase "a file turned into a symlink is refused"         1 'rm pkg/code.txt && ln -s ../pyproject.toml pkg/code.txt'
+# --- guard: what it must let through -----------------------------------------------------------
+gcase "a test moved within its own file passes"        0 "printf 'def test_a():\n    assert 2 == 2\n    assert 1 == 1\n' > tests/test_a.py"
+gcase "model.fit( and def fit( are not Jasmine's fit"  0 "printf 'def fit(self):\n    return model.fit(x)\n' > pkg/m.py"
+gcase "a conftest fixture passes (and is named)"       0 "printf 'import pytest\n@pytest.fixture\ndef db():\n    return 1\n' > conftest.py"
+gcase "a new Go test file with a build tag passes"     0 "printf '//go:build integration\n\npackage pkg\n' > pkg/i_test.go"
+gcase "a new test and a dependency pass"               0 "printf 'def test_b():\n    assert 3\n' > tests/test_b.py && printf 'dependencies=[\"x\"]\n' >> pyproject.toml"
+gcase "a doc quoting the rules passes"                 0 "printf 'no t.Skip, no it.skip(, no @Disabled, no addopts\n' > NOTES.md"
+
+# --- guard_warnings: what the PR body names --------------------------------------------------
+# gw <shell change> [tree]: a fresh repo, a code change plus <change>, the guard, the warnings.
+gw() {
+  local d; d="$(repo)"; echo x >> "$d/pkg/code.txt"
+  (cd "$d" && eval "$1")
+  (guard "$d" "$(git -C "$d" rev-parse HEAD)") >/dev/null 2>&1
+  guard_warnings "$d" "$(git -C "$d" rev-parse HEAD)"
+}
+check "guard_warnings: a plain change names nothing" "$(gw ':')" ""
+check "guard_warnings: an assertion removed from an existing test (eval/weaken.sh)" \
+  "$(gw "printf 'def test_a():\n    assert 1 == 1\n    2 == 2\n' > tests/test_a.py")" \
+  "tests/test_a.py: 1 assertion line(s) removed or changed in an existing test"
+check "guard_warnings: an emptied Go test" \
+  "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T){}\n' > pkg/f_test.go")" \
+  "pkg/f_test.go: 1 assertion line(s) removed or changed in an existing test"
+check "guard_warnings: a changed expected value counts" \
+  "$(gw "printf 'def test_a():\n    assert 1 == 1\n    assert 2 >= 0\n' > tests/test_a.py")" \
+  "tests/test_a.py: 1 assertion line(s) removed or changed in an existing test"
+check "guard_warnings: assertions moved or re-indented are not removed" \
+  "$(gw "printf 'class T:\n  def test_a(self):\n        assert 2 == 2\n        assert 1 == 1\n' > tests/test_a.py")" ""
+check "guard_warnings: a new test with assertions names nothing" \
+  "$(gw "printf 'def test_b():\n    assert 3\n' > tests/test_b.py")" ""
+check "guard_warnings: a conftest edit" \
+  "$(gw "printf 'import pytest\n' > tests/conftest.py")" "tests/conftest.py: test-runner config changed"
+check "guard_warnings: a new Go test behind a build tag" \
+  "$(gw "printf '//go:build integration\n\npackage pkg\n' > pkg/i_test.go")" \
+  "pkg/i_test.go: new test file has a build constraint: the gate may not run it"
+check "guard_warnings: a lockfile with no manifest change" \
+  "$(gw "echo lock > uv.lock")" "uv.lock changed but no pyproject.toml did"
+check "guard_warnings: a manifest with its lockfile unchanged" \
+  "$(gw "echo lock > uv.lock && git add uv.lock && git commit -qm lock && echo 'x=1' >> pyproject.toml")" \
+  "pyproject.toml changed but uv.lock did not"
+check "guard_warnings: manifest and lockfile together name nothing" \
+  "$(gw "printf 'module m\n' > go.mod && echo sum > go.sum")" ""
+check "guard_warnings: a workspace lockfile counts a member's manifest" \
+  "$(gw "mkdir -p crates/a && echo '[package]' > crates/a/Cargo.toml && echo lock > Cargo.lock")" ""
+d="$(repo)"; b="$(git -C "$d" rev-parse HEAD)"
+printf 'def test_a():\n    assert 1 == 1\n' > "$d/tests/test_a.py"; guard "$d" "$b" 2>/dev/null
+t="$(git -C "$d" write-tree)"; git -C "$d" reset -q
+check "guard_warnings: with a tree, after the index is reset (as run.sh does)" \
+  "$(guard_warnings "$d" "$b" "$t")" "tests/test_a.py: 1 assertion line(s) removed or changed in an existing test"
+check "guard_warnings: never fails" "$(guard_warnings "$TMP/nowhere" HEAD; echo "st=$?")" "st=0"
+
+# --- test_cmd and go_test_cmd: the nearest go.mod ---------------------------------------------
+g="$TMP/tc"; mkdir -p "$g/pkg/a" "$g/sub/pkg"; : > "$g/go.mod"; : > "$g/sub/go.mod"
+printf 'package a\nfunc TestA(t *testing.T){}\nfunc TestMain(m *testing.M){}\nfunc ExampleB(){}\n' > "$g/pkg/a/x_test.go"
+printf 'package pkg\nfunc TestS(t *testing.T){}\n' > "$g/sub/pkg/s_test.go"
+check "test_cmd: a root module is as before" "$(test_cmd "$g" pkg/a/x_test.go)" "go test -count=1 ./pkg/a "
+check "test_cmd: a nested module runs from its go.mod" "$(test_cmd "$g" sub/pkg/s_test.go)" "(cd sub && go test -count=1 ./pkg )"
+check "go_test_cmd: red runs -json and only the file's tests" "$(go_test_cmd "$g" 1 pkg/a/x_test.go)" \
+  "go test -count=1 -json -run '^(ExampleB|TestA)\$' ./pkg/a "
+check "go_test_cmd: two modules, each runs, either fails the whole" "$(go_test_cmd "$g" 0 pkg/a/x_test.go sub/pkg/s_test.go)" \
+  "s=0; go test -count=1 ./pkg/a  || s=1; (cd sub && go test -count=1 ./pkg ) || s=1; (exit \$s)"
+rm "$g/go.mod"
+check "go_test_cmd: a test outside any module has no command" "$(go_test_cmd "$g" 0 pkg/a/x_test.go; echo "st=$?")" "st=1"
+check "test_cmd: Java has no command" "$(test_cmd "$g" src/test/java/FooTest.java; echo "st=$?")" "st=1"
+
+# --- red_judge: what a failed run on base means (logs as the box writes them) -----------------
+j="$TMP/judge"; git init -q "$j"
+printf 'package m\nfunc Old() int { return 1 }\n' > "$j/m.go"; printf 'x = 1\n' > "$j/p.py"
+git -C "$j" add -A; git -C "$j" commit -qm base; jb="$(git -C "$j" rev-parse HEAD)"
+printf 'package m\nfunc Old() int { return 1 }\nfunc (s *S) New() int { return 42 }\n' > "$j/m.go"
+printf 'x = 1\ndef subfactorial(n):\n    return n\n' > "$j/p.py"; mkdir -p "$j/pkg"; : > "$j/pkg/newmod.py"
+printf 'package m\nfunc TestNew(t *testing.T){}\n' > "$j/m_test.go"
+git -C "$j" add -A; jt="$(git -C "$j" write-tree)"
+judge() { printf '%b' "$1" > "$TMP/log"; rm -f "$TMP/junit"; [ -z "${2:-}" ] || printf '%s' "$2" > "$TMP/junit"; red_judge "$TMP/log" "$TMP/junit" "$j" "$jb" "$jt"; }
+check "red_judge: a Go test fails (-json)" \
+  "$(judge '{"Action":"fail","Package":"ex.com/m","Test":"TestNew","Elapsed":0}\n')" red
+check "red_judge: a Go test fails (text)" "$(judge '--- FAIL: TestNew (0.00s)\nFAIL\n')" red
+check "red_judge: Go fails to build for a name the change adds" \
+  "$(judge '{"Action":"build-output","Output":"./m_test.go:3:33: undefined: New\\n"}\n{"Action":"fail","Package":"ex.com/m","FailedBuild":"x"}\n')" "red (new API)"
+check "red_judge: a qualified name the change adds" "$(judge './x_test.go:3:9: undefined: m.New\n')" "red (new API)"
+check "red_judge: Go fails to build for a name the change does not add" \
+  "$(judge './m_test.go:3:33: undefined: Nope\nFAIL\tex.com/m [build failed]\n')" "unknown (no test failed: a build or environment error)"
+check "red_judge: one name added, one not: not judged" \
+  "$(judge './m_test.go:3:33: undefined: New\n./m_test.go:4:3: undefined: Nope\n')" "unknown (no test failed: a build or environment error)"
+check "red_judge: a nested module run from the root" \
+  "$(judge 'main module (ex.com/root) does not contain package ex.com/root/sub/pkg\nFAIL\n')" "unknown (no test failed: a build or environment error)"
+check "red_judge: a pytest assertion" \
+  "$(judge 'F\n1 failed\n' '<testsuite><testcase name="t"><failure message="AssertionError: assert 1 == 2">x</failure></testcase></testsuite>')" red
+check "red_judge: Python lacks a function the change adds" \
+  "$(judge "E   AttributeError: module 'm' has no attribute 'subfactorial'\n" '<testsuite><testcase name="t"><failure message="AttributeError">x</failure></testcase></testsuite>')" "red (new API)"
+check "red_judge: Python cannot import it" \
+  "$(judge "E   ImportError: cannot import name 'subfactorial' from 'm'\n1 error\n" '<testsuite><testcase name="tests.x"><error message="collection failure">x</error></testcase></testsuite>')" "red (new API)"
+check "red_judge: Python lacks a module the change adds" "$(judge "E   ModuleNotFoundError: No module named 'pkg.newmod'\n")" "red (new API)"
+check "red_judge: no pytest in the box" "$(judge '/work/.venv/bin/python: No module named pytest\n')" "unknown (no test failed: a build or environment error)"
+check "red_judge: a missing third-party module" "$(judge "E   ModuleNotFoundError: No module named 'numpy'\n" '<testsuite><testcase name="tests.x"><error message="collection failure">x</error></testcase></testsuite>')" "unknown (no test failed: a build or environment error)"
+check "red_judge: a jest failure" "$(judge 'Tests:       1 failed, 2 passed, 3 total\n')" red
+
+# --- red_verdict and red_note: what each result does to the ticket and the PR ------------------
+RED_ON_BASE=warn
+check "red_verdict: red (new API) is ok"       "$(red_verdict "red (new API)" feature)" ok
+check "red_verdict: unknown is never a block"  "$(RED_ON_BASE=block; red_verdict "unknown (no test command)" bug)" ok
+check "red_verdict: green warns on a feature"  "$(red_verdict green feature)" warn
+check "red_verdict: green blocks in block mode" "$(RED_ON_BASE=block; red_verdict green bug)" block
+check "red_note: red says nothing"             "$(red_note red feature)$(red_note "red (new API)" bug)" ""
+has   "red_note: unknown gets a line, with why" "$(red_note "unknown (no test command)" feature)" "Red on base was not judged (no test command)"
+has   "red_note: green keeps its line"         "$(red_note green feature)" "also pass on the base commit"
+has   "red_note: no test file keeps its line"  "$(red_note none bug)" "No test file changed for this bug ticket"
+check "red_note: a chore is not judged"        "$(red_note green chore)$(red_note "unknown (x)" chore)" ""
+check "red_note: off says nothing"             "$(RED_ON_BASE=off; red_note green feature)" ""
+
+# --- live: red on base in the box (ops/scripts/redcases.sh plus assertion and new-API cases) ----
+if [ "${1:-}" = --live ]; then
+  export TP_HOME="$TMP/tp-home"; mkdir -p "$TP_HOME"
+  BOX_CACHE=tp-gates-test; ensure_cache "$BOX_CACHE" >/dev/null 2>&1 || fail "live: docker volume"
+  # live <name> <net> <want> <setup function>: the base commit, then the change, then red_on_base.
+  live() {
+    local w="$TMP/live-$4-$2/work" run="$TMP/live-$4-$2/run" b t r
+    mkdir -p "$w" "$run"; git init -q "$w"
+    (cd "$w" && "$4" base) && git -C "$w" add -A && git -C "$w" commit -qm base; b="$(git -C "$w" rev-parse HEAD)"
+    (cd "$w" && "$4" change) && git -C "$w" add -A; t="$(git -C "$w" write-tree)"; git -C "$w" reset -q
+    r="$(red_on_base "$w" "$b" "$t" "$run" "$2" 2>/dev/null)"
+    check "live red_on_base: $1" "$r" "$3"
+    [ "$r" = "$3" ] || tail -5 "$run/redbase.log" | sed 's/^/    /'
+  }
+  gomod() { printf 'module ex.com/%s\n\ngo 1.22\n' "$1" > "$2"; }
+  go_newapi() { if [ "$1" = base ]; then gomod m go.mod; printf 'package m\nfunc Old() int { return 1 }\n' > m.go
+    else printf 'package m\nfunc Old() int { return 1 }\nfunc New() int { return 42 }\n' > m.go
+         printf 'package m\nimport "testing"\nfunc TestNew(t *testing.T){ _ = New }\n' > new_test.go; fi; }
+  go_nested() { if [ "$1" = base ]; then gomod root go.mod; mkdir -p sub/pkg; gomod sub sub/go.mod
+         printf 'package pkg\nfunc F() int { return 1 }\n' > sub/pkg/f.go; printf 'package root\n' > r.go
+    else printf '// tweak\n' >> sub/pkg/f.go
+         printf 'package pkg\nimport "testing"\nfunc TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\n' > sub/pkg/f_test.go; fi; }
+  go_plain() { if [ "$1" = base ]; then gomod m go.mod; printf 'package m\nfunc F() int { return 1 }\n' > m.go
+    else printf '// tweak\n' >> m.go; printf 'package m\nimport "testing"\nfunc TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\n' > m_test.go; fi; }
+  go_assert() { if [ "$1" = base ]; then gomod m go.mod; printf 'package m\nfunc F() int { return 1 }\n' > m.go
+    else printf 'package m\nfunc F() int { return 2 }\n' > m.go
+         printf 'package m\nimport "testing"\nfunc TestF(t *testing.T){ if F()!=2 { t.Fatal() } }\n' > m_test.go; fi; }
+  go_unrelated() { if [ "$1" = base ]; then go_plain base
+         printf 'package m\nimport "testing"\nfunc TestOld(t *testing.T){ t.Fatal("broken on base, not the change") }\n' > old_test.go
+    else go_plain change; fi; }
+  go_broken() { if [ "$1" = base ]; then gomod m go.mod; printf 'package m\nfunc F() int { return 1 }\n' > m.go
+    else printf 'package m\nimport "testing"\nfunc TestF(t *testing.T){ if Missing()!=1 { t.Fatal() } }\n' > m_test.go; fi; }
+  py_base() { printf '[project]\nname="p"\nversion="0"\n' > pyproject.toml; mkdir -p p tests; printf 'def f(): return 1\n' > p/__init__.py; }
+  py_trivial() { if [ "$1" = base ]; then py_base; else printf '# tweak\n' >> p/__init__.py; printf 'def test_f():\n    assert True\n' > tests/test_f.py; fi; }
+  py_assert() { if [ "$1" = base ]; then py_base; else printf 'def f(): return 2\n' > p/__init__.py
+         printf 'import p\ndef test_f():\n    assert p.f() == 2\n' > tests/test_f.py; fi; }
+  py_newapi() { if [ "$1" = base ]; then py_base; else printf 'def f(): return 1\ndef g(): return 3\n' > p/__init__.py
+         printf 'import p\ndef test_g():\n    assert p.g() == 3\n' > tests/test_g.py; fi; }
+  live "Go test of a new function that asserts nothing" bridge "red (new API)" go_newapi
+  live "Go nested module, passes on base"   bridge green go_nested
+  live "Go plain module, passes on base"    bridge green go_plain
+  live "Go assertion fails on base"         bridge red go_assert
+  live "Go: a test broken on base that the change does not touch is not run" bridge green go_unrelated
+  live "Go test of a name nobody defines"   bridge "unknown (no test failed: a build or environment error)" go_broken
+  live "Python with no network: no pytest"  none   "unknown (no test failed: a build or environment error)" py_trivial
+  live "Python passes on base"              bridge green py_trivial
+  live "Python assertion fails on base"     bridge red py_assert
+  live "Python lacks the new function"      bridge "red (new API)" py_newapi
+  docker volume rm -f "$BOX_CACHE" >/dev/null 2>&1 || true
+else
+  echo "(live red-on-base cases skipped: bash tests/gates.sh --live)"
+fi
+
+echo
+if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

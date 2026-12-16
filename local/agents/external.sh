@@ -11,7 +11,7 @@
 agent_check() { :; }
 
 agent_prepare() {  # agent_prepare <home> <run>
-  AGENT_ENV=(); AGENT_HOSTS=()
+  AGENT_ENV=(); AGENT_HOSTS=(); AGENT_OUTSIDE=1   # the PR says the lock held for the gates only
   say "external agent: the work folder is $2/work; the prompt is in $2/work/.ticket-prompt.md"
 }
 

@@ -76,7 +76,8 @@ and otherwise works as usual. Codex's default sandbox blocks the runner; `ticket
 ticket-to-pr outside it. See [`skills/ticket-to-pr/SKILL.md`](skills/ticket-to-pr/SKILL.md).
 
 **Locked network and red on base.** The agent's container reaches only package registries, the repo's
-`.ticket-to-pr/allow-hosts` and its own model API, through a logging proxy; the gate's, only the first two. After
+`.ticket-to-pr/allow-hosts` (public hosts; a host on your machine or network only from your own
+`$TP_HOME/allow-hosts`) and its own model API, through a logging proxy; the gate's, only the first two. After
 the gate, the change's tests must fail on the base commit, or the PR carries a warning. See
 [What the agent can reach](local/README.md#what-the-agent-can-reach).
 

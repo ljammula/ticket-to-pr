@@ -144,6 +144,15 @@ ignore_lines() {  # ignore_lines <check 0|1>: add the missing lines, or report t
   return "$missing"
 }
 
+# repo_lint_config: the repo's own golangci-lint config, if it has one. It wins over the kit's:
+# the kit's .golangci.yml goes only where the repo has none (a local kit's copy would replace it).
+repo_lint_config() {
+  local f
+  for f in .golangci.yml .golangci.yaml .golangci.toml .golangci.json; do
+    [ ! -e "$target/$f" ] || { echo "$f"; return 0; }
+  done
+}
+
 detect_stack() {
   local found=""
   [ -f "$target/go.mod" ] && found="$found go"
@@ -203,6 +212,12 @@ if [ "$update" = 1 ]; then
     fi
   done
   ignore_lines "$check" || changed=1
+  own="$(repo_lint_config)"
+  if [ "$kit_mode" = local ] && [ -n "$own" ] && [ -f "$dest/.golangci.yml" ]; then
+    changed=1   # the runner copies the kit over the clone: this copy would replace the repo's config
+    if [ "$check" = 1 ]; then echo "stale     .golangci.yml (the repo has its own $own)"
+    else rm -f "$dest/.golangci.yml"; echo "removed   .golangci.yml from the local kit (the repo has its own $own, which the gate uses)"; fi
+  fi
   if grep -q 'ticket-to-pr:begin' "$dest/AGENTS.md" 2>/dev/null; then
     tmp="$(mktemp)"
     awk -v blk="$tpl/AGENTS-ticket-section.md" '
@@ -376,7 +391,9 @@ copy() {  # copy <relative path>
   case "$rel" in
     .github/workflows/claude-review.yml) reviews claude || continue ;;  # the only reviewer with a workflow
     .github/*|.claude/settings.json) [ "$local_only" = 1 ] && continue ;;  # Actions only
-    .golangci.yml) [ "$stack" = go ] && [ -z "$targets" ] || continue ;;  # a make gate lints the repo's own way
+    .golangci.yml) [ "$stack" = go ] && [ -z "$targets" ] || continue   # a make gate lints the repo's own way
+                   own="$(repo_lint_config)"
+                   [ -z "$own" ] || { echo "kept      $own (the repo's own golangci-lint config: the gate uses it)"; continue; } ;;
   esac
   copy "$rel"
 done

@@ -37,9 +37,11 @@ agent_check() {
 agent_prepare() {  # agent_prepare <home> <run>
   export COPILOT_AUTO_UPDATE=false
   AGENT_ENV=(COPILOT_GITHUB_TOKEN COPILOT_AUTO_UPDATE)
-  # Copilot's API and its sign-in check. The token holds only Copilot Requests, so github.com
-  # cannot be used to write anywhere with it.
-  AGENT_HOSTS=(api.githubcopilot.com .githubcopilot.com api.github.com github.com)
+  # Copilot's API (api.githubcopilot.com, or api.<plan>.githubcopilot.com), and api.github.com, where
+  # the CLI checks the token before anything else (seen in the egress log: with a token in the
+  # environment it asks nothing of github.com, whose sign-in pages only /login needs). api.github.com
+  # accepts uploads with any token, so it is a way out too (local/README.md, The network lock).
+  AGENT_HOSTS=(api.githubcopilot.com .githubcopilot.com api.github.com)
 }
 
 agent_command() {  # agent_command <prompt>

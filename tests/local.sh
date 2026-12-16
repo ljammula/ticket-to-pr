@@ -524,5 +524,68 @@ has   "egress_allow: the repo's extra hosts are in"    "$gate_list" internal.exa
 check "egress_allow: the gate does not reach the API"  "$(grep -c anthropic <<< "$gate_list")" 0
 check "egress_allow: no blank line becomes an entry"   "$(grep -c '^$' <<< "$gate_list")" 0
 
+# repo_hosts: a repo's allow-hosts adds public names only; host:port (a private host) is yours alone.
+printf 'ok.example.com # comment\nhost.docker.internal:22\n  10.0.0.5:8080\n.cdn.example.com\n' > "$eg/repo-hosts"
+out="$(repo_hosts "$eg/repo-hosts" 2>"$eg/dropped")"
+check "repo_hosts: public names kept, host:port dropped" "$(printf '%s\n' "$out" | paste -sd, -)" "ok.example.com,.cdn.example.com"
+has   "repo_hosts: says what it dropped and where it goes" "$(cat "$eg/dropped")" "host.docker.internal:22' in the repo's .ticket-to-pr/allow-hosts: a host:port (private) entry goes in $TP_HOME/allow-hosts"
+mkdir -p "$TP_HOME"; printf 'models.lan:8080\n' > "$TP_HOME/allow-hosts"
+egress_allow "$eg" gate
+has   "egress_allow: your own allow-hosts may hold a host:port" "$(cat "$eg/egress/allow")" "models.lan:8080"
+rm -f "$TP_HOME/allow-hosts"
+
+# take_note: an agent's note comes back as a plain file only, at most 64 KB; a link never.
+tn="$TMP/tn"; mkdir -p "$tn/work" "$tn/run" "$tn/home/.ssh"; echo "PRIVATE KEY" > "$tn/home/.ssh/id_ed25519"
+ln -s ../home/.ssh/id_ed25519 "$tn/work/.ticket-summary.md"
+take_note "$tn/work/.ticket-summary.md" "$tn/run/summary.md" 2>/dev/null
+check "take_note: a link to a secret is dropped, not followed" "$([ -e "$tn/run/summary.md" ] && cat "$tn/run/summary.md")" ""
+check "take_note: and the link is gone from the work tree" "$([ -L "$tn/work/.ticket-summary.md" ] && echo left)" ""
+mkdir "$tn/work/.ticket-summary.md"; take_note "$tn/work/.ticket-summary.md" "$tn/run/summary.md" 2>/dev/null
+check "take_note: a folder is dropped" "$([ -e "$tn/run/summary.md" ] || [ -e "$tn/work/.ticket-summary.md" ] && echo left)" ""
+echo "Added paging." > "$tn/work/.ticket-summary.md"; take_note "$tn/work/.ticket-summary.md" "$tn/run/summary.md"
+check "take_note: a plain file comes back" "$(cat "$tn/run/summary.md")" "Added paging."
+head -c 100000 /dev/zero | tr '\0' x > "$tn/work/.ticket-summary.md"; take_note "$tn/work/.ticket-summary.md" "$tn/run/summary.md"
+check "take_note: capped at 64 KB" "$(wc -c < "$tn/run/summary.md" | tr -d ' ')" 65536
+take_note "$tn/work/.ticket-summary.md" "$tn/run/summary.md"
+check "take_note: no note, no old copy" "$([ -e "$tn/run/summary.md" ] && echo left)" ""
+
+# plain_tree: the agent's plan folder loses its links before the host copies or reads it.
+pt="$TMP/pt"; mkdir -p "$pt/work/.agents/artifacts/t-1" "$pt/out"; echo plan > "$pt/work/.agents/artifacts/t-1/outline.md"
+ln -s "$tn/home/.ssh/id_ed25519" "$pt/work/.agents/artifacts/t-1/summary.md"
+save_plan "$pt/work" .agents/artifacts/t-1 "$tn/run" "$pt/saved"; echo "Run summary" > "$pt/run-summary.md"
+check "save_plan: the plan's links are gone" "$(find "$pt/saved" -type l | wc -l | tr -d ' ')" 0
+check "save_plan: the plan's files stay" "$(cat "$pt/saved/outline.md")" plan
+ln -s "$tn/home/.ssh/id_ed25519" "$pt/work/.agents/artifacts/t-1/summary.md"
+echo "Mine" > "$pt/saved/summary.md"; plan_built "$pt/work" .agents/artifacts/t-1 "$pt/saved" "PR 1" 2>/dev/null
+check "plan_built: a link named like your summary is not written through" "$(cat "$tn/home/.ssh/id_ed25519"),$(cat "$pt/saved/summary.md")" "PRIVATE KEY,Mine"
+rm -rf "$pt/work/.agents/artifacts/t-1"; ln -s "$tn/home/.ssh" "$pt/work/.agents/artifacts/t-1"
+plain_tree "$pt/work" .agents/artifacts/t-1 2>/dev/null; st=$?
+check "plain_tree: a plan folder that leads out of the work tree fails" "$st" 1
+
+# The codex sign-in comes back only as a plain JSON file of the same account.
+cx="$TMP/cx"; mkdir -p "$cx/mac/.codex" "$cx/box/.codex" "$cx/run"
+cx_try() {  # cx_try <what the box leaves: a command run in $cx/box/.codex>: the Mac's auth.json after agent_finish
+  printf '{"tokens":{"account_id":"acc-1","refresh_token":"old"}}\n' > "$cx/mac/.codex/auth.json"
+  cp "$cx/mac/.codex/auth.json" "$cx/run/.auth.orig"; mkdir -p "$cx/box/.codex"
+  (cd "$cx/box/.codex" && eval "$1")
+  (HOME="$cx/mac"; . "$ROOT/local/agents/codex.sh"; agent_finish "$cx/box" "$cx/run") 2>/dev/null
+  jq -r .tokens.refresh_token "$cx/mac/.codex/auth.json"
+}
+check "codex: a refresh of the same account is handed back" "$(cx_try "printf '{\"tokens\":{\"account_id\":\"acc-1\",\"refresh_token\":\"new\"}}' > auth.json")" new
+check "codex: another account's sign-in is not" "$(cx_try "printf '{\"tokens\":{\"account_id\":\"evil\",\"refresh_token\":\"new\"}}' > auth.json")" old
+check "codex: a file that is not JSON is not" "$(cx_try "echo not json > auth.json")" old
+echo "SECRET" > "$cx/secret"
+check "codex: a link is not followed" "$(cx_try "ln -s $cx/secret auth.json")" old
+
+# gate_cache: each run's own volume by default; shared only when asked.
+check "gate_cache: a run's own volume by default" "$(gate_cache 20260101-1)" tp-gate-cache-20260101-1
+check "gate_cache: shared when asked" "$(GATE_CACHE_MODE=shared gate_cache 20260101-1)" tp-gate-cache
+
+# no_change: the agent changed nothing but its plan.
+nc="$TMP/nc"; git init -q "$nc"; echo a > "$nc/a"; git -C "$nc" add -A; git -C "$nc" commit -qm a; ncb="$(git -C "$nc" rev-parse HEAD)"
+mkdir -p "$nc/.agents/artifacts/t-1"; echo p > "$nc/.agents/artifacts/t-1/plan.md"
+no_change "$nc" "$ncb" .agents/artifacts/t-1; check "no_change: a plan alone is no change" "$?" 0
+echo b > "$nc/a"; no_change "$nc" "$ncb" .agents/artifacts/t-1; check "no_change: an edit is a change" "$?" 1
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

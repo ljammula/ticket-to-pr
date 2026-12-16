@@ -2,11 +2,39 @@
 # The one gate, for a Python repo. The agent runs it before it finishes; the runner runs it
 # before opening a PR. Needs uv (https://docs.astral.sh/uv/). Uses no secrets: tests that need
 # keys belong in scripts/check-live.sh, which runs only after review.
+# Lint, format and types judge only what the change adds: issues the base already had are not the
+# change's to fix (an agent made to fix them rewrites code nobody asked it to touch).
 set -euo pipefail
 cd "$(dirname "$0")/.."   # point this at the package folder in a monorepo
 
-LINT_BASE="${LINT_BASE:-$(git rev-parse -q --verify origin/HEAD >/dev/null && echo origin/HEAD || echo origin/main)}"  # ruff checks only files changed since the default branch
+# The change's base: LINT_BASE (the runner sets HEAD: in its box the change is not committed), else
+# where HEAD left the default branch. With no base, lint judges the whole of each changed file.
+LINT_BASE="${LINT_BASE:-$(git rev-parse -q --verify origin/HEAD >/dev/null && echo origin/HEAD || echo origin/main)}"
+base="$(git merge-base "$LINT_BASE" HEAD 2>/dev/null || true)"
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+
 step() { printf '\n== %s\n' "$1"; }
+changed() {  # changed <pathspec>...: files added or changed since the base, tracked or not
+  { if [ -n "$base" ]; then git diff --name-only --diff-filter=ACMR "$base" -- "$@"; else git ls-files -- "$@"; fi
+    git ls-files --others --exclude-standard -- "$@"; } | sort -u | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done
+}
+at_base() { [ -n "$base" ] && git show "$base:$1" 2>/dev/null; }  # at_base <file>: its text at the base
+# --no-fix: a repo's `fix = true` must not edit the tree the gate judges.
+ruff_check() { uvx ruff check --no-fix --quiet --force-exclude --output-format concise "$@"; }
+# new_issues <base issues> <issues now>: the lines now that the base did not have, matched on
+# "path: rule message" without line numbers, so moved code is not new and a second copy is.
+new_issues() {
+  awk 'FILENAME == ARGV[1] { sub(/:[0-9]+(:[0-9]+)?: /, ": "); n[$0]++; next }
+       { k = $0; sub(/:[0-9]+(:[0-9]+)?: /, ": ", k); if (n[k]-- > 0) next; print }' "$1" "$2"
+}
+# base_tree: a copy of the base commit in $tmp/base, made once, through a scratch index (the
+# repo's own index is not touched).
+base_tree() {
+  [ ! -d "$tmp/base" ] || return 0
+  GIT_INDEX_FILE="$tmp/index" git read-tree "$base" && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$tmp/b/" \
+    && mv "$tmp/b" "$tmp/base"
+}
+[ -n "$base" ] || echo "no base revision ($LINT_BASE not found): lint judges every changed file whole, old issues included"
 
 step "install (uv)"
 if [ -f uv.lock ]; then
@@ -19,23 +47,48 @@ fi
 # shellcheck disable=SC1091
 . .venv/bin/activate
 python -c 'import pytest' 2>/dev/null || uv pip install -q pytest
+files="$(changed '*.py')"
 
-changed() {  # .py files added or changed since LINT_BASE, tracked or not
-  { git diff --name-only --diff-filter=ACMR "$(git merge-base "$LINT_BASE" HEAD)" -- '*.py'
-    git ls-files --others --exclude-standard -- '*.py'; } | sort -u | while read -r f; do [ -f "$f" ] && echo "$f"; done
-}
-files="$(changed)"
+step "ruff check (issues new in the changed files)"
+if [ -z "$files" ]; then echo "no Python files changed"
+else
+  fs=(); while IFS= read -r f; do fs+=("$f"); done <<< "$files"
+  rst=0; ruff_check "${fs[@]}" > "$tmp/now" || rst=$?
+  [ "$rst" -le 1 ] || { cat "$tmp/now"; echo "ruff could not run (exit $rst)"; exit 1; }
+  : > "$tmp/was"
+  for f in "${fs[@]}"; do at_base "$f" | ruff_check --stdin-filename "$f" - >> "$tmp/was" || true; done
+  new="$(new_issues "$tmp/was" "$tmp/now")"
+  old=$(( $(wc -l < "$tmp/now") - $(printf '%s' "$new" | grep -c . || true) ))
+  [ "$old" -le 0 ] || echo "$old issue(s) the base already had in these files: not judged"
+  if [ -n "$new" ]; then echo "new ruff issues:"; echo "$new"; exit 1; fi
+  echo "no new issues"
+fi
 
-step "ruff check (changed files)"
-if [ -n "$files" ]; then echo "$files" | xargs uvx ruff check; else echo "no Python files changed"; fi
+step "ruff format --check (changed files that were formatted before)"
+bad=0
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  uvx ruff format --check --quiet --force-exclude "$f" >/dev/null 2>&1 && continue
+  if at_base "$f" >/dev/null && ! at_base "$f" | uvx ruff format --check --quiet --stdin-filename "$f" - >/dev/null 2>&1; then
+    echo "not judged: $f was not ruff-formatted on the base either"
+  else echo "not ruff-formatted: $f (run: ruff format $f)"; bad=1; fi
+done <<< "$files"
+[ "$bad" = 0 ] || exit 1
 
-step "ruff format --check (changed files)"
-if [ -n "$files" ]; then echo "$files" | xargs uvx ruff format --check; else echo "no Python files changed"; fi
-
-step "mypy (if the repo configures it)"
-if [ -f mypy.ini ] || grep -q '^\[tool\.mypy\]' pyproject.toml 2>/dev/null; then
+step "mypy (if the repo configures it; errors new since the base)"
+cfg=""; for c in mypy.ini pyproject.toml; do grep -qE '^\[(mypy|tool\.mypy)\]' "$c" 2>/dev/null && { cfg="$c"; break; }; done
+if [ -n "$cfg" ]; then
   python -c 'import mypy' 2>/dev/null || uv pip install -q mypy
-  python -m mypy
+  margs=(); grep -qE '^files *=' "$cfg" || margs=(.)   # config with no files: mypy needs a target
+  mst=0; python -m mypy "${margs[@]}" > "$tmp/mypy-now" 2>&1 || mst=$?; cat "$tmp/mypy-now"
+  if [ "$mst" != 0 ]; then
+    : > "$tmp/mypy-was"; wst=0   # no base to run on: every error counts
+    if [ -n "$base" ] && base_tree; then (cd "$tmp/base" && python -m mypy "${margs[@]}") > "$tmp/mypy-was" 2>&1 || wst=$?; fi
+    new="$(new_issues "$tmp/mypy-was" "$tmp/mypy-now" | grep ': error:' || true)"
+    if [ -n "$new" ]; then echo; echo "new mypy errors:"; echo "$new"; exit 1; fi
+    [ "$wst" != 0 ] || { echo "mypy passes on the base and fails with this change"; exit 1; }
+    echo "OLD FAILURE, NOT JUDGED: every mypy error above is on the base too. Fix them in their own ticket."
+  fi
 else
   echo "not configured"
 fi
@@ -43,10 +96,11 @@ fi
 step "pytest"
 python -m pytest -q
 
-step "pip-audit (installed dependencies)"
-reqs="$(mktemp)"; uv pip freeze --exclude-editable > "$reqs"
-if [ -s "$reqs" ]; then uvx pip-audit -r "$reqs" --no-deps --disable-pip --progress-spinner off
-else echo "no third-party packages installed"; fi
-rm -f "$reqs"
+step "ADVISORY: pip-audit (installed dependencies; reports, never fails the gate)"
+uv pip freeze --exclude-editable > "$tmp/reqs" 2>/dev/null || true
+if [ ! -s "$tmp/reqs" ]; then echo "no third-party packages installed"
+elif ! uvx pip-audit -r "$tmp/reqs" --no-deps --disable-pip --progress-spinner off; then
+  echo "ADVISORY: pip-audit found vulnerabilities or could not run (above); the gate goes on. Fix them in their own ticket."
+fi
 
 echo; echo "ALL CHECKS PASSED"

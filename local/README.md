@@ -54,7 +54,11 @@ A run works on the default branch as origin has it, not your checkout; its logs 
 PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto)
 DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
+NO CHANGE T-001 after 2 min: the agent changed no file, so there is no PR. Its summary (perhaps the answer to a question):
 ```
+
+A ticket that is really a question ends in `NO CHANGE`, with the agent's summary printed under it. Each run's
+`result.tsv` records its time in `minutes` (rounded up) and, last, in `seconds`.
 
 **Local or committed kit.** A local kit (default with `--local`) is the repo's ignored `.ticket-to-pr/kit/`.
 Each run copies it into its clone and commits none of it: the kit's `AGENTS.md` goes after the repo's own, and
@@ -146,9 +150,11 @@ Keys reach a container only through `live.sh`, after you read the diff.
 
 ### The network lock
 
-Each run makes an internal Docker network (`tp-int-<run>`, no route out, no outside DNS) and one proxy container
-on it and on the normal network (`local/egress/egress.py`, about 200 lines of Python). Every box gets
-`HTTPS_PROXY=http://egress:3128`; nothing else leaves.
+Each run makes an internal Docker network (`tp-int-<run>`, no route out, no outside DNS, and no address of this
+machine on it: no gateway) and one proxy container on it and on the normal network (`local/egress/egress.py`,
+about 200 lines of Python). Every box gets `HTTPS_PROXY=http://egress:3128`; nothing else leaves. The repo's
+services from `compose.yml` are moved onto the internal network and off every other one, so a database that can
+run programs cannot get out either; a service with `network_mode: host` stops the run.
 
 | Phase | Allowed hosts (port 443 only) |
 |---|---|
@@ -157,22 +163,38 @@ on it and on the normal network (`local/egress/egress.py`, about 200 lines of Py
 
 The proxy refuses IP literals, odd names and private addresses, and logs every connection to
 `<run>/egress/log.jsonl`; the PR body sums it up. `.ticket-to-pr/allow-hosts` is read from the default branch,
-never from the agent's change: one host per line, `.example.com` for its subdomains, or `host:port` for a private
-host (a model server on your LAN or this Mac, such as `host.docker.internal:8080`), the only case where a private
-address or plain HTTP is allowed. Behind a corporate proxy, set `TP_UPSTREAM_PROXY=host:port`. Prove it on your
-machine: `bash tests/egress-live.sh` (18 escape and reach checks). `TP_EGRESS=off` brings back the old open
-network, and the PR says so.
+never from the agent's change: one public host per line, `.example.com` for its subdomains. A `host:port` entry
+lets the box reach a private host (a model server on your LAN or this Mac, such as `host.docker.internal:8080`),
+the only case where a private address or plain HTTP is allowed, so it counts only in your own
+`~/.cache/ticket-to-pr/allow-hosts` (`$TP_HOME/allow-hosts`, same format, both phases); the repo's file may not
+add one, and the run says so when it drops one. `ticket-to-pr doctor` lists each phase's hosts. Behind a
+corporate proxy, set `TP_UPSTREAM_PROXY=host:port`. Prove it on your machine: `bash tests/egress-live.sh` (26
+escape and reach checks, this machine's listening ports and a compose service included). `TP_EGRESS=off` brings
+back the old open network, and the PR says so. With `--agent external` the agent works outside the box, so only
+the gates are locked, and the PR says that.
 
-Registries are multi-tenant (npm, PyPI, `storage.googleapis.com`), so they remain a way out for a determined agent:
-the review and the log are the check there.
+What the lock does not stop: the agent's own sign-in (its token or `auth.json`) is in the agent box, so code the
+agent runs there (its tests, a package's install hooks) could send it, or the code, out through an allowed host
+that accepts uploads: a package registry (npm, PyPI, `storage.googleapis.com` are multi-tenant), `api.github.com`
+for Copilot, or the model API itself. The lock narrows where it can go and logs every host; it does not make that
+impossible. The fix is a proxy that adds the credential on the way out, so the box never holds it (planned).
+Until then the review and the log are the check, and each agent's sign-in should be the narrowest it offers.
 
 ### Red on base
 
 After the gate passes, the change's test files run against the base commit. They should fail there: a test that
-passes without the change does not test it. `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
-top; `block` fails the ticket instead; `off` skips it. Chore tickets are not judged. The command comes from the
-stack (`go test` on the packages, `pytest` on the files, `npm test`), or `.ticket-to-pr/test-cmd` (the test
-files are appended as arguments).
+passes without the change does not test it. The result is one of:
+
+- `red`: a changed test ran and failed (a Go test-level failure, a pytest failure in the JUnit report);
+- `red (new API)`: it fails to build or import only because of a name that the change's code adds;
+- `green`: it passes without the change. `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
+  top; `block` fails the ticket instead; `off` skips the step;
+- `unknown (why)`: a build, import or environment error that is not the change's new name, or no runner. Never
+  a block: the PR says it was not judged.
+
+Chore, docs and refactor tickets are not judged. `red (new API)` shows the test needs the new code, not that it
+asserts anything. Go runs from the nearest `go.mod`, with only the tests the changed files define; Python runs
+`pytest` on the files; Node `npm test`; or `.ticket-to-pr/test-cmd` (the test files are appended as arguments).
 
 ### Private Go modules
 
@@ -194,7 +216,7 @@ Environment variables, all optional:
 | Variable | Default | Sets |
 |---|---|---|
 | `TP_HOME` | `~/.cache/ticket-to-pr` | where runs and logs go |
-| `TP_IMAGE` | `ticket-to-pr-agent:5` | the image; for another system tool build `FROM` it and point this at yours |
+| `TP_IMAGE` | `ticket-to-pr-agent:6` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_AGENT_TIMEOUT` | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | `1800` | seconds for the gate |
 | `TP_BOX_MEMORY` | `3g` | memory for one run; overrides `.ticket-to-pr/memory` |
@@ -202,7 +224,7 @@ Environment variables, all optional:
 | `TP_EGRESS` | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
 | `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
 | `TP_RED_ON_BASE` | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
-| `TP_GATE_CACHE` | `tp-gate-cache` | the gate's own cache volume, apart from the agent's `tp-cache` |
+| `TP_GATE_CACHE` | `run` | the gate's cache: `run`, a fresh volume per run, dropped at its end; `shared`, one volume (`tp-gate-cache`) for every run: faster, but each gate then trusts what earlier tickets' tests left in it. Never the agent's `tp-cache` |
 
 Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner restarts the VM with that plus 1 GB
 for services (about a minute). It never shrinks it; to shrink, run `colima stop ticket-to-pr`, then
