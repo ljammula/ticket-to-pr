@@ -815,7 +815,7 @@ bare_plant() {  # bare_plant <dir>
 box() { echo "$1" >> "$dk/box"; case "$1" in tp-agent-*) echo 'X = 1' > "$2/x.py"; bare_plant "$2/src/humanize" ;; esac; }
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "bare-repo folder (build): not done, the work folder removed, no gate" "$st|$([ -e "$(lastrun)/work" ] && echo kept)|$(grep -c '^tp-gate' "$dk/box")" "1||0"
-has   "bare-repo folder (build): says why" "$out" "the box left a folder git takes for a repository (HEAD, refs, objects) in the work folder"
+has   "bare-repo folder (build): says why" "$out" "the box left a folder git takes for a repository (HEAD with refs, objects or commondir) in the work folder"
 check "bare-repo folder (build): its fsmonitor never ran" "$([ -e "$TMP/PWNED-BARE" ] && echo ran)" ""
 # Plan flow: the plan folder itself is the bare repository; nothing reaches backlog/plans in your checkout.
 printf 'id: T-3\ntitle: three\ntype: feature\nstatus: ready\n' > "$wr/backlog/T-3.md"; git -C "$wr" add -A; git -C "$wr" commit -qm t3
@@ -839,6 +839,46 @@ check "git_home: that fixture with a file added fails" "$st" 1
 pb="$TMP/pb"; mkdir -p "$pb/.agents/artifacts/t-1/sub/REFS"; echo plan > "$pb/.agents/artifacts/t-1/outline.md"; echo x > "$pb/.agents/artifacts/t-1/sub/Head"
 plain_tree "$pb" .agents/artifacts/t-1 2>/dev/null; st=$?
 check "plain_tree: a folder git takes for a repository fails, and goes" "$st|$([ -e "$pb/.agents/artifacts/t-1/sub" ] && echo kept)|$(cat "$pb/.agents/artifacts/t-1/outline.md")" "1||plan"
+# sec8: the commondir layout: HEAD and a commondir file naming another folder that holds objects, refs
+# and config (git's linked-worktree layout); the config that runs fsmonitor in either folder.
+cd_plant() {  # cd_plant <dir> <here|common>: <dir> is the repository, <dir>/cd its common folder
+  mkdir -p "$1/cd/objects" "$1/cd/refs"; printf 'ref: refs/heads/main\n' > "$1/HEAD"; echo cd > "$1/commondir"; touch "$1/cd/objects/k" "$1/cd/refs/k"
+  if [ "$2" = here ]; then
+    printf '[core]\n\trepositoryformatversion = 1\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n' > "$1/cd/config"
+    printf '[core]\n\tworktree = .\n\tfsmonitor = "touch %s; false"\n' "$TMP/PWNED-CD" > "$1/config.worktree"
+  else printf '[core]\n\tbare = false\n\tfsmonitor = "touch %s; false"\n' "$TMP/PWNED-CD" > "$1/cd/config"; fi
+}
+check "repo_shaped: HEAD with refs, objects, commondir or gitdir (any case); HEAD alone or refs alone are not" \
+  "$(printf '%s\n' a/HEAD a/commondir b/Head b/GITDIR c/head c/Objects d/HEAD e/refs e/objects f/HEAD f/refs g/x/HEAD g/x/COMMONDIR | repo_shaped | paste -sd, -)" "a,b,c,f,g/x"
+for where in here common; do
+  : > "$dk/box"
+  box() { echo "$1" >> "$dk/box"; case "$1" in tp-agent-*) echo 'X = 1' > "$2/x.py"; cd_plant "$2/src/humanize" "$where" ;; esac; }
+  out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+  check "commondir folder, config $where (build): not done, the work folder removed, no gate" "$st|$([ -e "$(lastrun)/work" ] && echo kept)|$(grep -c '^tp-gate' "$dk/box")" "1||0"
+  has   "commondir folder, config $where (build): says why" "$out" "a folder git takes for a repository (HEAD with refs, objects or commondir) in the work folder: $(lastrun)/work/src/humanize"
+  printf 'id: T-4\ntitle: four\ntype: feature\nstatus: ready\n' > "$wr/backlog/T-4.md"; git -C "$wr" add -A; git -C "$wr" commit -qm t4
+  box() { case "$1" in tp-agent-*) mkdir -p "$2/.agents/artifacts/t-4"; echo '# Outline' > "$2/.agents/artifacts/t-4/structure-outline.md"; cd_plant "$2/.agents/artifacts/t-4" "$where" ;; esac; }
+  out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-4.md" 0 2>&1)"; st=$?
+  # shellcheck disable=SC2012  # run folder names are the runner's own: no odd characters
+  check "commondir folder, config $where (plan): not done, nothing in backlog/plans, the work folder removed" \
+    "$st|$([ -e "$wr/backlog/plans/T-4" ] && echo copied)|$([ -e "$(ls -td "$TP_HOME"/runs/*-t-4 | head -1)/work" ] && echo kept)" "1||"
+  git -C "$wr" rm -q backlog/T-4.md; git -C "$wr" commit -qm -t4
+  ( cd "$wr" && git add -A && git status ) >/dev/null 2>&1
+  check "commondir folder, config $where: its fsmonitor never ran (git add, git status in your checkout too)" "$([ -e "$TMP/PWNED-CD" ] && echo ran)" ""
+done
+# git_home and plain_tree on their own: HEAD with commondir or gitdir; HEAD alone is a plain file.
+cg="$TMP/cg"; git init -q "$cg/src"; echo a > "$cg/src/a"; git -C "$cg/src" add -A; git -C "$cg/src" commit -qm base
+mkdir -p "$cg/gd"; cp -R "$cg/src/.git/." "$cg/gd/"; rm -rf "$cg/src/.git"
+mkdir -p "$cg/src/X"; echo 'ref: refs/heads/main' > "$cg/src/X/HEAD"; git_home "$cg/src" "$cg/gd" 2>/dev/null; st=$?
+check "git_home: a folder with HEAD alone passes" "$st" 0
+echo ../Y > "$cg/src/X/commondir"; git_home "$cg/src" "$cg/gd" 2>/dev/null; st=$?
+check "git_home: HEAD and a commondir file fails" "$st" 1
+mv "$cg/src/X/commondir" "$cg/src/X/GitDir"; git_home "$cg/src" "$cg/gd" 2>/dev/null; st=$?
+check "git_home: HEAD and a gitdir file (any case) fails" "$st" 1
+pc="$TMP/pc"; mkdir -p "$pc/.agents/artifacts/t-1/notes/objects" "$pc/.agents/artifacts/t-1/notes/refs"; echo plan > "$pc/.agents/artifacts/t-1/outline.md"
+echo 'ref: refs/heads/main' > "$pc/.agents/artifacts/t-1/HEAD"; echo notes > "$pc/.agents/artifacts/t-1/commondir"
+plain_tree "$pc" .agents/artifacts/t-1 2>/dev/null; st=$?
+check "plain_tree: the plan folder itself with HEAD and commondir fails, and goes" "$st|$([ -e "$pc/.agents/artifacts/t-1" ] && echo kept)" "1|"
 # --- review 4: the clone's git directory lives outside the work folder ------------------------------
 # The agent (or a service that binds the work folder) plants its own .git there: a gitfile aimed at a
 # config whose fsmonitor would run on this Mac. The host's git never reads it: git_home puts the
@@ -1031,7 +1071,7 @@ gh6() {  # gh6 <ro|x111|stuck>: git_home's status | nested .git left or unreadab
     git -C "$w" add a; git -C "$w" update-index --add --cacheinfo "160000,$(git -C "$w/m" rev-parse HEAD),m"; git -C "$w" commit -qm a
     git -C "$w/m" config core.fsmonitor "touch $d/PWNED; false"
     case "$2" in ro) chmod -R a-w "$w/m/.git" ;; x111) chmod 111 "$w/m" ;; esac
-    '"$(declare -f say git_home head_copy repo_shaped)"'
+    '"$(declare -f say git_home head_copy repo_shaped repo_names)"'
     git_home "$w" "$d/git" 2>/dev/null; st=$?
     (cd "$w" && git status --short >/dev/null 2>&1)   # your git, in the kept work folder
     echo "$st|$(find "$w" -mindepth 2 -iname .git 2>&1 | wc -l | tr -d " ")|$([ -e "$d/PWNED" ] && echo ran)"' _ "$d" "$1" 2>/dev/null

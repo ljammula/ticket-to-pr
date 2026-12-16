@@ -11,6 +11,10 @@
 # gitignored, with built.md saying where the code went.
 # Sourced by run.sh, never run.
 
+# repo_shaped and repo_names (plain_tree's check) are guard.sh's: run.sh has sourced it already.
+# shellcheck source=local/lib/guard.sh
+declare -F repo_shaped >/dev/null || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/guard.sh"
+
 PLAN_LABEL=plan-approved
 PLAN_MARK='<!-- ticket-to-pr'   # starts the runner's own comments, so they are never read as feedback
 
@@ -50,8 +54,8 @@ plan_waiting() {
 # writes into it: only plain files and folders stay (a link could aim a later copy or cat at
 # ~/.ssh), no .git in any case (a planted repo or gitfile copied into your checkout would run its
 # hooks or fsmonitor there on your next git command), and the folder must really be inside <work>.
-# Fails when it is not, or when a folder in it holds HEAD and refs (any case): git takes one with
-# objects too for a bare repository, which a plan never needs (that folder is removed).
+# Fails when it is not, or when a folder in it (the plan folder too) is one git may take for a
+# repository (repo_shaped: HEAD with refs, objects or commondir), which a plan never needs (it is removed).
 plain_tree() {
   local d="$1/$2" real top bad
   [ -e "$d" ] || [ -L "$d" ] || return 0
@@ -61,11 +65,10 @@ plain_tree() {
   find "$d" -mindepth 1 -iname .git -prune -exec rm -rf {} +
   [ -z "$(find "$d" -mindepth 1 \( -iname .git -o ! -type f ! -type d \) -print | head -1)" ] \
     || { say "the plan folder $2 still holds a link or a .git"; return 1; }
-  bad="$( (cd "$1" && find "$2" \( -iname head -o -iname refs \) -print) | awk '{ k = tolower($0); sub(/.*\//, "", k); d = $0; sub(/\/[^\/]*$/, "", d); has[d, k] = 1; dirs[d] = 1 }
-    END { for (d in dirs) if (has[d, "head"] && has[d, "refs"]) print d }')"
+  bad="$(repo_names "$1" "$2" | repo_shaped)"
   [ -n "$bad" ] || return 0
   printf '%s\n' "$bad" | while IFS= read -r real; do rm -rf "${1:?}/$real"; done
-  say "the plan folder $2 held a folder git takes for a repository (HEAD, refs): $(printf '%s\n' "$bad" | head -1)"; return 1
+  say "the plan folder $2 held a folder git takes for a repository (HEAD with refs, objects or commondir): $(printf '%s\n' "$bad" | head -1)"; return 1
 }
 
 save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout

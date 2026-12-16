@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Offline tests for run.sh's edges (review 7): a failed commit, gh signed out, closes() on BSD sed,
-# docker compose, origin/HEAD unset, a git worktree's kit, hints for the OS. No docker, no network.
+# Offline tests for run.sh's edges (reviews 7, 8): a failed commit, gh signed out, closes() on BSD sed,
+# docker compose, origin/HEAD unset, a git worktree's kit, hints for the OS, a failed fetch, plan-paths
+# the agent edits, update from a worktree, live.sh's comment. No docker, no network.
 #   bash tests/run-minors.sh
 set -uo pipefail
 
@@ -93,6 +94,37 @@ if command -v gh >/dev/null 2>&1; then
   has "need_tools: the real gh, signed out, stops the run" "$out" "gh is not signed in"
 fi
 
+# --- a failed fetch of origin stops the run before any work (review 8) ------------------------------
+git config --global commit.gpgsign false
+git -C "$wr" remote set-url origin "$TMP/gone.git"; : > "$TMP/boxes"
+box() { echo "$1" >> "$TMP/boxes"; return 0; }
+n0="$(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+check "fetch fails: not done, no box, no run folder left" "$st|$(wc -l < "$TMP/boxes" | tr -d ' ')|$(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" "1|0|$n0"
+has   "fetch fails: says so" "$out" "NOT DONE $wr/backlog/T-2.md: could not fetch origin"
+git -C "$wr" remote set-url origin "$og"
+
+# --- plan-paths: as the run found it before any agent, never the agent's copy (review 8) -------------
+# A local kit's plan-paths is excluded, so the guard never sees an agent's edit to the clone's copy.
+lo2="$TMP/lk.git"; git init -q --bare "$lo2"; lk="$TMP/lk"; git clone -q "$lo2" "$lk" 2>/dev/null
+printf 'test:\n\ttrue\n' > "$lk/Makefile"; touch "$lk/go.mod"; echo 'package a' > "$lk/a.go"; mkdir -p "$lk/backlog"
+printf 'id: T-5\ntitle: five\ntype: feature\nstatus: ready\nplan: auto\n' > "$lk/backlog/T-5.md"
+git -C "$lk" add -A; git -C "$lk" commit -qm init; git -C "$lk" push -q origin main
+"$ROOT/install.sh" --local --review none "$lk" >/dev/null 2>&1
+echo 'a.go' > "$lk/.ticket-to-pr/plan-paths"; : > "$TMP/boxes"
+box() {
+  echo "$1" >> "$TMP/boxes"
+  case "$1" in tp-agent-*)
+    if [ "$(grep -c '^tp-agent' "$TMP/boxes")" = 1 ]; then
+      mkdir -p "$2/.agents/artifacts/t-5"; echo '# Outline' > "$2/.agents/artifacts/t-5/structure-outline.md"
+      echo a.go > "$2/.ticket-plan-files"; : > "$2/.ticket-to-pr/plan-paths"
+    else echo '// b' >> "$2/a.go"; fi ;;
+  esac; return 0
+}
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-5.md" 0 2>&1)"; st=$?
+check "plan-paths emptied by the agent: the plan still waits for review, one session only" "$st|$(grep -c '^tp-agent' "$TMP/boxes")" "2|1"
+has   "  naming the risky path" "$out" "PLAN READY T-5: it needs your review (a.go)"
+
 # --- base_branch: origin/HEAD unset (git remote add, not clone): origin is asked -----------------
 to="$TMP/trunk.git"; git init -q --bare "$to"; git -C "$to" symbolic-ref HEAD refs/heads/trunk
 tr="$TMP/tr"; git init -q "$tr"; echo a > "$tr/a"; git -C "$tr" add a; git -C "$tr" commit -qm a
@@ -120,6 +152,33 @@ check "repo_kit: a worktree's own kit wins" "$(repo_kit "$TMP/wt")" "$TMP/wt/.ti
 rm -rf "$TMP/wt/.ticket-to-pr"
 check "main: --gate-only from a worktree finds the kit (no 'no kit')" \
   "$( (need_tools() { :; }; need_docker() { exit 7; }; main --gate-only "$TMP/wt") 2>&1; echo "exit=$?")" "exit=7"
+
+# ticket-to-pr update from a worktree with no kit of its own updates the main checkout's local kit.
+um="$TMP/um"; git init -q "$um"; printf 'test:\n\ttrue\n' > "$um/Makefile"; touch "$um/go.mod"; git -C "$um" add -A; git -C "$um" commit -qm a
+"$ROOT/install.sh" --local --review none "$um" >/dev/null 2>&1; git -C "$um" worktree add -q "$TMP/uw" -b uw 2>/dev/null
+out="$( (sub_update "$TMP/uw" ext 1) 2>&1)"
+has   "update in a worktree: the main checkout's local kit" "$out" "the local kit is $um's (a git worktree shares it)"
+hasnt "  not 'no kit'" "$out" "no kit in"
+
+# --- live.sh: the PR comment carries no log that holds a key's value (review 8) ---------------------
+lv="$TMP/lv"; lvo="$TMP/lv.git"; git init -q --bare "$lvo"; git clone -q "$lvo" "$lv" 2>/dev/null
+mkdir -p "$lv/.ticket-to-pr" "$lv/scripts"; echo LIVE_KEY > "$lv/.ticket-to-pr/secrets"
+printf '#!/bin/sh\n' > "$lv/scripts/check-live.sh"; chmod +x "$lv/scripts/check-live.sh"
+git -C "$lv" add -A; git -C "$lv" commit -qm a; git -C "$lv" push -q origin main HEAD:refs/pull/1/head; git -C "$lv" remote set-head origin -a >/dev/null
+live() {  # live <what the box prints>: the comment live.sh posts
+  ( # shellcheck source=local/live.sh
+    . "$ROOT/local/live.sh"; set +e
+    need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
+    # shellcheck disable=SC2329  # called by main_live
+    box() { printf '%s\n' "$LIVE_OUT"; return 1; }
+    gh() { while [ $# -gt 0 ]; do [ "$1" != --body-file ] || cat "$2" >&3; shift; done; }
+    TP_HOME="$(mktemp -d "$TMP/lh.XXXXXX")" LIVE_KEY=sk-live-0123456789abcdef LIVE_OUT="$1" main_live --yes "$lv" 1 3>&1 >/dev/null 2>&1 )
+}
+out="$(live 'auth failed for key sk-live-0123456789abcdef')"
+has   "live.sh: a key's value in the log: the verdict only" "$out" "The log is not posted: it holds the value of a key."
+hasnt "  and not the value" "$out" "sk-live-0123456789abcdef"
+out="$(live 'assertion failed: 2 != 3')"
+has   "live.sh: no key in the log: its end is posted" "$out" "assertion failed: 2 != 3"
 
 # --- hints follow the OS: brew and colima on a Mac only -----------------------------------------------
 # shellcheck disable=SC2329  # called by the hints

@@ -3,8 +3,9 @@
 #   curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local
 # It fetches the kit (or updates it), and with --local on a Mac installs what the runner needs
 # (brew: colima docker docker-compose jq gh; the colima VM "ticket-to-pr"; docker's plugin folder for
-# compose), skipping anything already there. Then it runs install.sh with the same options; the repo defaults to the current
-# folder. TICKET_TO_PR_HOME moves the kit (default ~/.ticket-to-pr); TICKET_TO_PR_REF picks a branch or tag.
+# compose), skipping anything already there, and colima and its VM when docker already answers.
+# Then it runs install.sh with the same options; the repo defaults to the current folder.
+# TICKET_TO_PR_HOME moves the kit (default ~/.ticket-to-pr); TICKET_TO_PR_REF picks a branch or tag.
 set -euo pipefail
 
 kit="${TICKET_TO_PR_HOME:-$HOME/.ticket-to-pr}"
@@ -36,8 +37,11 @@ local_only=0
 for a in "$@"; do [ "$a" = --local ] && local_only=1; done
 if [ "$local_only" = 1 ] && [ "$(uname -s)" = Darwin ]; then
   command -v brew >/dev/null || die "Homebrew is needed for the local runner: see https://brew.sh"
+  # A docker that already answers (Docker Desktop, OrbStack, a VM of yours) is used as it is: no colima.
+  docker_ok=0; tools=(colima docker docker-compose jq gh)
+  if command -v docker >/dev/null && docker info >/dev/null 2>&1; then docker_ok=1; tools=(docker-compose jq gh); fi
   missing=()
-  for t in colima docker docker-compose jq gh; do
+  for t in "${tools[@]}"; do
     brew list --formula "$t" >/dev/null 2>&1 || command -v "$t" >/dev/null || missing+=("$t")
   done
   if [ "${#missing[@]}" -gt 0 ]; then say "brew install ${missing[*]}"; brew install "${missing[@]}"; fi
@@ -52,7 +56,10 @@ if [ "$local_only" = 1 ] && [ "$(uname -s)" = Darwin ]; then
       say "docker compose does not run yet: add  \"cliPluginsExtraDirs\": [\"$plugins\"]  to ~/.docker/config.json"
     fi
   fi
-  if [ ! -f "$HOME/.colima/ticket-to-pr/colima.yaml" ]; then
+  if [ "$docker_ok" = 1 ]; then
+    [ -f "$HOME/.colima/ticket-to-pr/colima.yaml" ] \
+      || say "docker already answers (context $(docker context show 2>/dev/null || echo default)): no colima VM made; the runner uses it"
+  elif [ ! -f "$HOME/.colima/ticket-to-pr/colima.yaml" ]; then
     say "creating the runner's VM (colima start ticket-to-pr), a few minutes"
     colima start ticket-to-pr --cpu 4 --memory 4 --disk 60
   fi

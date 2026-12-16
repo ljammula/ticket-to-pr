@@ -80,8 +80,9 @@ box's home (nothing the box wrote is ever copied back to this Mac: if Codex refr
 box, the run says so, and `codex login` signs this Mac in again), and the work folder stays. A nested `.git` the
 box left in the work folder (where your `git status` would run its config) is removed after each box, even from a
 folder it made read-only; if one cannot be removed, the ticket stops, nothing is pushed, and the work folder goes.
-So does a folder git takes for a bare repository with no `.git` at all (`HEAD`, `refs` and `objects`, any case),
-unless it is the repo's own, unchanged; a plan folder holding one is not copied to `backlog/plans/`.
+So does a folder git may take for a repository with no `.git` at all (`HEAD` with `refs`, `objects`,
+`commondir` or `gitdir` beside it, any case: `commondir` names another folder holding the rest), unless
+it is the repo's own, unchanged; a plan folder holding one is not copied to `backlog/plans/`.
 
 **What the gate judges.** Each gate run, and red on base, gets a fresh checkout of exactly the tree the PR will
 commit (HEAD at the base commit, so lint judges only the change; the index holds the change, as if staged, so a

@@ -130,7 +130,10 @@ gcase "one in other letter case, objects a file, is refused" 1 "mkdir -p pkg/r/R
 gcase "HEAD with commondir and refs is refused"         1 "mkdir -p pkg/r/refs && echo 'ref: refs/heads/main' > pkg/r/HEAD && echo ../../x > pkg/r/commondir && touch pkg/r/refs/k"
 gcase "an edit inside the base's own such folder is refused" 1 "mkdir -p pkg/r/objects pkg/r/refs && echo 'ref: refs/heads/main' > pkg/r/HEAD && touch pkg/r/objects/k pkg/r/refs/k && git add -A && git commit -qm fixture && echo '[core]' > pkg/r/config"
 gcase "the base's own such folder, untouched, passes"  0 "mkdir -p pkg/r/objects pkg/r/refs && echo 'ref: refs/heads/main' > pkg/r/HEAD && touch pkg/r/objects/k pkg/r/refs/k && git add -A && git commit -qm fixture && echo y >> pkg/code.txt"
-gcase "a HEAD file and a refs folder alone pass"        0 "mkdir -p pkg/refs && echo x > pkg/HEAD && touch pkg/refs/k"
+gcase "a HEAD file and a refs folder are refused (sec8)" 1 "mkdir -p pkg/refs && echo x > pkg/HEAD && touch pkg/refs/k"
+gcase "HEAD and a commondir file alone are refused (sec8)" 1 "echo 'ref: refs/heads/main' > pkg/HEAD && echo ../cd > pkg/commondir"
+gcase "Head and a GITDIR file are refused"                1 "echo 'ref: refs/heads/main' > pkg/Head && echo /tmp/x > pkg/GITDIR"
+gcase "a HEAD file alone passes"                          0 "echo x > pkg/HEAD"
 gcase "a nested .git gitfile is refused"                1 "mkdir -p pkg/g && echo 'gitdir: /tmp/elsewhere' > pkg/g/.git"
 
 # --- guard: conditional skips in new tests, moved tests, TestMain, test folders (eval3) -----------

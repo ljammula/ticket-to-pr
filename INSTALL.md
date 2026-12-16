@@ -17,9 +17,11 @@ Needs a clean git checkout you can push a branch to, and a Mac with [Homebrew](h
 Node) or Actions (Go, Python; also do step 6).
 
 **Your own git.** On every Mac that runs tickets or checks out their branches, run
-`git config --global safe.bareRepository explicit` (git 2.38 or later): git then never takes a folder for a
-repository of its own unless you name it (`--git-dir`). A folder holding `HEAD`, `refs` and `objects` is one to
-git even with no `.git`, and its config can run a program (`core.fsmonitor`) on your next `git status` there.
+`git config --global safe.bareRepository explicit` (git 2.38 or later; before 2.45, such as Apple's 2.39,
+it also stops git commands you run inside a `.git` folder, which the runner never does): git then never takes
+a folder for a repository of its own unless you name it (`--git-dir`). A folder holding `HEAD` with `refs` and
+`objects`, or with a `commondir` file naming a folder that holds them, is one to git even with no `.git`, and
+its config can run a program (`core.fsmonitor`) on your next `git status` there.
 The guard refuses such folders in a change; this setting covers a branch that reached you some other way.
 
 The scripts are written for the bash macOS ships (3.2). Not yet run on a Mac: under bash 3.2.57 on Linux, the
@@ -44,7 +46,8 @@ It never overwrites a file that exists. It:
 
 - puts the kit in `~/.ticket-to-pr` (`TICKET_TO_PR_HOME` picks another folder), or updates it;
 - with `--local` on a Mac: installs colima, docker, docker-compose, jq and gh if missing, creates the
-  VM (`colima start ticket-to-pr`), adds the command `ticket-to-pr`, and links the `ticket-to-pr`
+  VM (`colima start ticket-to-pr`; neither colima nor the VM when a docker such as Docker Desktop
+  already answers: the runner uses that), adds the command `ticket-to-pr`, and links the `ticket-to-pr`
   skill into `~/.claude/skills`, `~/.codex/skills` and `~/.copilot/skills` for the agents present
   (never replacing a folder of that name);
 - adds `scripts/check.sh` (the gate), `AGENTS.md`, `CLAUDE.md` (on Actions or with Claude as reviewer),

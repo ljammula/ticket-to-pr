@@ -264,7 +264,7 @@ take_note() {
 # otherwise run git in it, under its config. rm -rf takes a link itself, never its target.
 # Fails, saying why, when a nested .git is still there or a folder cannot be read: the run must stop
 # (git_stop), since git run in the kept work folder would meet it. So does a folder git takes for a
-# bare repository (repo_shaped: HEAD, refs, objects), unless it is the checked-out commit's own.
+# repository (repo_shaped: HEAD with refs, objects or commondir), unless it is the checked-out commit's own.
 git_home() {
   local w="${1:?}" left st=0 d
   # The box may have made a folder read-only or unlistable (chmod a-w, chmod 111) so that rm -rf
@@ -280,8 +280,8 @@ git_home() {
   fi
   while IFS= read -r d; do
     [ -z "$d" ] || head_copy "$w" "$d" \
-      || { say "the box left a folder git takes for a repository (HEAD, refs, objects) in the work folder: $w/$d"; return 1; }
-  done < <( (cd "$w" && find . -mindepth 2 \( -iname head -o -iname refs -o -iname objects -o -iname commondir \) -print) | cut -c3- | repo_shaped)
+      || { say "the box left a folder git takes for a repository (HEAD with refs, objects or commondir) in the work folder: $w/$d"; return 1; }
+  done < <(repo_names "$w" | repo_shaped)
 }
 
 # head_copy <work> <dir>: <dir> holds plain files only, exactly those of the checked-out commit
@@ -344,22 +344,6 @@ secrets_add() {
     [ "${#val}" -ge 12 ] || continue
     SECRETS+=("$val"); SECRET_FROM+=("$from")
   done < <(box_secrets "$@")
-}
-
-# secret_in <file>...: "<file>\t<source>" for the first file that holds one of SECRETS, else fails.
-# Each value reaches grep through a pipe, never its command line.
-secret_in() {
-  local f i
-  [ "${#SECRETS[@]}" -gt 0 ] || return 1
-  for f in "$@"; do
-    [ -s "$f" ] || continue
-    i=0
-    while [ "$i" -lt "${#SECRETS[@]}" ]; do
-      if grep -qaF -f <(printf '%s\n' "${SECRETS[$i]}") "$f"; then printf '%s\t%s' "$f" "${SECRET_FROM[$i]}"; return 0; fi
-      i=$((i + 1))
-    done
-  done
-  return 1
 }
 
 # no_change <work> <base> [plan dir]: the agent changed no file, the plan aside (it staged nothing).
@@ -435,7 +419,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local origin default
   origin="$(git -C "$repo" remote get-url origin 2>/dev/null || true)"
   if [ -n "$origin" ]; then
-    git -C "$repo" fetch -q origin
+    # A stale origin/<default> would base the work on old code, and the push fails later anyway.
+    git -C "$repo" fetch -q origin || { say "NOT DONE $ticket: could not fetch origin: check the network and git -C $repo fetch origin"; rm -rf "$run"; return 1; }
     default="$(base_branch "$repo")"
     base="$(git -C "$repo" rev-parse -q --verify "origin/$default^{commit}")" \
       || { say "NOT DONE $ticket: origin has no branch $default: push it first$(git -C "$repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 || echo ", or name origin's default branch: git remote set-head origin <branch>")"; rm -rf "$run"; return 1; }
@@ -480,6 +465,11 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     say "  or keep the kit out of the repo: bash ${HERE%/local}/get.sh --local (a local kit)."
     rm -rf "$run"; return 1
   fi
+
+  # plan-paths as the default branch (or a local kit's checkout) has it, kept before any agent runs:
+  # the agent can edit the clone's copy (a local kit's is excluded, so the guard never sees it).
+  local pp="$work/.ticket-to-pr/plan-paths"
+  [ -L "$pp" ] || [ ! -s "$pp" ] || cp "$pp" "$run/plan-paths"
 
   # The ticket: the committed backlog file if it is one, else a copy the change leaves out.
   local in_repo="" rel
@@ -707,9 +697,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
     if ! plan_only "$work" "$base" "$pdir"; then end_run; say "NOT DONE $tid: planning failed. Work kept in $run"; return 1; fi
     [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
-    if [ -s "$work/.ticket-to-pr/plan-paths" ]; then
+    if [ -s "$run/plan-paths" ]; then
       # The file list is the agent's own word; with no list, assume the worst.
-      if [ -s "$run/plan-files" ]; then risky="$(risky_files "$work/.ticket-to-pr/plan-paths" < "$run/plan-files")"
+      if [ -s "$run/plan-files" ]; then risky="$(risky_files "$run/plan-paths" < "$run/plan-files")"
       else risky="the plan lists no files (.ticket-plan-files missing)"; fi
     fi
     [ "$(plan_mode "$ticket")" != review ] || risky="${risky:-every plan waits for your review unless the ticket says plan: auto}"
@@ -863,8 +853,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   if git -C "$work" diff --name-only "$base" HEAD | grep -qE '\.(go|py)$'; then echo "_Complexity: not measured by the local runner._" > "$run/complexity.md"; fi
   # Risky paths changed without a reviewed plan: say so first, so the reviewer reads the code.
   local touched=""
-  if [ "$reviewed" != 1 ] && [ -s "$work/.ticket-to-pr/plan-paths" ]; then
-    touched="$(git -C "$work" diff --name-only "$base" HEAD | risky_files "$work/.ticket-to-pr/plan-paths")"
+  if [ "$reviewed" != 1 ] && [ -s "$run/plan-paths" ]; then
+    touched="$(git -C "$work" diff --name-only "$base" HEAD | risky_files "$run/plan-paths")"
   fi
   local plan_line=""
   [ -z "$pdir" ] || plan_line="$(plan_note "$ppr" "$reviewed")"
@@ -1024,8 +1014,10 @@ sub_update() {
     else git -C "$kit" merge -q --ff-only '@{u}' && say "kit updated to $(git -C "$kit" rev-parse --short HEAD)"; fi
   fi
   if [ -z "$1" ]; then say "not in a git repo: only the kit was checked"; return 0; fi
-  local c=(); [ "$3" = 0 ] || c=(--check)
-  exec "$kit/install.sh" --update ${c[@]+"${c[@]}"} "$1"
+  # A git worktree with no kit of its own uses its main checkout's local kit (repo_kit): update that.
+  local c=() repo="$1" lk; [ "$3" = 0 ] || c=(--check)
+  if lk="$(repo_kit "$1")" && [ "${lk%/"$LOCAL_KIT"}" != "$1" ]; then repo="${lk%/"$LOCAL_KIT"}"; say "the local kit is $repo's (a git worktree shares it)"; fi
+  exec "$kit/install.sh" --update ${c[@]+"${c[@]}"} "$repo"
 }
 
 # need_tools <open_pr 0|1>: stop before any work when a tool the run needs is missing: jq (the

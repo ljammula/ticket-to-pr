@@ -14,6 +14,7 @@ ok()   { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1"; printf '  want: %s\n  got:  %s\n' "$3" "$2"; fi; }
 has()   { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to contain: %s\n  got: %s\n' "$3" "$2" ;; esac; }
+hasnt() { case "$2" in *"$3"*) fail "$1"; printf '  want it without: %s\n  got: %s\n' "$3" "$2" ;; *) ok "$1" ;; esac; }
 
 # repo <name> <makefile text> [stack file]: a fresh git repo
 repo() {
@@ -345,6 +346,33 @@ printf '#!/bin/sh\n[ "$1" = compose ] && exit 1\nexit 0\n' > "$fb/docker"
 out="$(gget "$TMP/gm" /bin/bash "$fb")"
 has   "get.sh, Mac: a config of yours: the line to add" "$out" "add  \"cliPluginsExtraDirs\": [\"$TMP/brew/lib/docker/cli-plugins\"]  to ~/.docker/config.json"
 check "  and yours is untouched" "$(cat "$TMP/gm/.docker/config.json")" '{"auths": {}}'
+
+# get.sh on a Mac whose docker already answers (Docker Desktop): no colima, no VM; else both.
+fd="$TMP/fakedd"; mkdir -p "$fd"; cp "$fb/uname" "$fd/uname"
+# shellcheck disable=SC2016  # the fakes expand their own $1, $* and $HOME
+{ printf '#!/bin/sh
+echo "brew $*" >> "$HOME/calls"
+[ "$1" = --prefix ] && echo %s
+[ "$1" = list ] && exit 1
+exit 0
+' "$TMP/brew" > "$fd/brew"
+  printf '#!/bin/sh
+echo "colima $*" >> "$HOME/calls"
+exit 0
+' > "$fd/colima"
+  printf '#!/bin/sh
+[ "$1" = info ] && [ ! -e "$HOME/docker-up" ] && exit 1
+[ "$1 $2" = "context show" ] && echo desktop-linux
+exit 0
+' > "$fd/docker"; }
+chmod +x "$fd"/*
+mkdir -p "$TMP/gd1" "$TMP/gd2"; : > "$TMP/gd1/docker-up"
+out="$(gget "$TMP/gd1" /bin/bash "$fd")"
+has   "get.sh, Mac, docker answers: says so, no VM made" "$out" "docker already answers (context desktop-linux): no colima VM made"
+hasnt "  colima neither installed nor started" "$(cat "$TMP/gd1/calls")" "colima"
+out="$(gget "$TMP/gd2" /bin/bash "$fd")"
+has   "get.sh, Mac, no docker answers: colima looked for (installed if missing)" "$(cat "$TMP/gd2/calls")" "brew list --formula colima"
+has   "  and the runner's VM made" "$(cat "$TMP/gd2/calls")" "colima start ticket-to-pr"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

@@ -15,6 +15,8 @@ BOX_CACHE=tp-live-cache
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"
 # shellcheck source=local/lib/egress.sh
 . "$HERE/lib/egress.sh"   # compose_up: the services get the same checks as a ticket's
+# shellcheck source=local/lib/guard.sh
+. "$HERE/lib/guard.sh"    # secret_in: no log with a key's value reaches the PR
 
 main_live() {
   local yes=0 comment=1
@@ -50,14 +52,15 @@ main_live() {
     local answer; read -r answer; [ "$answer" = y ] || die "not run"
   fi
 
-  local n env_args=()
+  local n v env_args=() SECRETS=() SECRET_FROM=()
   for n in $names; do
     if [ -z "${!n:-}" ]; then
-      local v; v="$(keychain "$n" || true)"
+      v="$(keychain "$n" || true)"
       [ -n "$v" ] || die "no value for $n: export it or security add-generic-password -s ticket-to-pr -a $n -w"
       export "$n=$v"
     fi
     env_args+=(-e "$n")
+    v="${!n}"; [ "${#v}" -lt 12 ] || { SECRETS+=("$v"); SECRET_FROM+=("$n"); }   # as secrets_add (run.sh)
   done
 
   need_docker; repo_memory "$repo"; ensure_image 0
@@ -82,13 +85,17 @@ main_live() {
   local verdict=passed; [ "$status" = 0 ] || verdict="failed (exit $status)"
   say "live tests $verdict on ${sha:0:12}; log $run/live.log"
   if [ "$comment" = 1 ]; then
+    # A key's value (12 characters or more) anywhere in the log: no log on the PR, only the verdict.
+    local hit=""; hit="$(secret_in "$run/live.log")" || hit=""
     {
       echo "[live] $verdict on \`${sha:0:12}\`: \`scripts/check-live.sh\` with keys $(echo "$names" | tr '\n' ' '), run after review."
-      echo; echo '<details><summary>Log (end)</summary>'; echo; echo '```'; tail -40 "$run/live.log"; echo '```'; echo '</details>'
+      if [ -n "$hit" ]; then echo; echo "The log is not posted: it holds the value of a key."
+      else echo; echo '<details><summary>Log (end)</summary>'; echo; echo '```'; tail -40 "$run/live.log"; echo '```'; echo '</details>'; fi
     } > "$run/comment.md"
+    [ -z "$hit" ] || say "the log holds the value of ${hit#*$'\t'}: the PR comment says only $verdict (revoke that key if the log went anywhere)"
     (cd "$repo" && gh pr comment "$pr" --body-file "$run/comment.md" >/dev/null)
   fi
   [ "$status" = 0 ]
 }
 
-main_live "$@"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main_live "$@"; fi   # sourced by tests

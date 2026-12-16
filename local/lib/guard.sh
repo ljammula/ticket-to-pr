@@ -94,7 +94,7 @@ guard() {
   # can aim git at such a folder) that is not a submodule's.
   bad="$(awk 'FILENAME == ARGV[1] { r[$0] = 1; next } { for (d in r) if (index($0, d "/") == 1) { print d; delete r[d] } }' \
     <(git -C "$work" ls-files -z | tr '\0' '\n' | repo_shaped) <(printf '%s\n' "$changed") | paste -sd, -)"
-  [ -z "$bad" ] || { say "the agent added or changed a folder git takes for a repository (HEAD, refs, objects): $bad"; return 1; }
+  [ -z "$bad" ] || { say "the agent added or changed a folder git takes for a repository (HEAD with refs, objects or commondir): $bad"; return 1; }
   bad="$( (cd "$work" && find . -mindepth 2 -iname .git -print) | cut -c3- \
     | awk 'FILENAME == ARGV[1] { s[$0] = 1; next } { p = $0; while (sub(/\/[^\/]*$/, "", p)) if (p in s) next; print }' \
       <(git -C "$work" ls-files -s | awk '$1 == "160000" { sub(/^[^\t]*\t/, ""); print }') - | awk 'NR <= 3' | paste -sd, -)"
@@ -183,13 +183,39 @@ early_returns() {
 }
 
 # repo_shaped: the folders, among the paths on stdin (relative, one a line; the top is not one), that
-# git takes for a bare repository with no .git anywhere: one holding HEAD, refs and objects (or a
-# commondir file naming where they are), files or folders, in any letter case (macOS ignores it).
-# Git run in or below one reads its config, whose core.fsmonitor runs a program.
+# git may take for a repository with no .git anywhere: one holding HEAD together with refs, objects, or
+# a commondir or gitdir file (commondir names another folder that holds refs, objects and config),
+# files or folders, in any letter case (macOS ignores it). Git run in or below one reads its config
+# (and a commondir's), whose core.fsmonitor runs a program. Names alone decide: asking git would mean
+# running git there, and git's own test (HEAD, then refs and objects here or under commondir) needs
+# no more than these names.
 repo_shaped() {
   awk '{ n = split($0, c, "/"); d = c[1]
-         for (i = 2; i <= n; i++) { k = tolower(c[i]); dirs[d] = 1; if (k ~ /^(head|refs|objects|commondir)$/) has[d, k] = 1; d = d "/" c[i] } }
-       END { for (d in dirs) if (has[d, "head"] && has[d, "refs"] && (has[d, "objects"] || has[d, "commondir"])) print d }' | LC_ALL=C sort
+         for (i = 2; i <= n; i++) { k = tolower(c[i]); dirs[d] = 1; if (k ~ /^(head|refs|objects|commondir|gitdir)$/) has[d, k] = 1; d = d "/" c[i] } }
+       END { for (d in dirs) if (has[d, "head"] && (has[d, "refs"] || has[d, "objects"] || has[d, "commondir"] || has[d, "gitdir"])) print d }' | LC_ALL=C sort
+}
+
+# repo_names <dir> [path]: the paths below <dir> (or below <dir>/<path>), relative to <dir>, that
+# repo_shaped looks at.
+repo_names() {
+  (cd "$1" && find "${2:-.}" -mindepth 1 \( -iname head -o -iname refs -o -iname objects -o -iname commondir -o -iname gitdir \) -print) | sed 's|^\./||'
+}
+
+# secret_in <file>...: "<file>\t<source>" for the first file that holds one of SECRETS, else fails
+# (SECRETS, SECRET_FROM: arrays the caller fills; run.sh by secrets_add, live.sh with its keys).
+# Each value reaches grep through a pipe, never its command line.
+secret_in() {
+  local f i
+  [ "${#SECRETS[@]}" -gt 0 ] || return 1
+  for f in "$@"; do
+    [ -s "$f" ] || continue
+    i=0
+    while [ "$i" -lt "${#SECRETS[@]}" ]; do
+      if grep -qaF -f <(printf '%s\n' "${SECRETS[$i]}") "$f"; then printf '%s\t%s' "$f" "${SECRET_FROM[$i]}"; return 0; fi
+      i=$((i + 1))
+    done
+  done
+  return 1
 }
 
 # has_line <regex>: whether a line on stdin matches. Reads it all: grep -q stops at the first match,
