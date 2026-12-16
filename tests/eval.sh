@@ -348,6 +348,48 @@ has "boxrun: ...with that run's own cache" "$d" "-v tp-cache-20261216-101010-424
 hasnt "boxrun: ...never the shared one" "$d" "-v tp-cache:/cache"
 has "boxrun: the box's home is under TP_HOME" "$d" "-v $TMP/tphome/tmp/arm-home-"
 
+# --- model spend: score.sh records it where the agent reported it, compare.py prints it -----------
+# A bare arm's own output (AGENT_LOG): claude -p --output-format json's result line, as Claude Code
+# 2.1.348 printed it against a fake API (stderr noise around it, as a log has).
+sp="$TMP/spend"; mkdir -p "$sp"
+{ echo 'warning: something on stderr'
+  echo '{"duration_api_ms":27,"stop_reason":"end_turn","session_id":"8d14baec","total_cost_usd":0.005399999999999999,"usage":{"input_tokens":1000,"cache_creation_input_tokens":200,"cache_read_input_tokens":3000,"output_tokens":50,"output_tokens_details":{"thinking_tokens":0},"service_tier":"standard"},"modelUsage":{"claude-sonnet-4-5":{"inputTokens":1000,"outputTokens":50,"cacheReadInputTokens":3000,"cacheCreationInputTokens":200,"costUSD":0.005399999999999999}},"is_error":false,"num_turns":1,"subtype":"success","result":"ok","type":"result"}'; } > "$sp/claude.json"
+fscore spend-c >/dev/null 2>&1   # no AGENT_LOG: not recorded
+check_row() { tail -1 "$TMP/fake.tsv" | cut -f1,12-16; }
+has "spend: a bare arm with no agent output records none" "$(check_row)" "spend-c	-	-	-	-	-"
+AGENT_LOG="$sp/claude.json" EVAL_AGENT=claude fscore spend-c >/dev/null
+has "spend: claude's output gives dollars and tokens" "$(check_row)" "spend-c	0.005400	1000	50	3000	200"
+has "spend: the header names the columns" "$(head -1 "$TMP/fake.tsv")" "run	usd	tok_in	tok_out	tok_cache_read	tok_cache_write"
+printf '{"type":"thread.started","thread_id":"t"}\n{"type":"turn.started"}\n{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"ok"}}\n{"type":"turn.completed","usage":{"input_tokens":4000,"cached_input_tokens":3000,"cache_write_input_tokens":0,"output_tokens":60,"reasoning_output_tokens":20}}\n' > "$sp/codex.jsonl"
+AGENT_LOG="$sp/codex.jsonl" EVAL_AGENT=codex fscore spend-x >/dev/null
+has "spend: codex's events give tokens, no dollars (input less the cached)" "$(check_row)" "spend-x	-	1000	60	3000	0"
+has "spend: AGENT_LOG without EVAL_AGENT is refused" "$(AGENT_LOG="$sp/codex.jsonl" "$ROOT/eval/score.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" x 2>&1)" "AGENT_LOG needs EVAL_AGENT"
+# A factory run folder: its cost.tsv (local/lib/spend.sh), 1 of 2 sessions reported, said in the note.
+fr2="$TMP/tphome/runs/20261216-111111-1-pkg-1"; mkdir -p "$fr2"
+printf 'ticket\tpkg-1\nagent\tclaude\nresult\tfail:gate\nminutes\t2\nseconds\t90\n' > "$fr2/result.tsv"
+printf 'step\tinput\toutput\tcache_read\tcache_write\tusd\treported\nagent-1\t10\t20\t30\t40\t0.500000\tyes\nagent-2\t-\t-\t-\t-\t-\tno\ntotal\t10\t20\t30\t40\t0.500000\t1 of 2\n' > "$fr2/cost.tsv"
+fscore 'factory#9' "$fr2" >/dev/null
+has "spend: a factory run's cost.tsv" "$(check_row)" "factory#9	0.500000	10	20	30	40"
+has "spend: ...a partial one said in the note" "$(tail -1 "$TMP/fake.tsv" | cut -f9)" "factory:fail:gate; spend: 1 of 2 agent sessions reported"
+# compare.py: spend per task and per arm where recorded, "not recorded" where not (the recorded
+# 6-task eval: external agents, no spend columns at all).
+out="$(python3 "$ROOT/eval/compare.py" "$TMP"/tasks/t*/)"
+has "compare: no spend columns: the factory's is not recorded" "$out" "spend factory       not recorded"
+has "compare: ...nor the bare arm's" "$out" "spend bare          not recorded"
+sc() {   # sc <task> <label> <status> <usd> <in> <out> <cache read> <cache write>
+  local d="$EVAL_HIDDEN/$1"; mkdir -p "$TMP/tasks/$1" "$d"
+  [ -s "$d/scores.tsv" ] || printf 'label\tstatus\thidden\tfull\tseconds\tfiles\tlines\tminutes\tnote\tmodel\trun\tusd\ttok_in\ttok_out\ttok_cache_read\ttok_cache_write\n' > "$d/scores.tsv"
+  printf '%s\t%s\tpass\tpass\t1\t2\t10\t1.0\t-\tm\tr\t%s\t%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" >> "$d/scores.tsv"
+}
+sc s1 'factory#1' pass 0.40 1000 200 5000 100; sc s1 'factory#2' pass 0.60 3000 400 7000 300; sc s1 bare pass 0.30 1000 100 2000 0
+sc s2 factory pass 1.00 2000000 300 0 0; sc s2 bare fail - 500 50 - -
+out="$(python3 "$ROOT/eval/compare.py" "$TMP"/tasks/s1/ "$TMP"/tasks/s2/)"
+has "compare: spend per task, mean dollars over the trials" "$out" "s1      2/2 pass        pass     1.0    1.0     10.0    10.0      \$0.50     \$0.30"
+has "compare: ...tokens where no dollars" "$out" "s2          pass        fail     1.0    1.0     10.0    10.0      \$1.00   550 tok"
+has "compare: the factory's dollars, total and per ticket, and tokens" "$out" "spend factory       \$2.0000 total, \$0.6667 per ticket (3 of 3 trials); tokens per ticket 668.0k in, 300 out, 4.0k cache read, 133 cache write (3 of 3 trials)"
+has "compare: the bare arm's, dollars from the trials that have them" "$out" "spend bare          \$0.3000 total, \$0.3000 per ticket (1 of 2 trials); tokens per ticket 750 in, 75 out, 2.0k cache read, 0 cache write (2 of 2 trials)"
+rm -rf "$TMP"/tasks/s1 "$TMP"/tasks/s2 "$EVAL_HIDDEN"/s1 "$EVAL_HIDDEN"/s2
+
 # --- live: score.sh resets runner files and counts the tests that ran ----------------------------
 if [ "${1:-}" = --live ]; then
   t="$TMP/tasks/pkg-1"; export EVAL_MODEL=test SCORES="$TMP/live.tsv"

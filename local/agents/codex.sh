@@ -31,9 +31,21 @@ agent_prepare() {  # agent_prepare <home> <run>
 }
 
 agent_command() {  # agent_command <prompt>
-  AGENT_CMD=(codex exec --dangerously-bypass-approvals-and-sandbox)
+  # --json: the log is codex's events as JSON lines, its token counts among them.
+  AGENT_CMD=(codex exec --json --dangerously-bypass-approvals-and-sandbox)
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(-m "$TP_MODEL")
   AGENT_CMD+=("$1")
+}
+
+# agent_usage <log>: the tokens in codex exec --json's turn.completed events (summed), for
+# local/lib/spend.sh. Its input_tokens count the cached ones: input is the rest. No dollars.
+agent_usage() {
+  jq -R -n -r '[inputs | fromjson? | objects | select(.type == "turn.completed") | .usage | objects]
+    | select(length > 0)
+    | def n(f): [.[] | try f catch empty | numbers | select(. >= 0)] | if length > 0 then add else "-" end;
+    n(.input_tokens) as $in | n(.cached_input_tokens) as $c
+    | [(if $in == "-" or $c == "-" then $in else ([$in - $c, 0] | max) end), n(.output_tokens), $c,
+       n(.cache_write_input_tokens), "-"] | @tsv' "$1"
 }
 
 agent_finish() {  # agent_finish <home> <run>

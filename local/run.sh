@@ -63,6 +63,8 @@ set -euo pipefail
 . "$HERE/lib/egress.sh"
 # shellcheck source=local/lib/redbase.sh
 . "$HERE/lib/redbase.sh"
+# shellcheck source=local/lib/spend.sh
+. "$HERE/lib/spend.sh"
 BOX_CACHE=""   # each box's cache is named where it runs: a ticket's agent its own (agent_cache), the gate its own
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stopped the first attempt]
@@ -556,6 +558,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     if ! svc up >/dev/null; then end_run; say "NOT DONE $tid: the services in .ticket-to-pr/compose.yml did not start again for the agent ($1). Work kept in $run"; return 1; fi
     BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
       "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || say "agent exited non-zero ($1); see $run/$1.log"
+    # cost.tsv: what the session cost (local/lib/spend.sh); SPEND_RUNS: the run folders, for main's total.
+    spend_step "$run" "$1" "$home"
+    case $'\n'"${SPEND_RUNS:-}" in *$'\n'"$run"$'\n'*) ;; *) SPEND_RUNS="${SPEND_RUNS:-}$run"$'\n' ;; esac
     svc down || { git_stop; return 1; }
     rpi_out "$work"
     if [ -n "$kit" ] && ! kit_out "$kit" "$work" "$base"; then
@@ -798,6 +803,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # gate_logs: each gate attempt's log in the run folder, in order (gate.log is the last one's).
   printf 'ticket\t%s\nagent\t%s\nresult\t%s\nattempts\t%s\nfirst_attempt\t%s\nminutes\t%s\nred_on_base\t%s\nseconds\t%s\ngate_logs\t%s\n' \
     "$tid" "$agent" "$([ "$gate_ok" = 1 ] && echo "${red_v/ok/pass}" || echo "fail:$why")" "$attempt" "$first" "$mins" "${red:-n/a}" "$secs" "${glogs:-none}" > "$run/result.tsv"
+  # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
+  local spend; spend="$(spend_text "$run/cost.tsv")"
+  spend_rows "$run/cost.tsv" >> "$run/result.tsv"
+  [ -z "$spend" ] || say "model spend: $spend"
   if [ "$why" = no-change ]; then
     say "NO CHANGE $tid after ${mins} min: the agent changed no file, so there is no PR.$([ -s "$run/summary.md" ] && echo " Its summary (perhaps the answer to a question):")"
     [ ! -s "$run/summary.md" ] || term_text < "$run/summary.md" | sed 's/^/  /' >&2
@@ -874,6 +883,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local tries="attempt $attempt"; [ "$attempt" = 1 ] || tries="attempt 2, after the $first stopped the first"
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
     "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md"
+  [ -z "$spend" ] || { echo; echo "Model spend: $spend."; } >> "$run/body/verify"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change
   pr_body "$run/body" "$run/template.md" > "$run/body.md"
   if leak_stop "$run/body.md"; then return 1; fi
@@ -1102,9 +1112,12 @@ main() {
     CUR_STAMP=""
     case "$rc" in 0) ;; 2) waiting=$((waiting + 1)) ;; *) failed=$((failed + 1)) ;; esac
   done
-  local plans=""
+  local plans="" spend="" r files=()
   [ "$waiting" = 0 ] || plans=", $waiting plan$([ "$waiting" = 1 ] || echo s) waiting"
-  say "$(( $# - failed - waiting )) of $# tickets done$plans"
+  # Model spend over every agent session this run started (each run folder's cost.tsv).
+  while IFS= read -r r; do [ ! -f "$r/cost.tsv" ] || files+=("$r/cost.tsv"); done <<< "${SPEND_RUNS:-}"
+  [ "${#files[@]}" = 0 ] || spend="$(spend_text "${files[@]}")"
+  say "$(( $# - failed - waiting )) of $# tickets done$plans${spend:+; model spend: $spend}"
   [ "$failed" = 0 ]
 }
 

@@ -52,11 +52,35 @@ agent_command() {  # agent_command <prompt>
   # plugins). No GitHub MCP server, no questions, no self-update. No deny rules for git or gh: a
   # shell gets around them, and the box has no git credentials and no gh to begin with.
   AGENT_CMD=(copilot -p "$1" --allow-all-tools --no-ask-user --disable-builtin-mcps --no-auto-update
-    --autopilot --max-autopilot-continues "${TP_COPILOT_CONTINUES:-5}")
+    --autopilot --max-autopilot-continues "${TP_COPILOT_CONTINUES:-5}"
+    --usage-output-file "/home/agent/$COPILOT_USAGE")   # the box's $HOME (local/lib/box.sh), for agent_usage
   # --model, not COPILOT_MODEL: the CLI ignores the variable silently but refuses a bad flag.
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
 }
 
+COPILOT_USAGE=.tp-copilot-usage.json
+
+# agent_usage <log> [<home>]: the tokens in the usage file copilot writes when the session ends
+# (<home>/$COPILOT_USAGE, read once and removed, never through a link; with no <home>, <log> is such
+# a file), summed over its models, for local/lib/spend.sh. Its inputTokens count the cached ones:
+# input is the rest. Copilot bills in premium requests or AI credits: no dollars.
+agent_usage() {
+  local f="$1"
+  if [ -n "${2:-}" ]; then
+    f="$2/$COPILOT_USAGE"
+    # The box wrote it: a plain file reached through no link, and small.
+    box_path_ok "$2" "$COPILOT_USAGE" && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -lt 1000000 ] \
+      || { box_rm "$2" "$COPILOT_USAGE" || true; return 1; }
+  fi
+  jq -n -r '[inputs | objects | .modelMetrics | objects | .[] | objects | .usage | objects] | select(length > 0)
+    | def n(f): [.[] | try f catch empty | numbers | select(. >= 0)] | if length > 0 then add else "-" end;
+    n(.inputTokens) as $in | n(.cacheReadTokens) as $r | n(.cacheWriteTokens) as $w
+    | [(if $in == "-" then $in else ([$in - ([$r, $w] | map(numbers) | add // 0), 0] | max) end), n(.outputTokens), $r, $w, "-"]
+    | @tsv' "$f"
+  [ -z "${2:-}" ] || box_rm "$2" "$COPILOT_USAGE" || true
+}
+
 agent_finish() {  # agent_finish <home> <run>
   box_rm "$1" .copilot || true   # never through a link the box planted (local/lib/egress.sh)
+  box_rm "$1" "$COPILOT_USAGE" || true
 }

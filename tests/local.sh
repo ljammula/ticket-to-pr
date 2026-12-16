@@ -1249,5 +1249,76 @@ has   "doctor: Apple's git 2.39 works, 2.45 recommended" "$(gv '2.39.5 (Apple Gi
 check "doctor: git 2.47 is fine" "$(gv 2.47.0 | tail -1)" "fails=0"
 has   "  and says so" "$(gv 2.47.0)" "git 2.47.0"
 
+# --- model spend: each agent's own figures, per session, into cost.tsv, result.tsv, the PR and the terminal ---
+# Canned outputs as the CLIs in ticket-to-pr-agent:5 printed them against a fake model API (Claude
+# Code 2.1.348, codex-cli 0.178.0, OpenCode 1.19.6, Copilot CLI 1.0.127 with a BYOK provider).
+CLAUDE_OUT='{"duration_api_ms":27,"stop_reason":"end_turn","session_id":"8d14baec","total_cost_usd":0.005399999999999999,"usage":{"input_tokens":1000,"cache_creation_input_tokens":200,"cache_read_input_tokens":3000,"output_tokens":50,"output_tokens_details":{"thinking_tokens":0},"service_tier":"standard"},"modelUsage":{"claude-sonnet-4-5":{"inputTokens":1000,"outputTokens":50,"cacheReadInputTokens":3000,"cacheCreationInputTokens":200,"costUSD":0.005399999999999999}},"is_error":false,"num_turns":1,"subtype":"success","result":"ok","type":"result"}'
+# shellcheck source=/dev/null
+au() { ( . "$ROOT/local/agents/$1.sh"; agent_usage "$2" "${3:-}" ) 2>/dev/null | spend_clean; }   # the plug-in's figures, as cost.tsv keeps them
+su="$TMP/su"; mkdir -p "$su/home"
+printf 'noise on stderr\n%s\n' "$CLAUDE_OUT" > "$su/claude.log"
+check "spend claude: tokens and dollars from the result line" "$(au claude "$su/claude.log")" "$(printf '1000\t50\t3000\t200\t0.005400')"
+printf '%s\n%s\n' "$CLAUDE_OUT" "$CLAUDE_OUT" > "$su/claude2.log"
+check "spend claude: two sessions in one log are summed" "$(au claude "$su/claude2.log" | cut -f1,5)" "$(printf '2000\t0.010800')"
+printf '{"type":"result","total_cost_usd":"9e9","usage":{"input_tokens":-5,"output_tokens":"7","cache_read_input_tokens":null}}\n{"type":"assistant","total_cost_usd":3}\n' > "$su/forged.log"
+check "spend claude: strings, negatives and other lines are not figures" "$(au claude "$su/forged.log")" "$(printf -- '-\t-\t-\t-\t-')"
+printf 'Error: not logged in\n' > "$su/none.log"
+check "spend claude: no result line, nothing reported" "$(au claude "$su/none.log")" "$(printf -- '-\t-\t-\t-\t-')"
+printf '{"type":"thread.started","thread_id":"t"}\n{"type":"turn.started"}\n{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"ok"}}\n{"type":"turn.completed","usage":{"input_tokens":4000,"cached_input_tokens":3000,"cache_write_input_tokens":0,"output_tokens":60,"reasoning_output_tokens":20}}\n' > "$su/codex.log"
+check "spend codex: tokens, input less the cached, no dollars" "$(au codex "$su/codex.log")" "$(printf -- '1000\t60\t3000\t0\t-')"
+printf '{"type":"step_finish","timestamp":1,"sessionID":"s","part":{"type":"step-finish","tokens":{"total":5070,"input":4000,"output":70,"reasoning":0,"cache":{"write":0,"read":1000}},"cost":0}}\n' > "$su/opencode.log"
+check "spend opencode: tokens and its cost (0: no price configured)" "$(au opencode "$su/opencode.log")" "$(printf '4000\t70\t1000\t0\t0.000000')"
+printf '{"totalPremiumRequestCost":0,"totalNanoAiu":0,"modelMetrics":{"gpt-4.1":{"requests":{"count":1,"cost":0},"usage":{"inputTokens":5000,"outputTokens":70,"cacheReadTokens":1000,"cacheWriteTokens":0}}}}\n' > "$su/home/.tp-copilot-usage.json"
+check "spend copilot: the usage file in the box's home, input less the cache" "$(au copilot "$su/x.log" "$su/home")" "$(printf -- '4000\t70\t1000\t0\t-')"
+check "spend copilot: read once, then removed" "$([ -e "$su/home/.tp-copilot-usage.json" ] && echo left)" ""
+ln -s "$su/claude.log" "$su/home/.tp-copilot-usage.json"
+check "spend copilot: never through a link the box planted" "$(au copilot "$su/x.log" "$su/home")" "$(printf -- '-\t-\t-\t-\t-')"
+has   "spend: copilot asks its CLI for the usage file in the box's home" "$( (. "$ROOT/local/agents/copilot.sh"; agent_command p; echo "${AGENT_CMD[*]}") )" "--usage-output-file /home/agent/.tp-copilot-usage.json"
+has   "spend: claude asks for JSON before the tool list" "$( (. "$ROOT/local/agents/claude.sh"; agent_command p; echo "${AGENT_CMD[*]}") )" "claude -p p --output-format json --max-turns"
+check "spend: external reports nothing" "$( (. "$ROOT/local/agents/external.sh"; declare -F agent_usage) )" ""
+# A whole ticket with claude's plug-in, every container stubbed: the agent prints the canned result.
+sw="$TMP/sw"; git init -q "$sw"; kit_files "$sw"; printf 'id: T-3\ntitle: three\ntype: feature\nstatus: ready\nplan: skip\n' > "$sw/backlog/T-3.md"
+git -C "$sw" add -A; git -C "$sw" commit -qm init
+# shellcheck disable=SC2329  # called by work_ticket
+spend_ticket() {   # spend_ticket <agent file>: run T-3 with that plug-in's agent_usage, a failing first gate
+  # shellcheck source=/dev/null
+  ( . "$ROOT/local/agents/$1.sh"
+    agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }; agent_command() { AGENT_CMD=(true); }
+    docker() { return 0; }; GATE_RC="1 0"
+    box() {
+      case "$1" in
+        tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py"; echo "$CLAUDE_OUT" ;;
+        tp-gate-*) local r="${GATE_RC%% *}"; GATE_RC="${GATE_RC#* }"; return "$r" ;;
+      esac
+    }
+    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket "$1" "$sw" "$sw/backlog/T-3.md" 0 2>&1; echo "rc=$?" )
+}
+out="$(spend_ticket claude)"
+# shellcheck disable=SC2012  # run folder names are the runner's own
+srun="$(ls -td "$TP_HOME"/runs/*-t-3 | head -1)"
+has   "spend run: done" "$out" "rc=0"
+check "spend run: a row per session and the total" "$(cut -f1,6,7 "$srun/cost.tsv" | paste -sd'|' -)" "step	usd	reported|agent-1	0.005400	yes|agent-2	0.005400	yes|total	0.010800	2 of 2"
+check "spend run: result.tsv's cost rows" "$(awk -F'\t' '$1 ~ /^(cost|tokens)_/ { print $1 "=" $2 }' "$srun/result.tsv" | paste -sd, -)" \
+  "cost_usd=0.010800,tokens_in=2000,tokens_out=100,tokens_cache_read=6000,tokens_cache_write=400,cost_sessions=2 of 2"
+has   "spend run: one line in the PR body's details" "$(cat "$srun/body.md")" "Model spend: \$0.0108; tokens: 2,000 in, 100 out, 6,000 cache read, 400 cache write (2 of 2 agent sessions reported)."
+check "spend run: not in the top warning" "$(awk '/^Gate `scripts/ { exit } /Model spend/ { print "early" }' "$srun/body.md")" ""
+has   "spend run: on the terminal" "$out" "model spend: \$0.0108; tokens: 2,000 in"
+out="$(spend_ticket external)"
+# shellcheck disable=SC2012  # run folder names are the runner's own
+srun="$(ls -td "$TP_HOME"/runs/*-t-3 | head -1)"
+has   "spend run, external: done" "$out" "rc=0"
+check "spend run, external: not reported in result.tsv" "$(awk -F'\t' '$1 == "cost_usd" || $1 == "cost_sessions" { print $2 }' "$srun/result.tsv" | paste -sd, -)" "not reported,0 of 2"
+has   "spend run, external: said in the PR" "$(cat "$srun/body.md")" "Model spend: not reported (the agent's CLI gives no figures here)."
+# A plug-in whose agent_usage fails or prints junk never fails the session.
+( agent_usage() { echo 'garbage'; return 3; }; spend_step "$su" broken; echo "rc=$?" ) > "$su/out"
+check "spend: a failing agent_usage is not reported, and no failure" "$(cat "$su/out")|$(sed -n 2p "$su/cost.tsv")" "rc=0|broken	-	-	-	-	-	no"
+# main's end-of-run line: the spend over every run folder this invocation's sessions used.
+# shellcheck disable=SC2329  # called by main
+out="$( ( need_tools() { :; }; load_agent() { :; }; find_ticket() { echo "$2"; }; agent_check() { :; }; need_docker() { :; }
+  repo_memory() { :; }; ensure_image() { :; }
+  work_ticket() { local r="$TP_HOME/runs/sum-$RANDOM"; mkdir -p "$r"; printf '%s\n' "$CLAUDE_OUT" > "$r/agent-1.log"
+    ( . "$ROOT/local/agents/claude.sh"; spend_step "$r" agent-1 ); SPEND_RUNS="${SPEND_RUNS:-}$r"$'\n'; }
+  main --no-pr "$sw" a b ) 2>&1)"
+has   "main: the end-of-run line sums the tickets' spend" "$out" "2 of 2 tickets done; model spend: \$0.0108; tokens: 2,000 in"
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

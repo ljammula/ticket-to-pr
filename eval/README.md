@@ -21,6 +21,7 @@ EVAL_MODEL=<model> eval/score.sh tasks/<id> "$(ls -td $TP_HOME/runs/*-<id> | hea
 # The agent gets only that folder, and builds and tests with ./.ticket-run '<cmd>' (a box):
 eval/bare.sh tasks/<id> ~/arms/<id>-bare-1
 EVAL_MODEL=<model> AGENT_SECONDS=<wall time> eval/score.sh tasks/<id> ~/arms/<id>-bare-1 bare#1
+#   (with the agent's own output: AGENT_LOG=<file> EVAL_AGENT=claude also records its spend; see Model spend)
 eval/barecheck.sh tasks/<id> ~/arms/<id>-bare-1 bare#1   # the guard and the gate on the bare arm's tree
 # ...trials #2 and #3 the same way, then (margin fixed before the run):
 eval/compare.py --margin 0.10 --runs $TP_HOME/runs --confirmed-catches confirmed-catches.tsv \
@@ -117,6 +118,21 @@ no row for an arm says so: rescore it.
 label; a task passes for an arm on a strict majority of its trials (2 of 3), and each arm's mean
 pass@1 (the share of trials that passed, averaged over tasks) is printed beside it. A plain
 `factory` label is one trial.
+
+**Model spend (tracked, not a limit).** Each row of `scores.tsv` records the arm's spend where its
+agent reported it: `usd` (dollars), `tok_in` (input not from the prompt cache), `tok_out`,
+`tok_cache_read`, `tok_cache_write`; `-` where not. A factory run's comes from its `cost.tsv` (every
+agent session: plan, build, retry; `local/lib/spend.sh`; claude reports tokens and dollars, codex and
+copilot tokens, opencode tokens and its configured price, external nothing). For a bare arm, or an
+agent the factory did not drive (`--agent external`), save the agent's own output and pass it:
+`AGENT_LOG=<file> EVAL_AGENT=<plug-in>` (e.g. `claude -p "$(cat .ticket.md)" --output-format json >
+bare.json`, then `AGENT_LOG=bare.json EVAL_AGENT=claude`; codex: `codex exec --json` output; copilot:
+its `--usage-output-file`; opencode: `opencode run --format json` output; several sessions
+concatenated in one file are summed). `compare.py` prints each task's spend per arm (mean dollars per
+trial, else tokens) beside the table and, after the pass counts, each arm's dollars in total and per
+ticket and its tokens per ticket, each over the trials that recorded it, or "not recorded". Spend
+is compared, never used to pick or stop a run: the goal is the factory's quality at the bare
+arm's, on the same model.
 
 **Non-inferiority.** `compare.py` prints the difference in pass rate (factory − bare) on the
 majority outcome with Newcombe's 95% interval for paired proportions (method 10), and the

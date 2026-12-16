@@ -23,10 +23,20 @@ agent_prepare() {  # agent_prepare <home> <run>
 }
 
 agent_command() {  # agent_command <prompt>
-  AGENT_CMD=(claude -p "$1" --max-turns 150 --permission-mode bypassPermissions)
+  # --output-format json: the log is the result as JSON (its text in .result), with the spend in it.
+  AGENT_CMD=(claude -p "$1" --output-format json --max-turns 150 --permission-mode bypassPermissions)
   # Before --disallowedTools: that flag takes a list and would swallow what follows.
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
   AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
+}
+
+# agent_usage <log>: the spend in claude -p --output-format json's result line (usage and
+# total_cost_usd; summed if the log holds several), for local/lib/spend.sh. Numbers only.
+agent_usage() {
+  jq -R -n -r '[inputs | fromjson? | objects | select(.type == "result")] | select(length > 0)
+    | def n(f): [.[] | try f catch empty | numbers | select(. >= 0)] | if length > 0 then add else "-" end;
+    [n(.usage.input_tokens), n(.usage.output_tokens), n(.usage.cache_read_input_tokens),
+     n(.usage.cache_creation_input_tokens), n(.total_cost_usd)] | @tsv' "$1"
 }
 
 agent_finish() {  # agent_finish <home> <run>

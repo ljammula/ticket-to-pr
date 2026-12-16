@@ -44,7 +44,16 @@ agent_prepare() {  # agent_prepare <home> <run>
 }
 
 agent_command() {  # agent_command <prompt>
-  AGENT_CMD=(opencode run "$1")
+  # --format json: the log is OpenCode's events as JSON lines, each step's tokens and cost among them.
+  AGENT_CMD=(opencode run --format json "$1")
+}
+
+# agent_usage <log>: the tokens and cost in opencode run --format json's step_finish events
+# (summed), for local/lib/spend.sh. A model with no price in the config costs 0 there.
+agent_usage() {
+  jq -R -n -r '[inputs | fromjson? | objects | select(.type == "step_finish") | .part | objects] | select(length > 0)
+    | def n(f): [.[] | try f catch empty | numbers | select(. >= 0)] | if length > 0 then add else "-" end;
+    [n(.tokens.input), n(.tokens.output), n(.tokens.cache.read), n(.tokens.cache.write), n(.cost)] | @tsv' "$1"
 }
 
 # A .config the box made a link (to this Mac's ~/.config) is never removed through (local/lib/egress.sh).

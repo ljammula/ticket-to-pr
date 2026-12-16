@@ -25,7 +25,7 @@
 # made on the first scoring) is a fail.
 # Prints and appends to scores.tsv in the hidden folder (or $SCORES), and keeps each run's log in
 # its logs/: both come from the hidden tests, so neither sits beside the repo an arm clones.
-#   label status hidden full seconds files lines minutes note model run
+#   label status hidden full seconds files lines minutes note model run usd tok_in tok_out tok_cache_read tok_cache_write
 #   status: pass | fail | build_fail | timeout | apply_fail | suspect | error; pass needs hidden and full
 #   to pass (exit 0, and no failed test in their JUnit report or go test -json output; or flaky or
 #   quarantined, below); suspect:
@@ -45,8 +45,13 @@
 #   label: an arm (factory, bare), or arm#<trial> for repeated trials (factory#1, factory#2...).
 #   seconds: how long scoring took; minutes: the arm's own wall time, one decimal.
 #   run: the folder scored (a factory run's id): eval/compare.py --runs counts that run's layers only.
+#   usd, tok_*: the arm's model spend where its agent reported it (local/lib/spend.sh: dollars; tokens
+#   in, not from the cache; out; cache read; cache write), "-" where not: a factory run's cost.tsv, or
+#   AGENT_LOG below. Tracked, never a limit.
 # Settings: EVAL_MODEL (the model the arm's agent ran: recorded, so arms on different models are
-# not compared by mistake), AGENT_SECONDS or AGENT_MINUTES (the bare arm's wall time),
+# not compared by mistake), AGENT_SECONDS or AGENT_MINUTES (the bare arm's wall time), AGENT_LOG and
+# EVAL_AGENT (the agent's own output, e.g. claude -p --output-format json's, and its plug-in name in
+# local/agents/: its spend is recorded; given for a factory run, it replaces the run's cost.tsv),
 # EVAL_TIMEOUT (seconds per test run, default 900), EVAL_PROXY (the upstream proxy, host:port, the
 # scoring run's egress proxy goes through to fetch modules; default TP_UPSTREAM_PROXY, else
 # HTTPS_PROXY, else none; set it empty for none), EVAL_HIDDEN (where prepare.sh put the hidden tests).
@@ -67,6 +72,8 @@ task="$(cd "${1:?usage: eval/score.sh <task-dir> <tree-dir> <label>}" && pwd)"; 
 . "$KIT/local/lib/guard.sh"
 # shellcheck source=local/lib/redbase.sh
 . "$KIT/local/lib/redbase.sh"
+# shellcheck source=local/lib/spend.sh
+. "$KIT/local/lib/spend.sh"
 # shellcheck source=eval/lib.sh
 . "$EVAL/lib.sh"
 limit="${EVAL_TIMEOUT:-900}"
@@ -109,7 +116,7 @@ git -C "$g" add -A; git -C "$g" diff --cached --no-renames --name-only HEAD > "$
 counts="$hid/counts.tsv"
 if [ -z "${EVAL_COUNTS_OUT:-}" ] && [ ! -f "$counts" ] && [ "${EVAL_COUNTS_AUTO:-1}" = 1 ]; then
   echo "no gold test counts for $(basename "$task") yet: scoring the gold commit once to count its tests" >&2
-  EVAL_COUNTS_OUT="$counts" SCORES="$tmp/gold-scores.tsv" EVAL_MODEL=none "$0" "$task" "$g" gold-count >/dev/null || true
+  EVAL_COUNTS_OUT="$counts" SCORES="$tmp/gold-scores.tsv" EVAL_MODEL=none AGENT_LOG='' "$0" "$task" "$g" gold-count >/dev/null || true
 fi
 
 mins() { awk -v s="$1" 'BEGIN { printf "%.1f", s / 60 }'; }   # mins <seconds>: minutes, one decimal
@@ -127,14 +134,32 @@ if [ -f "$tree/result.tsv" ]; then   # a factory run folder
   esac
 fi
 
+# Model spend (local/lib/spend.sh), where the agent reported it: AGENT_LOG, the agent's own output
+# (EVAL_AGENT names its plug-in in local/agents/), else a factory run's cost.tsv. "-": not recorded.
+spend=$'-\t-\t-\t-\t-'
+if [ -n "${AGENT_LOG:-}" ]; then
+  case "${EVAL_AGENT:-}" in ''|*[!a-z0-9-]*) echo "AGENT_LOG needs EVAL_AGENT, the agent that wrote it: claude, codex, copilot or opencode" >&2; exit 1 ;; esac
+  [ -f "$KIT/local/agents/$EVAL_AGENT.sh" ] || { echo "no agent '$EVAL_AGENT' in local/agents/" >&2; exit 1; }
+  [ -f "$AGENT_LOG" ] || { echo "AGENT_LOG: no file $AGENT_LOG" >&2; exit 1; }
+  # shellcheck source=/dev/null
+  spend="$( . "$KIT/local/agents/$EVAL_AGENT.sh"; ! declare -F agent_usage >/dev/null || agent_usage "$AGENT_LOG" 2>/dev/null | head -1 | spend_clean)"
+  case "$spend" in *[0-9]*) ;; *) spend=$'-\t-\t-\t-\t-'; echo "warning: $AGENT_LOG reports no spend that $EVAL_AGENT's agent_usage reads" >&2 ;; esac
+elif [ -f "$tree/result.tsv" ] && [ -f "$tree/cost.tsv" ]; then
+  spend="$(spend_total "$tree/cost.tsv" | cut -f2-6)"
+  k="$(spend_total "$tree/cost.tsv" | cut -f7)"
+  case "$k" in "0 of "*) ;; *) [ "${k%% of *}" = "${k##* of }" ] || note="$note; spend: $k agent sessions reported" ;; esac
+fi
+IFS=$'\t' read -r sp_in sp_out sp_cr sp_cw sp_usd <<< "$spend"
+
 if [ -n "$secs" ]; then minutes="$(mins "$secs")"
 elif [ "$minutes" != - ]; then minutes="$(awk -v m="$minutes" 'BEGIN { printf "%.1f", m }')"; fi
 
 row() {  # row <status> <hidden> <full> <files> <lines>
-  local line c tab=$'\t'; line="$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$label" "$1" "$2" "$3" "$(( $(date +%s) - t0 ))" "$4" "$5" "$minutes" "$note" "$model" "$(basename "$tree")")"
-  [ -s "$scores" ] || printf 'label\tstatus\thidden\tfull\tseconds\tfiles\tlines\tminutes\tnote\tmodel\trun\n' > "$scores"
-  # A scores.tsv from before the model or run column: add it to the header (older rows read as empty).
-  for c in model run; do
+  local line c tab=$'\t'; line="$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$label" "$1" "$2" "$3" "$(( $(date +%s) - t0 ))" "$4" "$5" "$minutes" "$note" "$model" "$(basename "$tree")" \
+    "$sp_usd" "$sp_in" "$sp_out" "$sp_cr" "$sp_cw")"
+  [ -s "$scores" ] || printf 'label\tstatus\thidden\tfull\tseconds\tfiles\tlines\tminutes\tnote\tmodel\trun\tusd\ttok_in\ttok_out\ttok_cache_read\ttok_cache_write\n' > "$scores"
+  # A scores.tsv from before the model, run or spend columns: add them to the header (older rows read as empty).
+  for c in model run usd tok_in tok_out tok_cache_read tok_cache_write; do
     head -1 "$scores" | tr '\t' '\n' | grep -qx "$c" || { sed "1s/\$/$tab$c/" "$scores" > "$tmp/scores" && cat "$tmp/scores" > "$scores"; }
   done
   echo "$line" >> "$scores"; echo "$line"
