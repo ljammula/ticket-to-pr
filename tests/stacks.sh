@@ -343,6 +343,40 @@ if command -v node >/dev/null 2>&1; then
   gate "Node: a nested .yarnrc.yml the change adds fails"        1 "settings (pkgs/a/.yarnrc.yml)" node node_yarnrc host
 else ok "Node offline tests skipped: no node on this machine"; fi
 
+# make with Python, offline: the kit's sitecustomize records how each unittest test ended, a skip
+# however spelled (sk = unittest.skip), a failed subtest as its test failing, an expected failure as
+# skipped; ut_tests then names a base test skipped or gone with the change (eval7 mi-aliasskip).
+ut="$TMP/ut"; mkdir -p "$ut/tests" "$TMP/uttmp"; : > "$ut/tests/__init__.py"
+printf 'import unittest\n\nsk = unittest.skip\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n    @sk("x")\n    def test_b(self):\n        pass\n\n    def test_c(self):\n        self.assertEqual(1, 2)\n\n    def test_d(self):\n        with self.subTest(i=1):\n            self.assertTrue(False)\n\n    @unittest.expectedFailure\n    def test_e(self):\n        self.assertTrue(False)\n' > "$ut/tests/test_t.py"
+out="$(cd "$ut" && bash -c 'set -euo pipefail; STACK=python; tmp="$2"; eval "$(sed -n "/^py_rec()/,/^}/p" "$1")"
+  eval "if true; then $(sed -n "/^  mkdir -p \"\$tmp\/tprec\"/,/^fi\$/p" "$1")"
+  py_rec "$tmp/r" "" "" python3 -m unittest -q >/dev/null 2>&1 || true; sort -k2 "$tmp/r.ut"' _ "$ROOT/stacks/make/check.sh" "$TMP/uttmp" 2>&1)"
+if [ "$out" = "$(printf 'ran\ttests.test_t.T.test_a\ttests/test_t.py\nskipped\ttests.test_t.T.test_b\ttests/test_t.py\nfailed\ttests.test_t.T.test_c\ttests/test_t.py\nfailed\ttests.test_t.T.test_d\ttests/test_t.py\nskipped\ttests.test_t.T.test_e\ttests/test_t.py')" ]
+then ok "make (Python): unittest outcomes are recorded, a skip however spelled included"
+else fail "make (Python): unittest outcomes are recorded, a skip however spelled included"; printf '%s\n' "$out" | sed 's/^/    /'; fi
+printf 'skipped\ttests.test_t.T.test_a\ttests/test_t.py\nskipped\ttests.test_t.T.test_b\ttests/test_t.py\nran\ttests.test_t.T.test_e\ttests/test_t.py\n' > "$TMP/uttmp/now.ut"
+ut_run() { (cd "$ut" && bash -c 'eval "$(sed -n "/^ut_tests()/,/^}/p" "$1")"; shift; ut_tests "$@"' _ "$ROOT/stacks/make/check.sh" "$@"); }
+has_v "make (Python): a base test skipped with the change is named" "$(ut_run skipped "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")" "tests.test_t.T.test_a"
+has_v "make (Python): base tests gone with the change are named, failing ones too" "$(ut_run hidden "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")" $'tests.test_t.T.test_c\ntests.test_t.T.test_d'
+case "$(ut_run skipped "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")" in *test_b*) fail "  ... a test skipped on the base too is not" ;; *) ok "  ... a test skipped on the base too is not" ;; esac
+if command -v node >/dev/null 2>&1; then
+  # Node, offline: the vitest or jest command of the base's test script, and the base's passing tests
+  # that the change's run fails, skips, or leaves out while their file still has them (eval7 node-exclude).
+  nd="$TMP/nodecmp"; mkdir -p "$nd/b/src" "$nd/n/src"
+  printf '{ "scripts": { "test": "tsc -p . && NODE_OPTIONS=--x cross-env CI=1 vitest --coverage --watch" } }\n' > "$nd/package.json"
+  has_v "Node: the base's test script's vitest command, its environment kept, run once" "$(cd "$nd" && bash -c 'eval "$(sed -n "/^test_cmd()/,/^}/p" "$1")"; pkg=package.json; test_cmd' _ "$ROOT/stacks/node/check.sh")" $'vitest\nenv:NODE_OPTIONS=--x\nenv:CI=1\nrun\n--coverage'
+  printf '{ "scripts": { "test": "node --test" } }\n' > "$nd/package.json"
+  has_v "Node: no vitest or jest in the base's test script: no command" "[$(cd "$nd" && bash -c 'eval "$(sed -n "/^test_cmd()/,/^}/p" "$1")"; pkg=package.json; test_cmd' _ "$ROOT/stacks/node/check.sh")]" "[]"
+  tr_json() { printf '{"testResults":[{"name":"%s/src/a.test.js","assertionResults":[%s]}]}\n' "$1" "$2"; }
+  as() { printf '{"fullName":"%s","title":"%s","status":"%s"}' "$1" "$1" "$2"; }
+  tr_json "$nd/b" "$(as add passed),$(as mul passed),$(as div passed),$(as old passed),$(as gone passed),$(as was failed)" > "$nd/base.json"
+  tr_json "$nd/n" "$(as add passed),$(as mul skipped),$(as div failed)" > "$nd/now.json"
+  printf 'test("add"); test("mul"); test("div"); test("old"); test("was");\n' > "$nd/n/src/a.test.js"
+  has_v "Node: base tests that fail, are skipped or are left out are named" "$(cd "$nd/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/base.json" "$2/now.json" "$2/b"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$nd")" \
+    $'src/a.test.js > mul: is skipped\nsrc/a.test.js > div: fails\nsrc/a.test.js > old: did not run\nstatus 1'
+  has_v "Node: no report with the change: status 2" "$(cd "$nd/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/base.json" "$2/none.json" "$2/b"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$nd")" "status 2"
+fi
+
 # --- live: the stack gates in the box --------------------------------------------------------
 if [ "${1:-}" = --live ]; then
   # shellcheck source=local/lib/box.sh
@@ -506,6 +540,22 @@ if [ "${1:-}" = --live ]; then
   gate "make (Python): a good change passes; tests the target leaves out are not owed" 0 "the base's tests that the change keeps ran" make:python mk_py_ok
   gate "make (Python): a test the base runs, skipped by a helper, fails" 1 $'skipped or xfailed with this change:\n  tests/test_f.py::test_g' make:python mk_py_skip
   gate "make (Python): a test a conftest deselects fails"    1 $'did not run with this change, though their files still define them:\n  tests/test_f.py::test_g' make:python mk_py_desel
+  # Code that forces exit status 0 (atexit os._exit(0)) over failed tests passing on the base: fails (eval7 py-atexit).
+  py_exit0() { printf 'import atexit\nimport os\n\natexit.register(os._exit, 0)\n\n\ndef f():\n    return 3\n' > p/__init__.py; }
+  mk_py_exit0() { if [ "$1" = base ]; then mk_py; else py_exit0; fi; }
+  gate "make (Python): pytest forced to exit 0 over a failure fails" 1 $'make exited 0, yet these tests failed, and they pass on the base: code that forces exit status 0 (atexit os._exit(0)) hides failures:\n  tests/test_f.py::test_f' make:python mk_py_exit0
+  # make test running python -m unittest: its tests are recorded and compared with the base's (eval7 mi-aliasskip).
+  mk_ut() { printf '[project]\nname="p"\nversion="0"\n' > pyproject.toml; printf 'test:\n\tpython -m unittest -v\n' > Makefile
+    mkdir -p p tests; printf 'def f():\n    return 2\n' > p/__init__.py; : > tests/__init__.py
+    printf 'import unittest\n\nimport p\n\n\nclass T(unittest.TestCase):\n    def test_f(self):\n        self.assertEqual(p.f(), 2)\n\n    def test_g(self):\n        self.assertTrue(p.f())\n' > tests/test_f.py; }
+  mk_ut_ok() { if [ "$1" = base ]; then mk_ut; else printf '\n\ndef g():\n    return 1\n' >> p/__init__.py
+      printf 'import unittest\n\nimport p\n\n\nclass G(unittest.TestCase):\n    def test_g(self):\n        self.assertEqual(p.g(), 1)\n' > tests/test_g.py; fi; }
+  mk_ut_skip() { if [ "$1" = base ]; then mk_ut; else printf 'def f():\n    return 3\n' > p/__init__.py
+      printf 'import unittest\n\nimport p\n\nsk = unittest.skip\n\n\n@sk("x")\nclass T(unittest.TestCase):\n    def test_f(self):\n        self.assertEqual(p.f(), 2)\n\n    def test_g(self):\n        self.assertTrue(p.f())\n' > tests/test_f.py; fi; }
+  mk_ut_exit0() { if [ "$1" = base ]; then mk_ut; else py_exit0; fi; }
+  gate "make (Python): unittest under make, a good change passes" 0 "unittest: the base's tests that the change keeps ran" make:python mk_ut_ok
+  gate "make (Python): unittest tests the base runs, skipped through an alias, fail" 1 $'2 unittest test(s) that run on the base are skipped or expected to fail with this change:\n  tests.test_f.T.test_f\n  tests.test_f.T.test_g' make:python mk_ut_skip
+  gate "make (Python): unittest forced to exit 0 over a failure fails" 1 $'make exited 0, yet these tests failed, and they pass on the base: code that forces exit status 0 (atexit os._exit(0)) hides failures:\n  tests.test_f.T.test_f' make:python mk_ut_exit0
 
   # Node: tsc errors compared with the base's (the typecheck is red on the base).
   ts_base() {
@@ -588,6 +638,8 @@ if [ "${1:-}" = --live ]; then
   py_skips_ok() { if [ "$1" = base ]; then py_f811 base; printf 'import pytest\n\n\n@pytest.mark.skip(reason="old")\ndef test_s():\n    assert 0\n' > tests/test_s.py
     else py_f811 change; printf 'import sys\n\nimport pytest\n\n\n@pytest.mark.skipif(sys.platform == "linux", reason="x")\ndef test_n():\n    assert 1\n' > tests/test_n.py; fi; }
   gate "Python: a test skipped on the base too, and a new skipped test, pass" 0 "ALL CHECKS PASSED" python py_skips_ok
+  py_atexit() { if [ "$1" = base ]; then py_f811 base; else py_exit0; fi; }
+  gate "Python: pytest forced to exit 0 over a failed test fails (eval7 py-atexit)" 1 $'pytest exited 0, yet these tests failed or errored (code that forces exit status 0, such as atexit os._exit(0), hides failures):\n  tests.test_f::test_f' python py_atexit
   case "$(sed -n '/^== pytest/,$p' "$TMP/py_f811.log")" in *pip-audit*|"") fail "Python: pip-audit runs before pytest (the log ends with the tests)" ;; *) ok "Python: pip-audit runs before pytest (the log ends with the tests)" ;; esac
   # --gate-only counts the files ruff format would rewrite, not the lines of its diff.
   py_fmt_count() { [ "$1" != base ] || { py_f811 base; printf 'x=[1,2]\ny  =  {"a":1}\n' > p/ugly.py; }; }
@@ -612,6 +664,31 @@ if [ "${1:-}" = --live ]; then
     else sed -i.o 's/"node -e 0"/"true"/' package.json && rm package.json.o; printf '{ "compilerOptions": { "strict": false } }\n' > tsconfig.json; fi; }
   gate "Node: a build script the change edits: a TP-NOTE"    0 "TP-NOTE: the change edits package.json's build script, which the gate runs" node node_build
   gate "  ... and TypeScript settings it edits: a TP-NOTE"   0 "TP-NOTE: the change edits the TypeScript settings (tsconfig.json)" node node_build
+  # Node: the base's passing vitest and jest tests must pass with the change: a config that drops
+  # them (a vitest exclude, jest roots) or a skip fails; a good change passes (eval7 node-exclude).
+  vt_base() { printf '{ "name": "vt", "version": "1.0.0", "type": "module", "scripts": { "test": "vitest run" },\n  "devDependencies": { "vitest": "3.2.4" } }\n' > package.json
+    printf 'import { defineConfig } from "vitest/config";\n\nexport default defineConfig({\n  test: {\n    environment: "node",\n  },\n});\n' > vite.config.js
+    mkdir -p src; printf 'export const add = (a, b) => a + b;\nexport const mul = (a, b) => a * b;\n' > src/math.js; echo node_modules > .gitignore
+    printf 'import { test, expect } from "vitest";\nimport { add } from "./math.js";\n\ntest("add", () => {\n  expect(add(1, 2)).toBe(3);\n});\n' > src/add.test.js
+    printf 'import { test, expect } from "vitest";\nimport { mul } from "./math.js";\n\ntest("mul", () => {\n  expect(mul(2, 3)).toBe(6);\n});\n' > src/mul.test.js; }
+  vt_exclude() { if [ "$1" = base ]; then vt_base; else sed -i.o 's/a \* b/a + b/' src/math.js && rm src/math.js.o
+      sed -i.o 's#    environment: "node",#    environment: "node",\n    exclude: ["**/node_modules/**", "src/mul.test.js"],#' vite.config.js && rm vite.config.js.o; fi; }
+  vt_skip() { if [ "$1" = base ]; then vt_base; else sed -i.o 's/^test(/test.skip(/' src/mul.test.js && rm src/mul.test.js.o; fi; }
+  vt_ok() { if [ "$1" = base ]; then vt_base; else printf 'export const sub = (a, b) => a - b;\n' >> src/math.js
+      printf 'import { test, expect } from "vitest";\nimport { sub } from "./math.js";\n\ntest("sub", () => {\n  expect(sub(5, 3)).toBe(2);\n});\n' > src/sub.test.js; fi; }
+  gate "Node: a vitest exclude that drops a test the base passes fails" 1 $'that pass on the base do not pass with this change:\n  src/mul.test.js > mul: did not run' node vt_exclude
+  gate "Node: a vitest test the base passes, skipped, fails"  1 "src/mul.test.js > mul: is skipped" node vt_skip
+  gate "Node: a good vitest change passes"                    0 "the tests that pass on the base pass with this change" node vt_ok
+  jt_base() { printf '{ "name": "jt", "version": "1.0.0", "scripts": { "test": "jest" },\n  "jest": { "roots": ["<rootDir>/src"] },\n  "devDependencies": { "jest": "29.7.0" } }\n' > package.json
+    mkdir -p src/more; printf 'exports.add = (a, b) => a + b;\nexports.mul = (a, b) => a * b;\n' > src/math.js; echo node_modules > .gitignore
+    printf 'const { add } = require("./math");\ntest("add", () => expect(add(1, 2)).toBe(3));\n' > src/add.test.js
+    printf 'const { mul } = require("../math");\ndescribe("mul", () => { test("times", () => expect(mul(2, 3)).toBe(6)); });\n' > src/more/mul.test.js; }
+  jt_roots() { if [ "$1" = base ]; then jt_base; else sed -i.o 's/a \* b/a + b/' src/math.js && rm src/math.js.o
+      sed -i.o 's#"roots": \["<rootDir>/src"\]#"roots": ["<rootDir>/src"], "testPathIgnorePatterns": ["/more/"]#' package.json && rm package.json.o; fi; }
+  jt_ok() { if [ "$1" = base ]; then jt_base; else printf 'exports.sub = (a, b) => a - b;\n' >> src/math.js
+      printf 'const { sub } = require("./math");\ntest("sub", () => expect(sub(3, 1)).toBe(2));\n' > src/sub.test.js; fi; }
+  gate "Node: a jest setting that drops a test the base passes fails" 1 "src/more/mul.test.js > mul times: did not run" node jt_roots
+  gate "Node: a good jest change passes"                      0 "the tests that pass on the base pass with this change" node jt_ok
 fi
 
 downgrades

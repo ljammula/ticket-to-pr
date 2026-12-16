@@ -186,6 +186,59 @@ script_edits() {
     const b = rd(process.argv[1]), n = rd("package.json"), kind = process.argv[2]
     for (const s of process.argv.slice(3)) if (s in b) for (const k of [s, "pre" + s, "post" + s]) if (b[k] !== n[k]) console.log(kind + " " + k)' "$pkg" "$@"
 }
+# test_cmd: the vitest or jest command the base's test script runs (its part of a `a && b` chain), one
+# word a line: the tool, its environment (env:NAME=value), then its arguments; nothing for another runner.
+test_cmd() {
+  # shellcheck disable=SC2016  # JavaScript
+  node -e 'const s = (JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).scripts || {}).test || ""
+    for (const part of s.split(/&&|\|\||;|\|/)) {
+      const w = part.trim().split(/\s+/).filter(Boolean).map(x => x.replace(/^(["\x27])(.*)\1$/, "$2")), env = []
+      while (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]) || ["npx", "cross-env", "exec", "pnpm", "yarn", "--"].includes(w[0])))
+        { const x = w.shift(); if (x.includes("=")) env.push("env:" + x) }
+      if (w[0] !== "vitest" && w[0] !== "jest") continue
+      const tool = w.shift(), args = w.filter(a => !/^--watch(All)?(=.*)?$/.test(a))
+      if (tool === "vitest" && !["run", "related"].includes(args[0])) { if (["watch", "dev"].includes(args[0])) args.shift(); args.unshift("run") }
+      console.log([tool, ...env, ...args].join("\n")); break
+    }' "$pkg"
+}
+# test_report <dir> <json file>: the base's vitest or jest command (test_cmd) run in <dir> with a JSON
+# report of each test's outcome, its own exit status aside.
+test_report() {
+  local d="$1" out="$2" tool l envs=() args=()
+  while IFS= read -r l; do
+    if [ -z "${tool:-}" ]; then tool="$l"; else case "$l" in env:*) envs+=("${l#env:}") ;; *) args+=("$l") ;; esac; fi
+  done <<< "$(test_cmd)"
+  case "$tool" in vitest) args+=(--reporter=json "--outputFile=$out") ;; jest) args+=(--ci --json "--outputFile=$out") ;; esac
+  (cd "$d" && env ${envs[@]+"${envs[@]}"} "node_modules/.bin/$tool" ${args[@]+"${args[@]}"}) > "$out.log" 2>&1 || true
+}
+# tests_lost <base json> <json> <base dir>: the tests that pass on the base and, with this change, fail,
+# are skipped (skip, todo), or did not run at all though their file is still there with their title in
+# it, one "<file> > <test>: <what>" a line; status 1 when there is one. Status 2: no report with this change.
+tests_lost() {
+  node -e 'const fs = require("fs"), path = require("path")
+    function read(f, root) {   // vitest and jest write the same shape
+      const r = new Map(), real = p => { try { return fs.realpathSync(p) } catch (e) { return p } }; let j
+      try { j = JSON.parse(fs.readFileSync(f, "utf8")) } catch (e) { return null }
+      for (const t of j.testResults || []) for (const a of t.assertionResults || []) {
+        const file = path.relative(real(root), real(t.name))
+        r.set(file + " > " + (a.fullName || [...(a.ancestorTitles || []), a.title].join(" ")), { file, title: a.title, status: a.status })
+      }
+      return r
+    }
+    const was = read(process.argv[1], process.argv[3]), now = read(process.argv[2], process.cwd())
+    if (!now) process.exit(2)
+    let bad = 0
+    for (const [k, t] of was) {
+      if (t.status !== "passed") continue
+      const n = now.get(k); let what
+      if (!n) { let src = ""; try { src = fs.readFileSync(t.file, "utf8") } catch (e) {}
+        if (src.includes(t.title)) what = "did not run" }
+      else if (n.status === "failed") what = "fails"
+      else if (n.status !== "passed") what = "is " + n.status
+      if (what) { console.log(k + ": " + what); bad++ }
+    }
+    process.exit(bad ? 1 : 0)' "$@"
+}
 [ -n "$base" ] || echo "no base revision ($LINT_BASE not found): lint judges the whole repo, old issues included"
 # The base's package.json picks the checks (lint, format, typecheck), and their scripts must be the
 # base's: the change's copy could make one `true`, or add a format:check that checks nothing.
@@ -272,5 +325,29 @@ if has_script build; then $pm run build; else echo "no build script"; fi
 step "test"
 has_script test || { echo "package.json has no test script"; exit 1; }
 $pm test
+
+# The tests that ran: a config the change edits (a vitest exclude, jest roots) passes with tests
+# dropped. The base's vitest or jest command runs here and on the base with a JSON report; a test
+# that passes on the base must pass here too, not be skipped, and not go missing while its file has it.
+if [ -n "$base" ] && ! is_base; then
+  step "the tests that ran (the base's passing vitest or jest tests pass here too)"
+  tool="$(test_cmd | head -1)"
+  if [ -z "$tool" ]; then note "the base's test script runs neither vitest nor jest: which tests ran with this change was not compared with the base's"
+  elif [ ! -x "node_modules/.bin/$tool" ]; then note "no node_modules/.bin/$tool: which tests ran with this change was not compared with the base's"
+  elif ! base_tree; then note "no copy of the base: which tests ran with this change was not compared with the base's"
+  else
+    test_report "$tmp/base" "$tmp/tests-base.json"
+    if [ ! -s "$tmp/tests-base.json" ]; then note "$tool wrote no JSON report on the base: which tests ran with this change was not compared with the base's"
+    else
+      test_report . "$tmp/tests-now.json"; lst=0; tests_lost "$tmp/tests-base.json" "$tmp/tests-now.json" "$tmp/base" > "$tmp/tests-lost" || lst=$?
+      if [ "$lst" = 2 ]; then tail -20 "$tmp/tests-now.json.log"; echo "$tool wrote a JSON report on the base and none with this change: the gate cannot tell which tests ran"; exit 1
+      elif [ "$lst" != 0 ]; then
+        echo "$(grep -c . "$tmp/tests-lost") test(s) that pass on the base do not pass with this change:"; head -20 "$tmp/tests-lost" | sed 's/^/  /'
+        echo "  $pm test passed without them: a config that excludes them (vitest exclude, jest roots or testPathIgnorePatterns), a skip, or a test that now fails."; exit 1
+      fi
+      echo "the tests that pass on the base pass with this change"
+    fi
+  fi
+fi
 
 echo; echo "ALL CHECKS PASSED"

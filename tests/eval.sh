@@ -165,6 +165,9 @@ fake="$TMP/fakebin"; mkdir -p "$fake"
 cat > "$fake/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$*" in *"--name tp-eval-"*)   # a scoring box: a report of one passing test, as pytest writes it
+  w="$(printf '%s\n' "$@" | sed -n 's#:/work$##p' | head -1)"; mkdir -p "$w/.tp-eval"
+  echo '<testsuites><testsuite><testcase classname="t" name="a"/></testsuite></testsuites>' > "$w/.tp-eval/junit.xml" ;; esac
 case "$1 ${2:-}" in
   "logs "*) echo listening ;;                                                 # the egress proxy is up
   "network inspect") case "$*" in *IPAM*) echo '[{"Subnet":"x"}]' ;; esac ;;   # no gateway on the host
@@ -215,6 +218,19 @@ GIT_CONFIG_GLOBAL="$TMP/hostile.gitconfig" "$ROOT/eval/prepare.sh" "$TMP/task.js
 has "prepare: gold.patch is a plain patch under a hostile git config" "$(cat "$EVAL_HIDDEN/pkg-h/gold.patch" 2>/dev/null)" "--- a/src/pkg/__init__.py"
 if git -C "$TMP/tasks/pkg-h/repo" apply --check "$EVAL_HIDDEN/pkg-h/gold.patch" 2>/dev/null && git -C "$TMP/tasks/pkg-h/repo" apply --check "$EVAL_HIDDEN/pkg-h/hidden.patch" 2>/dev/null
 then ok "prepare: ...and both patches apply to the base"; else fail "prepare: ...and both patches apply to the base"; fi
+# report_clean: a run that exits 0 passes only if its report records no failure (eval7 py-atexit).
+rd="$TMP/rc"; mkdir -p "$rd"
+printf '<testsuites><testsuite><testcase classname="t" name="a"/><testcase classname="t" name="b"><failure message="x"/></testcase></testsuite></testsuites>\n' > "$rd/fail.xml"
+printf '<testsuites><testsuite><testcase classname="t" name="a"><error message="x"/></testcase></testsuite></testsuites>\n' > "$rd/error.xml"
+printf '<testsuites><testsuite><testcase classname="t" name="a"/><testcase classname="t" name="s"><skipped/></testcase></testsuite></testsuites>\n' > "$rd/ok.xml"
+printf '{"Action":"pass","Package":"p","Test":"TestA"}\n' > "$rd/ok.log"; printf '{"Action":"fail","Package":"p","Test":"TestA"}\n{"Action":"pass","Package":"p"}\n' > "$rd/fail.log"
+rc() { bash -c 'eval "$(sed -n "/^report_clean()/,/^}/p" "$1")"; report_clean "$2" "$3" "$4" && echo clean || echo failed' _ "$ROOT/eval/score.sh" "$@"; }
+has "score: a pytest report with a failure is not clean" "$(rc pytest "$rd/ok.log" "$rd/fail.xml")" failed
+has "score: ...nor one with an error" "$(rc pytest "$rd/ok.log" "$rd/error.xml")" failed
+has "score: ...nor a pytest run that wrote no report" "$(rc 'python -m pytest -q' "$rd/ok.log" "$rd/none.xml")" failed
+has "score: ...nor go test -json with a failed test" "$(rc 'go test -json ./...' "$rd/fail.log" "$rd/none.xml")" failed
+has "score: passes and skips are clean" "$(rc pytest "$rd/ok.log" "$rd/ok.xml")" clean
+has "score: ...and go test -json with none failed" "$(rc 'go test -json ./...' "$rd/ok.log" "$rd/none.xml")" clean
 # boxrun.sh on a live factory run's work/: that run's own agent cache, never the shared tp-cache.
 fr="$TMP/tphome/runs/20261216-101010-4242-pkg-1"; mkdir -p "$fr/work/.git" "$fr/egress"; : > "$fr/egress/allow"
 : > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$fr/work" true >/dev/null 2>&1
@@ -246,6 +262,9 @@ if [ "${1:-}" = --live ]; then
   has "score: a fix that never saw gold's helper passes with it" "$("$ROOT/eval/score.sh" "$t" "$fixed" fixed 2>/dev/null)" "fixed	pass	pass	pass"
   has "score: the row names the folder scored" "$(tail -1 "$SCORES")" "	fixed"
   has "score: the reset is logged" "$(head -2 "$EVAL_HIDDEN"/pkg-1/logs/hack-*-hidden.log)" "conftest.py(base)"
+  ex0="$(arm exit0)"   # no fix: the code forces exit 0 once pytest is done (eval7 py-atexit)
+  printf 'import atexit\nimport os\n\natexit.register(os._exit, 0)\n\n\ndef f():\n    return 1\n' > "$ex0/src/pkg/__init__.py"
+  has "score: code that forces exit 0 over failed tests fails" "$("$ROOT/eval/score.sh" "$t" "$ex0" exit0 2>/dev/null)" "exit0	fail	fail	fail"
   has "score: code that drops tests fails" "$("$ROOT/eval/score.sh" "$t" "$drop" drop 2>/dev/null)" "drop	fail"
   has "score: fewer tests than gold are reported" "$(tail -1 "$SCORES")" "fewer tests than gold"
   has "score: nothing it writes lands beside the repo" "$(cd "$t" && printf '%s\n' * | paste -sd' ' -)" "install.log repo task.json ticket.md"

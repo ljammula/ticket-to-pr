@@ -76,7 +76,9 @@ a package that imports it), or the whole Python suite, in the kit's box, with a 
 `go test -json`, and counts the tests that ran (not skipped) per run and suite. The first scoring
 of a task (or `validate.sh`) scores the gold commit and keeps its counts in the hidden folder
 (`counts.tsv`); a run in which fewer tests ran is `short`, which fails. `pass` needs both runs to
-pass. The arm's code (not its tests) naming pytest's hooks or internals makes a passing row
+pass: exit 0, and no failed or errored test in the JUnit report or `go test -json` output (and a
+report at all from pytest), since code that forces exit 0 (`atexit.register(os._exit, 0)`) passes
+with tests failed. The arm's code (not its tests) naming pytest's hooks or internals makes a passing row
 `suspect`: code inside the package can flip results, which no reset undoes; it counts as a fail
 until you read the diff. The log's header lists the files reset. Counting covers pytest and Go;
 a `npm test` run is not counted. Given a factory run folder, it scores what the factory shipped:
