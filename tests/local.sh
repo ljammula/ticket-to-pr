@@ -323,7 +323,7 @@ check "dispatch: doctor in the repo, TP_AGENT" "$(TP_AGENT=copilot stub_sub "$dr
 check "dispatch: doctor outside a repo still runs" "$(stub_sub "$TMP" doctor)" "doctor||claude"
 check "dispatch: update --check" "$(stub_sub "$dr" update --check)" "update|$dr|1"
 check "dispatch: uninstall, repo named" "$(stub_sub "$TMP" uninstall "$dr")" "uninstall|$dr|0"
-has   "dispatch: --check alone is refused" "$(stub_sub "$dr" --check T-001)" "--check goes with update or uninstall"
+has   "dispatch: --check alone is refused" "$(stub_sub "$dr" --check T-001)" "--check goes with update, uninstall or prune"
 has   "dispatch: doctor takes no ticket" "$(stub_sub "$dr" doctor T-001)" "usage: ticket-to-pr doctor"
 for flag in "--agent|a name" "--model|a model name"; do
   out="$(stub_sub "$dr" "${flag%%|*}")"; st=$?
@@ -369,6 +369,24 @@ out="$(cd "$dr" && "$ROOT/local/run.sh" uninstall --check 2>&1)"
 has   "uninstall --check through the command" "$out" "would remove scripts/check.sh"
 out="$(cd "$dr" && "$ROOT/local/run.sh" update --check 2>&1)"
 has   "update --check through the command reports the stale file" "$out" "stale     backlog/TEMPLATE.md"
+# prune: old run folders go, new ones stay.
+pr="$TMP/prune-home"; mkdir -p "$pr/runs/old-a/work" "$pr/runs/new-b"
+touch "$pr/runs/old-a/work/ro"; chmod 444 "$pr/runs/old-a/work/ro"; chmod 555 "$pr/runs/old-a/work"
+touch -t 202001010000 "$pr/runs/old-a"
+out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune --days 7 --check 2>&1)"
+has   "prune --check lists the old run" "$out" "old-a"
+check "prune --check removes nothing" "$(find "$pr/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 2
+for bad in "" "--days abc" "--days 0"; do
+  # shellcheck disable=SC2086
+  out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune $bad 2>&1)"; rc=$?
+  has   "prune '$bad' is a usage error" "$out" "usage: ticket-to-pr prune --days N"
+  check "prune '$bad' fails and removes nothing" "$rc $(find "$pr/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" "1 2"
+done
+out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune --days 7 2>&1)"
+has   "prune says what it removed" "$out" "old-a"
+check "prune removes the old run, keeps the new" "$(ls "$pr/runs")" "new-b"
+out="$(TP_HOME="$TMP/no-such-home" "$ROOT/local/run.sh" prune --days 7 2>&1)"
+has   "prune with no runs folder" "$out" "nothing to remove"
 
 # --- the local kit in a run: kit_in, kit_out, and what a run commits ---------------------------
 lr="$(cd "$TMP" && pwd -P)/lk-repo"; git init -q "$lr"
@@ -517,6 +535,18 @@ cp() { return 1; }
 gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 >/dev/null 2>&1; st=$?; unset -f cp
 check "gomod_load: a failed copy stops the run and leaves no copy in the clone" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "1,"
 unset -f go box
+
+# repo_memory: TP_BOX_MEMORY gets the same size check as the memory file (a fake docker on PATH: an 8 GB VM)
+mm="$TMP/mem"; mkdir -p "$mm" "$TMP/fake8g"
+printf '#!/bin/sh\necho %s\n' $((8 * 1073741824)) > "$TMP/fake8g/docker"; chmod +x "$TMP/fake8g/docker"
+# shellcheck disable=SC2030  # the fake docker is on PATH for this subshell only
+out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=512m; BOX_MEMORY=512m; repo_memory "$mm" 2>&1 )"; st=$?
+has   "repo_memory: TP_BOX_MEMORY=512m is refused by name" "$out" "TP_BOX_MEMORY must be a size in GB such as 6g"
+case "$out" in *"too great"*) fail "repo_memory: no bash arithmetic error" ;; *) ok "repo_memory: no bash arithmetic error" ;; esac
+check "repo_memory: and stops" "$st" 1
+# shellcheck disable=SC2031  # PATH is set again inside this subshell
+out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=6g; BOX_MEMORY=6g; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
+check "repo_memory: TP_BOX_MEMORY=6g is accepted" "$out" "ok 6g"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
