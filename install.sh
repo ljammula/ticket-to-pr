@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Copy the ticket-to-pr files into a Go, Python or Node repo. Never overwrites a file that exists.
+# Copy the ticket-to-pr files into a Go, Python or Node repo. Never overwrites a file that exists
+# (but an unedited scripts/check.sh from an older kit, which it brings up to date).
 #   --stack go|python|node  which gate to install (default: detected from go.mod, pyproject.toml /
 #            requirements.txt / setup.py, or package.json)
 #   --make "<targets>"|none  the gate runs these make targets, then the stack's dependency audit.
@@ -11,7 +12,8 @@
 #   --force  replace the workflow stubs (only those)
 #   --hook   add a git pre-push hook that runs scripts/check.sh before every push
 #   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
-#            that already has the kit; files a repo tunes for itself are never touched
+#            that already has the kit, and its gate while it is an unedited older kit gate;
+#            files a repo tunes for itself (an edited gate too) are never touched
 #   --check  with --update: change nothing, report what is stale, exit 1 if anything is;
 #            with --uninstall: change nothing, say what would go
 #   --uninstall  take the kit out of a repo: removes the files it added that are unchanged, its
@@ -119,7 +121,8 @@ fi
 echo "docs      $docs/ (the standards: $docs/engineering-standards.md)"
 
 # Files the kit owns: the same in every repo, so --update may replace them. Everything else
-# (scripts/check.sh, .golangci.yml, AGENTS.md, CI, settings) is tuned per repo and left alone.
+# (.golangci.yml, AGENTS.md, CI, settings) is tuned per repo and left alone; scripts/check.sh too,
+# once edited (gate_state: an unedited one is the kit's, of some version).
 KIT_OWNED=(
   "$docs/engineering-standards.md"
   .claude/skills/tdd/SKILL.md
@@ -165,25 +168,73 @@ detect_stack() {
   esac
 }
 
-# make_gate <targets> <stack> <out>: the make gate as install writes it, with a line recording the
-# targets it was installed with, so uninstall can tell an edited MAKE_TARGETS from the kit's copy.
-make_gate() {
-  sed -e "s|@TARGETS@|$1|" -e "s|@STACK@|$2|" "$here/stacks/make/check.sh" \
-    | awk -v t="$1" '{ print } /^MAKE_TARGETS=/ && !n++ { print "# installed with MAKE_TARGETS=\"" t "\" (ticket-to-pr uninstall compares with it)" }' > "$3"
+# render_make <template> <targets> <stack> <record 1|0>: a make gate from a version of the kit's
+# stacks/make/check.sh; with 1, the line recording the targets it was installed with, so uninstall
+# and update can tell an edited MAKE_TARGETS from the kit's copy (installs before it had none).
+render_make() {
+  sed -e "s|@TARGETS@|$2|" -e "s|@STACK@|$3|" "$1" | if [ "$4" = 1 ]; then
+    awk -v t="$2" '{ print } /^MAKE_TARGETS=/ && !n++ { print "# installed with MAKE_TARGETS=\"" t "\" (ticket-to-pr uninstall compares with it)" }'
+  else cat; fi
+}
+make_gate() { render_make "$here/stacks/make/check.sh" "$1" "$2" 1 > "$3"; }  # make_gate <targets> <stack> <out>
+
+# gate_versions <kit path>: "<commit> <blob>" for each version of a kit file in this checkout's
+# history, newest first (none when the kit is not a git checkout; the blob is empty where it went).
+gate_versions() {
+  local c
+  { git -C "$here" log --format=%h -- "$1" 2>/dev/null || true; } | while read -r c; do
+    echo "$c $(git -C "$here" rev-parse -q --verify "$c:./$1" 2>/dev/null)"   # ./: the kit may sit in a bigger repo
+  done
+}
+kit_at() {  # kit_at <kit path>: the commit of its current version
+  local c; c="$(git -C "$here" log -1 --format=%h -- "$1" 2>/dev/null)" || c=""
+  echo "${c:-this kit}"
 }
 
-# installed_gate <check.sh> <out>: the make gate as install.sh wrote it for this file: from the
-# targets it records, else (an install before the record) from its own MAKE_TARGETS line.
-installed_gate() {
-  local t gs
-  gs="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$1")"
-  if grep -q '^# installed with MAKE_TARGETS="' "$1"; then
-    t="$(sed -n 's/^# installed with MAKE_TARGETS="\(.*\)" (ticket-to-pr uninstall compares with it)$/\1/p' "$1" | head -1)"
-    make_gate "$t" "$gs" "$2"
-  else
-    t="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$1")"
-    sed -e "s|@TARGETS@|$t|" -e "s|@STACK@|$gs|" "$here/stacks/make/check.sh" > "$2"
+# gate_state <check.sh> <stack guess>: what an installed gate is, against every version of the kit's
+# gates. Sets G_STATE: current; stale (an unedited past version, which update replaces); edited
+# (anything else, which update only reports). G_KIND: go, python, node or make (the guess when no
+# version matched). G_OLD, G_NEW: the kit commits of the file's version and the current one.
+# G_CUR: the current kit's gate for this file, written to $gen/gate-now (none for an unknown stack).
+gate_state() {
+  local f="$1" k c b t gs rec=0 h
+  G_STATE=edited G_KIND="" G_OLD="" G_NEW="" G_CUR=""
+  if grep -q '^MAKE_TARGETS=' "$f"; then
+    G_KIND="make"; G_NEW="$(kit_at stacks/make/check.sh)"
+    gs="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$f" | head -1)"
+    # The targets it was installed with: from its record, else (an install before it) its own line.
+    if grep -q '^# installed with MAKE_TARGETS="' "$f"; then
+      rec=1; t="$(sed -n 's/^# installed with MAKE_TARGETS="\(.*\)" (ticket-to-pr uninstall compares with it)$/\1/p' "$f" | head -1)"
+    else t="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$f" | head -1)"; fi
+    case "$t$gs" in *[!A-Za-z0-9_./\ -]*) return 0 ;; esac   # not what install.sh writes: edited
+    make_gate "$t" "$gs" "$gen/gate-now"; G_CUR="$gen/gate-now"
+    render_make "$here/stacks/make/check.sh" "$t" "$gs" "$rec" | cmp -s - "$f" && { G_STATE=current; return 0; }
+    while read -r c b; do
+      [ -n "$b" ] || continue
+      git -C "$here" cat-file blob "$b" > "$gen/gate-old"
+      render_make "$gen/gate-old" "$t" "$gs" "$rec" | cmp -s - "$f" && { G_STATE=stale G_OLD="$c"; return 0; }
+    done < <(gate_versions stacks/make/check.sh)
+    return 0
   fi
+  for k in go python node; do
+    cmp -s "$here/stacks/$k/check.sh" "$f" && { G_STATE=current G_KIND=$k G_NEW="$(kit_at "stacks/$k/check.sh")"; return 0; }
+  done
+  h="$(git hash-object "$f")"
+  for k in go python node; do
+    c="$(gate_versions "stacks/$k/check.sh" | awk -v h="$h" '$2 == h { print $1; exit }')"
+    [ -z "$c" ] || { G_STATE=stale G_KIND=$k G_OLD="$c" G_NEW="$(kit_at "stacks/$k/check.sh")"; cp "$here/stacks/$k/check.sh" "$gen/gate-now"; G_CUR="$gen/gate-now"; return 0; }
+  done
+  G_KIND="$2"
+  case "$2" in go|python|node) G_NEW="$(kit_at "stacks/$2/check.sh")"; cp "$here/stacks/$2/check.sh" "$gen/gate-now"; G_CUR="$gen/gate-now" ;; esac
+}
+
+# gate_diff <check.sh>: after gate_state, one command that shows how it differs from the kit's gate.
+gate_diff() {
+  case "$G_KIND" in
+    make) printf "sed -e 's|@TARGETS@|%s|' -e 's|@STACK@|%s|' %s | diff -u %s -" \
+            "$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$1" | head -1)" "$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$1" | head -1)" "$here/stacks/make/check.sh" "$1" ;;
+    go|python|node) printf 'diff -u %s %s' "$1" "$here/stacks/$G_KIND/check.sh" ;;
+  esac
 }
 
 # make_files <repo> <makefile>: it and the files it includes (include, -include, sinclude), a few
@@ -252,14 +303,25 @@ if [ "$update" = 1 ]; then
   else
     echo "differs   AGENTS.md (no ticket-to-pr block markers; update its ticket section by hand)"
   fi
-  # Files each repo tunes: compare with the template for this repo's stack, and only report.
-  st="$stack"   # detect_stack exits on a mixed repo: then compare no check.sh
+  st="$stack"   # detect_stack exits on a mixed repo: then no stack to compare an edited gate with
   [ -n "$st" ] || st="$(detect_stack 2>/dev/null)" || st=""
-  for rel in .golangci.yml scripts/check.sh .claude/settings.json; do
+  # The gate: one install.sh wrote and nobody edited (a past version of the kit's, a make gate with
+  # the targets it was installed with) is replaced by the current one; an edited gate is only reported.
+  gate_state "$dest/scripts/check.sh" "$st"
+  case "$G_STATE" in
+    current) echo "current   scripts/check.sh" ;;
+    stale) changed=1
+      if [ "$check" = 1 ]; then echo "stale     scripts/check.sh (kit $G_OLD, current $G_NEW)"
+      else cp "$G_CUR" "$dest/scripts/check.sh"; chmod +x "$dest/scripts/check.sh"; echo "updated   scripts/check.sh (kit $G_OLD, now $G_NEW; it was unedited)"; fi ;;
+    *) if [ -n "$G_CUR" ]; then
+         echo "edited    scripts/check.sh (edited, behind the kit: update leaves it; see what the kit's gate has that it lacks: $(gate_diff "$(cd "$dest/scripts" && pwd)/check.sh"))"
+       else echo "edited    scripts/check.sh (not a kit gate: update leaves it)"; fi
+       git -C "$here" rev-parse --git-dir >/dev/null 2>&1 || echo "          (this kit is not a git checkout: an unedited gate from an older kit is not recognised)" ;;
+  esac
+  # Other files each repo tunes: compare with the template, and only report.
+  for rel in .golangci.yml .claude/settings.json; do
     src="$tpl/$rel"
     case "$rel" in
-      scripts/check.sh) [ -n "$st" ] || continue; src="$here/stacks/$st/check.sh"
-                        ! grep -q '^MAKE_TARGETS=' "$dest/$rel" 2>/dev/null || continue ;;  # a make gate is the repo's own
       .golangci.yml) [ "$st" = go ] || continue ;;
     esac
     if [ -e "$dest/$rel" ] && ! cmp -s "$src" "$dest/$rel"; then
@@ -287,10 +349,8 @@ if [ "$uninstall" = 1 ] && [ "$kit_mode" = local ]; then
   keep=""
   if [ -f "$dest/scripts/check.sh" ]; then
     keep=scripts/check.sh
-    installed_gate "$dest/scripts/check.sh" "$gen/make-check.sh"
-    for f in "$here"/stacks/go/check.sh "$here"/stacks/python/check.sh "$here"/stacks/node/check.sh "$gen/make-check.sh"; do
-      ! cmp -s "$f" "$dest/scripts/check.sh" || keep=""
-    done
+    gate_state "$dest/scripts/check.sh" ""
+    [ "$G_STATE" = edited ] || keep=""   # the kit's gate, of this version or an older one
   fi
   if [ "$check" = 1 ]; then echo "would remove .ticket-to-pr/kit/ (the local kit${keep:+, but its edited $keep})"
   else
@@ -329,10 +389,10 @@ if [ "$uninstall" = 1 ]; then
   }
   # The template's files (workflow stubs, skills, standards, backlog template, settings, lint config).
   while read -r rel; do drop "$rel" "$tpl/$rel"; done < <(cd "$tpl" && find . -type f ! -name AGENTS-ticket-section.md | sed 's#^\./##' | sort)
-  # The gate: a stack's, or a make gate as install.sh wrote it (rebuilt from its own two lines).
+  # The gate: a stack's, or a make gate as install.sh wrote it, of this kit version or an older one.
   if [ -f "$dest/scripts/check.sh" ]; then
-    installed_gate "$dest/scripts/check.sh" "$gen/make-check.sh"
-    drop scripts/check.sh "$here"/stacks/go/check.sh "$here"/stacks/python/check.sh "$here"/stacks/node/check.sh "$gen/make-check.sh"
+    gate_state "$dest/scripts/check.sh" ""
+    if [ "$G_STATE" = edited ]; then drop scripts/check.sh; else drop scripts/check.sh "$dest/scripts/check.sh"; fi
   fi
   echo '@AGENTS.md' > "$gen/CLAUDE.md"; drop CLAUDE.md "$gen/CLAUDE.md"
   # AGENTS.md: take out the kit's block (and the blank line before it); the file goes too when only
@@ -413,7 +473,9 @@ copy() {  # copy <relative path>
     else src="$here/stacks/$stack/check.sh"; fi
   fi
   if [ -e "$dst" ]; then
-    if [ "$force" = 1 ] && [[ "$rel" == .github/workflows/* ]]; then
+    if [ "$rel" = scripts/check.sh ] && gate_state "$dst" "$stack" && [ "$G_STATE" = stale ]; then
+      cp "$G_CUR" "$dst"; echo "updated   $rel (an unedited gate from kit $G_OLD: now the kit's, $G_NEW)"
+    elif [ "$force" = 1 ] && [[ "$rel" == .github/workflows/* ]]; then
       cp "$src" "$dst"; echo "replaced  $rel"
     else
       echo "kept      $rel (exists)"
