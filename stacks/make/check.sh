@@ -384,30 +384,39 @@ skips_new() {
   echo "  a skipped test checks nothing: remove the skip and fix the code or the test."; return 1
 }
 # new_skipped <module> <go test -json output>: a test the change adds (one its package's test files do
-# not define on the base) skipped here, or with a subtest skipped, in a package where a test the base
-# defines is gone (removed or renamed), fails: a renamed test behind a skip (unless an env var the gate
-# never sets) checks nothing in place of the one it replaced. With no test gone there, a TP-NOTE.
+# not define on the base) skipped here, or with a subtest skipped, or in a test file this build leaves
+# out (a //go:build tag the gate never sets), in a package where a test the base defines is gone
+# (removed or renamed), fails: a renamed test behind a skip or a build tag checks nothing in place of
+# the one it replaced. With no test gone there, a TP-NOTE. The packages: those with a skipped test, and
+# those whose test files the change touched.
 new_skipped() {
-  local m="$1" sk p t d bd top now was gone bad="" seen=""
+  local m="$1" sk ps tp=() p t d bd top now was gone nb bad="" seen=""
   sk="$(awk 'function f(k) { return match($0, "\"" k "\":\"[^\"]*\"") ? substr($0, RSTART + length(k) + 4, RLENGTH - length(k) - 5) : "" }
              f("Action") == "skip" && f("Test") != "" { t = f("Test"); sub(/\/.*/, "", t); print f("Package") " " t }' "$2" | sort -u)"
-  [ -n "$sk" ] && [ -n "$base" ] && ! is_base && base_tree || return 0
+  [ -n "$base" ] && ! is_base && base_tree || return 0
+  while IFS= read -r p; do [ -z "$p" ] || tp+=("$p"); done <<< "$(test_pkgs_of "$m")"
+  ps="$(printf '%s\n' "$sk" | cut -d' ' -f1)"
+  [ "${#tp[@]}" = 0 ] || ps="$ps
+$(cd "$m" && go list -e -f '{{.ImportPath}}' "${tp[@]}" 2>/dev/null)"
   top="$(cd "$m" && pwd -P)"
-  for p in $(printf '%s\n' "$sk" | cut -d' ' -f1 | sort -u); do
+  for p in $(printf '%s\n' "$ps" | grep . | sort -u); do
     d="$(cd "$m" && go list -e -f '{{.Dir}}' "$p" 2>/dev/null)" || continue
     case "$d" in "$top") bd="$tmp/base/$m" ;; "$top"/*) bd="$tmp/base/$m/${d#"$top"/}" ;; *) continue ;; esac
     now="$(test_names "$d"/*_test.go)"; was=""; [ ! -d "$bd" ] || was="$(test_names "$bd"/*_test.go)"
     gone="$(comm -23 <(printf '%s\n' "$was") <(printf '%s\n' "$now") | grep . | paste -sd' ' - || true)"
-    for t in $(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { print $2 }'); do
+    # tests the change adds that this build does not compile: they cannot run
+    nb="$(comm -23 <(printf '%s\n' "$now") <(built_tests "$m" "$p") | comm -23 - <(printf '%s\n' "$was") | grep . || true)"
+    for t in $(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { print $2 }') $nb; do
       ! printf '%s\n' "$was" | grep -qxF "$t" || continue   # the base has it: skips_new judges it
-      if [ -n "$gone" ]; then bad="$bad  $p $t (skipped), in place of: $gone
-"; else seen="$seen $p $t"; fi
+      case " $nb " in *" $t "*) t="$t (not built: a build tag leaves its file out)" ;; *) t="$t (skipped)" ;; esac
+      if [ -n "$gone" ]; then bad="$bad  $p $t, in place of: $gone
+"; else seen="$seen $p ${t% (skipped)}"; fi
     done
   done
   [ -z "$seen" ] || note "new test(s) skipped in the gate's run (no test the base defines is gone from their package, so not judged):$seen"
   [ -n "$bad" ] || return 0
-  echo "tests this change adds were skipped, and tests the base defines are gone from the same package:"; printf '%s' "$bad" | cut -c1-300
-  echo "  a new test stands in for a removed one only if it runs: remove the skip (an env var the gate never sets is one) and fix the code."; return 1
+  echo "tests this change adds were skipped or not built, and tests the base defines are gone from the same package:"; printf '%s' "$bad" | cut -c1-300
+  echo "  a new test stands in for a removed one only if it runs: remove the skip or the build tag (an env var or a tag the gate never sets is one) and fix the code."; return 1
 }
 # race_left_out <module> <go test -json output of a -race run>: the tests a -race build leaves out
 # (test files tagged //go:build !race) run once without -race: they must pass, skip nothing the base
@@ -603,6 +612,10 @@ def _put(var, line):
 def pytest_collection_finish(session):
     for item in session.items:
         _put("TP_REC_IDS", item.nodeid)
+def pytest_collectreport(report):   # a module skipped whole (pytest.skip(allow_module_level=True)): its path, no "::"
+    if report.skipped and "::" not in report.nodeid:
+        _put("TP_REC_RESULTS", "skipped " + report.nodeid)
+        _put("TP_REC_IDS", report.nodeid)
 def pytest_runtest_logreport(report):
     if report.when == "call" or report.outcome != "passed":
         _put("TP_REC_RESULTS", ("skipped " if report.skipped else "failed " if report.failed else "ran ") + report.nodeid)
@@ -657,9 +670,13 @@ lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }   # 
 # deselected or not collected, whatever the parameters), only skipped (skipped), ran, failed or not
 # (ran), passed, or failed. A base test no longer found by its id is matched to one of the same name in
 # the same file under a class the base lacks (a renamed class): each such test stands in for one base
-# test. added: each test the change adds (no base id, no stand-in) that was skipped, as "fail\t<id>\t<the
-# base's tests gone from its folder>" when a base test there has no result (removed, renamed or hidden),
-# and ran on the base if a 4th file gives the base's results; else "note\t<id>".
+# test; so is, its file no longer defining it, one of the same name and class that ran in another file
+# of its folder (a moved test). added (a 4th argument: the base copy): each test the change adds (no base
+# id, no stand-in) that was skipped, as "fail\t<id>\t<the base's tests gone from its folder>" when a base
+# test there has no result (removed, renamed or hidden), and was not skipped on the base if a 5th file
+# gives their results there, with a "gone\t<id>" line for each such base test; else "note\t<id>". A
+# module skipped whole (its path as id) counts as a test of that file, unless the base skips it too (an
+# id with no "::") and the change leaves the file as the base copy has it.
 py_tests() {
   python - "$@" <<'PYT'
 import os, re, sys
@@ -676,6 +693,7 @@ key = lambda nid: nid.split("[")[0]
 cls = lambda k: k.rsplit("::", 1)[0]
 keys = {key(nid) for nid in st}
 base = sorted(nid for nid in set(open(ids).read().split("\n")) if "::" in nid)
+bmods = {nid for nid in open(ids).read().split("\n") if nid and "::" not in nid}   # modules the base skips whole
 want = {"ran": ("ran", "failed"), "passed": ("ran",), "failed": ("failed",)}.get(mode)
 if want:
     for nid in base:
@@ -689,19 +707,34 @@ bkeys = sorted({key(nid) for nid in base}); bcls = {cls(k) for k in bkeys}
 pair, used, cand = {}, set(), {}
 for c in sorted(keys):
     if cls(c) not in bcls: cand.setdefault((c.split("::")[0], c.split("::")[-1]), []).append(c)
+moved = sorted({key(nid) for nid in st if st[nid] == "ran" and "::" in nid} - set(bkeys))
 for k in bkeys:
-    if k in keys or not kept(k): continue
-    for c in cand.get((k.split("::")[0], k.split("::")[-1]), []):
-        if c not in used: pair[k] = c; used.add(c); break
+    if k in keys: continue
+    if kept(k):
+        for c in cand.get((k.split("::")[0], k.split("::")[-1]), []):
+            if c not in used: pair[k] = c; used.add(c); break
+        continue
+    f, _, rest = k.partition("::")
+    for c in moved:   # a moved test: same name and class, ran, in another file of the folder
+        cf, _, crest = c.partition("::")
+        if crest == rest and c not in used and os.path.dirname(cf) == os.path.dirname(f): pair[k] = c; used.add(c); break
+def unchanged(f):   # the change leaves file f as the base copy has it
+    try: return open(f).read() == open(os.path.join(sys.argv[4], f)).read()
+    except (IndexError, OSError): return False
 if mode == "added":
     gone = [nid for nid in base if key(nid) not in keys and key(nid) not in pair]   # removed, renamed or hidden
-    if len(sys.argv) > 4:   # their results on the base: those that ran there
-        was = read(sys.argv[4]); gone = [nid for nid in gone if was.get(nid) in ("ran", "failed")]
+    if len(sys.argv) > 5:   # their rerun on the base: one skipped there is not counted; one it lacks is
+        was = read(sys.argv[5]); gone = [nid for nid in gone if was.get(nid) != "skipped"]
+    named = set()
     for nid in sorted(st):
         if st[nid] != "skipped" or key(nid) in bkeys or key(nid) in used: continue
-        d = os.path.dirname(nid.split("::")[0])
-        g = [b for b in gone if os.path.dirname(b.split("::")[0]) == d]
-        print("fail\t%s\t%s" % (nid, " ".join(g)) if g else "note\t%s" % nid)
+        f = nid.split("::")[0]
+        if "::" not in nid and nid in bmods and unchanged(f): continue   # the base skips this module too
+        g = [b for b in gone if os.path.dirname(b.split("::")[0]) == os.path.dirname(f)]
+        named.update(g)
+        t = nid if "::" in nid else "%s (the whole module)" % nid
+        print("fail\t%s\t%s" % (t, " ".join(g)) if g else "note\t%s" % t)
+    for nid in sorted(named): print("gone\t%s" % nid)
     sys.exit()
 for nid in base:
     k = key(nid)
@@ -774,7 +807,7 @@ new_skips() {
     awk -F'\t' '$1 == "fail" { print "  " $2 " (skipped), in place of: " $3 }' "$1" | cut -c1-300 | head -20
     echo "  a new test stands in for a removed one only if it runs: remove the skip (an env var the gate never sets is one) and fix the code."; return 1
   fi
-  [ ! -s "$1" ] || note "$(grep -c . "$1") new $2 test(s) skipped in the gate's run (no test the base runs is gone from their folder, so not judged): $(cut -f2 "$1" | head -5 | paste -sd' ' -)"
+  ! grep -q '^note' "$1" || note "$(grep -c '^note' "$1") new $2 test(s) skipped in the gate's run (no test the base runs is gone from their folder, so not judged): $(awk -F'\t' '$1 == "note" { print $2 }' "$1" | head -5 | paste -sd' ' -)"
 }
 # kind <target>: what the stack's stand-in checks for a target already red on the base.
 # A target such as check or verify may hold both, unless another target is the tests.
@@ -912,11 +945,13 @@ if [ "$STACK" = python ] && [ "$untouched" != 1 ] && [ -n "$base" ] && [ "$the_b
       [ -z "$py_standin" ] || (cd "$tmp/base" && py_rec "" "$tmp/py-base-ids" "-p no:cacheprovider" python -m pytest --collect-only -q) >/dev/null 2>&1 || true
       if [ ! -s "$tmp/py-base-ids" ]; then note "pytest under make$py_targets collected no tests on the base: which tests ran with this change was not compared with the base's"
       else
-        py_tests added "$tmp/py-now" "$tmp/py-base-ids" > "$tmp/py-added"
+        py_tests added "$tmp/py-now" "$tmp/py-base-ids" "$tmp/base" > "$tmp/py-added"
         if grep -q '^fail' "$tmp/py-added"; then   # the base tests gone: only those that run on the base count
-          ids=(); while IFS= read -r l; do ids+=("$l"); done <<< "$(awk -F'\t' '$1 == "fail" { print $3 }' "$tmp/py-added" | tr ' ' '\n' | grep . | sort -u)"
-          (cd "$tmp/base" && py_rec "$tmp/py-gone-res" "" "-p no:cacheprovider" python -m pytest -q "${ids[@]}") >/dev/null 2>&1 || true
-          [ -f "$tmp/py-gone-res" ] || : > "$tmp/py-gone-res"; py_tests added "$tmp/py-now" "$tmp/py-base-ids" "$tmp/py-gone-res" > "$tmp/py-added"
+          # rerun without their parameters, one argument each: an id may hold spaces ([1, 2 and 3])
+          ids=(); while IFS= read -r l; do ids+=("$l"); done <<< "$(awk -F'\t' '$1 == "gone" { sub(/\[.*/, "", $2); print $2 }' "$tmp/py-added" | sort -u)"
+          gst=0; (cd "$tmp/base" && py_rec "$tmp/py-gone-res" "" "-p no:cacheprovider" python -m pytest -q "${ids[@]}") > "$tmp/py-gone.log" 2>&1 || gst=$?
+          if [ "$gst" -le 1 ] && [ -s "$tmp/py-gone-res" ]; then py_tests added "$tmp/py-now" "$tmp/py-base-ids" "$tmp/base" "$tmp/py-gone-res" > "$tmp/py-added"
+          else echo "the base's tests gone with this change could not be rerun on the base (pytest exit $gst): each counts as one the base runs"; tail -5 "$tmp/py-gone.log"; fi
         fi
         new_skips "$tmp/py-added" pytest || exit 1
         py_tests hidden "$tmp/py-now" "$tmp/py-base-ids" > "$tmp/py-hidden"
