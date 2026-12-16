@@ -14,7 +14,7 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ss
 ARG GOLANGCI_LINT_VERSION=v2.14.0
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git jq ca-certificates curl make python3 python3-venv shellcheck \
+ && apt-get install -y --no-install-recommends git jq ca-certificates curl make python3 python3-venv \
       postgresql-client \
  && rm -rf /var/lib/apt/lists/*
 
@@ -29,6 +29,15 @@ RUN set -eu; arch="$(dpkg --print-architecture)"; \
     curl -fsSL -o /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz"; \
     echo "$sum  /tmp/go.tgz" | sha256sum -c -; tar -C /usr/local -xzf /tmp/go.tgz; rm /tmp/go.tgz
 ENV PATH=/usr/local/go/bin:$PATH
+# shellcheck from its release, not Debian's 0.9.0: that one reports functions a trap calls as unreachable (SC2317),
+# so a repo's own shellcheck target fails in the box on code CI passes.
+ARG SHELLCHECK_VERSION=v0.12.0
+ARG SHELLCHECK_SHA256_ARM64=67c620344c90f87fe229844d537bc45499c9e6bb93efeb136d0ccf05b6f51aed
+ARG SHELLCHECK_SHA256_AMD64=11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e
+RUN set -eu; arch="$(dpkg --print-architecture)"; \
+    case "$arch" in arm64) a=aarch64; sum="$SHELLCHECK_SHA256_ARM64" ;; amd64) a=x86_64; sum="$SHELLCHECK_SHA256_AMD64" ;; *) echo "no shellcheck sum for $arch" >&2; exit 1 ;; esac; \
+    curl -fsSL -o /tmp/sc.tgz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${a}.tar.gz"; \
+    echo "$sum  /tmp/sc.tgz" | sha256sum -c -; tar -xzf /tmp/sc.tgz -C /tmp; mv "/tmp/shellcheck-${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/; rm -rf /tmp/sc.tgz "/tmp/shellcheck-${SHELLCHECK_VERSION}"
 
 # Python: uv brings any Python version a repo asks for.
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
