@@ -531,7 +531,7 @@ base_gate() {
   git -C "$work" checkout -q --detach "$sha"
   if [ -n "$kit" ]; then
     [ -z "$(kit_missing "$kit")" ] || { rm -rf "$run"; return 0; }
-    kit_in "$kit" "$repo" "$work" "$sha"; kit_out "$kit" "$work" "$sha"
+    kit_in "$kit" "$repo" "$work" "$sha"   # the gate a ticket gets: kit_in again before its gate, no kit_out
   else
     [ -z "$(base_missing "$work" "$sha")" ] || { rm -rf "$run"; return 0; }
   fi
