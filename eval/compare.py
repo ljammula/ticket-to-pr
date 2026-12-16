@@ -15,7 +15,9 @@ mean pass@1, the paired difference (a - b) on the majority outcome with Newcombe
 paired proportions and on pass@1 with a paired bootstrap over tasks, the exact McNemar test on the
 discordant tasks, median minutes per arm (one decimal), median diff size, and the model each arm
 ran. It also says, per arm, how many trials passed the hidden tests and how many the full suite (a
-pass needs both), and how many of those passed only after score.sh's rerun (flaky, quarantined). With --margin M (fixed before the run: pre-register it; 0.10 or 10%, never a bare 10) it says
+pass needs both), and how many of those passed only after score.sh's rerun (flaky, quarantined), and
+each arm's model spend where its agent reported it (score.sh's usd and tok_* columns: dollars in total
+and per ticket, tokens per ticket; per task in the table; "not recorded" where no trial has it). With --margin M (fixed before the run: pre-register it; 0.10 or 10%, never a bare 10) it says
 whether a is non-inferior to b: the lower end of Newcombe's interval is above -M.
 
 --plan (with --margin, no tasks) prints how many tasks a tie needs before that lower end can clear
@@ -130,6 +132,59 @@ def num(v):
         return float(v)
     except (TypeError, ValueError):
         return None
+
+
+# A trial's model spend, as score.sh records it where the agent reported it (local/lib/spend.sh).
+SPEND = (("usd", "dollars"), ("tok_in", "in"), ("tok_out", "out"), ("tok_cache_read", "cache read"),
+         ("tok_cache_write", "cache write"))
+
+
+def spend(r):
+    """{column: value} for the spend columns this row recorded ('-', empty or absent: not recorded)."""
+    out = {}
+    for k, _ in SPEND:
+        v = num(r.get(k))
+        if v is not None and v >= 0 and math.isfinite(v):
+            out[k] = v
+    return out
+
+
+def tokens(x):
+    return f"{x / 1e6:.1f}M" if x >= 1e6 else f"{x / 1e3:.1f}k" if x >= 1e3 else f"{x:.0f}"
+
+
+def spend_summary(rs):
+    """An arm's spend over its trials: dollars in total and per ticket (a trial is one ticket's run),
+    tokens per ticket, each over the trials that recorded it; "not recorded" when none did."""
+    rs = list(rs)
+    got = [spend(r) for r in rs]
+    usd = [s["usd"] for s in got if "usd" in s]
+    parts = []
+    if usd:
+        parts.append(f"${sum(usd):.4f} total, ${statistics.mean(usd):.4f} per ticket ({len(usd)} of {len(rs)} trials)")
+    toks = []
+    for k, name in SPEND[1:]:
+        xs = [s[k] for s in got if k in s]
+        if xs:
+            toks.append(f"{tokens(statistics.mean(xs))} {name}")
+    if toks:
+        k = sum(1 for s in got if any(c in s for c, _ in SPEND[1:]))
+        parts.append(f"tokens per ticket {', '.join(toks)} ({k} of {len(rs)} trials)")
+    if not parts:
+        return "not recorded"
+    if not usd:
+        parts.insert(0, "dollars not recorded")
+    return "; ".join(parts)
+
+
+def spend_cell(rs):
+    """A task's spend for one arm: mean dollars per trial, else mean tokens, else '-'."""
+    got = [spend(r) for r in rs]
+    usd = [s["usd"] for s in got if "usd" in s]
+    if usd:
+        return f"${statistics.mean(usd):.2f}"
+    tok = [sum(v for k, v in s.items() if k != "usd") for s in got if s]
+    return f"{tokens(statistics.mean(tok))} tok" if tok else "-"
 
 
 def models(rs):
@@ -442,10 +497,11 @@ def compare(o, rows, missing):
     """The per-task table and the paired comparison; 1 when no task has both arms scored."""
     w = max([len(r[0]) for r in rows + missing] + [4])
     c = max(len(o.a), len(o.b), 10)
-    print(f"{'task':<{w}}  {o.a:>{c}}  {o.b:>{c}}  {'min a':>6} {'min b':>6}  {'lines a':>7} {'lines b':>7}")
+    print(f"{'task':<{w}}  {o.a:>{c}}  {o.b:>{c}}  {'min a':>6} {'min b':>6}  {'lines a':>7} {'lines b':>7}  "
+          f"{'spend a':>9} {'spend b':>9}")
     for name, a, b, _ in rows:
         print(f"{name:<{w}}  {a.cell():>{c}}  {b.cell():>{c}}  {a.median('minutes'):>6} {b.median('minutes'):>6}  "
-              f"{a.median('lines'):>7} {b.median('lines'):>7}")
+              f"{a.median('lines'):>7} {b.median('lines'):>7}  {spend_cell(a.rows):>9} {spend_cell(b.rows):>9}")
     for name, a, b, t in missing:
         err = errors(t, o.a) + errors(t, o.b)
         why = f"error (infrastructure): {', '.join(err)}, rescore" if err else "an arm is not scored"
@@ -481,6 +537,9 @@ def compare(o, rows, missing):
             extra = ", ".join(f"{ok.count(k)} {k}" for k in ("flaky", "quarantined") if ok.count(k))
             parts.append(f"{arm} {len(ok)}/{len(r)} trials{f' ({extra}: passed on rerun)' if extra else ''}")
         print(f"{what:<19} {';  '.join(parts)}")
+    # Model spend, tracked (not a limit): where each arm's agent reported it (score.sh's usd, tok_*).
+    for arm, i in ((o.a, 1), (o.b, 2)):
+        print(f"spend {arm:<13} {spend_summary(row for x in rows for row in x[i].rows)}")
     nl, nh = newcombe_paired(both, only_a, only_b, neither)
     print(f"difference          {(pa - pb) / n:+.0%}   95% [{nl:+.0%}, {nh:+.0%}]  "
           f"({o.a} - {o.b}, majority outcome; Newcombe, paired)")
