@@ -74,7 +74,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 actionlint .github/workflows/*.yml template/.github/workflows/*.yml
 bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
 shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
-bash tests/local.sh && bash tests/install.sh && bash tests/gates.sh   # offline: no docker, no agent
+bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh   # offline: no docker, no agent
 python3 tests/egress.py                        # the egress proxy's host rules, offline
 bash tests/egress-live.sh                      # the network lock, live: needs docker and the image
 bash tests/examples.sh   # each example: install, expect, gate (needs go and uv; --no-gate skips the gate)

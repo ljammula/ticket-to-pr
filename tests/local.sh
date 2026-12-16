@@ -1145,6 +1145,9 @@ rm -f "$lr/.env"; unset -f compose_up
 unset -f docker box agent_check agent_prepare agent_finish agent_command
 
 # --- review 2: ticket-to-pr clean removes old run folders ------------------------------------------
+# Never the real Docker here: other runs (and other tests) share it. clean_leftovers has its own tests.
+# shellcheck disable=SC2329  # called by sub_clean
+real_cl="$(declare -f clean_leftovers)"; clean_leftovers() { :; }
 cl="$TMP/cl"; mkdir -p "$cl/runs/old/work" "$cl/runs/new"
 touch -t 202001010000 "$cl/runs/old"; chmod a-w "$cl/runs/old/work"
 out="$(TP_HOME="$cl" main clean --older-than 14d 2>&1)"; st=$?
@@ -1158,6 +1161,7 @@ mkdir -p "$cl/runs/fresh" "$cl/runs/20200101-000000-1-old" "$cl/runs/$(date +%Y%
 out="$( (others_since() { echo 60; }; TP_HOME="$cl" main clean --older-than 0d) 2>&1)"; st=$?
 # shellcheck disable=SC2012  # run folder names are the test's own
 check "clean --older-than 0d: all but the run going now" "$st,$(ls "$cl/runs" | sed 's/^[0-9-]*-2-//' | paste -sd, -)" "0,going"
+eval "$real_cl"
 
 # --- review 6: jq always, gh when the run opens PRs: missing, the run stops before any work -------------
 # shellcheck disable=SC2329  # called by need_tools
