@@ -13,6 +13,10 @@ brew install colima docker docker-compose jq gh
 colima start ticket-to-pr --cpu 4 --memory 4 --disk 60   # run.sh restarts this VM after a reboot
 ```
 
+Homebrew's `docker-compose` is a CLI plugin: if `docker compose version` fails, add
+`"cliPluginsExtraDirs": ["$(brew --prefix)/lib/docker/cli-plugins"]` to `~/.docker/config.json` (doctor checks it).
+Sign in with `gh auth login` unless you only run `--no-pr`; a run checks both at the start.
+
 **Behind a TLS-inspecting proxy** (Zscaler, Netskope) the image build fails with `curl: (60) SSL certificate
 problem`. Put the proxy's root certificate (PEM, ending `.crt`) in `~/.cache/ticket-to-pr/ca/`; the next run
 rebuilds the image to trust it, with TLS checks on. For Zscaler the first run finds its root in the keychain and

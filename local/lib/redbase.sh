@@ -120,7 +120,7 @@ red_on_base() {
   if [ -f "$dir/.ticket-to-pr/test-cmd" ] || ! cmd="$(go_test_cmd "$dir" 1 $files)"; then
     cmd="$(test_cmd "$dir" $files)" || { rm -rf "$dir"; echo "unknown (no test command)"; return; }
   fi
-  git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local commit -qm base
+  git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local -c commit.gpgsign=false commit -qm base
   mkdir -p "$run/redbase-home"
   # pytest, however the command starts it, writes a JUnit report: where a failure reads as a test's.
   # shellcheck disable=SC2016  # expanded in the box
