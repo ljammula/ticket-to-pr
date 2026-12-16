@@ -61,7 +61,7 @@ from git tags) only: no other branch or tag, stash or commit a reset dropped fro
 
 ```text
 PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto)
-DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42   (a draft PR: see CI and drafts)
+DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42 (a draft: read it, then mark it ready with gh pr ready 42 or its Ready for review button)
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
 NOT DONE T-001 after 9 min: the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory ...
 NO CHANGE T-001 after 2 min: the agent changed no file, so there is no PR. Its summary (perhaps the answer to a question):
@@ -75,7 +75,7 @@ run stops there, names the cause, and spends no second attempt. A host your own 
 (the lock allowed it) is named apart, as your proxy's refusal: `allow-hosts` will not help there. A refused host does not excuse a failure the
 gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
 is the change's. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
-`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. It also records model spend where the agent's CLI reports it (`cost_usd`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_sessions` as "k of n" sessions reported, else `not reported`); `cost.tsv` holds one row per agent session (plan, build attempts) and the PR's details section has one "Model spend" line. A plan you reviewed was made in an earlier run: its sessions (and its revisions') are kept in the plan folder's `cost.tsv` and start the build's, marked `saved:`, so the ticket's figures cover its planning; the run's last line counts only the sessions it ran. A session with no figures says why: stopped at its time limit or killed before the CLI printed them (`ended`), a CLI that printed none (`no`), or an agent whose plug-in reads none, such as `external` (`none`: not recorded). It is bookkeeping only: there is no spend limit, and the box writes the figures, so treat them as the agent's own report. Ctrl-C, a closed terminal or `kill` stops a
+`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. It also records model spend where the agent's CLI reports it (`cost_usd`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_sessions` as "k of n" sessions reported, else `not reported`); `cost.tsv` holds one row per agent session (plan, build attempts) and the PR's details section has one "Model spend" line. A plan you reviewed was made in an earlier run: its sessions (and its revisions') are kept in the plan folder's `cost.tsv` and start the build's, marked `saved:`, so the ticket's figures cover its planning; each build session of that plan is added there too, so a build that ends `NOT DONE` and is run again still counts every attempt; the run's last line counts only the sessions it ran. A session with no figures says why: stopped at its time limit or killed before the CLI printed them (`ended`), a CLI that printed none (`no`), or an agent whose plug-in reads none, such as `external` (`none`: not recorded). It is bookkeeping only: there is no spend limit, and the box writes the figures, so treat them as the agent's own report. Ctrl-C, a closed terminal or `kill` stops a
 run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is removed from the
 box's home (nothing the box wrote is ever copied back to this Mac: if Codex refreshed its sign-in inside the
 box, the run says so, and `codex login` signs this Mac in again), and the work folder stays. A nested `.git` the
@@ -161,10 +161,15 @@ folder holds the plan, your feedback and `built.md`; running the ticket again pl
 A plan folder holds only plain `*.md` files: before it reaches your checkout or a plan PR, the runner removes
 anything else the agent left there (a `conftest.py` or `notes_test.go` that your own tests would run, dotfiles, an
 agent instruction file such as `CLAUDE.md` or `CLAUDE.local.md`) and says what it removed. The folder is a dot folder
-that `go test ./...` and pytest's default `norecursedirs` skip, so a repo whose config runs code in every markdown file
-(pytest `--doctest-glob='*.md'`, `--markdown-docs`) never runs a plan's (a pytest config that sets its own
-`norecursedirs` should keep `.*` in it). Jest and Vitest do look in dot folders, but only at test files, never
-markdown. A plan still waiting in `backlog/plans/<id>/`, where plans waited before, moves there on the next run.
+that `go test ./...` and pytest's default `norecursedirs` skip. A pytest config that sets its own `norecursedirs`
+drops that default, so every saved plan's doctest prompts (`>>>`, and `...` at a line's start) carry a zero-width
+space: they read the same, and `--doctest-glob='*.md'` finds nothing to run in them. Fenced code is left as it is,
+so with `--markdown-docs` keep `.*` in `norecursedirs`. Jest and Vitest do look in dot folders, but only at test
+files, never markdown. A plan still waiting in `backlog/plans/<id>/`, where plans waited before, moves there on the
+next run. A repo whose ignore rules miss `.ticket-to-pr/plans/` (one onboarded before plans moved there) gets that
+line in its own `.git/info/exclude`, never in a tracked file, and the run says so. If `.ticket-to-pr`,
+`.ticket-to-pr/plans`, `backlog/plans` or a plan's own folder is a link (a repo can commit one), the run stops before
+anything is written or deleted there: through a link, the plan's writes and its clean-up would reach outside the repo.
 The file list the planning agent writes (which paths its plan touches) keeps only plain repository paths: a line
 with anything else (an escape sequence, `<!--`, a space, `..`) is dropped and the plan waits for your review.
 
@@ -181,7 +186,7 @@ On a plan PR, rerun the ticket (without `--plan-pr`):
 | On the draft PR | The next run |
 |---|---|
 | New comments (from people who can write to the repo) | Revises the plan, pushes it, comments. |
-| Label `plan-approved`, added last by someone who can write to the repo | Builds on the same branch, takes the plan files off it (the merge brings only code), counts the comments as decisions. The PR stays a draft for a person to mark ready (`TP_PR_READY=1`: the run marks it). |
+| Label `plan-approved`, added last by someone who can write to the repo | Builds on the same branch, takes the plan files off it (the merge brings only code), counts the comments as decisions. The PR stays a draft for a person to mark ready (`TP_PR_READY=1`: the run marks it); one someone already marked ready goes back to a draft before the code is pushed, and the run says so. |
 | Nothing new | Says the plan is waiting, stops. |
 | Code already there | Says so, stops. Merge or close the PR first. |
 
@@ -210,6 +215,22 @@ jobs:
 The kit's own workflows (`ci.yml`'s gate, `claude-review.yml`) already do. A job with no secrets that you are
 happy to run on any change (a linter, a secret scan) can stay as it is. `TP_PR_READY=1` opens PRs ready, as
 before: only for a repo whose CI holds no secrets and runs nothing on the open network.
+
+A draft holds back `pull_request` jobs only. The run pushes a branch (`ticket/<id>`, and `ticket/<id>-plan` for a
+plan PR) before it opens the PR, so a workflow `on: push` with no branch filter runs the agent's code on that
+branch, with whatever secrets the job has, draft or not. Filter such jobs to the branches people push:
+
+```yaml
+on:
+  push:
+    branches: [main]        # or: branches-ignore: ['ticket/**']
+```
+
+The kit's `ci.yml` runs on a push to `main` only. Comment-triggered jobs need the same care: the kit's `claude.yml` (an
+`@claude` comment asks Claude to push a fix) runs only on a PR that is ready for review, and never on a comment the
+runner posted (they start with `<!-- ticket-to-pr`). The runner's comments and PR bodies quote the agent's words
+with each `@`, `#N` and `://` broken by a zero-width space, so they read the same but trigger no mention, issue
+link or workflow that searches a comment for `@claude`.
 
 ## What the agent can reach
 

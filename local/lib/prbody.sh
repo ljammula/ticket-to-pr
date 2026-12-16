@@ -6,7 +6,9 @@
 # (complexity), closes, note, verify (what has not run, the gate's log).
 #
 # Text the change or the agent wrote (its summary, the gate's log, file names) goes in as text that
-# cannot hide what follows it or act: no HTML comment, no @mention, no fence it can close.
+# cannot hide what follows it or act: no HTML comment, no @mention, no fence it can close. Its @, #N
+# and :// carry a zero-width space (quiet_refs), so a workflow that greps a comment for "@claude"
+# (or a bot that reads mentions in raw text) never fires on what the agent wrote.
 
 # pr_template <work> <rev>: the repo's PR template at <rev>, as GitHub picks it: .github/, then the
 # root, then docs/. Templates in a PULL_REQUEST_TEMPLATE/ folder are chosen by URL, so not here.
@@ -23,14 +25,22 @@ template_at() {
   [ -z "$f" ] || git -C "$1" show "$2:$f"
 }
 
+# quiet_refs: stdin with "<!--" broken and a zero-width space after each @ and in each #N and ://, so
+# no mention, issue reference or link (nor a workflow's contains(body, '@claude')) reads it; it looks the same.
+quiet_refs() {
+  LC_ALL=C awk -v z="$(printf '\342\200\213')" '{ gsub(/<!--/, "<! --"); gsub(/@/, "@" z); o = ""
+    while (match($0, /#[0-9]|:\/\//)) { o = o substr($0, 1, RSTART) z; $0 = substr($0, RSTART + 1) }
+    print o $0 }'
+}
+
 # inert <file> [language]: the file as a fenced block that nothing in it can close: the fence is
-# longer than any run of backticks in it. "<!--" is broken too, for a renderer that reads one anyway.
+# longer than any run of backticks in it; through quiet_refs, for a renderer or bot that reads it anyway.
 inert() {
   local n
   n="$(awk '{ s = $0; while (match(s, /`+/)) { if (RLENGTH > m) m = RLENGTH; s = substr(s, RSTART + RLENGTH) } } END { print m + 0 }' "$1")"
   [ "$n" -ge 3 ] || n=2
   local f; f="$(printf '%*s' $((n + 1)) '' | tr ' ' '`')"
-  echo "${f}${2:-text}"; awk '{ gsub(/<!--/, "<! --"); print }' "$1"; echo "$f"
+  echo "${f}${2:-text}"; quiet_refs < "$1"; echo "$f"
 }
 
 # show_diffs <work> <base> <tree> <paths file>: the diffs, <base> to <tree>, of the paths listed in
@@ -56,13 +66,13 @@ show_diffs() {
   rm -f "$tmp"
 }
 
-# code_span <text>: one line of text as inline code (no markdown, HTML or mention inside), the
-# backticks around it longer than any run in it.
+# code_span <text>: one line of text as inline code (no markdown, HTML or mention inside; quiet_refs),
+# the backticks around it longer than any run in it.
 code_span() {
   local n f
   n="$(printf '%s\n' "$1" | awk '{ s = $0; while (match(s, /`+/)) { if (RLENGTH > m) m = RLENGTH; s = substr(s, RSTART + RLENGTH) } } END { print m + 0 }')"
   f="$(printf '%*s' $((n + 1)) '' | tr ' ' '`')"
-  printf '%s %s %s' "$f" "$1" "$f"
+  printf '%s %s %s' "$f" "$(printf '%s\n' "$1" | quiet_refs)" "$f"
 }
 
 # code_list [words]: names on stdin, one a line, as "`a`, `b`" (code_span each). With words, a line
@@ -86,23 +96,26 @@ pr_draft_note() {
 }
 
 # defuse: lines of plain markdown (warnings that name the change's files, each line its own
-# paragraph) with no HTML ("<" and "&" as entities), no @mention (a zero-width space after each @)
-# and no link ("[" and "]" escaped). Inline code is left as it is (GitHub shows it as typed): a
+# paragraph) with no HTML ("<" and "&" as entities), no @mention or #N (a zero-width space after the @ or #)
+# and no link ("[" and "]" escaped). Inline code is left as it is (GitHub shows it as typed), but for
+# the same zero-width space after each @ (a raw "@claude" still reads as one to a workflow): a
 # backtick run opens it only where a run of the same length closes it on that line, as in CommonMark,
 # and every backslash outside it is escaped, so none can turn a backtick into text or the reverse.
 defuse() {
   awk -v z="$(printf '\342\200\213')" '
     function run(i,   k) { k = 0; while (substr(s, i + k, 1) == "`") k++; return k }
+    function quiet(t) { gsub(/@/, "@" z, t); return t }
     { s = $0; n = length(s); o = ""; i = 1
       while (i <= n) {
         c = substr(s, i, 1)
         if (c == "`") {
           k = run(i); j = i + k; e = 0
           while (j <= n) { if (substr(s, j, 1) != "`") { j++; continue }; m = run(j); if (m == k) { e = j + k; break }; j += m }
-          if (e) { o = o substr(s, i, e - i); i = e } else { o = o substr(s, i, k); i += k }
+          if (e) { o = o quiet(substr(s, i, e - i)); i = e } else { o = o substr(s, i, k); i += k }
           continue
         }
         if (c == "&") c = "&amp;"; else if (c == "<") c = "&lt;"; else if (c == "@") c = "@" z
+        else if (c == "#" && substr(s, i + 1, 1) ~ /[0-9]/) c = "#" z
         else if (c == "[" || c == "]" || c == "\\") c = "\\" c
         o = o c; i++
       }

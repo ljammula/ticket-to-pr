@@ -73,8 +73,10 @@ doctor` prints the same steps.
    `backlog/T-001-short-name.md`, fill it in, set `status: ready`.
 2. From the repo: `ticket-to-pr T-001`. On Actions: **Actions > Ticket to PR > Run workflow**, or
    `gh workflow run ticket.yml -f ticket=backlog/T-001-short-name.md -f agent=claude`.
-3. Review the PR. It opens as a draft: mark it ready for review once you have read it, so the repo's CI that holds
-   secrets runs the agent's code only after that ([CI and drafts](local/README.md#ci-and-drafts)). `TP_PR_READY=1`
+3. Review the PR. It opens as a draft: mark it ready for review once you have read it (`gh pr ready <n>`, as the
+   `DONE` line says), so the repo's CI that holds secrets runs the agent's code only after that. A draft holds back
+   `pull_request` jobs only: a job `on: push` with no branch filter still runs on the pushed `ticket/*` branch, so
+   filter it (`branches: [main]`; [CI and drafts](local/README.md#ci-and-drafts)). `TP_PR_READY=1`
    opens it ready instead, for a repo whose CI holds no secrets and runs nothing on the open network.
 
 Options: `--agent claude|codex|copilot|opencode|external` (default `claude`, or `TP_AGENT`; `opencode` runs on a
@@ -83,7 +85,7 @@ agent's own; on Actions the **model** field), `--no-pr`. All options, settings a
 [local/README.md](local/README.md#run-tickets).
 
 **Plans.** Every ticket is planned first, unless it says `plan: skip`. The plan waits in `.ticket-to-pr/plans/<id>/`
-(gitignored: a PR carries code, never a plan; a dot folder, so no test runner collects its markdown). You approve it, revise it or send it to a coworker; `plan: auto`
+(gitignored: a PR carries code, never a plan; a dot folder test runners skip by default, and its doctest prompts are defused). You approve it, revise it or send it to a coworker; `plan: auto`
 builds without waiting. See [Plan before code](local/README.md#plan-before-code). Planning runs on the Mac only.
 
 **From your agent's terminal.** `get.sh --local` links the `ticket-to-pr` skill into `~/.claude/skills`,
