@@ -31,6 +31,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `tests/gates.sh` | The guard's refusals and warnings and red on base, on throwaway repos (`--live`: red on base in the container) | `lint.yml`, you |
 | `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `lint.yml`, you |
 | `local/lib/redbase.sh` | Red on base: the change's tests must fail on the base commit | `run.sh` |
+| `local/lib/spend.sh` | Model spend per run: each agent session's tokens and dollars where the CLI reports them, in `cost.tsv`, `result.tsv` and the PR's details; tracked, never limited | `run.sh`, `eval/score.sh` |
 | `eval/` | Factory against a bare agent on tasks mined from a repo's history, scored on the commit's hidden tests | you |
 | `examples/<name>/`, `tests/examples.sh` | Tiny example repos, one per shape the kit must handle, each with an `expect` file; the test installs the kit into a copy of each, checks `expect`, runs the gate (`--box`: in the runner's container) | `lint.yml`, you |
 

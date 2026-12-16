@@ -74,7 +74,7 @@ run stops there, names the cause, and spends no second attempt. A host your own 
 (the lock allowed it) is named apart, as your proxy's refusal: `allow-hosts` will not help there. A refused host does not excuse a failure the
 gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
 is the change's. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
-`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. Ctrl-C, a closed terminal or `kill` stops a
+`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. It also records model spend where the agent's CLI reports it (`cost_usd`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_sessions` as "k of n" sessions reported, else `not reported`); `cost.tsv` holds one row per agent session (plan, build attempts) and the PR's details section has one "Model spend" line. It is bookkeeping only: there is no spend limit, and the box writes the figures, so treat them as the agent's own report. Ctrl-C, a closed terminal or `kill` stops a
 run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is removed from the
 box's home (nothing the box wrote is ever copied back to this Mac: if Codex refreshed its sign-in inside the
 box, the run says so, and `codex login` signs this Mac in again), and the work folder stays. A nested `.git` the
