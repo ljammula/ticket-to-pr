@@ -46,6 +46,39 @@ JSON
   case "$out" in *"panic: p.TestB: Test timed out"*"b_test.go:9"*"FAIL	p"*) case "$out" in *"quiet line"*) fail "gotest_text ($st): a passing test's output stays hidden" ;; *) ok "gotest_text ($st): a panic under a passing test is shown" ;; esac ;;
     *) fail "gotest_text ($st): a panic under a passing test is shown"; printf '%s\n' "$out" | sed 's/^/    /' ;; esac
 done
+# go_test, offline with a stub go: a failure that passes on a rerun passes with a FLAKY note; a test
+# that keeps failing, a build failure or a reported race fails at once or after the reruns.
+mkdir -p "$TMP/stubgo"
+cat > "$TMP/stubgo/go" <<'SH'
+#!/usr/bin/env bash
+n=$(( $(cat "$STUB_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_COUNT"
+fail='{"Action":"output","Package":"p","Test":"TestT","Output":"--- FAIL: TestT\n"}
+{"Action":"fail","Package":"p","Test":"TestT"}
+{"Action":"output","Package":"p","Output":"FAIL\tp\t0.1s\n"}
+{"Action":"fail","Package":"p"}'
+case "$STUB_MODE" in
+  flaky) [ "$n" -ge 2 ] || { echo "$fail"; exit 1; } ;;
+  broken) echo "$fail"; exit 1 ;;
+  build) echo '{"Action":"output","Package":"p","Output":"FAIL\tp [build failed]\n"}'; echo '{"Action":"fail","Package":"p"}'; exit 1 ;;
+  race) echo '{"Action":"output","Package":"p","Test":"TestT","Output":"WARNING: DATA RACE\n"}'; echo "$fail"; exit 1 ;;
+esac
+echo '{"Action":"run","Package":"p","Test":"TestT"}'; echo '{"Action":"pass","Package":"p","Test":"TestT"}'
+echo '{"Action":"output","Package":"p","Output":"ok  \tp\t0.1s\n"}'; echo '{"Action":"pass","Package":"p"}'
+SH
+chmod +x "$TMP/stubgo/go"
+for st in go make; do
+  for mode in flaky:0:3:FLAKY broken:1:3:failed build:1:1:failed race:1:1:failed; do
+    IFS=: read -r md want runs text <<< "$mode"; rm -f "$TMP/stubgo/count"
+    out="$(cd "$TMP" && PATH="$TMP/stubgo:$PATH" STUB_MODE="$md" STUB_COUNT="$TMP/stubgo/count" bash -c \
+      'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^gotest_text()/,/^}/p" -e "/^GO_TEST_RERUNS=/,/^}/p" "$1")"; go_test . "$2/t.json" ./... || exit $?' _ "$ROOT/stacks/$st/check.sh" "$TMP" 2>&1)"; got=$?
+    [ "$md" = flaky ] && runs=2
+    if [ "$got" = 0 ] && [ "$want" = 0 ] || { [ "$got" != 0 ] && [ "$want" = 1 ]; }; then
+      if [ "$(cat "$TMP/stubgo/count")" = "$runs" ] && case "$out" in *"$text"*) true ;; *) false ;; esac
+      then ok "go_test ($st): $md: status, $runs run(s), says $text"
+      else fail "go_test ($st): $md: $(cat "$TMP/stubgo/count") runs"; printf '%s\n' "$out" | tail -4 | sed 's/^/    /'; fi
+    else fail "go_test ($st): $md: status $got"; printf '%s\n' "$out" | tail -4 | sed 's/^/    /'; fi
+  done
+done
 run_gate() {
   local d="$TMP/$5" st=0
   mkdir -p "$d/scripts"; git init -q "$d"
@@ -157,6 +190,9 @@ if [ "${1:-}" = --live ]; then
   go_testmain() { if [ "$1" = base ]; then go_two
     else printf 'package root\n\nimport "testing"\n\nfunc TestMain(m *testing.M) {}\n' > main_test.go; fi; }
   gate "Go: a TestMain that runs no test fails"            1 "1 test(s) in ex.com/root did not run" go go_testmain
+  go_norace() { if [ "$1" = base ]; then go_two
+    else printf '//go:build !race\n\npackage root\n\nimport "testing"\n\nfunc TestSlowNoRace(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > slow_test.go; fi; }
+  gate "Go: a new test tagged !race is not owed by the race run" 0 "total coverage in module ." go go_norace
   mk_go_testmain() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n' > Makefile; else go_testmain change; fi; }
   gate "make (Go): a TestMain that runs no test fails"     1 "1 test(s) in ex.com/root did not run" make:go mk_go_testmain
   # A TestMain that runs the tests and then exits 0: go test prints "--- FAIL" and then "ok".

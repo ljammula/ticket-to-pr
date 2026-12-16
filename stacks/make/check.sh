@@ -201,15 +201,31 @@ gotest_text() {
 # go_test <module> <json file> <go test args...>: go test -json in <module>, shown as plain go test
 # output; fails when go test fails, and when any test or package failed though it exited 0 (a
 # TestMain that calls os.Exit(0) after m.Run prints "--- FAIL" and then "ok pkg").
+# A failure that may be a flaky test (not a build failure, not a race the detector reported, not a
+# TestMain hiding failures) is rerun, twice at most: if a rerun passes, the gate passes with a
+# TP-NOTE naming what failed, for the reviewer to judge. Passing packages come from go's test cache.
+GO_TEST_RERUNS="${GO_TEST_RERUNS:-2}"
 go_test() {
-  local m="$1" out="$2" st f; shift 2
-  set +e; (cd "$m" && go test -json "$@") | tee "$out" | gotest_text; st="${PIPESTATUS[0]}"; set -e
-  [ "$st" = 0 ] || { echo "go test failed in module $m"; return "$st"; }
-  f="$(grep -F '"Action":"fail"' "$out" | sed -e 's/.*"Package":"\([^"]*\)".*"Test":"\([^"]*\)".*/\1 \2/' \
-       -e 's/.*"Package":"\([^"]*\)".*/\1/' | sort -u)"
-  [ -n "$f" ] || return 0
-  echo "go test exited 0 in module $m, yet these tests or packages failed (a TestMain that exits 0 after m.Run hides failures):"
-  printf '%s\n' "$f" | head -20 | sed 's/^/  /'; return 1
+  local m="$1" out="$2" st f n=0 first=""; shift 2
+  GO_TEST_RACE=""; case " $* " in *" -race "*) GO_TEST_RACE=-race ;; esac   # built_tests builds as this run did
+  while :; do
+    set +e; (cd "$m" && go test -json "$@") | tee "$out" | gotest_text; st="${PIPESTATUS[0]}"; set -e
+    f="$(grep -F '"Action":"fail"' "$out" | sed -e 's/.*"Package":"\([^"]*\)".*"Test":"\([^"]*\)".*/\1 \2/' \
+         -e 's/.*"Package":"\([^"]*\)".*/\1/' | sort -u || true)"
+    if [ "$st" = 0 ] && [ -z "$f" ]; then
+      [ "$n" = 0 ] || note "FLAKY, PASSED ON RERUN $n: go test in module $m failed first ($(printf '%s\n' "$first" | head -5 | paste -sd, - | sed 's/,/, /g')), then passed. Check that the change did not cause it."
+      return 0
+    fi
+    if [ "$st" = 0 ]; then
+      echo "go test exited 0 in module $m, yet these tests or packages failed (a TestMain that exits 0 after m.Run hides failures):"
+      printf '%s\n' "$f" | head -20 | sed 's/^/  /'; return 1
+    fi
+    if [ "$n" -ge "$GO_TEST_RERUNS" ] || grep -qE '\[(build|setup) failed\]|WARNING: DATA RACE' "$out"; then
+      echo "go test failed in module $m"; return "$st"
+    fi
+    [ "$n" != 0 ] || first="${f:-module $m}"
+    n=$((n + 1)); echo "go test failed in module $m; rerun $n of $GO_TEST_RERUNS, to tell a flaky test from a real failure"
+  done
 }
 # standin_json <module>: where the stand-in go test keeps its -json output for <module>.
 standin_json() { echo "$tmp/standin-$(printf '%s' "$1" | tr '/.' '__').json"; }
@@ -220,10 +236,12 @@ test_names() {
   [ $# = 0 ] || grep -hoE '^func Test[A-Za-z0-9_]*\([A-Za-z0-9_]+ \*testing\.T\)' "$@" 2>/dev/null \
     | sed 's/^func //; s/(.*//' | grep -v '^Test[a-z]' | sort -u || true
 }
-# built_tests <module dir> <./pkg>: the Test functions of the package's test files that this build compiles.
+# built_tests <module dir> <./pkg>: the Test functions of the package's test files that this build compiles
+# (with -race when the run had it: a test file tagged !race is not owed by a race run).
+GO_TEST_RACE=""
 built_tests() {
   local fs=() f
-  while IFS= read -r f; do [ -z "$f" ] || fs+=("$f"); done <<< "$(cd "$1" && go list -e \
+  while IFS= read -r f; do [ -z "$f" ] || fs+=("$f"); done <<< "$(cd "$1" && go list -e ${GO_TEST_RACE:+"$GO_TEST_RACE"} \
     -f '{{range .TestGoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}' "$2" 2>/dev/null)"
   test_names ${fs[@]+"${fs[@]}"}
 }
@@ -254,7 +272,7 @@ hidden_tests() {
     [ -n "$miss" ] || continue
     old=""
     if [ -n "$base" ] && base_tree && [ -d "$tmp/base/$m/$p" ]; then   # did they run on the base?
-      (cd "$tmp/base/$m" && go test -json -count=1 -run "^($(paste -sd'|' - <<< "$miss"))\$" "$p") > "$tmp/base-tests.json" 2>/dev/null || true
+      (cd "$tmp/base/$m" && go test -json -count=1 ${GO_TEST_RACE:+"$GO_TEST_RACE"} -run "^($(paste -sd'|' - <<< "$miss"))\$" "$p") > "$tmp/base-tests.json" 2>/dev/null || true
       old="$(comm -12 <(printf '%s\n' "$miss") <(built_tests "$tmp/base/$m" "$p") | comm -23 - <(ran_tests "$ip" < "$tmp/base-tests.json") | grep . || true)"
       miss="$(comm -23 <(printf '%s\n' "$miss") <(printf '%s\n' "$old") | grep . || true)"
     fi
