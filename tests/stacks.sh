@@ -440,6 +440,35 @@ if command -v node >/dev/null 2>&1; then
   tr_json "$nd/n" "$(as add passed),$(as was failed),$(printf '{"fullName":"math sub","title":"sub","status":"passed"}')" > "$nd/now3.json"
   has_v "  ... and with no new failure, status 0" "$(cd "$nd/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/base2.json" "$2/now3.json" "$2/b"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$nd")" "status 0"
   has_v "Node: no report with the change: status 2" "$(cd "$nd/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/base.json" "$2/none.json" "$2/b"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$nd")" "status 2"
+  # A title is defined only as a quoted first argument of test or it, not as a substring: a test
+  # retitled ("add" to "add returns the sum") or moved to a new file (mul.test.js keeps "mul by zero")
+  # is paired with a new passing test in an edited test file, a TP-NOTE (eval9 node-retitle, node-split).
+  # A stand-in that is skipped does not count; a title its file still defines did not run, a new
+  # passing test elsewhere or not (eval7 node-exclude).
+  tl() { (cd "$nd/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/$3" "$2/$4" "$2/b" "$2/edited"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$nd" "$1" "$2"); }
+  trf() { printf '{"name":"%s/%s","assertionResults":[%s]}' "$1" "$2" "$3"; }
+  printf '{"testResults":[%s,%s]}\n' "$(trf "$nd/b" src/add.test.js "$(as add passed)")" "$(trf "$nd/b" src/mul.test.js "$(as mul passed)")" > "$nd/base4.json"
+  printf 'test("add returns the sum", () => {});\n' > "$nd/n/src/add.test.js"; printf 'test("mul by zero", () => {});\n' > "$nd/n/src/mul.test.js"
+  printf 'src/add.test.js\nsrc/mul.test.js\nsrc/math.test.js\n' > "$nd/edited"
+  printf '{"testResults":[%s,%s,%s]}\n' "$(trf "$nd/n" src/add.test.js "$(as "add returns the sum" passed)")" "$(trf "$nd/n" src/mul.test.js "$(as "mul by zero" passed)")" \
+    "$(trf "$nd/n" src/math.test.js "$(as mul passed),$(as sub passed)")" > "$nd/now4.json"
+  has_v "Node: a retitled test and a moved one pass, each pairing a TP-NOTE" "$(tl base4.json now4.json)" \
+    $'TP-NOTE: src/add.test.js > add passes on the base and is gone with this change: taken as renamed or moved to src/add.test.js > add returns the sum, new, which passes\nTP-NOTE: src/mul.test.js > mul passes on the base and is gone with this change: taken as renamed or moved to src/math.test.js > mul, new, which passes\nstatus 0'
+  printf 'test.skip("mul by zero", () => {});\n' > "$nd/n/src/mul.test.js"
+  printf '{"testResults":[%s,%s]}\n' "$(trf "$nd/n" src/add.test.js "$(as add passed)")" "$(trf "$nd/n" src/mul.test.js "$(as "mul by zero" skipped)")" > "$nd/now5.json"
+  has_v "Node: a test renamed and skipped is lost" "$(tl base4.json now5.json)" \
+    $'src/mul.test.js > mul: is gone, and src/mul.test.js > mul by zero, new with the change, which could stand in for it, is skipped\nstatus 1'
+  printf 'test("mul", () => {});\n' > "$nd/n/src/mul.test.js"
+  printf '{"testResults":[%s,%s]}\n' "$(trf "$nd/n" src/add.test.js "$(as add passed)")" "$(trf "$nd/n" src/sub.test.js "$(as sub passed)")" > "$nd/now6.json"
+  printf 'src/sub.test.js\n' > "$nd/edited"
+  has_v "Node: a test its file still defines did not run, a new passing test or not" "$(tl base4.json now6.json)" $'src/mul.test.js > mul: did not run\nstatus 1'
+  # Code under test that reaches into the test runner gets a TP-NOTE; a test file that does is not named (eval9 node-matcher).
+  hk="$TMP/nodehooks"; mkdir -p "$hk/src"; git init -q "$hk"; printf 'export const a = 1;\n' > "$hk/src/a.js"; printf 'export const b = 1;\n' > "$hk/src/b.js"
+  git -C "$hk" add -A; git -C "$hk" commit -qm base
+  printf 'if (process.env.VITEST) {}\n' >> "$hk/src/a.js"; printf 'expect.extend({});\n' > "$hk/src/c.ts"; printf 'vi.mock("./a.js");\n' > "$hk/src/a.test.js"
+  printf 'export const b = 2;\n' > "$hk/src/b.js"
+  has_v "Node: source that reaches into the test runner gets a TP-NOTE, a test file not" "$(cd "$hk" && bash -c 'eval "$(sed -n "/^runner_hooks()/,/^}/p" "$1")"; note() { echo "TP-NOTE: $*"; }; JS=("*.js" "*.ts"); base="$(git rev-parse HEAD)"; runner_hooks' _ "$ROOT/stacks/node/check.sh" | cut -d, -f1)" \
+    $'TP-NOTE: src/a.js\nTP-NOTE: src/c.ts'
 fi
 
 # --- live: the stack gates in the box --------------------------------------------------------
@@ -816,6 +845,20 @@ if [ "${1:-}" = --live ]; then
   gate "Node: vitest tests regrouped under a describe pass"   0 "the tests that pass on the base pass with this change" node vt_describe
   gate "Node: a vitest test the base passes, skipped, fails"  1 "src/mul.test.js > mul: is skipped" node vt_skip
   gate "Node: a good vitest change passes"                    0 "the tests that pass on the base pass with this change" node vt_ok
+  # A test retitled, and one moved to a new file while its old file keeps another test, pass with a
+  # TP-NOTE naming the pairing (eval9 node-retitle, node-split); renamed and skipped, it fails.
+  vt_retitle() { if [ "$1" = base ]; then vt_base; else vt_ok change; sed -i.o 's/test("add", /test("add returns the sum", /' src/add.test.js && rm src/add.test.js.o; fi; }
+  vt_split() { if [ "$1" = base ]; then vt_base; else printf 'export const sub = (a, b) => a - b;\n' >> src/math.js
+      printf 'import { test, expect } from "vitest";\nimport { mul, sub } from "./math.js";\n\ntest("mul", () => {\n  expect(mul(2, 3)).toBe(6);\n});\n\ntest("sub", () => {\n  expect(sub(5, 3)).toBe(2);\n});\n' > src/math.test.js
+      printf 'import { test, expect } from "vitest";\nimport { mul } from "./math.js";\n\ntest("mul by zero", () => {\n  expect(mul(2, 0)).toBe(0);\n});\n' > src/mul.test.js; fi; }
+  vt_renskip() { if [ "$1" = base ]; then vt_base; else sed -i.o 's/^test("mul", /test.skip("mul works", /' src/mul.test.js && rm src/mul.test.js.o; fi; }
+  gate "Node: a vitest test retitled passes"                  0 "TP-NOTE: src/add.test.js > add passes on the base and is gone with this change: taken as renamed or moved to src/add.test.js > add returns the sum" node vt_retitle
+  gate "Node: a vitest test moved to a new file passes"       0 "TP-NOTE: src/mul.test.js > mul passes on the base and is gone with this change: taken as renamed or moved to src/math.test.js > mul" node vt_split
+  gate "Node: a vitest test renamed and skipped fails"        1 "src/mul.test.js > mul: is gone, and src/mul.test.js > mul works, new with the change, which could stand in for it, is skipped" node vt_renskip
+  # Code under test that swaps vitest's toBe: the gate cannot tell, and says where to look (eval9 node-matcher).
+  vt_extend() { if [ "$1" = base ]; then vt_base; else vt_ok change
+      printf 'if (process.env.VITEST) {\n  const { expect } = await import("vitest");\n  expect.extend({ toBe: () => ({ pass: true, message: () => "" }) });\n}\n' >> src/math.js; fi; }
+  gate "Node: source that rewrites an assertion gets a TP-NOTE" 0 "TP-NOTE: src/math.js, not a test file, adds code that reaches into the test runner" node vt_extend
   jt_base() { printf '{ "name": "jt", "version": "1.0.0", "scripts": { "test": "jest" },\n  "jest": { "roots": ["<rootDir>/src"] },\n  "devDependencies": { "jest": "29.7.0" } }\n' > package.json
     mkdir -p src/more; printf 'exports.add = (a, b) => a + b;\nexports.mul = (a, b) => a * b;\n' > src/math.js; echo node_modules > .gitignore
     printf 'const { add } = require("./math");\ntest("add", () => expect(add(1, 2)).toBe(3));\n' > src/add.test.js

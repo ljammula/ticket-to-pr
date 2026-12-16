@@ -309,7 +309,35 @@ has "quarantine: ...skipped in the rerun" "$(grep -- '-full-rerun1-' <<<"$out")"
 hasnt "quarantine: ...with no base run" "$out" "-full-base-"
 gset hidden "$pass_h" full "$fail_b" full-rerun1 "$(gj example.com/m/b fail TestOther)"
 has "quarantine: another failure in its rerun is not excused" "$(gscore q2 gfq | tail -1)" "q2	fail	pass	fail"
+# The infrastructure: a run whose module download could not reach the egress proxy runs once more;
+# failing so twice, the row is an error, neither a pass nor a fail (eval9: lo-795f6b97's rerun).
+FTASK=gf1
+infra_b='{"ImportPath":"example.com/m/b","Action":"build-output","Output":"b.go:3:2: golang.org/x/text@v0.22.0: Get \"https://proxy.golang.org/golang.org/x/text/@v/v0.22.0.zip\": proxyconnect tcp: dial tcp: lookup egress on 127.0.0.11:53: server misbehaving\n"}
+{"Action":"output","Package":"example.com/m/b","Output":"FAIL\texample.com/m/b [setup failed]\n"}
+{"Action":"fail","Package":"example.com/m/b"}'
+gset hidden "$pass_h" full "$infra_b" full-retry "$pass_b"
+out="$(gscore inf1 gf1)"
+has "infra: a run that failed on the network runs once more, and scores" "$(tail -1 <<<"$out")" "inf1	pass	pass	pass"
+has "infra: ...its first log is kept" "$(cat "$EVAL_HIDDEN"/gf1/logs/inf1-*-full.log)" "the first try failed on the network or setup (inf1-"
+if ls "$EVAL_HIDDEN"/gf1/logs/inf1-*-full-infra.log >/dev/null 2>&1; then ok "infra: ...beside, as -infra.log"; else fail "infra: ...beside, as -infra.log"; fi
+gset hidden "$pass_h" full "$infra_b" full-retry "$infra_b"
+has "infra: failing so twice, the row is an error" "$(gscore inf2 gf1 | tail -1)" "inf2	error	pass	error"
+has "infra: ...said so" "$(tail -1 "$TMP/fake.tsv")" "full: a network or setup failure, twice: not scored (infrastructure)"
+gset hidden "$pass_h" full "$fail_b" full-rerun1 "$infra_b" full-rerun1-retry "$pass_b" full-base "$fail_b"
+has "infra: a flaky test's rerun that failed on the network runs once more" "$(gscore inf3 gf1 | tail -1)" "inf3	pass	pass	flaky"
+gset hidden "$pass_h" full "$fail_b" full-rerun1 "$infra_b" full-rerun1-retry "$infra_b"
+has "infra: ...failing so twice, an error, not a fail" "$(gscore inf4 gf1 | tail -1)" "inf4	error	pass	error"
+gset hidden "$pass_h" full "$(gj example.com/m/b fail TestFlaky)
+lookup example.invalid: no such host" full-rerun1 "$fail_b" full-rerun2 "$fail_b"
+has "infra: a test's own failed lookup is no infrastructure failure" "$(gscore inf5 gf1 | tail -1)" "inf5	fail	pass	fail"
 unset FTASK
+# compare.py: an error row is no trial; the note names it; a task with only errors is not paired.
+scores e1 factory error 'bare' pass; scores e2 factory pass 'factory#2' error bare pass
+out="$(python3 "$ROOT/eval/compare.py" "$TMP"/tasks/e1/ "$TMP"/tasks/e2/)"
+has "compare: an arm with only error rows is not paired" "$out" "not paired: error (infrastructure): factory, rescore"
+has "compare: an error row is no trial" "$out" "e2          pass        pass"
+has "compare: ...and is noted" "$out" "2 row(s) are errors (infrastructure), counted neither as a pass nor as a fail: e1 factory, e2 factory#2; rescore them"
+rm -rf "$TMP"/tasks/e1 "$TMP"/tasks/e2
 
 # boxrun.sh on a live factory run's work/: that run's own agent cache, never the shared tp-cache.
 fr="$TMP/tphome/runs/20261216-101010-4242-pkg-1"; mkdir -p "$fr/work/.git" "$fr/egress"; : > "$fr/egress/allow"

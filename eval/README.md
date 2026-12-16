@@ -104,6 +104,14 @@ Python runs are never rerun. `compare.py` prints, per arm, the trials that passe
 and those that passed the full suite, flaky and quarantined ones counted apart: `status` is `pass`
 only when both did.
 
+**Infrastructure failures.** A run (or a rerun, or a base run) that failed on the network or the
+setup, not on the code (a module or package download that could not reach the egress proxy:
+`lookup egress ...: server misbehaving`, `proxyconnect`, with the setup or build failure it caused),
+runs once more; its first log is kept as `-infra.log`. Failing so twice, the row's status is `error`
+(note: `not scored (infrastructure)`): neither a pass nor a fail. `compare.py` leaves it out of the
+trials (an earlier row of the same label counts, if any), names it in a NOTE, and a task left with
+no row for an arm says so: rescore it.
+
 **Trials.** An agent run is noisy, so run each arm more than once per task and label the scores
 `factory#1`, `factory#2`, `factory#3` (and `bare#1`...). `compare.py` takes the latest row per
 label; a task passes for an arm on a strict majority of its trials (2 of 3), and each arm's mean
