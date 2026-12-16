@@ -47,7 +47,7 @@ env:
   # Paths the agent may not change; AGENTS.md lists the same paths for the agent.
   # Test files and skip markers of Go, Python and Node: same patterns as local/lib/guard.sh.
   TEST_FILE: '(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?)$'
-  SKIP_ADDED: '\bt\.Skip|pytest\.mark\.skip|unittest\.skip|\b(it|test|describe)\.(skip|only)\(|\bx(it|describe)\('
+  SKIP_ADDED: '\b[tb]\.Skip|\bT\(\)\.Skip|pytest\.mark\.skip|unittest\.skip|\b(it|test|describe)\.(skip|only)(\(|\.each)|\bx(it|describe)\('
   PROTECTED: '^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|(GNU)?[Mm]akefile$)|(^|/)(engineering-standards\.md|design-guide/.*|\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
 
 jobs:

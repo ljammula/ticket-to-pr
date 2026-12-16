@@ -484,6 +484,20 @@ printf 'package x\n\nimport "testing"\n\nfunc TestY(t *testing.T) { t.Skip("late
 out="$( (guard "$gw" "$gb" .agents/artifacts/t-1) 2>&1 )"; st=$?
 check "guard: a real t.Skip in a test is still refused" "$st" 1
 has   "guard: and says why" "$out" "skipped or focused test"
+# More skip forms: Go benchmarks, testify suites, JS table tests. pytest.skip( is a runtime skip: allowed.
+guard_line() { # <file> <line>: the guard's status for one added line
+  git -C "$gw" reset -q; git -C "$gw" checkout -q -- . ; git -C "$gw" clean -fdq -e .agents
+  printf '%s\n' "$2" > "$gw/$1"; (guard "$gw" "$gb" .agents/artifacts/t-1) >/dev/null 2>&1; echo $?
+}
+for c in 'x_test.go|b.Skip("x")' 'x_test.go|s.T().Skip("x")' 'x.test.js|it.skip.each([1])("a", () => {})' 'x.test.js|test.skip.each([1])("a", () => {})'; do
+  check "guard: ${c#*|} is refused" "$(guard_line "${c%%|*}" "${c#*|}")" 1
+done
+check "guard: pytest.skip( is a runtime skip, allowed" "$(guard_line x_test.py 'pytest.skip("x")')" 0
+for f in notes.md notes.txt notes.rst; do
+  check "guard: b.Skip quoted in $f is ignored" "$(guard_line "$f" 'no b.Skip, no it.skip.each([1])')" 0
+done
+check "guard and ticket.yml share one SKIP_ADDED" \
+  "$(grep -h -o "SKIP_ADDED[=:] *'[^']*'" "$ROOT/local/lib/guard.sh" "$ROOT/.github/workflows/ticket.yml" | sed -E "s/^SKIP_ADDED[=:] *//" | sort -u | wc -l | tr -d ' ')" 1
 
 # --- private Go modules: fetched on this Mac, loaded into the box's cache (no credential in the box) ----
 gm="$TMP/gm"; mkdir -p "$gm/work" "$gm/cache/cache/download/example.com/priv/@v" "$gm/run"
