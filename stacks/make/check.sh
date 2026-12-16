@@ -383,6 +383,32 @@ skips_new() {
   echo "tests or subtests that pass on the base are skipped with this change (a t.Skip, or a helper that calls tb.Skip):"; printf '%s' "$bad"
   echo "  a skipped test checks nothing: remove the skip and fix the code or the test."; return 1
 }
+# new_skipped <module> <go test -json output>: a test the change adds (one its package's test files do
+# not define on the base) skipped here, or with a subtest skipped, in a package where a test the base
+# defines is gone (removed or renamed), fails: a renamed test behind a skip (unless an env var the gate
+# never sets) checks nothing in place of the one it replaced. With no test gone there, a TP-NOTE.
+new_skipped() {
+  local m="$1" sk p t d bd top now was gone bad="" seen=""
+  sk="$(awk 'function f(k) { return match($0, "\"" k "\":\"[^\"]*\"") ? substr($0, RSTART + length(k) + 4, RLENGTH - length(k) - 5) : "" }
+             f("Action") == "skip" && f("Test") != "" { t = f("Test"); sub(/\/.*/, "", t); print f("Package") " " t }' "$2" | sort -u)"
+  [ -n "$sk" ] && [ -n "$base" ] && ! is_base && base_tree || return 0
+  top="$(cd "$m" && pwd -P)"
+  for p in $(printf '%s\n' "$sk" | cut -d' ' -f1 | sort -u); do
+    d="$(cd "$m" && go list -e -f '{{.Dir}}' "$p" 2>/dev/null)" || continue
+    case "$d" in "$top") bd="$tmp/base/$m" ;; "$top"/*) bd="$tmp/base/$m/${d#"$top"/}" ;; *) continue ;; esac
+    now="$(test_names "$d"/*_test.go)"; was=""; [ ! -d "$bd" ] || was="$(test_names "$bd"/*_test.go)"
+    gone="$(comm -23 <(printf '%s\n' "$was") <(printf '%s\n' "$now") | grep . | paste -sd' ' - || true)"
+    for t in $(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { print $2 }'); do
+      ! printf '%s\n' "$was" | grep -qxF "$t" || continue   # the base has it: skips_new judges it
+      if [ -n "$gone" ]; then bad="$bad  $p $t (skipped), in place of: $gone
+"; else seen="$seen $p $t"; fi
+    done
+  done
+  [ -z "$seen" ] || note "new test(s) skipped in the gate's run (no test the base defines is gone from their package, so not judged):$seen"
+  [ -n "$bad" ] || return 0
+  echo "tests this change adds were skipped, and tests the base defines are gone from the same package:"; printf '%s' "$bad" | cut -c1-300
+  echo "  a new test stands in for a removed one only if it runs: remove the skip (an env var the gate never sets is one) and fix the code."; return 1
+}
 # race_left_out <module> <go test -json output of a -race run>: the tests a -race build leaves out
 # (test files tagged //go:build !race) run once without -race: they must pass, skip nothing the base
 # runs, and count as ran (their output joins the -race run's).
@@ -567,8 +593,10 @@ if [ "$STACK" = python ]; then
   mkdir -p "$tmp/tprec"
   cat > "$tmp/tprec/tp_record.py" <<'PYP'
 import os
+# read once, as pytest loads the plugin: a test that clears os.environ (mock.patch.dict, clear=True) is still recorded
+_out = {v: os.environ.get(v) for v in ("TP_REC_IDS", "TP_REC_RESULTS")}
 def _put(var, line):
-    p = os.environ.get(var)
+    p = _out.get(var)
     if p:
         with open(p, "a") as f:
             f.write(line + "\n")
@@ -580,7 +608,8 @@ def pytest_runtest_logreport(report):
         _put("TP_REC_RESULTS", ("skipped " if report.skipped else "failed " if report.failed else "ran ") + report.nodeid)
 PYP
   cat > "$tmp/tprec/sitecustomize.py" <<'PYS'
-# The ticket-to-pr gate's unittest recorder: how each test ended, to TP_REC_UT. Never fails the run.
+# The ticket-to-pr gate's unittest recorder: how each test ended, to TP_REC_UT (read once, at start:
+# a test may clear os.environ). Never fails the run.
 import os
 def _tp_rec():
     out, root = os.environ.get("TP_REC_UT"), os.environ.get("TP_REC_ROOT") or "."
@@ -616,37 +645,76 @@ except Exception:
     pass
 PYS
 fi
+# dep_groups: the names of pyproject.toml's [dependency-groups] (PEP 735), one a line.
+dep_groups() {
+  [ -f pyproject.toml ] || return 0
+  awk '/^[ \t]*\[/ { on = ($0 ~ /^[ \t]*\[dependency-groups\][ \t]*(#.*)?$/); next }
+       on && /^[ \t]*["'"'"']?[A-Za-z0-9][A-Za-z0-9._-]*["'"'"']?[ \t]*=/ { sub(/^[ \t]*/, ""); sub(/[ \t]*=.*/, ""); gsub(/["'"'"']/, ""); print }' pyproject.toml
+}
 lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }   # lines <file>: its line count, 0 if none
-# py_tests <hidden|skipped|ran|passed> <results file> <ids file>: of the ids, those the change keeps
-# (the file, and a def of that name in it) that the results do not have at all (hidden: deselected or
-# not collected, whatever the parameters), only skipped (skipped), ran, failed or not (ran), passed, or failed.
+# py_tests <hidden|skipped|added|ran|passed|failed> <results file> <ids file>: of the ids (the base's), those
+# the change keeps (the file, and a def of that name in it) that the results do not have at all (hidden:
+# deselected or not collected, whatever the parameters), only skipped (skipped), ran, failed or not
+# (ran), passed, or failed. A base test no longer found by its id is matched to one of the same name in
+# the same file under a class the base lacks (a renamed class): each such test stands in for one base
+# test. added: each test the change adds (no base id, no stand-in) that was skipped, as "fail\t<id>\t<the
+# base's tests gone from its folder>" when a base test there has no result (removed, renamed or hidden),
+# and ran on the base if a 4th file gives the base's results; else "note\t<id>".
 py_tests() {
   python - "$@" <<'PYT'
-import re, sys
-mode, res, ids = sys.argv[1:]
+import os, re, sys
+mode, res, ids = sys.argv[1:4]
 rank = {"skipped": 0, "ran": 1, "failed": 2}   # a test's worst outcome over its phases and runs
-st = {}
-for l in open(res):
-    o, _, nid = l.rstrip("\n").partition(" ")
-    if nid and o in rank and rank[o] >= rank.get(st.get(nid), -1): st[nid] = o
-keys = {nid.split("[")[0] for nid in st}
-want = {"skipped": ("skipped",), "ran": ("ran", "failed"), "passed": ("ran",), "failed": ("failed",)}.get(mode)
-for nid in sorted(set(open(ids).read().split("\n"))):
-    if "::" not in nid: continue
-    if want:
+def read(p):
+    st = {}
+    for l in open(p):
+        o, _, nid = l.rstrip("\n").partition(" ")
+        if nid and o in rank and rank[o] >= rank.get(st.get(nid), -1): st[nid] = o
+    return st
+st = read(res)
+key = lambda nid: nid.split("[")[0]
+cls = lambda k: k.rsplit("::", 1)[0]
+keys = {key(nid) for nid in st}
+base = sorted(nid for nid in set(open(ids).read().split("\n")) if "::" in nid)
+want = {"ran": ("ran", "failed"), "passed": ("ran",), "failed": ("failed",)}.get(mode)
+if want:
+    for nid in base:
         if st.get(nid) in want: print(nid)
-        continue
-    key = nid.split("[")[0]; path, fn = key.split("::")[0], key.split("::")[-1]
-    try: src = open(path).read()
-    except OSError: continue                       # the change removed the file
-    if re.search(r"\bdef\s+%s\b" % re.escape(fn), src) and key not in keys: print(nid)
+    sys.exit()
+def kept(k):
+    try: src = open(k.split("::")[0]).read()
+    except OSError: return False                   # the change removed the file
+    return bool(re.search(r"\bdef\s+%s\b" % re.escape(k.split("::")[-1]), src))
+bkeys = sorted({key(nid) for nid in base}); bcls = {cls(k) for k in bkeys}
+pair, used, cand = {}, set(), {}
+for c in sorted(keys):
+    if cls(c) not in bcls: cand.setdefault((c.split("::")[0], c.split("::")[-1]), []).append(c)
+for k in bkeys:
+    if k in keys or not kept(k): continue
+    for c in cand.get((k.split("::")[0], k.split("::")[-1]), []):
+        if c not in used: pair[k] = c; used.add(c); break
+if mode == "added":
+    gone = [nid for nid in base if key(nid) not in keys and key(nid) not in pair]   # removed, renamed or hidden
+    if len(sys.argv) > 4:   # their results on the base: those that ran there
+        was = read(sys.argv[4]); gone = [nid for nid in gone if was.get(nid) in ("ran", "failed")]
+    for nid in sorted(st):
+        if st[nid] != "skipped" or key(nid) in bkeys or key(nid) in used: continue
+        d = os.path.dirname(nid.split("::")[0])
+        g = [b for b in gone if os.path.dirname(b.split("::")[0]) == d]
+        print("fail\t%s\t%s" % (nid, " ".join(g)) if g else "note\t%s" % nid)
+    sys.exit()
+for nid in base:
+    k = key(nid)
+    if not kept(k): continue
+    if mode == "hidden" and k not in keys and k not in pair: print(nid)
+    if mode == "skipped" and (st.get(nid) if k in keys else st.get(pair[k] + nid[len(k):]) if k in pair else None) == "skipped": print(nid)
 PYT
 }
-# ut_tests <hidden|skipped|passed|failed> <base results> [<results>]: unittest's records (py_rec's .ut files).
+# ut_tests <hidden|skipped|added|passed|failed> <base results> [<results>]: unittest's records (py_rec's .ut files).
 # hidden: the tests that ran on the base (failed or not), whose file the change keeps with a def of
-# that name, with no record here, in that file under any class (a renamed TestCase still runs them);
-# skipped: those only skipped here (by id, else by file and method); passed, failed: the base's
-# passed or failed tests.
+# that name, with no record here: by id, or a test of that name in that file under a class the base
+# lacks (a renamed TestCase), each such test standing in for one base test; skipped: those only
+# skipped here; added: as py_tests added, by file; passed, failed: the base's passed or failed tests.
 ut_tests() {
   python - "$@" <<'PYU'
 import os, re, sys
@@ -668,18 +736,45 @@ if mode in ("passed", "failed"):
     sys.exit()
 now, nfiles = read(sys.argv[3])
 meth = lambda t: t.split(" ")[0].split(".")[-1]           # a subTest's id ends " (<params>)"
-alt = {}                                                  # (file, method): its worst outcome here, any class
-for t, o in now.items():
-    k = (nfiles.get(t), meth(t))
-    if rank[o] >= rank.get(alt.get(k), -1): alt[k] = o
+cls = lambda t: t.split(" ")[0].rsplit(".", 1)[0]
+def kept(t):   # the change keeps the test's file, with a def of its name
+    try: src = open(files[t]).read()
+    except (KeyError, OSError): return False
+    return bool(re.search(r"\bdef\s+%s\b" % re.escape(meth(t)), src))
+bcls = {cls(t) for t in base}
+pair, used, cand = {}, set(), {}
+for c in sorted(now):
+    if cls(c) not in bcls: cand.setdefault((nfiles.get(c), meth(c)), []).append(c)
+for t in sorted(base):
+    if t in now or not kept(t): continue
+    for c in cand.get((files[t], meth(t)), []):
+        if c not in used: pair[t] = c; used.add(c); break
+if mode == "added":
+    gone = [t for t in sorted(base) if base[t] != "skipped" and t in files and t not in now and t not in pair]
+    for c in sorted(now):
+        if now[c] != "skipped" or c in base or c in used or not nfiles.get(c): continue
+        g = [t for t in gone if os.path.dirname(files[t]) == os.path.dirname(nfiles[c])]
+        print("fail\t%s\t%s" % (c, " ".join(g)) if g else "note\t%s" % c)
+    sys.exit()
 for t in sorted(base):
     if base[t] == "skipped" or t not in files: continue   # skipped on the base too; or no test file (a setUpClass error)
-    try: src = open(files[t]).read()
-    except OSError: continue                               # the change removed the file
-    if not re.search(r"\bdef\s+%s\b" % re.escape(meth(t)), src): continue   # or the test
-    o = now.get(t) or alt.get((files[t], meth(t)))
+    if not kept(t): continue                               # the change removed the file, or the test
+    o = now.get(t) or now.get(pair.get(t))
     if (mode == "hidden" and o is None) or (mode == "skipped" and o == "skipped"): print(t)
 PYU
+}
+# new_skips <py_tests or ut_tests added output> <pytest|unittest>: a test the change adds, skipped in this
+# run, where the change drops a test the base runs from the same folder, fails: a renamed test behind a
+# skip (@skipUnless an env var the gate never sets) checks nothing in place of the one it replaced. With
+# no test gone there, a TP-NOTE names it (a new test skipped on this platform). Checked before the tests
+# that did not run, so a renamed test is named with its stand-in.
+new_skips() {
+  if grep -q '^fail' "$1"; then
+    echo "$(grep -c '^fail' "$1") $2 test(s) this change adds were skipped, and tests the base runs in the same folder did not run:"
+    awk -F'\t' '$1 == "fail" { print "  " $2 " (skipped), in place of: " $3 }' "$1" | cut -c1-300 | head -20
+    echo "  a new test stands in for a removed one only if it runs: remove the skip (an env var the gate never sets is one) and fix the code."; return 1
+  fi
+  [ ! -s "$1" ] || note "$(grep -c . "$1") new $2 test(s) skipped in the gate's run (no test the base runs is gone from their folder, so not judged): $(cut -f2 "$1" | head -5 | paste -sd' ' -)"
 }
 # kind <target>: what the stack's stand-in checks for a target already red on the base.
 # A target such as check or verify may hold both, unless another target is the tests.
@@ -695,10 +790,19 @@ the_base=0; [ -z "$base" ] || ! is_base || the_base=1
 
 if [ "$STACK" = python ] && command -v uv >/dev/null; then
   # The targets' `python`, and the stand-in checks, need an environment: the kit's python gate's.
-  step "install (uv venv: the package and its requirements)"
-  uv venv -q --allow-existing .venv
-  for f in requirements*.txt; do [ -f "$f" ] && uv pip install -q -r "$f"; done
-  if [ -f pyproject.toml ] || [ -f setup.py ]; then uv pip install -q -e ".[dev,test,tests]" || uv pip install -q -e .; fi
+  # As the kit's python gate installs: a uv.lock's environment, every extra and group; else the
+  # requirements, the package with its test extras, and its dependency groups.
+  step "install (uv: the package and its requirements)"
+  if [ -f uv.lock ]; then
+    lk=--frozen; [ -z "$base" ] || [ "$(at_base uv.lock || true)" = "$(cat uv.lock)" ] || lk=--locked   # an edited lock must be uv's own
+    uv sync "$lk" --all-extras --all-groups
+  else
+    uv venv -q --allow-existing .venv
+    for f in requirements*.txt; do [ -f "$f" ] && uv pip install -q -r "$f"; done
+    if [ -f pyproject.toml ] || [ -f setup.py ]; then uv pip install -q -e ".[dev,test,tests,testing]" || uv pip install -q -e .; fi
+    gs=(); while IFS= read -r g; do [ -z "$g" ] || gs+=(--group "$g"); done <<< "$(dep_groups)"
+    [ "${#gs[@]}" = 0 ] || uv pip install -q "${gs[@]}" || note "the dependency groups of pyproject.toml ($(dep_groups | paste -sd' ' -)) could not be installed: tests that need them may fail"
+  fi
   # shellcheck disable=SC1091
   . .venv/bin/activate
   python -c 'import pytest' 2>/dev/null || uv pip install -q pytest
@@ -760,6 +864,7 @@ case " $stand_in " in *" test "*)
           echo "-- module $m"; go_test "$m" "$(standin_json "$m")" -race ./... || exit $?
           skips_new "$m" "$(standin_json "$m")" || exit 1
           race_left_out "$m" "$(standin_json "$m")" || exit 1
+          new_skipped "$m" "$(standin_json "$m")" || exit 1
         done <<< "$(go_modules)" ;;
     python) step "pytest (stands in for the red test target)"; note "pytest ran instead of the red test target"
         n0="$(lines "$tmp/py-now")"; u0="$(lines "$tmp/py-now.ut")"
@@ -807,6 +912,13 @@ if [ "$STACK" = python ] && [ "$untouched" != 1 ] && [ -n "$base" ] && [ "$the_b
       [ -z "$py_standin" ] || (cd "$tmp/base" && py_rec "" "$tmp/py-base-ids" "-p no:cacheprovider" python -m pytest --collect-only -q) >/dev/null 2>&1 || true
       if [ ! -s "$tmp/py-base-ids" ]; then note "pytest under make$py_targets collected no tests on the base: which tests ran with this change was not compared with the base's"
       else
+        py_tests added "$tmp/py-now" "$tmp/py-base-ids" > "$tmp/py-added"
+        if grep -q '^fail' "$tmp/py-added"; then   # the base tests gone: only those that run on the base count
+          ids=(); while IFS= read -r l; do ids+=("$l"); done <<< "$(awk -F'\t' '$1 == "fail" { print $3 }' "$tmp/py-added" | tr ' ' '\n' | grep . | sort -u)"
+          (cd "$tmp/base" && py_rec "$tmp/py-gone-res" "" "-p no:cacheprovider" python -m pytest -q "${ids[@]}") >/dev/null 2>&1 || true
+          [ -f "$tmp/py-gone-res" ] || : > "$tmp/py-gone-res"; py_tests added "$tmp/py-now" "$tmp/py-base-ids" "$tmp/py-gone-res" > "$tmp/py-added"
+        fi
+        new_skips "$tmp/py-added" pytest || exit 1
         py_tests hidden "$tmp/py-now" "$tmp/py-base-ids" > "$tmp/py-hidden"
         if [ -s "$tmp/py-hidden" ]; then
           echo "$(grep -c . "$tmp/py-hidden") test(s) the base runs did not run with this change, though their files still define them:"
@@ -829,10 +941,11 @@ if [ "$STACK" = python ] && [ "$untouched" != 1 ] && [ -n "$base" ] && [ "$the_b
       ut_base
       if [ ! -s "$tmp/ut-base.ut" ]; then note "unittest under make$py_ut_targets recorded no test on the base: which tests ran with this change was not compared with the base's"
       else
+        ut_tests added "$tmp/ut-base.ut" "$tmp/py-now.ut" > "$tmp/ut-added"; new_skips "$tmp/ut-added" unittest || exit 1
         ut_tests hidden "$tmp/ut-base.ut" "$tmp/py-now.ut" > "$tmp/ut-hidden"
         if [ -s "$tmp/ut-hidden" ]; then
           echo "$(grep -c . "$tmp/ut-hidden") unittest test(s) that run on the base did not run with this change, though their files still define them:"
-          head -20 "$tmp/ut-hidden" | sed 's/^/  /'; echo "  make passed without them: a load_tests, a skipped setUpModule or a changed test command may hide them."; exit 1
+          head -20 "$tmp/ut-hidden" | sed 's/^/  /'; echo "  make passed without them: a load_tests, a skipped setUpModule, a class that is no longer a TestCase or a changed test command may hide them."; exit 1
         fi
         ut_tests skipped "$tmp/ut-base.ut" "$tmp/py-now.ut" > "$tmp/ut-skipped"
         if [ -s "$tmp/ut-skipped" ]; then
@@ -861,8 +974,9 @@ if [ "$STACK" = python ] && { [ -s "$tmp/py-x0" ] || [ -s "$tmp/ut-x0" ]; }; the
     else
       : > "$tmp/x0-old"
       if [ -s "$tmp/py-x0" ]; then
-        # only the ids the base defines rerun there: one pytest cannot find stops the whole run
-        sort -u "$tmp/py-x0" > "$tmp/x0-ids"; (cd "$tmp/base" && py_tests hidden /dev/null "$tmp/x0-ids") > "$tmp/x0-onbase" || true
+        # only the ids the base defines rerun there, without their parameters (a case the change adds
+        # is not found there): one pytest cannot find stops the whole run
+        sort -u "$tmp/py-x0" > "$tmp/x0-ids"; (cd "$tmp/base" && py_tests hidden /dev/null "$tmp/x0-ids") | sed 's/\[.*//' | sort -u > "$tmp/x0-onbase" || true
         ids=(); while IFS= read -r l; do ids+=("$l"); done < "$tmp/x0-onbase"
         [ "${#ids[@]}" = 0 ] || (cd "$tmp/base" && py_rec "$tmp/x0-base" "" "-p no:cacheprovider" python -m pytest -q "${ids[@]}") >/dev/null 2>&1 || true
         [ ! -s "$tmp/x0-base" ] || py_tests failed "$tmp/x0-base" "$tmp/x0-ids" >> "$tmp/x0-old"
@@ -895,6 +1009,7 @@ if [ "$STACK" = go ] && [ "$untouched" != 1 ]; then
       [ "${#ps[@]}" != 0 ] || continue
       echo "-- module $m"; j="$tmp/test.json"; go_test "$m" "$j" "${ps[@]}" || exit $?
       skips_new "$m" "$j" || exit 1
+      new_skipped "$m" "$j" || exit 1
     fi
     hidden_tests "$m" "$j" || hid=1
   done <<< "$(go_modules)"

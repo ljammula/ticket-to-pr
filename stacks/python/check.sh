@@ -69,31 +69,70 @@ base_tree() {
   mirror_into "$tmp/b" .venv
   mv "$tmp/b" "$tmp/base"
 }
-# hidden_tests <junit xml> <base node ids>: the base's tests that the change still has (the file,
-# and a def of that name in it) and that pytest did not run, pass, fail or skip: a conftest hook
-# or a pytest setting that deselects them passes with them unrun.
-hidden_tests() {
-  python - "$1" "$2" <<'PYH'
+# py_compare <hidden|skipped|added> <junit xml> <base node ids> [<base junit xml>]: the JUnit report (pytest
+# names a test there by its node id: the path's / as dots, .py dropped, the :: parts as classname then
+# name) against the base's node ids. A base test the report lacks by id is matched to one of the same
+# name in the same module under a class the base lacks (a renamed class): each such test stands in
+# for one base test. hidden: the base's tests that the change still has (the file, and a def of that
+# name in it) with no result: a conftest hook or a pytest setting that deselects them passes with them
+# unrun. skipped: the base's tests, or their stand-ins, skipped or xfailed. added: each test the change
+# adds (no base id, no stand-in) that was skipped, as "fail\t<id>\t<the base's tests gone from its
+# folder>" when a base test there has no result (removed, renamed or hidden; and ran in <base junit
+# xml>, if given), else "note\t<id>".
+py_compare() {
+  python - "$@" <<'PYC'
 import os, re, sys
 import xml.etree.ElementTree as ET
-ran = set()
-for tc in ET.parse(sys.argv[1]).iter("testcase"):
-    ran.add((tc.get("classname") or "", (tc.get("name") or "").split("[")[0]))
-miss = []
-for nid in open(sys.argv[2]).read().split():
-    if "::" not in nid: continue
-    path, *rest = nid.split("::"); fn = rest[-1].split("[")[0]
+mode, junit, ids = sys.argv[1:4]
+def report(p):
+    out = {}
+    for tc in ET.parse(p).iter("testcase"):
+        out[(tc.get("classname") or "", tc.get("name") or "")] = "skipped" if tc.find("skipped") is not None else "ran"
+    return out
+st = report(junit)
+def parts(nid):   # (classname, name with its parameters, name, module, path)
+    path, br, params = nid.partition("[")
+    names = path.split("::"); mod = re.sub(r"\.py$", "", names[0].replace("/", "."))
+    return ".".join([mod] + names[1:-1]), names[-1] + br + params, names[-1], mod, names[0]
+key = lambda c, n: (c, n.split("[")[0])
+base = [nid.strip() for nid in open(ids).read().split("\n") if "::" in nid]
+keys = {key(c, n) for c, n in st}
+bkeys = {key(*parts(nid)[:2]) for nid in base}; bcls = {c for c, _ in bkeys}
+def kept(nid):
+    _, _, fn, _, path = parts(nid)
     try: src = open(path).read()
-    except OSError: continue                       # the change removed the file
-    if not re.search(r"\bdef\s+%s\b" % re.escape(fn), src): continue   # or the test
-    mod = path[:-3].replace("/", ".") if path.endswith(".py") else path.replace("/", ".")
-    if not any(n == fn and (c == mod or c.startswith(mod + ".")) for c, n in ran): miss.append(nid)
-if miss:
-    print("%d test(s) the base collects did not run with this change, though their files still define them:" % len(miss))
-    for nid in miss[:20]: print("  " + nid)
-    print("  pytest passed without them: a conftest.py hook or a pytest setting may deselect or hide them.")
-    sys.exit(1)
-PYH
+    except OSError: return False                   # the change removed the file
+    return bool(re.search(r"\bdef\s+%s\b" % re.escape(fn), src))
+pair, used, cand = {}, set(), {}
+for o in sorted(keys):
+    if o[0] not in bcls: cand.setdefault(o[1], []).append(o)
+for nid in base:
+    c, _, fn, mod, _ = parts(nid); k = (c, fn)
+    if k in keys or k in pair or not kept(nid): continue
+    for o in cand.get(fn, []):
+        if o not in used and (o[0] == mod or o[0].startswith(mod + ".")):
+            pair[k] = o; used.add(o); break
+def result(nid):
+    c, n, fn, _, _ = parts(nid)
+    if (c, fn) in pair: c = pair[(c, fn)][0]
+    return st.get((c, n))
+if mode == "added":
+    gone = [nid for nid in base if key(*parts(nid)[:2]) not in keys and key(*parts(nid)[:2]) not in pair]
+    if len(sys.argv) > 4:
+        was = report(sys.argv[4]) if os.path.getsize(sys.argv[4]) else {}
+        gone = [nid for nid in gone if was.get(parts(nid)[:2]) == "ran"]
+    for (c, n), s in sorted(st.items()):
+        if s != "skipped" or key(c, n) in bkeys or key(c, n) in used: continue
+        xs = c.split("."); f = ""
+        for i in range(len(xs), 0, -1):            # the test's file: the longest part of its classname that is one
+            if os.path.isfile("/".join(xs[:i]) + ".py"): f = "/".join(xs[:i]) + ".py"; break
+        g = [nid for nid in gone if f and os.path.dirname(parts(nid)[4]) == os.path.dirname(f)]
+        print("fail\t%s::%s\t%s" % (c, n, " ".join(g)) if g else "note\t%s::%s" % (c, n))
+    sys.exit()
+for nid in base:
+    if mode == "hidden" and kept(nid) and key(*parts(nid)[:2]) not in keys and key(*parts(nid)[:2]) not in pair: print(nid)
+    if mode == "skipped" and result(nid) == "skipped": print(nid)
+PYC
 }
 # junit_ids <junit xml> <skipped|ran> <node ids file>: the node ids in the file whose test the JUnit
 # report records as skipped (a skip or an xfail) or as ran (passed or failed). pytest names a test
@@ -270,6 +309,12 @@ if [ -n "$base" ] && ! is_base && sc="$(src_changes)" && [ -n "$sc" ]; then
   echo "the change edits where packages are installed from: $(echo "$sc" | paste -sd, -). The gate installs only from the base's sources; a change to them is its own ticket."; exit 1
 fi
 
+# dep_groups: the names of pyproject.toml's [dependency-groups] (PEP 735), one a line.
+dep_groups() {
+  [ -f pyproject.toml ] || return 0
+  awk '/^[ \t]*\[/ { on = ($0 ~ /^[ \t]*\[dependency-groups\][ \t]*(#.*)?$/); next }
+       on && /^[ \t]*["'"'"']?[A-Za-z0-9][A-Za-z0-9._-]*["'"'"']?[ \t]*=/ { sub(/^[ \t]*/, ""); sub(/[ \t]*=.*/, ""); gsub(/["'"'"']/, ""); print }' pyproject.toml
+}
 step "install (uv)"
 if [ -f uv.lock ]; then
   # A lock the change edits must be the one uv resolves from pyproject.toml (--locked): a hand-made
@@ -279,7 +324,9 @@ if [ -f uv.lock ]; then
 else
   uv venv -q --allow-existing .venv
   for f in requirements*.txt; do [ -f "$f" ] && uv pip install -q -r "$f"; done
-  if [ -f pyproject.toml ] || [ -f setup.py ]; then uv pip install -q -e ".[dev,test,tests]" || uv pip install -q -e .; fi
+  if [ -f pyproject.toml ] || [ -f setup.py ]; then uv pip install -q -e ".[dev,test,tests,testing]" || uv pip install -q -e .; fi
+  gs=(); while IFS= read -r g; do [ -z "$g" ] || gs+=(--group "$g"); done <<< "$(dep_groups)"
+  [ "${#gs[@]}" = 0 ] || uv pip install -q "${gs[@]}" || note "the dependency groups of pyproject.toml ($(dep_groups | paste -sd' ' -)) could not be installed: tests that need them may fail"
 fi
 # shellcheck disable=SC1091
 . .venv/bin/activate
@@ -369,11 +416,33 @@ fi
 if [ "$untouched" != 1 ] && [ -n "$base" ] && base_tree; then
   # --verbosity=-1 (one id a line) whatever the repo's addopts say
   (cd "$tmp/base" && python -m pytest --collect-only --verbosity=-1 -p no:cacheprovider) 2>/dev/null | grep '::' > "$tmp/base-ids" || true
-  if [ -s "$tmp/base-ids" ]; then hidden_tests "$tmp/junit.xml" "$tmp/base-ids"
+  if [ -s "$tmp/base-ids" ]; then
+    # A test the change adds, skipped, where a test the base runs in the same folder has no result: a
+    # renamed test behind a skip (@skipUnless an env var the gate never sets) checks nothing in place
+    # of the one it replaced. Only the gone tests that run on the base count. None gone: a TP-NOTE.
+    py_compare added "$tmp/junit.xml" "$tmp/base-ids" > "$tmp/added"
+    if grep -q '^fail' "$tmp/added"; then
+      ids=(); while IFS= read -r l; do ids+=("$l"); done <<< "$(awk -F'\t' '$1 == "fail" { print $3 }' "$tmp/added" | tr ' ' '\n' | grep . | sort -u)"
+      (cd "$tmp/base" && python -m pytest -q -p no:cacheprovider --junitxml="$tmp/junit-gone.xml" "${ids[@]}") > /dev/null 2>&1 || true
+      [ -f "$tmp/junit-gone.xml" ] || : > "$tmp/junit-gone.xml"; py_compare added "$tmp/junit.xml" "$tmp/base-ids" "$tmp/junit-gone.xml" > "$tmp/added"
+    fi
+    if grep -q '^fail' "$tmp/added"; then
+      echo; echo "$(grep -c '^fail' "$tmp/added") test(s) this change adds were skipped, and tests the base runs in the same folder did not run:"
+      awk -F'\t' '$1 == "fail" { print "  " $2 " (skipped), in place of: " $3 }' "$tmp/added" | cut -c1-300 | head -20
+      echo "  a new test stands in for a removed one only if it runs: remove the skip (an env var the gate never sets is one) and fix the code."; exit 1
+    fi
+    [ ! -s "$tmp/added" ] || note "$(grep -c . "$tmp/added") new test(s) skipped in the gate's run (no test the base runs is gone from their folder, so not judged): $(cut -f2 "$tmp/added" | head -5 | paste -sd' ' -)"
+    py_compare hidden "$tmp/junit.xml" "$tmp/base-ids" > "$tmp/hidden"
+    if [ -s "$tmp/hidden" ]; then
+      echo; echo "$(grep -c . "$tmp/hidden") test(s) the base collects did not run with this change, though their files still define them:"
+      head -20 "$tmp/hidden" | sed 's/^/  /'
+      echo "  pytest passed without them: a conftest.py hook or a pytest setting may deselect or hide them, or their class is no longer collected."; exit 1
+    fi
   else note "pytest collected no tests on the base: which tests ran with this change was not compared with the base's"; fi
-  # The base's tests skipped or xfailed with this change, rerun on the base: one that ran there
-  # (passed or failed) was skipped by the change, however the skip is spelled (an alias, a helper).
-  junit_ids "$tmp/junit.xml" skipped "$tmp/base-ids" > "$tmp/skipped-ids"
+  # The base's tests skipped or xfailed with this change (or their stand-ins under a renamed class),
+  # rerun on the base: one that ran there (passed or failed) was skipped by the change, however the
+  # skip is spelled (an alias, a helper).
+  py_compare skipped "$tmp/junit.xml" "$tmp/base-ids" > "$tmp/skipped-ids"
   if [ -s "$tmp/skipped-ids" ]; then
     ids=(); while IFS= read -r l; do ids+=("$l"); done < "$tmp/skipped-ids"
     (cd "$tmp/base" && python -m pytest -q -p no:cacheprovider --junitxml="$tmp/junit-base.xml" "${ids[@]}") > "$tmp/base-skip.log" 2>&1 || true
