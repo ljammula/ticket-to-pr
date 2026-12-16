@@ -522,5 +522,17 @@ gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 >/dev/null 2>&1; st=$?; unset 
 check "gomod_load: a failed copy stops the run and leaves no copy in the clone" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "1,"
 unset -f go box
 
+# repo_memory: TP_BOX_MEMORY gets the same size check as the memory file (a fake docker on PATH: an 8 GB VM)
+mm="$TMP/mem"; mkdir -p "$mm" "$TMP/fake8g"
+printf '#!/bin/sh\necho %s\n' $((8 * 1073741824)) > "$TMP/fake8g/docker"; chmod +x "$TMP/fake8g/docker"
+# shellcheck disable=SC2030  # the fake docker is on PATH for this subshell only
+out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=512m; BOX_MEMORY=512m; repo_memory "$mm" 2>&1 )"; st=$?
+has   "repo_memory: TP_BOX_MEMORY=512m is refused by name" "$out" "TP_BOX_MEMORY must be a size in GB such as 6g"
+case "$out" in *"too great"*) fail "repo_memory: no bash arithmetic error" ;; *) ok "repo_memory: no bash arithmetic error" ;; esac
+check "repo_memory: and stops" "$st" 1
+# shellcheck disable=SC2031  # PATH is set again inside this subshell
+out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=6g; BOX_MEMORY=6g; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
+check "repo_memory: TP_BOX_MEMORY=6g is accepted" "$out" "ok 6g"
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

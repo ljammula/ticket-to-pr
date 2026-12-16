@@ -170,7 +170,7 @@ Environment variables, all optional:
 | `TP_IMAGE` | `ticket-to-pr-agent:4` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_AGENT_TIMEOUT` | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | `1800` | seconds for the gate |
-| `TP_BOX_MEMORY` | `3g` | memory for one run; overrides `.ticket-to-pr/memory` |
+| `TP_BOX_MEMORY` | `3g` | memory for one run, a size in GB such as `6g`; overrides `.ticket-to-pr/memory` |
 | `TP_CA_DIR` | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
 
 Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner restarts the VM with that plus 1 GB
