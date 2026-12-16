@@ -501,6 +501,19 @@ done
 check "guard and ticket.yml share one SKIP_ADDED" \
   "$(grep -h -o "SKIP_ADDED[=:] *'[^']*'" "$ROOT/local/lib/guard.sh" "$ROOT/.github/workflows/ticket.yml" | sed -E "s/^SKIP_ADDED[=:] *//" | sort -u | wc -l | tr -d ' ')" 1
 
+# --- a lost executable bit is named by the guard, not found later as "Permission denied" -----------
+gx="$TMP/guardmode"; git init -q "$gx"; git -C "$gx" config core.fileMode true
+printf '#!/bin/sh\n' > "$gx/run.sh"; cp "$gx/run.sh" "$gx/other.sh"; chmod 755 "$gx/run.sh" "$gx/other.sh"
+git -C "$gx" add -A; git -C "$gx" commit -q --message base; gxb="$(git -C "$gx" rev-parse HEAD)"
+chmod 644 "$gx/run.sh"; echo 'echo hi' >> "$gx/run.sh"
+out="$( (guard "$gx" "$gxb") 2>&1 )"; st=$?
+check "guard: 100755 to 100644 is refused" "$st" 1
+has   "guard: and names the file" "$out" "dropped the executable bit: run.sh"
+git -C "$gx" reset -q; git -C "$gx" checkout -q -- .
+printf '#!/bin/sh\n' > "$gx/new.sh"; chmod 755 "$gx/new.sh"; echo 'echo hi' >> "$gx/other.sh"
+out="$( (guard "$gx" "$gxb") 2>&1 )"; st=$?
+check "guard: a new executable and an unchanged one pass" "$st" 0
+
 # --- private Go modules: fetched on this Mac, loaded into the box's cache (no credential in the box) ----
 gm="$TMP/gm"; mkdir -p "$gm/work" "$gm/cache/cache/download/example.com/priv/@v" "$gm/run"
 printf 'module example.com/app\n' > "$gm/work/go.mod"

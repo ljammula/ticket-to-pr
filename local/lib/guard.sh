@@ -9,7 +9,7 @@ DOC_FILES=(':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst')   # not checked for skip mark
 SKIP_ADDED='\b[tb]\.Skip|\bT\(\)\.Skip|pytest\.mark\.skip|unittest\.skip|\b(it|test|describe)\.(skip|only)(\(|\.each)|\bx(it|describe)\('
 
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, deleted or skipped
-# tests. The plan dir is staged even where gitignored, and is checked like the rest, but a change
+# tests, or a lost executable bit. The plan dir is staged even where gitignored, and is checked like the rest, but a change
 # to it alone is not a change: the build must change code.
 guard() {
   local work="$1" base="$2" pdir="${3:-}" changed bad
@@ -22,6 +22,8 @@ guard() {
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
   bad="$(git -C "$work" diff --cached --name-only --diff-filter=D "$base" | grep -E "$TEST_FILE" || true)"
   [ -z "$bad" ] || { say "the agent deleted tests: $bad"; return 1; }
+  bad="$(git -C "$work" diff --cached --raw --no-renames "$base" | awk -F'\t' '$1 ~ /^:100755 100644 / {print $2}' | paste -sd' ' -)"
+  [ -z "$bad" ] || { say "the agent dropped the executable bit: $bad"; return 1; }
   # Code only: a plan or a doc may quote the rule ("no t.Skip") without skipping anything.
   local added; added="$(git -C "$work" diff --cached -U0 "$base" -- . "${DOC_FILES[@]}" | grep -E '^\+' || true)"
   if grep -qE "$SKIP_ADDED" <<<"$added"; then
