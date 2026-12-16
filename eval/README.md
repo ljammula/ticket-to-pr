@@ -88,6 +88,22 @@ minutes) or from `AGENT_SECONDS` / `AGENT_MINUTES`, and is written as minutes wi
 `EVAL_MODEL` is written beside each row (and at the top of each score log); `compare.py` says when
 it is missing or differs between arms. Given a factory run of another ticket, it refuses.
 
+**Flaky tests (Go).** A timing test that fails under load must not decide a score, so a failed Go
+run is judged as the Go gate judges one (`stacks/go/check.sh`). It is never excused when it is a
+build failure, a race or a `go test` timeout, when a package failed naming no test, or when any
+failed test is defined in a hidden test file, or in a test file gold or the arm added or changed:
+the hidden tests themselves are never excused. Otherwise its failed packages rerun (`go test -json
+-count=1 <package>`), up to twice, with the tests the base's `.ticket-to-pr/flaky-tests` lists (read
+from the task's base commit, never from the arm's tree) skipped. The run scores `quarantined` when
+only listed tests had failed and one rerun without them passed; `flaky` when a rerun passed and each
+unlisted test that failed also fails on the base in 1 of 3 runs (`-count=3 -run`, in a box of its
+own with a fresh cache); else `fail`. Both count as passed: the row's note names the tests, and the
+logs (`<label>-<stamp>-full-rerun1.log`, `-full-base.log`) show each run. The hidden run (which runs
+the hidden tests' whole package) gets the same treatment for tests that are not the hidden ones.
+Python runs are never rerun. `compare.py` prints, per arm, the trials that passed the hidden tests
+and those that passed the full suite, flaky and quarantined ones counted apart: `status` is `pass`
+only when both did.
+
 **Trials.** An agent run is noisy, so run each arm more than once per task and label the scores
 `factory#1`, `factory#2`, `factory#3` (and `bare#1`...). `compare.py` takes the latest row per
 label; a task passes for an arm on a strict majority of its trials (2 of 3), and each arm's mean
@@ -215,6 +231,24 @@ so most likely the same example), more-itertools-842a2b17 on two new ruff issues
 lo-795f6b97 fails the hidden tests, on the flaky example. The bare agent plus CI shipped no defect
 on any task, so no factory catch could have counted here. A gate verdict on a bare tree is one draw
 too: read the log of each failure before you trust it.
+
+**Rescored twice more on Dec 16 2026, with the flaky-test rule above** (the same recorded trees and
+hidden material; the machine shared, load 4 to 18 on 4 cores). Round 1: factory 4 of 6, bare 5 of
+6; round 2: factory 5 of 6, bare 5 of 6. humanize and both more-itertools tasks passed every time
+for both arms; every miss is on lo, and on lo's timing tests (`ExampleNewDebounce(By)`,
+`ExampleNewThrottle(WithCount)`, `TestWaitFor(WithContext)`, `TestBufferWithTimeout`,
+`TestDurationX`, `TestChannelDispatcher`), never on a hidden test: the one failed hidden run (bare,
+lo-795f6b97, round 1) failed `TestChannelDispatcher`, which shares the hidden tests' package. Six
+failed runs were rerun: each passed on rerun 1 or 2, and each was still scored a fail, because every
+one of its failed tests passed 3 runs of 3 alone on the base (`-run`, without the rest of the
+package's tests beside it). A seventh (factory, lo-cdc90ff8, round 2) was not rerun: lo's own
+`testWithTimeout` helper ended the test binary when `TestDispatchingStrategyRoundRobin` took over
+100 ms, so every test then running, hidden ones included, failed with it. So on lo under load the
+rule excused nothing: these lo tasks measure the machine's load as much as the arm. Listing lo's
+timing tests in the base's `.ticket-to-pr/flaky-tests` (as onboarding would) is what would set them
+aside; with no list, drop the lo tasks or score each arm more times. `compare.py` over both rounds:
+4 of 6 tasks each by majority, hidden tests passed in 12 of 12 factory trials and 11 of 12 bare,
+the full suite in 9 of 12 and 10 of 12.
 
 - **The network lock and split caches were not exercised.** Both arms' agents worked outside the
   box and built and tested through the same helper: the same container, the host's network and one

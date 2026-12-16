@@ -53,7 +53,7 @@ if [ "${EVAL_GATE_ONLY:-0}" != 1 ]; then
     EVAL_MODEL=none EVAL_COUNTS_AUTO=0 "$EVAL/score.sh" "$task" "$tmp/base" "base-$i" >/dev/null
   done
   # Base: the hidden tests must not pass. Gold: everything must pass, every time.
-  base_pass="$(awk -F'\t' '$1 ~ /^base-/ && $3 == "pass"' "$SCORES" | wc -l | tr -d ' ')"
+  base_pass="$(awk -F'\t' '$1 ~ /^base-/ && $3 ~ /^(pass|flaky|quarantined)$/' "$SCORES" | wc -l | tr -d ' ')"   # flaky: score.sh
   gold_pass="$(awk -F'\t' '$1 ~ /^gold-/ && $2 == "pass"' "$SCORES" | wc -l | tr -d ' ')"
   f2p=no; flaky=no
   [ "$base_pass" = 0 ] && [ "$gold_pass" = 3 ] && f2p=yes

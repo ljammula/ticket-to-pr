@@ -14,7 +14,8 @@ Prints the per-task table, then: each arm's majority pass rate with its Wilson 9
 mean pass@1, the paired difference (a - b) on the majority outcome with Newcombe's interval for
 paired proportions and on pass@1 with a paired bootstrap over tasks, the exact McNemar test on the
 discordant tasks, median minutes per arm (one decimal), median diff size, and the model each arm
-ran. With --margin M (fixed before the run: pre-register it; 0.10 or 10%, never a bare 10) it says
+ran. It also says, per arm, how many trials passed the hidden tests and how many the full suite (a
+pass needs both), and how many of those passed only after score.sh's rerun (flaky, quarantined). With --margin M (fixed before the run: pre-register it; 0.10 or 10%, never a bare 10) it says
 whether a is non-inferior to b: the lower end of Newcombe's interval is above -M.
 
 --plan (with --margin, no tasks) prints how many tasks a tie needs before that lower end can clear
@@ -452,6 +453,16 @@ def compare(o, rows, missing):
         lo, hi = wilson(k, n)
         p1 = statistics.mean(x[i].pass1 for x in rows)
         print(f"pass rate {arm:<9} {k}/{n} = {k / n:.0%}   Wilson 95% [{lo:.0%}, {hi:.0%}];  mean pass@1 {p1:.0%}")
+    # What a pass is made of: the hidden tests (the commit's own) and the whole suite (nothing else
+    # broke), per trial; flaky and quarantined runs passed only after score.sh's rerun.
+    for col, what in (("hidden", "hidden tests pass"), ("full", "full suite passes")):
+        parts = []
+        for arm, i in ((o.a, 1), (o.b, 2)):
+            r = [row for x in rows for row in x[i].rows]
+            ok = [x.get(col) for x in r if x.get(col) in ("pass", "flaky", "quarantined")]
+            extra = ", ".join(f"{ok.count(k)} {k}" for k in ("flaky", "quarantined") if ok.count(k))
+            parts.append(f"{arm} {len(ok)}/{len(r)} trials{f' ({extra}: passed on rerun)' if extra else ''}")
+        print(f"{what:<19} {';  '.join(parts)}")
     nl, nh = newcombe_paired(both, only_a, only_b, neither)
     print(f"difference          {(pa - pb) / n:+.0%}   95% [{nl:+.0%}, {nh:+.0%}]  "
           f"({o.a} - {o.b}, majority outcome; Newcombe, paired)")
