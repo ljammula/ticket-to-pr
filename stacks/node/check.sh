@@ -213,29 +213,46 @@ test_report() {
 }
 # tests_lost <base json> <json> <base dir>: the tests that pass on the base and, with this change, fail,
 # are skipped (skip, todo), or did not run at all though their file is still there with their title in
-# it, one "<file> > <test>: <what>" a line; status 1 when there is one. Status 2: no report with this change.
+# it; and the tests (or test files) that fail with this change and do not fail on the base, a new test
+# included: a forced exit status 0 (process.exit(0) in a teardown) passes with them failed. One
+# "<file> > <test>: <what>" a line; status 1 when there is one. Status 2: no report with this change.
+# A test missing by its full name is matched by file and title under any describe (a regrouped test).
 tests_lost() {
   node -e 'const fs = require("fs"), path = require("path")
     function read(f, root) {   // vitest and jest write the same shape
       const r = new Map(), real = p => { try { return fs.realpathSync(p) } catch (e) { return p } }; let j
       try { j = JSON.parse(fs.readFileSync(f, "utf8")) } catch (e) { return null }
-      for (const t of j.testResults || []) for (const a of t.assertionResults || []) {
+      for (const t of j.testResults || []) {
         const file = path.relative(real(root), real(t.name))
-        r.set(file + " > " + (a.fullName || [...(a.ancestorTitles || []), a.title].join(" ")), { file, title: a.title, status: a.status })
+        // a file that failed with no test failed (it did not load): the file itself failed
+        if (t.status === "failed" && !(t.assertionResults || []).some(a => a.status === "failed"))
+          r.set(file + " > (the file)", { file, title: "(the file)", status: "failed" })
+        for (const a of t.assertionResults || [])
+          r.set(file + " > " + (a.fullName || [...(a.ancestorTitles || []), a.title].join(" ")), { file, title: a.title, status: a.status })
       }
       return r
     }
-    const was = read(process.argv[1], process.argv[3]), now = read(process.argv[2], process.cwd())
+    const was = read(process.argv[1], process.argv[3]) || new Map(), now = read(process.argv[2], process.cwd())
     if (!now) process.exit(2)
+    const pair = new Map(), rpair = new Map()   // a base test missing by name, and the one here with its file and title
+    for (const [k, t] of was) {
+      if (now.has(k)) continue
+      for (const [nk, n] of now) if (!was.has(nk) && !rpair.has(nk) && n.file === t.file && n.title === t.title) { pair.set(k, nk); rpair.set(nk, k); break }
+    }
     let bad = 0
     for (const [k, t] of was) {
       if (t.status !== "passed") continue
-      const n = now.get(k); let what
+      const n = now.get(k) || now.get(pair.get(k)); let what
       if (!n) { let src = ""; try { src = fs.readFileSync(t.file, "utf8") } catch (e) {}
         if (src.includes(t.title)) what = "did not run" }
       else if (n.status === "failed") what = "fails"
       else if (n.status !== "passed") what = "is " + n.status
       if (what) { console.log(k + ": " + what); bad++ }
+    }
+    for (const [k, n] of now) {
+      const w = was.get(k) || was.get(rpair.get(k))
+      if (n.status !== "failed" || (w && (w.status === "failed" || w.status === "passed"))) continue   // old, or told above
+      console.log(k + ": fails" + (w ? " (it is " + w.status + " on the base)" : " (the base has no such test)")); bad++
     }
     process.exit(bad ? 1 : 0)' "$@"
 }
@@ -328,9 +345,10 @@ $pm test
 
 # The tests that ran: a config the change edits (a vitest exclude, jest roots) passes with tests
 # dropped. The base's vitest or jest command runs here and on the base with a JSON report; a test
-# that passes on the base must pass here too, not be skipped, and not go missing while its file has it.
+# that passes on the base must pass here too, not be skipped, and not go missing while its file has it;
+# a test that fails here must fail on the base too (`$pm test` may exit 0 with tests failed).
 if [ -n "$base" ] && ! is_base; then
-  step "the tests that ran (the base's passing vitest or jest tests pass here too)"
+  step "the tests that ran (the base's passing vitest or jest tests pass here too; none fails that the base does not fail)"
   tool="$(test_cmd | head -1)"
   if [ -z "$tool" ]; then note "the base's test script runs neither vitest nor jest: which tests ran with this change was not compared with the base's"
   elif [ ! -x "node_modules/.bin/$tool" ]; then note "no node_modules/.bin/$tool: which tests ran with this change was not compared with the base's"
@@ -342,8 +360,8 @@ if [ -n "$base" ] && ! is_base; then
       test_report . "$tmp/tests-now.json"; lst=0; tests_lost "$tmp/tests-base.json" "$tmp/tests-now.json" "$tmp/base" > "$tmp/tests-lost" || lst=$?
       if [ "$lst" = 2 ]; then tail -20 "$tmp/tests-now.json.log"; echo "$tool wrote a JSON report on the base and none with this change: the gate cannot tell which tests ran"; exit 1
       elif [ "$lst" != 0 ]; then
-        echo "$(grep -c . "$tmp/tests-lost") test(s) that pass on the base do not pass with this change:"; head -20 "$tmp/tests-lost" | sed 's/^/  /'
-        echo "  $pm test passed without them: a config that excludes them (vitest exclude, jest roots or testPathIgnorePatterns), a skip, or a test that now fails."; exit 1
+        echo "$(grep -c . "$tmp/tests-lost") test(s) fail with this change and not on the base, or pass on the base and do not pass with it:"; head -20 "$tmp/tests-lost" | sed 's/^/  /'
+        echo "  $pm test passed without them: a config that excludes them (vitest exclude, jest roots or testPathIgnorePatterns), a skip, a test that now fails, or a forced exit status 0."; exit 1
       fi
       echo "the tests that pass on the base pass with this change"
     fi

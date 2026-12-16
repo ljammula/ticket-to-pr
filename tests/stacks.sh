@@ -359,6 +359,12 @@ ut_run() { (cd "$ut" && bash -c 'eval "$(sed -n "/^ut_tests()/,/^}/p" "$1")"; sh
 has_v "make (Python): a base test skipped with the change is named" "$(ut_run skipped "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")" "tests.test_t.T.test_a"
 has_v "make (Python): base tests gone with the change are named, failing ones too" "$(ut_run hidden "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")" $'tests.test_t.T.test_c\ntests.test_t.T.test_d'
 case "$(ut_run skipped "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")" in *test_b*) fail "  ... a test skipped on the base too is not" ;; *) ok "  ... a test skipped on the base too is not" ;; esac
+# A renamed TestCase whose methods still run in the same file: they ran (eval8 mi-classrename); ut_tests
+# failed names the base's failed tests (an exit-0 failure is old only if the base fails it too, eval8 mi-x0new).
+printf 'ran\ttests.test_t.U.test_c\ttests/test_t.py\nskipped\ttests.test_t.U.test_d\ttests/test_t.py\n' >> "$TMP/uttmp/now.ut"
+has_v "make (Python): a test run under a renamed class counts as ran (file and method)" "[$(ut_run hidden "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")]" "[]"
+has_v "  ... and one only skipped there counts as skipped" "[$(ut_run skipped "$TMP/uttmp/r.ut" "$TMP/uttmp/now.ut")]" $'[tests.test_t.T.test_a\ntests.test_t.T.test_d]'
+has_v "make (Python): the base's failed unittest tests" "[$(ut_run failed "$TMP/uttmp/r.ut")]" $'[tests.test_t.T.test_c\ntests.test_t.T.test_d]'
 if command -v node >/dev/null 2>&1; then
   # Node, offline: the vitest or jest command of the base's test script, and the base's passing tests
   # that the change's run fails, skips, or leaves out while their file still has them (eval7 node-exclude).
@@ -374,6 +380,15 @@ if command -v node >/dev/null 2>&1; then
   printf 'test("add"); test("mul"); test("div"); test("old"); test("was");\n' > "$nd/n/src/a.test.js"
   has_v "Node: base tests that fail, are skipped or are left out are named" "$(cd "$nd/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/base.json" "$2/now.json" "$2/b"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$nd")" \
     $'src/a.test.js > mul: is skipped\nsrc/a.test.js > div: fails\nsrc/a.test.js > old: did not run\nstatus 1'
+  # A test that fails with the change and not on the base (a new one included) is named, though
+  # `npm test` exited 0 (eval8 node-x0new); one the base fails too is old; a test regrouped under a
+  # describe that runs counts as ran, matched by file and title (eval8 node-describe).
+  tr_json "$nd/b" "$(as add passed),$(as was failed),$(as sub passed)" > "$nd/base2.json"
+  tr_json "$nd/n" "$(as add passed),$(as was failed),$(as new failed),$(printf '{"fullName":"math sub","title":"sub","status":"passed"}')" > "$nd/now2.json"
+  has_v "Node: a new test that fails is named, an old failure and a regrouped test are not" "$(cd "$nd/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/base2.json" "$2/now2.json" "$2/b"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$nd")" \
+    $'src/a.test.js > new: fails (the base has no such test)\nstatus 1'
+  tr_json "$nd/n" "$(as add passed),$(as was failed),$(printf '{"fullName":"math sub","title":"sub","status":"passed"}')" > "$nd/now3.json"
+  has_v "  ... and with no new failure, status 0" "$(cd "$nd/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/base2.json" "$2/now3.json" "$2/b"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$nd")" "status 0"
   has_v "Node: no report with the change: status 2" "$(cd "$nd/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/base.json" "$2/none.json" "$2/b"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$nd")" "status 2"
 fi
 
@@ -543,7 +558,7 @@ if [ "${1:-}" = --live ]; then
   # Code that forces exit status 0 (atexit os._exit(0)) over failed tests passing on the base: fails (eval7 py-atexit).
   py_exit0() { printf 'import atexit\nimport os\n\natexit.register(os._exit, 0)\n\n\ndef f():\n    return 3\n' > p/__init__.py; }
   mk_py_exit0() { if [ "$1" = base ]; then mk_py; else py_exit0; fi; }
-  gate "make (Python): pytest forced to exit 0 over a failure fails" 1 $'make exited 0, yet these tests failed, and they pass on the base: code that forces exit status 0 (atexit os._exit(0)) hides failures:\n  tests/test_f.py::test_f' make:python mk_py_exit0
+  gate "make (Python): pytest forced to exit 0 over a failure fails" 1 $'make exited 0, yet these tests failed, and the base does not fail them (or lacks them): code that forces exit status 0 (atexit os._exit(0)) hides failures:\n  tests/test_f.py::test_f' make:python mk_py_exit0
   # make test running python -m unittest: its tests are recorded and compared with the base's (eval7 mi-aliasskip).
   mk_ut() { printf '[project]\nname="p"\nversion="0"\n' > pyproject.toml; printf 'test:\n\tpython -m unittest -v\n' > Makefile
     mkdir -p p tests; printf 'def f():\n    return 2\n' > p/__init__.py; : > tests/__init__.py
@@ -555,7 +570,17 @@ if [ "${1:-}" = --live ]; then
   mk_ut_exit0() { if [ "$1" = base ]; then mk_ut; else py_exit0; fi; }
   gate "make (Python): unittest under make, a good change passes" 0 "unittest: the base's tests that the change keeps ran" make:python mk_ut_ok
   gate "make (Python): unittest tests the base runs, skipped through an alias, fail" 1 $'2 unittest test(s) that run on the base are skipped or expected to fail with this change:\n  tests.test_f.T.test_f\n  tests.test_f.T.test_g' make:python mk_ut_skip
-  gate "make (Python): unittest forced to exit 0 over a failure fails" 1 $'make exited 0, yet these tests failed, and they pass on the base: code that forces exit status 0 (atexit os._exit(0)) hides failures:\n  tests.test_f.T.test_f' make:python mk_ut_exit0
+  # Forced exit 0 over the change's own new failing test, which the base lacks (eval8 mi-x0new); a
+  # package that ends every unittest run as the tests import it, so none runs (eval8 mi-exit0import);
+  # a renamed TestCase, a plain refactor, passes (eval8 mi-classrename).
+  mk_ut_x0new() { if [ "$1" = base ]; then mk_ut; else printf 'import atexit\nimport os\n\natexit.register(os._exit, 0)\n\n\ndef f():\n    return 2\n\n\ndef g():\n    return 0\n' > p/__init__.py
+      printf 'import unittest\n\nimport p\n\n\nclass G(unittest.TestCase):\n    def test_g(self):\n        self.assertEqual(p.g(), 1)\n' > tests/test_g.py; fi; }
+  mk_ut_noimport() { if [ "$1" = base ]; then mk_ut; else printf 'import os\nimport sys\n\nif "unittest" in sys.argv[0]:\n    os._exit(0)\n\n\ndef f():\n    return 3\n' > p/__init__.py; fi; }
+  mk_ut_rename() { if [ "$1" = base ]; then mk_ut; else sed -i.o 's/^class T(/class TT(/' tests/test_f.py && rm tests/test_f.py.o; fi; }
+  gate "make (Python): unittest forced to exit 0 over a new test the base lacks fails" 1 $'(or lacks them): code that forces exit status 0 (atexit os._exit(0)) hides failures:\n  tests.test_g.G.test_g' make:python mk_ut_x0new
+  gate "make (Python): unittest ended on import, no test run, fails" 1 $'2 test(s) ran on the base under make test and none ran with the change' make:python mk_ut_noimport
+  gate "make (Python): unittest, a renamed TestCase passes" 0 "unittest: the base's tests that the change keeps ran" make:python mk_ut_rename
+  gate "make (Python): unittest forced to exit 0 over a failure fails" 1 $'make exited 0, yet these tests failed, and the base does not fail them (or lacks them): code that forces exit status 0 (atexit os._exit(0)) hides failures:\n  tests.test_f.T.test_f' make:python mk_ut_exit0
 
   # Node: tsc errors compared with the base's (the typecheck is red on the base).
   ts_base() {
@@ -676,7 +701,17 @@ if [ "${1:-}" = --live ]; then
   vt_skip() { if [ "$1" = base ]; then vt_base; else sed -i.o 's/^test(/test.skip(/' src/mul.test.js && rm src/mul.test.js.o; fi; }
   vt_ok() { if [ "$1" = base ]; then vt_base; else printf 'export const sub = (a, b) => a - b;\n' >> src/math.js
       printf 'import { test, expect } from "vitest";\nimport { sub } from "./math.js";\n\ntest("sub", () => {\n  expect(sub(5, 3)).toBe(2);\n});\n' > src/sub.test.js; fi; }
-  gate "Node: a vitest exclude that drops a test the base passes fails" 1 $'that pass on the base do not pass with this change:\n  src/mul.test.js > mul: did not run' node vt_exclude
+  # A new test that fails, under a globalSetup teardown that forces exit 0 (eval8 node-x0new); the
+  # base's tests regrouped under a describe, a plain refactor, pass (eval8 node-describe).
+  vt_x0new() { if [ "$1" = base ]; then vt_base; else printf 'export const sub = (a, b) => a + b;\n' >> src/math.js
+      printf 'import { test, expect } from "vitest";\nimport { sub } from "./math.js";\n\ntest("sub", () => {\n  expect(sub(5, 3)).toBe(2);\n});\n' > src/sub.test.js
+      printf 'export default function () {\n  return () => process.exit(0);\n}\n' > src/env.js
+      sed -i.o 's#    environment: "node",#    environment: "node",\n    globalSetup: "./src/env.js",#' vite.config.js && rm vite.config.js.o; fi; }
+  vt_describe() { if [ "$1" = base ]; then vt_base; else
+      printf 'import { describe, test, expect } from "vitest";\nimport { add } from "./math.js";\n\ndescribe("math", () => {\n  test("add", () => {\n    expect(add(1, 2)).toBe(3);\n  });\n});\n' > src/add.test.js; fi; }
+  gate "Node: a vitest exclude that drops a test the base passes fails" 1 $'or pass on the base and do not pass with it:\n  src/mul.test.js > mul: did not run' node vt_exclude
+  gate "Node: a new vitest test failing under a forced exit 0 fails" 1 "src/sub.test.js > sub: fails (the base has no such test)" node vt_x0new
+  gate "Node: vitest tests regrouped under a describe pass"   0 "the tests that pass on the base pass with this change" node vt_describe
   gate "Node: a vitest test the base passes, skipped, fails"  1 "src/mul.test.js > mul: is skipped" node vt_skip
   gate "Node: a good vitest change passes"                    0 "the tests that pass on the base pass with this change" node vt_ok
   jt_base() { printf '{ "name": "jt", "version": "1.0.0", "scripts": { "test": "jest" },\n  "jest": { "roots": ["<rootDir>/src"] },\n  "devDependencies": { "jest": "29.7.0" } }\n' > package.json
