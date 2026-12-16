@@ -16,6 +16,8 @@
 #
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
+# First, once per run: the gate on that default branch, in the box, before any agent (a pass is
+# remembered for the commit and image). If it fails, no agent starts and the run exits 1.
 # For each ticket:
 #   1. a fresh clone of <repo-dir> at its default branch (origin's, after a fetch), with the kit:
 #      the repo's local kit (.ticket-to-pr/kit/, copied in and never committed), or the one
@@ -152,6 +154,21 @@ find_ticket() {
   esac
 }
 
+# resolve_base <repo>: "<default branch> <sha>" of the commit tickets start from (origin's default
+# branch after a fetch, else the checked-out branch); on failure the reason, and status 1.
+resolve_base() {
+  local default sha
+  if git -C "$1" remote get-url origin >/dev/null 2>&1; then
+    git -C "$1" fetch -q origin
+    default="$(base_branch "$1")"
+    sha="$(git -C "$1" rev-parse -q --verify "origin/$default^{commit}")" || { echo "origin has no branch $default: push it first"; return 1; }
+  else
+    default="$(base_branch "$1")"
+    sha="$(git -C "$1" rev-parse -q --verify "$default^{commit}")" || { echo "no branch $default"; return 1; }
+  fi
+  echo "$default $sha"
+}
+
 work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when a plan is left waiting
   local agent="$1" repo="$2" ticket="$3" open_pr="$4"
   local agent_label="$agent${TP_MODEL:+ · model: $TP_MODEL}"
@@ -164,18 +181,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local t0; t0=$(date +%s)
 
   # 1. fresh clone at the default branch
-  local origin default
+  local origin default rb
   origin="$(git -C "$repo" remote get-url origin 2>/dev/null || true)"
-  if [ -n "$origin" ]; then
-    git -C "$repo" fetch -q origin
-    default="$(base_branch "$repo")"
-    base="$(git -C "$repo" rev-parse -q --verify "origin/$default^{commit}")" \
-      || { say "NOT DONE $ticket: origin has no branch $default: push it first"; rm -rf "$run"; return 1; }
-  else
-    default="$(base_branch "$repo")"
-    base="$(git -C "$repo" rev-parse -q --verify "$default^{commit}")" \
-      || { say "NOT DONE $ticket: no branch $default"; rm -rf "$run"; return 1; }
-  fi
+  rb="$(resolve_base "$repo")" || { say "NOT DONE $ticket: $rb"; rm -rf "$run"; return 1; }
+  default="${rb% *}"; base="${rb#* }"
   git clone -q --no-hardlinks "$repo" "$work"
   [ -z "$origin" ] || git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*"
   git -C "$work" checkout -q --detach "$base"
@@ -467,10 +476,28 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   echo "$url"
 }
 
+# gate_run <work> <run> <stamp>: scripts/check.sh in the box on <work>, with the repo's services and
+# private Go modules; the log is <run>/gate.log. Returns the gate's status.
+gate_run() {
+  local work="$1" run="$2" stamp="$3" net="bridge" proj="" status=0
+  if [ -f "$work/.ticket-to-pr/compose.yml" ]; then
+    proj="tp-gate-$stamp"
+    net="$(services_up "$work/.ticket-to-pr/compose.yml" "$proj")"
+  fi
+  local gp gate_env=(-e LINT_BASE=HEAD); gp="$(go_private)"
+  [ -z "$gp" ] || gate_env+=(-e "GOPRIVATE=$gp")
+  if gomod_load "$work" "$run" "$net" "tp-gomod-$stamp"; then
+    box "tp-gate-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
+      ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
+  else status=1; echo "Go modules could not be loaded; see $run/gomod.log" > "$run/gate.log"; fi
+  [ -z "$proj" ] || services_down "$work/.ticket-to-pr/compose.yml" "$proj"
+  return "$status"
+}
+
 # Run the gate on a repo's working tree exactly as a ticket's gate runs: in a box with no keys,
 # with the services from .ticket-to-pr/compose.yml. Used when installing the kit.
 gate_only() {  # gate_only <repo>
-  local repo="$1" stamp run net="bridge" proj="" status=0
+  local repo="$1" stamp run status=0
   stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-gate-only"
   mkdir -p "$run/home"
   rsync -a --exclude .venv --exclude node_modules "$repo/" "$run/work/"
@@ -482,21 +509,42 @@ gate_only() {  # gate_only <repo>
   fi
   local kit; kit="$(kit_dir "$repo")" || true
   [ -z "$kit" ] || kit_copy "$kit" "$run/work"
-  if [ -f "$run/work/.ticket-to-pr/compose.yml" ]; then
-    proj="tp-gate-$stamp"
-    net="$(services_up "$run/work/.ticket-to-pr/compose.yml" "$proj")"
-  fi
-  local gp gate_env=(-e LINT_BASE=HEAD); gp="$(go_private)"
-  [ -z "$gp" ] || gate_env+=(-e "GOPRIVATE=$gp")
-  if gomod_load "$run/work" "$run" "$net" "tp-gomod-$stamp"; then
-    box "tp-gate-$stamp" "$run/work" "$run/home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
-      ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
-  else status=1; echo "Go modules could not be loaded; see $run/gomod.log" > "$run/gate.log"; fi
-  [ -z "$proj" ] || services_down "$run/work/.ticket-to-pr/compose.yml" "$proj"
+  gate_run "$run/work" "$run" "$stamp" || status=$?
   tail -25 "$run/gate.log" >&2
   if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm -rf "$run/work"
   else say "GATE FAILED in the box (exit $status). Log and copy kept in $run"; fi
   return "$status"
+}
+
+# base_gate <repo>: the gate on the commit tickets start from, before any agent. A pass is kept in
+# $TP_HOME/base-gate for that commit, image and gate file, so the next run skips it.
+base_gate() {
+  local repo="$1" rb sha kit work run stamp mark id gh status=0
+  rb="$(resolve_base "$repo")" || return 0   # work_ticket says why
+  sha="${rb#* }"
+  kit="$(kit_dir "$repo")" || true
+  stamp="$(date +%Y%m%d-%H%M%S)"; mkdir -p "$TP_HOME/runs"
+  run="$(mktemp -d "$TP_HOME/runs/$stamp-base-gate.XXXXXX")"; work="$run/work"
+  mkdir -p "$run/home"
+  git clone -q --no-hardlinks "$repo" "$work"
+  git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*" 2>/dev/null || true
+  git -C "$work" checkout -q --detach "$sha"
+  if [ -n "$kit" ]; then
+    [ -z "$(kit_missing "$kit")" ] || { rm -rf "$run"; return 0; }
+    kit_in "$kit" "$repo" "$work" "$sha"   # the gate a ticket gets: kit_in again before its gate, no kit_out
+  else
+    [ -z "$(base_missing "$work" "$sha")" ] || { rm -rf "$run"; return 0; }
+  fi
+  id="$(docker image inspect -f '{{.Id}}' "$IMAGE")"; gh="$(shasum -a 256 "$work/scripts/check.sh" | cut -c1-12)"
+  mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$gh" | tr -c 'A-Za-z0-9._-' '_')"
+  if [ -f "$mark" ]; then say "base gate: passed on ${sha:0:9} before, skipped"; rm -rf "$run"; return 0; fi
+  say "base gate: running the gate on ${sha:0:9} before any ticket"
+  gate_run "$work" "$run" "$stamp" || status=$?
+  if [ "$status" = 0 ]; then
+    mkdir -p "$TP_HOME/base-gate"; touch "$mark"; rm -rf "$run"; return 0
+  fi
+  say "BASE GATE FAILED: the gate fails on ${sha:0:9} without any ticket (the base or the box, not a ticket's work). No agent was run. Log: $run/gate.log"
+  return 1
 }
 
 # The subcommands: sub_<name> <repo or empty> <agent> <check 0|1>.
@@ -599,6 +647,7 @@ main() {
   set -- "${tickets[@]}"
   agent_check
   need_docker; repo_memory "$repo"; ensure_image "$rebuild"
+  base_gate "$repo" || exit 1
   local failed=0 waiting=0 rc
   for t in "$@"; do
     rc=0; work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
