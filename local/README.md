@@ -48,6 +48,7 @@ and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get
 | `--agent claude\|codex\|copilot\|opencode\|external` | Default `TP_AGENT`, else `claude`. `opencode` drives a model you serve yourself; `external`, an agent outside the box (see below). Add one: [agents/README.md](agents/README.md). |
 | `--model <name>` | Default `TP_MODEL`, else the agent's own. A name the agent does not offer fails the ticket. |
 | `--no-pr` | Stop after the commit; no push. |
+| `TP_PR_READY=1` | Open PRs ready for review rather than as drafts (see [CI and drafts](#ci-and-drafts)). |
 | `--approve` | Build a plan you reviewed. |
 | `--plan-pr` | Put the plan in a draft PR for a coworker. |
 | `--rebuild` | Rebuild the container image, after a kit update. |
@@ -60,7 +61,7 @@ from git tags) only: no other branch or tag, stash or commit a reset dropped fro
 
 ```text
 PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto)
-DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42
+DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42   (a draft PR: see CI and drafts)
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
 NOT DONE T-001 after 9 min: the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory ...
 NO CHANGE T-001 after 2 min: the agent changed no file, so there is no PR. Its summary (perhaps the answer to a question):
@@ -74,7 +75,7 @@ run stops there, names the cause, and spends no second attempt. A host your own 
 (the lock allowed it) is named apart, as your proxy's refusal: `allow-hosts` will not help there. A refused host does not excuse a failure the
 gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
 is the change's. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
-`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. It also records model spend where the agent's CLI reports it (`cost_usd`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_sessions` as "k of n" sessions reported, else `not reported`); `cost.tsv` holds one row per agent session (plan, build attempts) and the PR's details section has one "Model spend" line. It is bookkeeping only: there is no spend limit, and the box writes the figures, so treat them as the agent's own report. Ctrl-C, a closed terminal or `kill` stops a
+`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. It also records model spend where the agent's CLI reports it (`cost_usd`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_sessions` as "k of n" sessions reported, else `not reported`); `cost.tsv` holds one row per agent session (plan, build attempts) and the PR's details section has one "Model spend" line. A plan you reviewed was made in an earlier run: its sessions (and its revisions') are kept in the plan folder's `cost.tsv` and start the build's, marked `saved:`, so the ticket's figures cover its planning; the run's last line counts only the sessions it ran. A session with no figures says why: stopped at its time limit or killed before the CLI printed them (`ended`), a CLI that printed none (`no`), or an agent whose plug-in reads none, such as `external` (`none`: not recorded). It is bookkeeping only: there is no spend limit, and the box writes the figures, so treat them as the agent's own report. Ctrl-C, a closed terminal or `kill` stops a
 run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is removed from the
 box's home (nothing the box wrote is ever copied back to this Mac: if Codex refreshed its sign-in inside the
 box, the run says so, and `codex login` signs this Mac in again), and the work folder stays. A nested `.git` the
@@ -82,7 +83,7 @@ box left in the work folder (where your `git status` would run its config) is re
 folder it made read-only; if one cannot be removed, the ticket stops, nothing is pushed, and the work folder goes.
 So does a folder git may take for a repository with no `.git` at all (`HEAD` with `refs`, `objects`,
 `commondir` or `gitdir` beside it, any case: `commondir` names another folder holding the rest), unless
-it is the repo's own, unchanged; a plan folder holding one is not copied to `backlog/plans/`.
+it is the repo's own, unchanged; a plan folder holding one is not copied to `.ticket-to-pr/plans/`.
 
 **What the gate judges.** Each gate run, and red on base, gets a fresh checkout of exactly the tree the PR will
 commit (HEAD at the base commit, so lint judges only the change; the index holds the change, as if staged, so a
@@ -140,7 +141,7 @@ Every ticket gets a plan first, unless it says `plan: skip`. The agent writes on
 discussion with open questions, an outline of testable phases.
 
 ```text
-ticket --> plan --> waits in backlog/plans/<id>/   (your checkout, gitignored; edit it freely)
+ticket --> plan --> waits in .ticket-to-pr/plans/<id>/   (your checkout, gitignored; edit it freely)
                     |
    +----------------+--------------------+-----------------------------------+
    | --approve      | feedback.md        | --plan-pr: draft PR for a coworker
@@ -149,15 +150,20 @@ ticket --> plan --> waits in backlog/plans/<id>/   (your checkout, gitignored; e
    v                                                                       |
  build <-------------------------------------------------------------------+
    v
- guard --> gate --> PR (code only); backlog/plans/<id>/built.md names it
+ guard --> gate --> draft PR (code only); .ticket-to-pr/plans/<id>/built.md names it
 ```
 
 `--approve` builds your edited plan and any `feedback.md`; the PR says the plan was reviewed. After a build the
 folder holds the plan, your feedback and `built.md`; running the ticket again plans it afresh.
 A plan folder holds only plain `*.md` files: before it reaches your checkout or a plan PR, the runner removes
 anything else the agent left there (a `conftest.py` or `notes_test.go` that your own tests would run, dotfiles, an
-agent instruction file such as `CLAUDE.md` or `CLAUDE.local.md`) and says what it removed. A repo whose own config runs code in every
-markdown file (pytest `--doctest-glob='*.md'`, `--markdown-docs`) should leave `backlog/plans` out of it.
+agent instruction file such as `CLAUDE.md` or `CLAUDE.local.md`) and says what it removed. The folder is a dot folder
+that `go test ./...` and pytest's default `norecursedirs` skip, so a repo whose config runs code in every markdown file
+(pytest `--doctest-glob='*.md'`, `--markdown-docs`) never runs a plan's (a pytest config that sets its own
+`norecursedirs` should keep `.*` in it). Jest and Vitest do look in dot folders, but only at test files, never
+markdown. A plan still waiting in `backlog/plans/<id>/`, where plans waited before, moves there on the next run.
+The file list the planning agent writes (which paths its plan touches) keeps only plain repository paths: a line
+with anything else (an escape sequence, `<!--`, a space, `..`) is dropped and the plan waits for your review.
 
 | `plan:` in the ticket | What happens |
 |---|---|
@@ -172,14 +178,35 @@ On a plan PR, rerun the ticket (without `--plan-pr`):
 | On the draft PR | The next run |
 |---|---|
 | New comments (from people who can write to the repo) | Revises the plan, pushes it, comments. |
-| Label `plan-approved`, added last by someone who can write to the repo | Builds on the same branch, takes the plan files off it (the merge brings only code), counts the comments as decisions, marks the PR ready. |
+| Label `plan-approved`, added last by someone who can write to the repo | Builds on the same branch, takes the plan files off it (the merge brings only code), counts the comments as decisions. The PR stays a draft for a person to mark ready (`TP_PR_READY=1`: the run marks it). |
 | Nothing new | Says the plan is waiting, stops. |
 | Code already there | Says so, stops. Merge or close the PR first. |
 
-Only comments from people with write access reach the agent. Private repos on GitHub Free have no draft PRs: the
-plan PR is then a normal PR. A PR that changes a risky path without a reviewed plan opens with a warning to read
+Only comments from people with write access reach the agent. Private repos on GitHub Free have no draft PRs: there
+the run stops at the PR and says so; `TP_PR_READY=1` opens ready PRs instead. A PR that changes a risky path without a reviewed plan opens with a warning to read
 the code. Copilot's free plan has about 50 premium requests a month and planning doubles them per ticket: use
 `plan: skip` on small tickets.
+
+## CI and drafts
+
+Every PR the runner opens (a build's and a plan's) is a draft, and its first line says a person marks it ready
+for review after reading the change; the run never marks it ready. The Actions path does the same (the repo
+variable `TP_PR_READY` set to `1` opens ready PRs there). The point is the repo's own CI: a `pull_request` job
+on a same-repo branch runs the agent's code on GitHub's open network, with the repo's secrets when the job has
+them (`secrets: inherit`, an API key in `env:`), before anyone has read it. Make such jobs skip drafts:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+jobs:
+  test:
+    if: github.event.pull_request.draft == false
+```
+
+The kit's own workflows (`ci.yml`'s gate, `claude-review.yml`) already do. A job with no secrets that you are
+happy to run on any change (a linter, a secret scan) can stay as it is. `TP_PR_READY=1` opens PRs ready, as
+before: only for a repo whose CI holds no secrets and runs nothing on the open network.
 
 ## What the agent can reach
 

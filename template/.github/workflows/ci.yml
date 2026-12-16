@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -12,6 +13,9 @@ permissions:
 jobs:
   gate:
     name: gate
+    # ticket-to-pr opens its PRs as drafts: the change's code runs here (open network, the repo's
+    # token) only once a person has read it and marked the PR ready for review.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

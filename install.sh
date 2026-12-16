@@ -129,10 +129,11 @@ KIT_OWNED=(
 )
 
 # Lines the kit adds to a repo's .gitignore: the runner's scratch files, and plans waiting for
-# review in backlog/plans/ (a build never commits a plan).
+# review in .ticket-to-pr/plans/ (a build never commits a plan; backlog/plans/ is where they waited
+# before, and the runner moves one waiting there).
 # A local kit instead lists its folder and the tickets' in .git/info/exclude (this clone only).
 if [ "$kit_mode" = local ]; then IGNORED=(/.ticket-to-pr/ /backlog/)
-else IGNORED=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out backlog/plans/); fi
+else IGNORED=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out .ticket-to-pr/plans/ backlog/plans/); fi
 ignore_lines() {  # ignore_lines <check 0|1>: add the missing lines, or report them; 1 if any were missing
   local line missing=0
   [ "$1" = 1 ] || { mkdir -p "$(dirname "$ign_file")"; touch "$ign_file"; }
@@ -162,6 +163,27 @@ detect_stack() {
   case "$found" in go|python|node) echo "$found" ;;
     *) echo "cannot tell the stack (found: ${found:-nothing} at the top level): pass --stack go|python|node" >&2; exit 2 ;;
   esac
+}
+
+# make_gate <targets> <stack> <out>: the make gate as install writes it, with a line recording the
+# targets it was installed with, so uninstall can tell an edited MAKE_TARGETS from the kit's copy.
+make_gate() {
+  sed -e "s|@TARGETS@|$1|" -e "s|@STACK@|$2|" "$here/stacks/make/check.sh" \
+    | awk -v t="$1" '{ print } /^MAKE_TARGETS=/ && !n++ { print "# installed with MAKE_TARGETS=\"" t "\" (ticket-to-pr uninstall compares with it)" }' > "$3"
+}
+
+# installed_gate <check.sh> <out>: the make gate as install.sh wrote it for this file: from the
+# targets it records, else (an install before the record) from its own MAKE_TARGETS line.
+installed_gate() {
+  local t gs
+  gs="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$1")"
+  if grep -q '^# installed with MAKE_TARGETS="' "$1"; then
+    t="$(sed -n 's/^# installed with MAKE_TARGETS="\(.*\)" (ticket-to-pr uninstall compares with it)$/\1/p' "$1" | head -1)"
+    make_gate "$t" "$gs" "$2"
+  else
+    t="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$1")"
+    sed -e "s|@TARGETS@|$t|" -e "s|@STACK@|$gs|" "$here/stacks/make/check.sh" > "$2"
+  fi
 }
 
 # make_files <repo> <makefile>: it and the files it includes (include, -include, sinclude), a few
@@ -265,9 +287,7 @@ if [ "$uninstall" = 1 ] && [ "$kit_mode" = local ]; then
   keep=""
   if [ -f "$dest/scripts/check.sh" ]; then
     keep=scripts/check.sh
-    gt="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$dest/scripts/check.sh")"
-    gs="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$dest/scripts/check.sh")"
-    sed -e "s|@TARGETS@|$gt|" -e "s|@STACK@|$gs|" "$here/stacks/make/check.sh" > "$gen/make-check.sh"
+    installed_gate "$dest/scripts/check.sh" "$gen/make-check.sh"
     for f in "$here"/stacks/go/check.sh "$here"/stacks/python/check.sh "$here"/stacks/node/check.sh "$gen/make-check.sh"; do
       ! cmp -s "$f" "$dest/scripts/check.sh" || keep=""
     done
@@ -311,9 +331,7 @@ if [ "$uninstall" = 1 ]; then
   while read -r rel; do drop "$rel" "$tpl/$rel"; done < <(cd "$tpl" && find . -type f ! -name AGENTS-ticket-section.md | sed 's#^\./##' | sort)
   # The gate: a stack's, or a make gate as install.sh wrote it (rebuilt from its own two lines).
   if [ -f "$dest/scripts/check.sh" ]; then
-    gt="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$dest/scripts/check.sh")"
-    gs="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$dest/scripts/check.sh")"
-    sed -e "s|@TARGETS@|$gt|" -e "s|@STACK@|$gs|" "$here/stacks/make/check.sh" > "$gen/make-check.sh"
+    installed_gate "$dest/scripts/check.sh" "$gen/make-check.sh"
     drop scripts/check.sh "$here"/stacks/go/check.sh "$here"/stacks/python/check.sh "$here"/stacks/node/check.sh "$gen/make-check.sh"
   fi
   echo '@AGENTS.md' > "$gen/CLAUDE.md"; drop CLAUDE.md "$gen/CLAUDE.md"
@@ -391,7 +409,7 @@ copy() {  # copy <relative path>
   local rel="$1" src="$tpl/$1" dst="$dest/$1"
   if [ "$rel" = scripts/check.sh ]; then  # the gate: the repo's make targets, or the kit's for the stack
     if [ -n "$targets" ]; then
-      src="$gen/check.sh"; sed -e "s|@TARGETS@|$targets|" -e "s|@STACK@|$stack|" "$here/stacks/make/check.sh" > "$src"
+      src="$gen/check.sh"; make_gate "$targets" "$stack" "$src"
     else src="$here/stacks/$stack/check.sh"; fi
   fi
   if [ -e "$dst" ]; then

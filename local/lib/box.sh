@@ -37,7 +37,9 @@ need_docker() {
     export DOCKER_HOST="unix://$vm/docker.sock"
   fi
   docker info >/dev/null 2>&1 && return 0
-  die "docker is not reachable. Run: $(docker_hint 2>/dev/null || echo 'colima start ticket-to-pr (Mac) or start the docker service (Linux), or set DOCKER_HOST') (see local/README.md, Set up)"
+  # A DOCKER_HOST you set is the docker that did not answer: setting one is no fix, checking it is.
+  [ -z "${DOCKER_HOST:-}" ] || die "docker is not reachable at DOCKER_HOST=$DOCKER_HOST: check that address, or unset DOCKER_HOST to use the default docker (see local/README.md, Set up)"
+  die "docker is not reachable. Run: $(docker_hint 2>/dev/null || echo 'colima start ticket-to-pr (Mac) or start the docker service (Linux)') (see local/README.md, Set up)"
 }
 
 # repo_memory <dir>: the box memory a repo asks for in .ticket-to-pr/memory (e.g. 6g), unless

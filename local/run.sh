@@ -23,19 +23,21 @@
 #      the repo's local kit (.ticket-to-pr/kit/, copied in and never committed), or the one
 #      committed on that branch
 #   2. a plan, unless the ticket says "plan: skip": an agent writes one (HumanLayer's rpi,
-#      local/vendor/rpi) and no code. The plan is saved in the repo's backlog/plans/<ticket id>/
+#      local/vendor/rpi) and no code. The plan is saved in the repo's .ticket-to-pr/plans/<ticket id>/
 #      (uncommitted, gitignored) and the run stops: edit it there, then --approve builds it, or notes in its feedback.md and a plain
 #      rerun revise it. --plan-pr opens a draft PR with it instead; then PR comments revise it and
 #      the plan-approved label builds it. A ticket that says "plan: auto" is built straight away,
 #      unless its plan touches a path in .ticket-to-pr/plan-paths. The code PR never
-#      carries a plan: it stays in backlog/plans/<ticket id>/, gitignored, marked built.
+#      carries a plan: it stays in .ticket-to-pr/plans/<ticket id>/, gitignored, marked built.
 #   3. the agent works it in a container that sees only that clone: no keys, no home folder,
 #      no host environment, no docker socket, and not the clone's git directory, kept outside it
 #      (a scratch copy stands in)
 #   4. guard: no protected path changed, no test deleted or skipped
 #   5. the gate, scripts/check.sh, in the same kind of container, still with no keys;
 #      on a failure the agent gets the log and one more try
-#   6. push a branch and open a PR (on this Mac, with your git and gh sign-in)
+#   6. push a branch and open a draft PR (on this Mac, with your git and gh sign-in): a person marks
+#      it ready after reading it, so the repo's CI with secrets need not run the agent's code first
+#      (TP_PR_READY=1 opens it ready)
 # Tests that need keys never run here: run local/live.sh on a PR after you have read its diff.
 #
 # Agents are plug-ins: --agent <name> loads local/agents/<name>.sh (claude, codex; how to add one:
@@ -103,7 +105,8 @@ base_missing() {
 build_parts() {
   local d="$1" ticket="$2" in_repo="$3" agent="$4" plan_line="$5" summary="$6" cx="$7" touched="$8" l
   mkdir -p "$d"
-  { [ -z "$touched" ] || { echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(echo "$touched" | paste -sd, - | sed 's/,/, /g' | defuse)"; echo; }
+  { [ "${open_pr:-0}" != 1 ] || pr_draft_note   # work_ticket's: the PR opens as a draft
+    [ -z "$touched" ] || { echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(printf '%s\n' "$touched" | code_list)"; echo; }
     [ -z "${11:-}" ] || { echo "> [!WARNING]"; while IFS= read -r l; do echo "> $l"; done <<<"${11}"; echo; }
     [ ! -s "${12:-}" ] || { cat "${12}"; echo; }
     echo "$9"; } > "$d/lead"
@@ -124,6 +127,11 @@ build_parts() {
     echo; echo '<details><summary>Gate log (end)</summary>'; echo; inert "$d/.gate-tail"; echo '</details>'
   } > "$d/verify"
   rm -f "$d/.gate-tail"
+}
+
+# draft_hint: why gh pr create may have refused a draft, when the runner asked for one.
+draft_hint() {
+  [ "${TP_PR_READY:-0}" = 1 ] || printf '%s' "; if the repo cannot have draft PRs (a private repo on GitHub Free), TP_PR_READY=1 opens them ready, and its CI then runs the agent's code before anyone has read it"
 }
 
 # rm_tree <dir>: remove a folder a box wrote in (it may have left folders read-only or unlistable).
@@ -264,7 +272,7 @@ git_home() {
   printf 'gitdir: %s\n' "$2" > "$w/.git" || st=1
   left="$(find "$w" -mindepth 2 -iname .git -print 2>&1)" || st=1
   if [ "$st" != 0 ] || [ -n "$left" ]; then
-    say "the box left a .git in the work folder that could not be removed: $(printf '%s\n' "${left:-$w/.git}" | head -1)"
+    say "the box left a .git in the work folder that could not be removed: $(printf '%s\n' "${left:-$w/.git}" | head -1 | term_text)"
     return 1
   fi
   # An empty or odd name (a folder named with a newline splits into other names) fails, never skips.
@@ -392,6 +400,7 @@ find_ticket() {
 work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when a plan is left waiting
   local agent="$1" repo="$2" ticket="$3" open_pr="$4"
   local agent_label="$agent${TP_MODEL:+ · model: $TP_MODEL}"
+  local pr_draft=(--draft); [ "${TP_PR_READY:-0}" != 1 ] || pr_draft=()   # PRs open as drafts (pr_draft_note)
   local slug stamp run work home base branch tid title url net="bridge" proj="" status=0 GATE_CACHE
   slug="$(basename "$ticket" .md | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | sed 's/-*$//')"
   stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"
@@ -556,10 +565,11 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     [ -z "$kit" ] || kit_in "$kit" "$kroot" "$work" "$base"
     [ "$EGRESS" != on ] || egress_allow "$run" agent
     if ! svc up >/dev/null; then end_run; say "NOT DONE $tid: the services in .ticket-to-pr/compose.yml did not start again for the agent ($1). Work kept in $run"; return 1; fi
+    local ast=0
     BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
-      "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || say "agent exited non-zero ($1); see $run/$1.log"
+      "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || { ast=$?; say "agent exited non-zero ($1); see $run/$1.log"; }
     # cost.tsv: what the session cost (local/lib/spend.sh); SPEND_RUNS: the run folders, for main's total.
-    spend_step "$run" "$1" "$home"
+    spend_step "$run" "$1" "$home" "$ast"
     case $'\n'"${SPEND_RUNS:-}" in *$'\n'"$run"$'\n'*) ;; *) SPEND_RUNS="${SPEND_RUNS:-}$run"$'\n' ;; esac
     svc down || { git_stop; return 1; }
     rpi_out "$work"
@@ -595,13 +605,13 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     if leak_stop "$run/plan.diff" "$run/plan-summary.md" "$run/plan-body.md"; then return 1; fi
     { git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: plan" &&
       git -C "$work" -c core.hooksPath=/dev/null push -q -f origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log"; } \
-      || { cat "$run/push.log" >&2 2>/dev/null; say "NOT DONE $tid: could not commit or push the plan. Plan kept in $work/$PLANS/$tid"; return 1; }
+      || { term_text < "$run/push.log" >&2 2>/dev/null; say "NOT DONE $tid: could not commit or push the plan. Plan kept in $work/$PLANS/$tid"; return 1; }
     ensure_plan_label "$work"
-    # A draft where the plan allows it; otherwise a normal PR (its "Plan: " title marks it).
-    url="$(cd "$work" && { gh pr create --draft --base "$default" --head "$pbranch" --title "Plan: $tid: $title" --body-file "$run/plan-body.md" 2>"$run/pr.log" ||
-                           gh pr create --base "$default" --head "$pbranch" --title "Plan: $tid: $title" --body-file "$run/plan-body.md" 2>>"$run/pr.log"; })" \
-      || { cat "$run/pr.log" >&2; say "NOT DONE $tid: gh pr create failed (branch $pbranch is pushed)"; return 1; }
-    rm -rf "$saved"   # the PR holds the plan now (gitignored here, so pulling it back is safe)
+    # A draft (TP_PR_READY=1: ready): its "Plan: " title marks it as a plan PR.
+    url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$pbranch" --title "Plan: $tid: $title" --body-file "$run/plan-body.md" 2>"$run/pr.log")" \
+      || { term_text < "$run/pr.log" >&2; say "NOT DONE $tid: gh pr create failed (branch $pbranch is pushed)$(draft_hint)"; return 1; }
+    # The PR holds the plan now (gitignored here, so pulling it back is safe); what planning cost stays.
+    plan_cost "$saved" "$run"; [ ! -d "$saved" ] || find "$saved" -mindepth 1 ! -name cost.tsv -exec rm -rf {} +
     say "PLANNED $tid: review the plan in $url, then add the $PLAN_LABEL label and run the ticket again"
     echo "$url"; return 2
   }
@@ -611,6 +621,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # for a coworker: then comments revise it and the plan-approved label builds it.
   local pdir="" reviewed=0 ppr="" purl="" approved=0 built=0 pbranch="ticket/$slug-plan" risky="" seen saved
   local PLAN_DROPPED="$run/plan-dropped"   # what plain_tree took out of the plan folder (plan.sh), for the plan PR
+  plan_move "$repo" "$tid"   # a plan still waiting in backlog/plans/ (before it moved to $PLANS)
   saved="$repo/$PLANS/$tid"
   if [ "$open_pr" = 1 ] && [ -n "$origin" ]; then
     IFS=$'\t' read -r ppr purl approved built < <(plan_pr "$work" "$pbranch") || true
@@ -627,6 +638,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     plan_feedback "$work" "$ppr" "$(plan_seen "$work" "$ppr")" > "$work/.ticket-plan-feedback.md" \
       || { end_run; say "NOT DONE $tid: could not read the comments on $purl"; return 1; }
     if [ "$approved" = 1 ]; then
+      spend_seed "$saved/cost.tsv" "$run"   # what planning cost, so the ticket's spend covers it
       say "plan approved on $purl: building it"
     elif [ ! -s "$work/.ticket-plan-feedback.md" ]; then
       rm -f "$work/.ticket-plan-feedback.md"; end_run
@@ -650,6 +662,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
         fi
         revised=1
       fi
+      plan_cost "$saved" "$run"   # the revision's spend, for the build's (spend_seed)
       { echo "<!-- ticket-to-pr seen=$seen -->"
         if [ "$revised" = 1 ]; then echo "Plan revised from the comments since the last version."
         else echo "Read the comments; the plan did not change."; fi
@@ -661,9 +674,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     fi
   elif plan_waiting "$repo" "$tid"; then
     pdir="$(plan_dir "$tid")"
-    mkdir -p "$work/$(dirname "$pdir")"; rm -rf "${work:?}/$pdir"; cp -R "$saved" "$work/$pdir"
+    mkdir -p "$work/$(dirname "$pdir")"; rm -rf "${work:?}/$pdir"; cp -R "$saved" "$work/$pdir"; rm -f "$work/$pdir/cost.tsv"
     if [ "$PLAN_APPROVE" = 1 ]; then
       [ ! -s "$saved/feedback.md" ] || cp "$saved/feedback.md" "$work/.ticket-plan-feedback.md"
+      spend_seed "$saved/cost.tsv" "$run"   # what planning cost, so the ticket's spend covers it
       reviewed=1; say "building the plan you approved in $saved"
     elif [ "$PLAN_TO_PR" = 1 ]; then
       end_run
@@ -694,9 +708,12 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     if ! plan_only "$work" "$base" "$pdir"; then end_run; say "NOT DONE $tid: planning failed. Work kept in $run"; return 1; fi
     [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
     if [ -s "$run/plan-paths" ]; then
-      # The file list is the agent's own word; with no list, assume the worst.
-      if [ -s "$run/plan-files" ]; then risky="$(risky_files "$run/plan-paths" < "$run/plan-files")"
-      else risky="the plan lists no files (.ticket-plan-files missing)"; fi
+      # The file list is the agent's own word; with no list, or a line that is no plain path, assume the worst.
+      local odd=0; [ ! -s "$run/plan-files" ] || odd="$(plan_files "$run/plan-files" "$run/plan-files.ok")"
+      if [ -s "$run/plan-files.ok" ]; then risky="$(risky_files "$run/plan-paths" < "$run/plan-files.ok")"
+      elif [ "$odd" = 0 ]; then risky="the plan lists no files (.ticket-plan-files missing or empty)"; fi
+      [ "$odd" = 0 ] || risky="${risky:+$risky
+}the plan's file list has $odd line(s) that are not plain repository paths"
     fi
     [ "$(plan_mode "$ticket")" != review ] || risky="${risky:-every plan waits for your review unless the ticket says plan: auto}"
     if [ "$PLAN_TO_PR" = 1 ]; then
@@ -705,7 +722,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     elif [ -n "$risky" ]; then
       end_run
       save_plan "$work" "$pdir" "$run" "$saved"
-      say "PLAN READY $tid: it needs your review ($(echo "$risky" | paste -sd, - | sed 's/,/, /g'))"
+      say "PLAN READY $tid: it needs your review ($(printf '%s\n' "$risky" | term_text | paste -sd, - | sed 's/,/, /g'))"
       plan_next "$saved" "$repo" "$ticket" "$tid"
       return 2
     fi
@@ -888,27 +905,28 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   pr_body "$run/body" "$run/template.md" > "$run/body.md"
   if leak_stop "$run/body.md"; then return 1; fi
   if [ "$open_pr" != 1 ]; then
-    [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "commit in $work (--no-pr)"
+    [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "commit in $work (--no-pr)" "$run/cost.tsv"
     say "DONE $tid in ${mins} min (no PR: --no-pr). Commit in $work, body $run/body.md"
     return 0
   fi
   # Never a branch identical to the base: the PR would show no change.
   [ "$(git -C "$work" rev-parse HEAD)" != "$base" ] || { say "NOT DONE $tid: the commit is the base itself; nothing pushed"; return 1; }
-  if [ -n "$ppr" ]; then   # the plan's draft PR gets the code and becomes ready for review
+  if [ -n "$ppr" ]; then   # the plan's draft PR gets the code; a person marks it ready (TP_PR_READY=1: the runner)
     git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log" \
-      || { cat "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
-    (cd "$work" && gh pr edit "$ppr" --title "$tid: $title" --body-file "$run/body.md" >/dev/null && gh pr ready "$ppr" >/dev/null) \
+      || { term_text < "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
+    (cd "$work" && gh pr edit "$ppr" --title "$tid: $title" --body-file "$run/body.md" >/dev/null &&
+      { [ "${TP_PR_READY:-0}" != 1 ] || gh pr ready "$ppr" >/dev/null; }) \
       || { say "NOT DONE $tid: the code is pushed to $purl but the PR could not be updated"; return 1; }
-    plan_built "$work" "$pdir" "$saved" "$purl"
+    plan_built "$work" "$pdir" "$saved" "$purl" "$run/cost.tsv"
     say "DONE $tid in ${mins} min: $purl"
     echo "$purl"
     return 0
   fi
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$run/push.log" \
-    || { cat "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
-  url="$(cd "$work" && gh pr create --base "$default" --head "$branch" --title "$tid: $title" --body-file "$run/body.md" 2>"$run/pr.log")" \
-    || { cat "$run/pr.log" >&2; say "NOT DONE $tid: gh pr create failed (branch $branch is pushed)"; return 1; }
-  [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "$url"
+    || { term_text < "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
+  url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$run/body.md" 2>"$run/pr.log")" \
+    || { term_text < "$run/pr.log" >&2; say "NOT DONE $tid: gh pr create failed (branch $branch is pushed)$(draft_hint)"; return 1; }
+  [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "$url" "$run/cost.tsv"
   say "DONE $tid in ${mins} min: $url"
   echo "$url"
 }
@@ -1116,7 +1134,7 @@ main() {
   [ "$waiting" = 0 ] || plans=", $waiting plan$([ "$waiting" = 1 ] || echo s) waiting"
   # Model spend over every agent session this run started (each run folder's cost.tsv).
   while IFS= read -r r; do [ ! -f "$r/cost.tsv" ] || files+=("$r/cost.tsv"); done <<< "${SPEND_RUNS:-}"
-  [ "${#files[@]}" = 0 ] || spend="$(spend_text "${files[@]}")"
+  [ "${#files[@]}" = 0 ] || spend="$(SPEND_NEW=1 spend_text "${files[@]}")"   # this run's sessions, not a saved plan's
   say "$(( $# - failed - waiting )) of $# tickets done$plans${spend:+; model spend: $spend}"
   [ "$failed" = 0 ]
 }

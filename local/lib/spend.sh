@@ -7,6 +7,9 @@
 # cost.tsv: step input output cache_read cache_write usd reported, one row per agent session
 # (plan, plan-revise, agent-1, agent-2) and a last row, total, whose reported is "<k> of <n>".
 #   input: tokens not read from or written to the prompt cache; usd: dollars, where the CLI says.
+#   reported: yes; no (the CLI printed no figures); ended (the session hit its time limit or was
+#   killed before the CLI printed them); none (the plug-in has no agent_usage: an external agent).
+# A build of a saved plan starts with the plan's sessions, their step marked saved: (saved:plan).
 
 SPEND_HEAD=$'step\tinput\toutput\tcache_read\tcache_write\tusd\treported'
 
@@ -20,22 +23,25 @@ spend_clean() {
     END { if (NR == 0) print "-\t-\t-\t-\t-" }'
 }
 
-# spend_step <run> <step> [<home>]: add the session's row to <run>/cost.tsv (its log is
-# <run>/<step>.log) and write the total again. Never fails: a parse error is "not reported".
+# spend_step <run> <step> [<home>] [<exit status>]: add the session's row to <run>/cost.tsv (its log
+# is <run>/<step>.log) and write the total again. Never fails: a parse error is "not reported".
 spend_step() {
   local f="$1/cost.tsv" u="" row
   if declare -F agent_usage >/dev/null; then u="$(agent_usage "$1/$2.log" "${3:-}" 2>/dev/null | head -1)" || u=""; fi
   row="$(printf '%s\n' "$u" | spend_clean)" || row=$'-\t-\t-\t-\t-'
-  case "$row" in *[0-9]*) row="$row	yes" ;; *) row="$row	no" ;; esac
+  case "$row" in *[0-9]*) row="$row	yes" ;;
+    *) if ! declare -F agent_usage >/dev/null; then row="$row	none"
+       else case "${4:-0}" in 124|137) row="$row	ended" ;; *) row="$row	no" ;; esac; fi ;;   # 124, 137: timeout's
+  esac
   { [ -s "$f" ] && grep -v '^total	' "$f" || echo "$SPEND_HEAD"; printf '%s\t%s\n' "$2" "$row"; } > "$f.n" 2>/dev/null &&
     { cat "$f.n"; spend_total "$f.n"; } > "$f" 2>/dev/null
   rm -f "$f.n"; return 0
 }
 
 # spend_total <cost.tsv>...: one total row over the session rows of every file (a field no session
-# reported stays "-").
+# reported stays "-"). SPEND_NEW=1: only the sessions run here (not a saved plan's).
 spend_total() {
-  awk -F'\t' '$1 != "step" && $1 != "total" && NF >= 6 { n++; r = 0
+  awk -F'\t' -v new="${SPEND_NEW:-0}" '$1 != "step" && $1 != "total" && NF >= 6 && !(new && $1 ~ /^saved:/) { n++; r = 0
       for (i = 2; i <= 6; i++) if ($i ~ /^[0-9.]+$/) { s[i] += $i; has[i] = 1; r = 1 }
       k += r }
     END { printf "total"
@@ -45,16 +51,54 @@ spend_total() {
 
 # spend_text <cost.tsv>...: the spend as one line of text ("" when no session ran), e.g.
 #   $0.4231; tokens: 1,200 in, 3,400 out, 56,000 cache read, 7,800 cache write (2 of 2 agent sessions reported)
+# Each session with no figures is said as it was: its plug-in reads none (an external agent), it was
+# stopped before its CLI printed them, or its CLI printed none.
 spend_text() {
-  spend_total "$@" | awk -F'\t' '
+  local why
+  why="$(awk -F'\t' -v new="${SPEND_NEW:-0}" '$1 != "step" && $1 != "total" && NF >= 7 && !(new && $1 ~ /^saved:/) { c[$7]++ }
+    END { printf "%d %d %d", c["none"], c["ended"], c["no"] }' "$@" 2>/dev/null)"
+  spend_total "$@" | awk -F'\t' -v why="$why" '
     function g(v,   s) { s = sprintf("%.0f", v); while (s ~ /[0-9][0-9][0-9][0-9]/) sub(/[0-9][0-9][0-9](,|$)/, ",&", s); return s }
-    { split($7, c, " of "); if (c[2] + 0 == 0) exit
-      if (c[1] + 0 == 0) { print "not reported (the agent\047s CLI gives no figures here)"; exit }
+    function add(k, txt) { if (k > 0) parts = parts (parts == "" ? "" : ", ") k " " txt }
+    { split($7, c, " of "); n = c[2] + 0; if (n == 0) exit
+      split(why, m, " "); parts = ""
+      add(m[1], "whose plug-in reads no spend"); add(m[2], "stopped (time limit or killed) before its CLI reported"); add(m[3], "with no figures from its CLI")
+      if (c[1] + 0 == 0) {
+        if (m[1] == n) print "not recorded (the agent\047s plug-in reads no spend: an external agent\047s is not seen by the kit)"
+        else if (m[2] == n) print "not reported (the session was stopped, at its time limit or killed, before the agent\047s CLI printed its figures)"
+        else if (m[3] == n) print "not reported (the agent\047s CLI printed no figures)"
+        else print "not reported (" parts ")"
+        exit }
       split("in,out,cache read,cache write", w, ","); t = ""
       for (i = 2; i <= 5; i++) if ($i != "-") t = t (t == "" ? "" : ", ") g($i) " " w[i - 1]
-      printf "%s%s%s (%s agent sessions reported)\n", ($6 == "-" ? "dollars not reported" : sprintf("$%.4f", $6)),
-        (t == "" ? "" : "; tokens: "), t, $7 }'
+      printf "%s%s%s (%s agent sessions reported%s)\n", ($6 == "-" ? "dollars not reported" : sprintf("$%.4f", $6)),
+        (t == "" ? "" : "; tokens: "), t, $7, (parts == "" ? "" : "; " parts) }'
 }
+
+# spend_sessions <cost.tsv>...: the session rows of the files (those that exist), each a cost.tsv row:
+# a saved plan's file is in your checkout, so a row that does not read as one is left out.
+# SPEND_MARK=saved: marks each step so (once).
+spend_sessions() {
+  local f files=()
+  for f in "$@"; do [ ! -f "$f" ] || files+=("$f"); done
+  [ "${#files[@]}" -gt 0 ] || return 0
+  awk -F'\t' -v OFS='\t' -v mark="${SPEND_MARK:-}" 'NF == 7 && $1 != "step" && $1 != "total" && $1 ~ /^[A-Za-z0-9:._-]+$/ {
+      for (i = 2; i <= 6; i++) if ($i != "-" && $i !~ /^[0-9]+(\.[0-9]+)?$/) next
+      if ($7 !~ /^(yes|no|ended|none)$/) next
+      if (mark != "" && index($1, mark) != 1) $1 = mark $1
+      print }' "${files[@]}"
+}
+
+# spend_keep <dest> <cost.tsv>...: <dest>, a cost.tsv of the files' sessions, in order, and their total.
+spend_keep() {
+  local d="$1"; shift
+  { echo "$SPEND_HEAD"; spend_sessions "$@"; } > "$d.n" && { cat "$d.n"; spend_total "$d.n"; } > "$d"
+  rm -f "$d.n"; return 0
+}
+
+# spend_seed <saved cost.tsv> <run>: a build of a saved plan: <run>/cost.tsv starts with the plan's
+# sessions, marked saved:, so the ticket's spend covers its planning too.
+spend_seed() { [ ! -f "$1" ] || SPEND_MARK=saved: spend_keep "$2/cost.tsv" "$1"; }
 
 # spend_rows <cost.tsv>: result.tsv's rows: cost_usd, tokens_in, tokens_out, tokens_cache_read,
 # tokens_cache_write ("not reported" where no session said) and cost_sessions ("<k> of <n>").

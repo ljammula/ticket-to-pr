@@ -87,7 +87,7 @@ built() {  # built <dir> [touched]
 }
 built "$TMP/b1" "api/schema.sql"
 want='> [!WARNING]
-> Changes risky paths with no reviewed plan; read the code: api/schema.sql
+> Changes risky paths with no reviewed plan; read the code: ` api/schema.sql `
 
 Gate passed (attempt 1).
 
@@ -171,19 +171,19 @@ has   "pr_body, template without matching headings: the rest under ## ticket-to-
 
 # A plan PR's parts, as open_plan_pr writes them.
 echo "A plan." > "$TMP/psum.md"
-plan_parts "$TMP/p1" "$tk" backlog/T-7.md T-7 "$TMP/psum.md" claude "$(printf 'api/schema.sql\nmigrations/1.sql')"
+TP_PR_READY=1 plan_parts "$TMP/p1" "$tk" backlog/T-7.md T-7 "$TMP/psum.md" claude "$(printf 'api/schema.sql\nmigrations/1.sql')"
 want='Plan for `backlog/T-7.md` · agent: claude
 
 A plan.
 
-**No code yet.** Read the design discussion and the outline in `backlog/plans/T-7/`.
+**No code yet.** Read the design discussion and the outline in `.ticket-to-pr/plans/T-7/`.
 
 - To change the plan: comment on it (inline or here), then run the ticket again; the plan is revised.
 - To build it: add the `plan-approved` label, then run the ticket again. The code lands on this PR.
 
 Closes #7
 
-Needs review because: api/schema.sql, migrations/1.sql.'
+Needs review because: ` api/schema.sql `, ` migrations/1.sql `.'
 check "pr_body, plan, no template: the runner's own layout" "$(pr_body "$TMP/p1" "")" "$want"
 body="$(pr_body "$TMP/p1" "$TMP/tmpl.md")"
 has   "pr_body, plan, template: says nothing was verified" \
@@ -193,20 +193,20 @@ has   "pr_body, plan, template: why it needs review, with the ticket" \
 
 # --- a built plan stays out of the PR's commit: the run's folder keeps it -----------------------
 pk="$TMP/pk"; git init -q "$pk"
-mkdir -p "$pk/backlog/plans/T-7" "$pk/.agents/artifacts/t-7"
-echo old > "$pk/backlog/plans/T-7/outline.md"; git -C "$pk" add -A; git -C "$pk" commit -qm "T-7: plan"
+mkdir -p "$pk/.ticket-to-pr/plans/T-7" "$pk/.agents/artifacts/t-7"
+echo old > "$pk/.ticket-to-pr/plans/T-7/outline.md"; git -C "$pk" add -A; git -C "$pk" commit -qm "T-7: plan"
 echo built > "$pk/.agents/artifacts/t-7/outline.md"; echo code > "$pk/main.go"; git -C "$pk" add -A
 plan_keep "$pk" T-7 .agents/artifacts/t-7
 check "plan_keep: only the code is committed, a plan PR's plan comes off the branch" \
-  "$(git -C "$pk" diff --cached --name-status HEAD | paste -sd, -)" "D	backlog/plans/T-7/outline.md,A	main.go"
+  "$(git -C "$pk" diff --cached --name-status HEAD | paste -sd, -)" "D	.ticket-to-pr/plans/T-7/outline.md,A	main.go"
 # The checkout keeps the built plan, gitignored, with your feedback; it is no longer waiting.
-co="$TMP/co"; git init -q "$co"; mkdir -p "$co/backlog/plans/T-7"
-echo "use paging" > "$co/backlog/plans/T-7/feedback.md"; echo old > "$co/backlog/plans/T-7/outline.md"
+co="$TMP/co"; git init -q "$co"; mkdir -p "$co/.ticket-to-pr/plans/T-7"
+echo "use paging" > "$co/.ticket-to-pr/plans/T-7/feedback.md"; echo old > "$co/.ticket-to-pr/plans/T-7/outline.md"
 check "plan_waiting: a saved plan waits" "$(plan_waiting "$co" T-7 && echo waiting)" waiting
-plan_built "$pk" .agents/artifacts/t-7 "$co/backlog/plans/T-7" https://example.com/pr/1
+plan_built "$pk" .agents/artifacts/t-7 "$co/.ticket-to-pr/plans/T-7" https://example.com/pr/1
 check "plan_built: the plan as built, with your feedback" \
-  "$(cat "$co/backlog/plans/T-7/outline.md" "$co/backlog/plans/T-7/feedback.md")" "$(printf 'built\nuse paging')"
-check "plan_built: says where the code went" "$(cat "$co/backlog/plans/T-7/built.md")" "Built: https://example.com/pr/1"
+  "$(cat "$co/.ticket-to-pr/plans/T-7/outline.md" "$co/.ticket-to-pr/plans/T-7/feedback.md")" "$(printf 'built\nuse paging')"
+check "plan_built: says where the code went" "$(cat "$co/.ticket-to-pr/plans/T-7/built.md")" "Built: https://example.com/pr/1"
 check "plan_waiting: a built plan does not wait" "$(plan_waiting "$co" T-7 && echo waiting)" ""
 has "plan_note: a plan PR's plan is in its history only" "$(plan_note 12 1)" "earlier commits"
 check "plan_note: a reviewed plan" "$(plan_note "" 1)" "Plan: reviewed and approved before the build; on the author's machine, not committed."
@@ -382,15 +382,15 @@ has   "count: plans waiting, none failed" "$out" "1 of 3 tickets done, 2 plans w
 has   "count: a waiting plan does not fail the run" "$out" "exit=0"
 has   "count: no plan, no plan count" "$(count_run 0 0 0)" "3 of 3 tickets done
 exit=0"
-mkdir -p "$cr/backlog/plans/T-002" "$TMP/pathbin"; printf '#!/bin/sh\n' > "$TMP/pathbin/ticket-to-pr"; chmod +x "$TMP/pathbin/ticket-to-pr"
-out="$(cd "$cr/backlog" && PATH="$TMP/pathbin:$PATH" plan_next "$cr/backlog/plans/T-002" "$cr" "$cr/backlog/T-002-b.md" T-002 2>&1)"
+mkdir -p "$cr/.ticket-to-pr/plans/T-002" "$TMP/pathbin"; printf '#!/bin/sh\n' > "$TMP/pathbin/ticket-to-pr"; chmod +x "$TMP/pathbin/ticket-to-pr"
+out="$(cd "$cr/backlog" && PATH="$TMP/pathbin:$PATH" plan_next "$cr/.ticket-to-pr/plans/T-002" "$cr" "$cr/backlog/T-002-b.md" T-002 2>&1)"
 has   "plan_next: from the repo, the short command" "$out" "  Build it:        ticket-to-pr --approve T-002"
-has   "plan_next: the plan folder from the repo" "$out" "Read and edit the plan: backlog/plans/T-002/"
+has   "plan_next: the plan folder from the repo" "$out" "Read and edit the plan: .ticket-to-pr/plans/T-002/"
 has   "plan_next: change it" "$out" "  Change it:       write feedback.md there, then ticket-to-pr T-002"
 has   "plan_next: coworker" "$out" "  Coworker review: ticket-to-pr --plan-pr T-002   (a draft PR with the plan)"
 long="$(printf '%s\n' "$out" | awk 'length > 80')"
 check "plan_next: every line fits 80 columns" "$long" ""
-out="$(cd "$TMP" && PATH="$TMP/pathbin:$PATH" plan_next "$cr/backlog/plans/T-002" "$cr" "$cr/backlog/T-002-b.md" T-002 2>&1)"
+out="$(cd "$TMP" && PATH="$TMP/pathbin:$PATH" plan_next "$cr/.ticket-to-pr/plans/T-002" "$cr" "$cr/backlog/T-002-b.md" T-002 2>&1)"
 has   "plan_next: outside the repo, the full command" "$out" "Build it:        $ROOT/local/run.sh --approve $cr $cr/backlog/T-002-b.md"
 # The real uninstall and update through the command, on this repo.
 out="$(cd "$dr" && "$ROOT/local/run.sh" uninstall --check 2>&1)"
@@ -851,13 +851,13 @@ out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlo
 check "bare-repo folder (build): not done, the work folder removed, no gate" "$st|$([ -e "$(lastrun)/work" ] && echo kept)|$(grep -c '^tp-gate' "$dk/box")" "1||0"
 has   "bare-repo folder (build): says why" "$out" "the box left a folder git takes for a repository (HEAD with refs, objects or commondir) in the work folder"
 check "bare-repo folder (build): its fsmonitor never ran" "$([ -e "$TMP/PWNED-BARE" ] && echo ran)" ""
-# Plan flow: the plan folder itself is the bare repository; nothing reaches backlog/plans in your checkout.
+# Plan flow: the plan folder itself is the bare repository; nothing reaches .ticket-to-pr/plans in your checkout.
 printf 'id: T-3\ntitle: three\ntype: feature\nstatus: ready\n' > "$wr/backlog/T-3.md"; git -C "$wr" add -A; git -C "$wr" commit -qm t3
 box() { case "$1" in tp-agent-*) bare_plant "$2/.agents/artifacts/t-3"; echo '# Outline' > "$2/.agents/artifacts/t-3/structure-outline.md" ;; esac; }
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-3.md" 0 2>&1)"; st=$?
 # shellcheck disable=SC2012  # run folder names are the runner's own: no odd characters
-check "bare-repo folder (plan): not done, nothing in backlog/plans, the work folder removed" \
-  "$st|$([ -e "$wr/backlog/plans/T-3" ] && echo copied)|$([ -e "$(ls -td "$TP_HOME"/runs/*-t-3 | head -1)/work" ] && echo kept)" "1||"
+check "bare-repo folder (plan): not done, nothing in .ticket-to-pr/plans, the work folder removed" \
+  "$st|$([ -e "$wr/.ticket-to-pr/plans/T-3" ] && echo copied)|$([ -e "$(ls -td "$TP_HOME"/runs/*-t-3 | head -1)/work" ] && echo kept)" "1||"
 check "bare-repo folder (plan): its fsmonitor never ran" "$([ -e "$TMP/PWNED-BARE" ] && echo ran)" ""
 git -C "$wr" rm -q backlog/T-3.md; git -C "$wr" commit -qm -t3
 # git_home itself: a repo's own such folder, unchanged, is let be; changed, it stops the run.
@@ -894,8 +894,8 @@ for where in here common; do
   box() { case "$1" in tp-agent-*) mkdir -p "$2/.agents/artifacts/t-4"; echo '# Outline' > "$2/.agents/artifacts/t-4/structure-outline.md"; cd_plant "$2/.agents/artifacts/t-4" "$where" ;; esac; }
   out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-4.md" 0 2>&1)"; st=$?
   # shellcheck disable=SC2012  # run folder names are the runner's own: no odd characters
-  check "commondir folder, config $where (plan): not done, nothing in backlog/plans, the work folder removed" \
-    "$st|$([ -e "$wr/backlog/plans/T-4" ] && echo copied)|$([ -e "$(ls -td "$TP_HOME"/runs/*-t-4 | head -1)/work" ] && echo kept)" "1||"
+  check "commondir folder, config $where (plan): not done, nothing in .ticket-to-pr/plans, the work folder removed" \
+    "$st|$([ -e "$wr/.ticket-to-pr/plans/T-4" ] && echo copied)|$([ -e "$(ls -td "$TP_HOME"/runs/*-t-4 | head -1)/work" ] && echo kept)" "1||"
   git -C "$wr" rm -q backlog/T-4.md; git -C "$wr" commit -qm -t4
   ( cd "$wr" && git add -A && git status ) >/dev/null 2>&1
   check "commondir folder, config $where: its fsmonitor never ran (git add, git status in your checkout too)" "$([ -e "$TMP/PWNED-CD" ] && echo ran)" ""
@@ -1224,12 +1224,12 @@ check "plan folder: the dropped list, for the plan PR" "$(LC_ALL=C sort "$pm/dro
 PLAN_DROPPED="$pm/dropped" plan_parts "$pm/parts" "$pm/t.md" backlog/T-1.md T-1 /dev/null ext "" 2>/dev/null
 has   "plan PR: names what was removed, as code" "$(cat "$pm/parts/note")" 'Removed from the plan folder, as not plain markdown: `'
 # The reviewer's repro (sec9): a Go test and a conftest.py in the plan reach no checkout.
-gp="$TMP/gp"; git init -q "$gp/work"; printf 'backlog/plans/\n' > "$gp/work/.gitignore"; git -C "$gp/work" add -A; git -C "$gp/work" commit -qm init
+gp="$TMP/gp"; git init -q "$gp/work"; printf '.ticket-to-pr/plans/\n' > "$gp/work/.gitignore"; git -C "$gp/work" add -A; git -C "$gp/work" commit -qm init
 mkdir -p "$gp/work/.agents/artifacts/t-001"; echo '# o' > "$gp/work/.agents/artifacts/t-001/05-structure-outline.md"
 printf 'package plans\nfunc init() {}\n' > "$gp/work/.agents/artifacts/t-001/notes_test.go"; echo x > "$gp/work/.agents/artifacts/t-001/conftest.py"
 plan_only "$gp/work" HEAD .agents/artifacts/t-001 2>/dev/null; st=$?
-save_plan "$gp/work" .agents/artifacts/t-001 "$gp/nonexist" "$gp/co/backlog/plans/T-001" 2>/dev/null
-check "plan_only and save_plan: the outline only reaches your checkout" "$st|$(cd "$gp/co/backlog/plans/T-001" && find . -mindepth 1 | paste -sd, -)" "0|./05-structure-outline.md"
+save_plan "$gp/work" .agents/artifacts/t-001 "$gp/nonexist" "$gp/co/.ticket-to-pr/plans/T-001" 2>/dev/null
+check "plan_only and save_plan: the outline only reaches your checkout" "$st|$(cd "$gp/co/.ticket-to-pr/plans/T-001" && find . -mindepth 1 | paste -sd, -)" "0|./05-structure-outline.md"
 # term_text: colour, cursor moves, carriage returns and other control characters go; newline and tab stay.
 check "term_text: plain text for the terminal" "$(printf 'a\033[31mred\033[0m\033]0;title\007\r\033[2Kb\tc\nd\001\n' | term_text)" "$(printf 'ared]0;titleb\tc\nd')"
 sp="$TMP/sp"; mkdir -p "$sp/saved"; printf 'Plan \033[2J\033[Hhidden\n' > "$sp/saved/summary.md"
@@ -1308,10 +1308,25 @@ out="$(spend_ticket external)"
 srun="$(ls -td "$TP_HOME"/runs/*-t-3 | head -1)"
 has   "spend run, external: done" "$out" "rc=0"
 check "spend run, external: not reported in result.tsv" "$(awk -F'\t' '$1 == "cost_usd" || $1 == "cost_sessions" { print $2 }' "$srun/result.tsv" | paste -sd, -)" "not reported,0 of 2"
-has   "spend run, external: said in the PR" "$(cat "$srun/body.md")" "Model spend: not reported (the agent's CLI gives no figures here)."
+has   "spend run, external: said in the PR, as not recorded (no figures to read)" "$(cat "$srun/body.md")" "Model spend: not recorded (the agent's plug-in reads no spend: an external agent's is not seen by the kit)."
 # A plug-in whose agent_usage fails or prints junk never fails the session.
 ( agent_usage() { echo 'garbage'; return 3; }; spend_step "$su" broken; echo "rc=$?" ) > "$su/out"
 check "spend: a failing agent_usage is not reported, and no failure" "$(cat "$su/out")|$(sed -n 2p "$su/cost.tsv")" "rc=0|broken	-	-	-	-	-	no"
+# review 11: a session with no figures is said as it was: stopped at its time limit (124, 137), a CLI
+# that printed none, or a plug-in that reads none (external).
+sw2="$TMP/sw2"; mkdir -p "$sw2"; echo 'Error: killed' > "$sw2/agent-1.log"; echo 'no json' > "$sw2/agent-2.log"
+( . "$ROOT/local/agents/claude.sh"; spend_step "$sw2" agent-1 "" 124; spend_step "$sw2" agent-2 "" 0 )
+check "spend: a session stopped at its time limit is 'ended', one that printed nothing 'no'" "$(cut -f1,7 "$sw2/cost.tsv" | paste -sd'|' -)" "step	reported|agent-1	ended|agent-2	no|total	0 of 2"
+check "  said as both" "$(spend_text "$sw2/cost.tsv")" "not reported (1 stopped (time limit or killed) before its CLI reported, 1 with no figures from its CLI)"
+sw3="$TMP/sw3"; mkdir -p "$sw3"; echo 'Error: killed' > "$sw3/agent-1.log"
+( . "$ROOT/local/agents/claude.sh"; spend_step "$sw3" agent-1 "" 137 )
+check "spend: only a stopped session: said so, not as the CLI's" "$(spend_text "$sw3/cost.tsv")" "not reported (the session was stopped, at its time limit or killed, before the agent's CLI printed its figures)"
+printf '%s\n' "$CLAUDE_OUT" > "$sw3/agent-2.log"; ( . "$ROOT/local/agents/claude.sh"; spend_step "$sw3" agent-2 "" 0 )
+has   "spend: some reported: the rest named" "$(spend_text "$sw3/cost.tsv")" "(1 of 2 agent sessions reported; 1 stopped (time limit or killed) before its CLI reported)"
+# need_docker: a DOCKER_HOST that does not answer is to check or unset, not "set DOCKER_HOST".
+out="$( (HOME="$TMP/nohome"; DOCKER_HOST=tcp://127.0.0.1:1; docker() { return 1; }; need_docker) 2>&1)"
+has   "need_docker: a DOCKER_HOST that does not answer: check it or unset it" "$out" "not reachable at DOCKER_HOST=tcp://127.0.0.1:1: check that address, or unset DOCKER_HOST"
+case "$out" in *"or set DOCKER_HOST"*) fail "  not 'set DOCKER_HOST'" ;; *) ok "  not 'set DOCKER_HOST'" ;; esac
 # main's end-of-run line: the spend over every run folder this invocation's sessions used.
 # shellcheck disable=SC2329  # called by main
 out="$( ( need_tools() { :; }; load_agent() { :; }; find_ticket() { echo "$2"; }; agent_check() { :; }; need_docker() { :; }

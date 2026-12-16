@@ -65,6 +65,26 @@ code_span() {
   printf '%s %s %s' "$f" "$1" "$f"
 }
 
+# code_list [words]: names on stdin, one a line, as "`a`, `b`" (code_span each). With words, a line
+# holding a space is the runner's own words (paths the runner kept have none): text, through defuse.
+code_list() {
+  local l n=0
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    [ "$n" = 0 ] || printf ', '; n=$((n + 1))
+    case "${1:-}|$l" in words\|*' '*) printf '%s' "$l" | defuse ;; *) code_span "$l" ;; esac
+  done
+}
+
+# pr_draft_note: the first lines of a PR the runner opens as a draft (TP_PR_READY=1: ready, nothing).
+# Its CI should hold back what needs secrets or the open network until a person has read the change.
+pr_draft_note() {
+  [ "${TP_PR_READY:-0}" = 1 ] && return 0
+  echo "> [!NOTE]"
+  echo "> Opened as a draft by ticket-to-pr: a person marks it ready for review after reading the change. Until then, CI that holds secrets or reaches the open network should not run its code."
+  echo
+}
+
 # defuse: lines of plain markdown (warnings that name the change's files) with no HTML ("<" as an
 # entity) and no @mention (a zero-width space after each @).
 defuse() { sed -e 's/</\&lt;/g' -e "s/@/@$(printf '\342\200\213')/g"; }

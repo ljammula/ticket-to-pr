@@ -73,15 +73,16 @@ doctor` prints the same steps.
    `backlog/T-001-short-name.md`, fill it in, set `status: ready`.
 2. From the repo: `ticket-to-pr T-001`. On Actions: **Actions > Ticket to PR > Run workflow**, or
    `gh workflow run ticket.yml -f ticket=backlog/T-001-short-name.md -f agent=claude`.
-3. Review the PR.
+3. Review the PR. It opens as a draft: mark it ready for review once you have read it, so the repo's CI that holds
+   secrets runs the agent's code only after that ([CI and drafts](local/README.md#ci-and-drafts)).
 
 Options: `--agent claude|codex|copilot|opencode|external` (default `claude`, or `TP_AGENT`; `opencode` runs on a
 model you serve yourself, `external` waits for any agent outside the box), `--model <name>` (default: the
 agent's own; on Actions the **model** field), `--no-pr`. All options, settings and run output:
 [local/README.md](local/README.md#run-tickets).
 
-**Plans.** Every ticket is planned first, unless it says `plan: skip`. The plan waits in `backlog/plans/<id>/`
-(gitignored: a PR carries code, never a plan). You approve it, revise it or send it to a coworker; `plan: auto`
+**Plans.** Every ticket is planned first, unless it says `plan: skip`. The plan waits in `.ticket-to-pr/plans/<id>/`
+(gitignored: a PR carries code, never a plan; a dot folder, so no test runner collects its markdown). You approve it, revise it or send it to a coworker; `plan: auto`
 builds without waiting. See [Plan before code](local/README.md#plan-before-code). Planning runs on the Mac only.
 
 **From your agent's terminal.** `get.sh --local` links the `ticket-to-pr` skill into `~/.claude/skills`,

@@ -121,9 +121,16 @@ box() {
     else echo '// b' >> "$2/a.go"; fi ;;
   esac; return 0
 }
+# shellcheck disable=SC2329  # called by spend_step: each session reports $0.01 and 110 tokens
+agent_usage() { printf '100\t10\t0\t0\t0.01\n'; }
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-5.md" 0 2>&1)"; st=$?
 check "plan-paths emptied by the agent: the plan still waits for review, one session only" "$st|$(grep -c '^tp-agent' "$TMP/boxes")" "2|1"
 has   "  naming the risky path" "$out" "PLAN READY T-5: it needs your review (a.go)"
+# review 11: the plan waits in .ticket-to-pr/plans/ (a dot folder no test runner collects), not backlog/,
+# with what planning cost.
+check "  the plan waits in .ticket-to-pr/plans/T-5, nothing in backlog/plans" \
+  "$([ -f "$lk/.ticket-to-pr/plans/T-5/structure-outline.md" ] && echo saved)|$([ -e "$lk/backlog/plans" ] && echo old)" "saved|"
+check "  with the planning session's spend" "$(cut -f1,6,7 "$lk/.ticket-to-pr/plans/T-5/cost.tsv" | paste -sd'|' -)" "step	usd	reported|plan	0.010000	yes|total	0.010000	1 of 1"
 # review 10: --approve builds the waiting plan; a test file the build leaves in the plan folder
 # reaches neither the gate nor red on base, as the commit leaves the plan out.
 : > "$TMP/boxes"
@@ -138,11 +145,81 @@ out="$(PLAN_APPROVE=1 PLAN_TO_PR=0 RED_ON_BASE=warn; work_ticket ext "$lk" "$lk/
 check "--approve: built in one session" "$st|$(grep -c '^tp-agent' "$TMP/boxes")" "0|1"
 check "  the gate and red on base never see the plan folder" "$(grep -c '^plan folder' "$TMP/boxes")" 0
 has   "  red on base judges the commit: no test changed" "$out" "red on base: none"
+# review 11: the build's spend covers the plan's session, run earlier in another run folder.
+# shellcheck disable=SC2012  # run folder names are the runner's own
+ar="$(ls -td "$TP_HOME"/runs/*-t-5 | head -1)"
+check "--approve: cost.tsv starts with the plan's session, marked saved:" "$(cut -f1,6,7 "$ar/cost.tsv" | paste -sd'|' -)" \
+  "step	usd	reported|saved:plan	0.010000	yes|agent-1	0.010000	yes|total	0.020000	2 of 2"
+check "  result.tsv covers the whole ticket" "$(awk -F'\t' '$1 == "cost_usd" || $1 == "cost_sessions" { print $2 }' "$ar/result.tsv" | paste -sd, -)" "0.020000,2 of 2"
+has   "  and so does the PR's spend line" "$(cat "$ar/body.md")" "Model spend: \$0.0200; tokens: 200 in, 20 out, 0 cache read, 0 cache write (2 of 2 agent sessions reported)."
+check "  the plan's cost.tsv never reaches the agent's work folder" "$(find "$ar/work" -name cost.tsv | wc -l | tr -d ' ')" "0"
+check "  the built plan keeps the ticket's spend" "$(tail -1 "$lk/.ticket-to-pr/plans/T-5/cost.tsv" | cut -f7)" "2 of 2"
+# main's end-of-run line counts only the sessions this run started.
+out="$( (need_tools() { :; }; load_agent() { :; }; find_ticket() { echo "$2"; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
+  work_ticket() { SPEND_RUNS="$ar"$'\n'; }; main --no-pr "$lk" T-5) 2>&1)"
+has   "main: the end line leaves out the saved plan's session" "$out" "model spend: \$0.0100; tokens: 100 in, 10 out, 0 cache read, 0 cache write (1 of 1 agent sessions reported)"
+unset -f agent_usage
 # A ticket that is not committed (a local kit's backlog) runs only at status: ready too.
 printf 'id: T-6\ntitle: six\ntype: feature\nstatus: done\nplan: skip\n' > "$lk/backlog/T-6.md"; : > "$TMP/boxes"
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-6.md" 0 2>&1)"; st=$?
 check "a local ticket at status: done: not run, no box" "$st|$(wc -l < "$TMP/boxes" | tr -d ' ')" "1|0"
 has   "  says why" "$out" "backlog/T-6.md is not status: ready"
+
+# --- review 11: the names the planning agent lists (.ticket-plan-files) reach your terminal and the plan
+# PR as plain text: a line that is no plain path is dropped (and makes the plan wait), the rest are code.
+printf 'id: T-7\ntitle: seven\ntype: feature\nstatus: ready\nplan: auto\n' > "$lk/backlog/T-7.md"
+echo 'migrations/*' > "$lk/.ticket-to-pr/plan-paths"
+box() {
+  case "$1" in tp-agent-*)
+    mkdir -p "$2/.agents/artifacts/t-7"; echo '# Outline' > "$2/.agents/artifacts/t-7/structure-outline.md"
+    printf 'migrations/2.sql\nmigrations/1.sql\033]52;c;eA==\a\033[1A<!-- hidden -->@security-team\n-rf\n../x\n' > "$2/.ticket-plan-files" ;;
+  esac; return 0
+}
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-7.md" 0 2>&1)"; st=$?
+check "plan files with escapes and HTML: the plan waits" "$st" 2
+has   "  naming the plain path and the odd lines" "$out" "PLAN READY T-7: it needs your review (migrations/2.sql, the plan's file list has 3 line(s) that are not plain repository paths)"
+check "  no escape reaches the terminal" "$(printf '%s' "$out" | grep -c "$(printf '\033')")" 0
+rm -rf "$lk/.ticket-to-pr/plans/T-7"
+# shellcheck disable=SC2329  # called by work_ticket
+gh() {
+  local a prev=""; echo "gh $*" >> "$TMP/gh.log"
+  case "$1 $2" in "pr create") for a; do [ "$prev" != --body-file ] || cp "$a" "$TMP/pr-body.md"; prev="$a"; done; echo https://github.com/o/r/pull/9 ;; "repo view") echo o/r ;; esac
+  return 0
+}
+: > "$TMP/gh.log"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=1; work_ticket ext "$lk" "$lk/backlog/T-7.md" 1 2>&1)"; st=$?
+check "plan PR: opened, a draft" "$st|$(grep -c '^gh pr create --draft ' "$TMP/gh.log")" "2|1"
+check "  why it waits: the path as code, the runner's words as text" "$(grep '^Needs review' "$TMP/pr-body.md")" \
+  "Needs review because: \` migrations/2.sql \`, the plan's file list has 3 line(s) that are not plain repository paths."
+hasnt "  no HTML comment in the body" "$(cat "$TMP/pr-body.md")" "<!--"
+hasnt "  no mention" "$(cat "$TMP/pr-body.md")" "@security"
+check "  its first line says it is a draft a person marks ready" "$(head -2 "$TMP/pr-body.md" | tail -1 | cut -c1-60)" "> Opened as a draft by ticket-to-pr: a person marks it ready"
+check "  what planning cost stays in your checkout, nothing else" "$(cd "$lk/.ticket-to-pr/plans/T-7" && find . -type f)" "./cost.tsv"
+check "  a folder with only cost.tsv is no waiting plan" "$(plan_waiting "$lk" T-7 && echo waiting)" ""
+
+# Build PRs open as drafts too, with that first line; TP_PR_READY=1 opens them ready, as before.
+printf 'id: T-8\ntitle: eight\ntype: chore\nstatus: ready\nplan: skip\n' > "$lk/backlog/T-8.md"
+box() { case "$1" in tp-agent-*) echo "// $RANDOM" >> "$2/a.go" ;; esac; return 0; }
+: > "$TMP/gh.log"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-8.md" 1 2>&1)"; st=$?
+check "build PR: a draft" "$st|$(grep -c '^gh pr create --draft ' "$TMP/gh.log")" "0|1"
+check "  whose first line says a person marks it ready" "$(head -1 "$TMP/pr-body.md")" "> [!NOTE]"
+: > "$TMP/gh.log"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0 TP_PR_READY=1 work_ticket ext "$lk" "$lk/backlog/T-8.md" 1 2>&1)"; st=$?
+check "TP_PR_READY=1: a ready PR, as before" "$st|$(grep -c '^gh pr create --base ' "$TMP/gh.log")" "0|1"
+hasnt "  with no draft line" "$(cat "$TMP/pr-body.md")" "Opened as a draft"
+gh() { echo "gh $*" >> "$TMP/gh.log"; case "$1 $2" in "pr create") echo "draft PRs are not supported" >&2; return 1 ;; esac; return 0; }
+: > "$TMP/gh.log"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-8.md" 1 2>&1)"; st=$?
+check "a repo with no draft PRs: not done, no ready PR behind your back" "$st|$(grep -c '^gh pr create' "$TMP/gh.log")" "1|1"
+has   "  says how to open ready PRs" "$out" "TP_PR_READY=1 opens them ready"
+
+# A plan still waiting in backlog/plans/ (where plans waited before) moves to .ticket-to-pr/plans/.
+printf 'id: T-9\ntitle: nine\ntype: feature\nstatus: ready\n' > "$lk/backlog/T-9.md"
+mkdir -p "$lk/backlog/plans/T-9"; echo '# Outline' > "$lk/backlog/plans/T-9/05-structure-outline.md"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-9.md" 0 2>&1)"; st=$?
+check "an old waiting plan: moved, still waiting" "$st|$([ -f "$lk/.ticket-to-pr/plans/T-9/05-structure-outline.md" ] && echo moved)|$([ -e "$lk/backlog/plans" ] && echo left)" "2|moved|"
+has   "  and says so" "$out" "moved the plan waiting in backlog/plans/T-9 to .ticket-to-pr/plans/T-9"
 
 # --- base_branch: origin/HEAD unset (git remote add, not clone): origin is asked -----------------
 to="$TMP/trunk.git"; git init -q --bare "$to"; git -C "$to" symbolic-ref HEAD refs/heads/trunk

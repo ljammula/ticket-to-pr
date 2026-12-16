@@ -256,6 +256,26 @@ check "uninstall keeps .ticket-to-pr/ settings" "$(cat "$d/.ticket-to-pr/memory"
 check "uninstall keeps tickets" "$([ -f "$d/backlog/T-001-x.md" ] && echo yes)" "yes"
 check "  but removes the kit's ticket template" "$([ -e "$d/backlog/TEMPLATE.md" ] && echo there)" ""
 
+# review 11: a make gate whose only edit is MAKE_TARGETS is the repo's own, not the kit's copy.
+d="$(repo un-targets 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
+install "$d" >/dev/null
+has   "a make gate records the targets it was installed with" "$(cat "$d/scripts/check.sh")" '# installed with MAKE_TARGETS="check test"'
+sed -i.bak 's/^MAKE_TARGETS=.*/MAKE_TARGETS="test"/' "$d/scripts/check.sh"; rm -f "$d/scripts/check.sh.bak"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+has   "uninstall keeps a gate whose MAKE_TARGETS was edited" "$out" "kept      scripts/check.sh"
+check "  as edited" "$(targets_of "$d")" "test"
+# An install from before the record: judged by its own targets, as before.
+d="$(repo un-oldgate 'test:\n\ttrue\n' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
+install "$d" >/dev/null; grep -v '^# installed with MAKE_TARGETS=' "$d/scripts/check.sh" > "$d/c" && mv "$d/c" "$d/scripts/check.sh"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+has   "uninstall: an older install's unedited gate goes" "$out" "removed   scripts/check.sh"
+# A local kit's make gate: the same.
+d="$(repo lk-targets 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; "$ROOT/install.sh" --local "$d" >/dev/null 2>&1
+sed -i.bak 's/^MAKE_TARGETS=.*/MAKE_TARGETS="check"/' "$d/.ticket-to-pr/kit/scripts/check.sh"; rm -f "$d/.ticket-to-pr/kit/scripts/check.sh.bak"
+has   "local kit: uninstall keeps a gate whose MAKE_TARGETS was edited" "$("$ROOT/install.sh" --uninstall "$d" 2>&1)" "kept      .ticket-to-pr/kit/scripts/check.sh"
+# Waiting plans live in .ticket-to-pr/plans/, which the committed kit's .gitignore lists.
+has   "a committed kit ignores .ticket-to-pr/plans/" "$(cat "$TMP/un-targets/.gitignore" 2>/dev/null; d="$(repo ig-plans 'test:\n\ttrue\n' go.mod)"; install "$d" >/dev/null; cat "$d/.gitignore")" ".ticket-to-pr/plans/"
+
 # --check changes nothing.
 d="$(repo un-check 'test:\n\ttrue\n' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
 install "$d" >/dev/null; git -C "$d" add -A; git -C "$d" commit -qm installed

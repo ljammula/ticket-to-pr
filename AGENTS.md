@@ -23,7 +23,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `install.sh` | Install (`--local`, `--commit`, `--stack`), refresh (`--update`), health check (`--update --check`), removal (`--uninstall`) | people and agents |
 | `local/run.sh`, `local/live.sh` | The local runner (the Mac is the main runner) and tests that need keys; `local/vendor/rpi/` is HumanLayer's [rpi](https://github.com/humanlayer/skills) skill (MIT, pinned in `SOURCE`), which the agent plans with | people |
 | `local/lib/box.sh`, `guard.sh`, `kit.sh`, `prbody.sh`, `doctor.sh` | The container and its settings; what a change may not do; the local kit (the repo's ignored `.ticket-to-pr/kit/`, copied into each clone, kept out of the commit); PR bodies poured into the repo's PR template; `ticket-to-pr doctor` | `run.sh` |
-| `local/lib/plan.sh` | Planning: when a ticket gets a plan, where it waits, the coworker's draft PR | `run.sh` |
+| `local/lib/plan.sh` | Planning: when a ticket gets a plan, where it waits (`.ticket-to-pr/plans/<id>/`, with its spend), the agent's file list kept to plain paths, the coworker's draft PR | `run.sh` |
 | `local/lib/gomod.sh` | Private Go modules: the Mac downloads what the default branch's `go.mod` needs and the container loads it into its cache; no credential enters the container | `run.sh` |
 | `local/agents/<name>.sh` | One file per agent; the contract is in [`local/agents/README.md`](local/agents/README.md) | `run.sh --agent` |
 | `local/Dockerfile` | The container image; changing it needs `run.sh --rebuild` on every Mac | `run.sh` |
@@ -31,7 +31,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `tests/gates.sh` | The guard's refusals and warnings and red on base, on throwaway repos (`--live`: red on base in the container) | `lint.yml`, you |
 | `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `lint.yml`, you |
 | `local/lib/redbase.sh` | Red on base: the change's tests must fail on the base commit | `run.sh` |
-| `local/lib/spend.sh` | Model spend per run: each agent session's tokens and dollars where the CLI reports them, in `cost.tsv`, `result.tsv` and the PR's details; tracked, never limited | `run.sh`, `eval/score.sh` |
+| `local/lib/spend.sh` | Model spend per run: each agent session's tokens and dollars where the CLI reports them, in `cost.tsv`, `result.tsv` and the PR's details (a reviewed plan's sessions included, marked `saved:`); why a session has none; tracked, never limited | `run.sh`, `eval/score.sh` |
 | `eval/` | Factory against a bare agent on tasks mined from a repo's history, scored on the commit's hidden tests | you |
 | `examples/<name>/`, `tests/examples.sh` | Tiny example repos, one per shape the kit must handle, each with an `expect` file; the test installs the kit into a copy of each, checks `expect`, runs the gate (`--box`: in the runner's container) | `lint.yml`, you |
 

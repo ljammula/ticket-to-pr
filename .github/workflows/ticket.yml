@@ -313,6 +313,7 @@ jobs:
         # Runs no code from the change: apply, commit (hooks off), push, open the PR.
         env:
           GH_TOKEN: ${{ secrets.TICKET_BOT_TOKEN }}
+          TP_PR_READY: ${{ vars.TP_PR_READY }}
         run: |
           git apply --index --binary "$RUNNER_TEMP/change/change.patch"
           sed -i -E 's/^status:[[:space:]]*ready/status: in-review/' "$TICKET"
@@ -322,6 +323,13 @@ jobs:
           git -c core.hooksPath=/dev/null push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
           summary="$RUNNER_TEMP/change/summary.md"
           {
+            # A draft (the repo variable TP_PR_READY=1: ready): the repo's CI with secrets runs the
+            # change's code only once a person has read it and marked the PR ready.
+            if [ "$TP_PR_READY" != 1 ]; then
+              echo "> [!NOTE]"
+              echo "> Opened as a draft by ticket-to-pr: a person marks it ready for review after reading the change. Until then, CI that holds secrets or reaches the open network should not run its code."
+              echo
+            fi
             echo "Ticket: \`${TICKET}\` · agent: ${AGENT}${MODEL:+ · model: ${MODEL}}"
             echo
             if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
@@ -347,7 +355,8 @@ jobs:
             echo "---"
             echo "Gate \`scripts/check.sh\` passed before this PR was opened: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } > "$RUNNER_TEMP/body.md"
-          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+          draft=(--draft); [ "$TP_PR_READY" != 1 ] || draft=()
+          gh pr create "${draft[@]}" --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
             --title "${TID}: ${TITLE}" --body-file "$RUNNER_TEMP/body.md"
           # The gate job passed on this exact tree: mark the commit, so a PR check can skip a second full run.
           gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/$(git rev-parse HEAD)" -f state=success -f context=ticket-gate \

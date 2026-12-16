@@ -54,7 +54,14 @@ It never overwrites a file that exists. It:
   (never replacing a folder of that name);
 - adds `scripts/check.sh` (the gate), `AGENTS.md`, `CLAUDE.md` (on Actions or with Claude as reviewer),
   `docs/engineering-standards.md`, the `tdd` and `before-done` skills in `.claude/`, `backlog/` with
-  the ticket template, and `.gitignore` lines (scratch files, `backlog/plans/`).
+  the ticket template, and `.gitignore` lines (scratch files, `.ticket-to-pr/plans/` where plans wait, and
+  `backlog/plans/`, where they waited before). A make gate's `scripts/check.sh` records the targets it was installed
+  with, so uninstall keeps one whose `MAKE_TARGETS` you edited.
+
+The runner (and the Actions path) opens its PRs as drafts, for a person to mark ready after reading the change:
+make the repo's CI jobs that hold secrets or run the change's code on the open network skip drafts
+(`if: github.event.pull_request.draft == false`, with `ready_for_review` among the `pull_request` types; see
+[local/README.md](local/README.md#ci-and-drafts)). The kit's `ci.yml` gate and `claude-review.yml` already do.
 
 ## 2. Make `scripts/check.sh` the repo's real gate
 
