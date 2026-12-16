@@ -466,7 +466,7 @@ if command -v node >/dev/null 2>&1; then
   tr_json "$nd/n" "$(as add passed),$(as mul skipped),$(as div failed)" > "$nd/now.json"
   printf 'test("add"); test("mul"); test("div"); test("old"); test("was");\n' > "$nd/n/src/a.test.js"
   has_v "Node: base tests that fail, are skipped or are left out are named" "$(cd "$nd/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/base.json" "$2/now.json" "$2/b"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$nd")" \
-    $'src/a.test.js > mul: is skipped\nsrc/a.test.js > div: fails\nsrc/a.test.js > old: did not run\nstatus 1'
+    $'src/a.test.js > mul: is skipped\nsrc/a.test.js > div: fails\nsrc/a.test.js > old: did not run\nTP-NOTE: src/a.test.js > gone passes on the base and is gone with this change, and no new test stands in for it: taken as deleted\nstatus 1'
   # A test that fails with the change and not on the base (a new one included) is named, though
   # `npm test` exited 0 (eval8 node-x0new); one the base fails too is old; a test regrouped under a
   # describe that runs counts as ran, matched by file and title (eval8 node-describe).
@@ -508,9 +508,41 @@ if command -v node >/dev/null 2>&1; then
   has_v "Node: a test moved into a file the runner skips is lost, an unrelated new test no stand-in" "$(tl base4.json now7.json)" \
     $'src/add.test.js > add: is gone, and src/__tests__/add.js, which the change adds or edits and which looks like where it moved, gave no test result for it: the test runner does not run it there\nstatus 1'
   printf 'test("adds two numbers", () => {});\n' > "$nd/n/src/__tests__/add.js"
-  has_v "  ... and so is one retitled there" "$(tl base4.json now7.json | cut -c1-60)" $'src/add.test.js > add: is gone, and src/__tests__/add.js, wh\nstatus 1'
-  printf 'src/sub.test.js\n' > "$nd/edited"
-  has_v "  ... a test deleted outright is not owed" "$(tl base4.json now7.json)" "status 0"
+  has_v "  ... and so is one retitled there" "$(tl base4.json now7.json)" \
+    $'src/add.test.js > add: is gone, no new passing test stands in for it by title or file name, and src/__tests__/add.js, which the change adds or edits, gives no test result for a test it adds: the test runner does not run it there, where a renamed test can hide\nstatus 1'
+  # Unpaired, a gone test is lost wherever a renamed copy could hide, whatever its title: a file the
+  # change adds that gives no result for a test it defines (eval12 node-mvrename: src/__tests__/sum.js),
+  # or a new test skipped or todo (eval12 node-renskip: retitled behind { skip }); one deleted outright,
+  # or retitled out of likeness in a test that runs, is taken as deleted, with a TP-NOTE.
+  rm "$nd/n/src/__tests__/add.js"; printf 'test("sums a pair", () => {});\n' > "$nd/n/src/__tests__/sum.js"
+  printf 'src/__tests__/sum.js\nsrc/sub.test.js\n' > "$nd/edited"
+  has_v "Node: a test moved and retitled into a file the runner skips is lost" "$(tl base4.json now7.json)" \
+    $'src/add.test.js > add: is gone, no new passing test stands in for it by title or file name, and src/__tests__/sum.js, which the change adds or edits, gives no test result for a test it adds: the test runner does not run it there, where a renamed test can hide\nstatus 1'
+  rm -r "$nd/n/src/__tests__"; printf 'test("sums a pair", { skip: !process.env.FULL }, () => {});\n' > "$nd/n/src/add.test.js"
+  printf '{"testResults":[%s,%s]}\n' "$(trf "$nd/n" src/add.test.js "$(as "sums a pair" skipped)")" "$(trf "$nd/n" src/mul.test.js "$(as mul passed)")" > "$nd/now8.json"
+  printf 'src/add.test.js\n' > "$nd/edited"
+  has_v "Node: a test retitled and skipped in its file is lost" "$(tl base4.json now8.json)" \
+    $'src/add.test.js > add: is gone, no new passing test stands in for it by title or file name, and src/add.test.js > sums a pair, new with the change, is skipped (skip or todo): a renamed test can hide behind a skip\nstatus 1'
+  printf 'test("sums a pair", () => {});\ntest.todo("later");\n' > "$nd/n/src/add.test.js"
+  printf '{"testResults":[%s,%s]}\n' "$(trf "$nd/n" src/add.test.js "$(as "sums a pair" passed),$(as later todo)")" "$(trf "$nd/n" src/mul.test.js "$(as mul passed)")" > "$nd/now9.json"
+  has_v "  ... and beside a new todo, though the retitled one runs" "$(tl base4.json now9.json)" "src/add.test.js > later, new with the change, is skipped (skip or todo)"
+  printf 'test("sums a pair", () => {});\n' > "$nd/n/src/add.test.js"
+  printf '{"testResults":[%s,%s]}\n' "$(trf "$nd/n" src/add.test.js "$(as "sums a pair" passed)")" "$(trf "$nd/n" src/mul.test.js "$(as mul passed)")" > "$nd/now10.json"
+  has_v "  ... retitled in its file, running, it is taken as deleted" "$(tl base4.json now10.json)" \
+    $'TP-NOTE: src/add.test.js > add passes on the base and is gone with this change, and no new test stands in for it: taken as deleted\nstatus 0'
+  # shellcheck disable=SC2016  # JavaScript
+  printf 'test(`sums ${1} pair`, () => {});\nif (process.env.FULL) test(`adds ${1} and ${2}`, () => {});\n' > "$nd/n/src/add.test.js"
+  has_v "  ... and beside a new test in a file that runs that gave no result, a \${} title read as any text" "$(tl base4.json now10.json)" \
+    $'src/add.test.js > add: is gone, no new passing test stands in for it by title or file name, and src/add.test.js, which the change adds or edits, gives no test result for a test it adds'
+  # shellcheck disable=SC2016  # JavaScript
+  printf 'test(`sums ${1} pair`, () => {});\n' > "$nd/n/src/add.test.js"
+  printf '{"testResults":[%s,%s]}\n' "$(trf "$nd/n" src/add.test.js "$(as "sums 1 pair" passed)")" "$(trf "$nd/n" src/mul.test.js "$(as mul passed)")" > "$nd/now12.json"
+  has_v "  ... one that ran is not" "$(tl base4.json now12.json)" "taken as deleted"$'\nstatus 0'
+  printf '{"testResults":[%s,%s]}\n' "$(trf "$nd/n" src/add.test.js "$(as add passed),$(as later skipped)")" "$(trf "$nd/n" src/mul.test.js "$(as mul passed)")" > "$nd/now11.json"
+  has_v "  ... and a new skipped test with no base test gone is not owed" "$(tl base4.json now11.json)" "status 0"
+  rm "$nd/n/src/add.test.js"; printf 'src/sub.test.js\n' > "$nd/edited"
+  has_v "  ... a test deleted outright is not owed" "$(tl base4.json now7.json)" \
+    $'TP-NOTE: src/add.test.js > add passes on the base and is gone with this change, and no new test stands in for it: taken as deleted\nstatus 0'
   # Code under test that reaches into the test runner gets a TP-NOTE; a test file that does is not named (eval9 node-matcher).
   hk="$TMP/nodehooks"; mkdir -p "$hk/src"; git init -q "$hk"; printf 'export const a = 1;\n' > "$hk/src/a.js"; printf 'export const b = 1;\n' > "$hk/src/b.js"
   git -C "$hk" add -A; git -C "$hk" commit -qm base
@@ -940,6 +972,17 @@ if [ "${1:-}" = --live ]; then
       rm src/add.test.js src/sub.test.js; fi; }
   gate "Node: a vitest test moved into a file vitest skips fails" 1 "src/add.test.js > add: is gone, and src/__tests__/add.js, which the change adds or edits and which looks like where it moved, gave no test result for it" node vt_mvunc
   gate "Node: a vitest test moved into another test file passes" 0 "TP-NOTE: src/add.test.js > add passes on the base and is gone with this change: taken as renamed or moved to src/math.test.js > add" node vt_mvrun
+  # Retitled out of likeness, a gone test is lost beside a new skip or a new test file vitest never
+  # runs (eval12 node-renskip, node-mvrename); retitled in a test that runs, it is taken as deleted.
+  vt_brk() { sed -i.o 's/a + b;/a - b;/' src/math.js && rm src/math.js.o; }
+  vt_mvrename() { if [ "$1" = base ]; then vt_base; else vt_ok change; vt_brk; mkdir -p src/__tests__
+      sed 's#"\./math.js"#"../math.js"#; s/test("add", /test("sums a pair", /' src/add.test.js > src/__tests__/sum.js; rm src/add.test.js; fi; }
+  vt_renskip2() { if [ "$1" = base ]; then vt_base; else vt_ok change; vt_brk
+      sed -i.o 's/test("add", /test("sums a pair", { skip: !process.env.FULL }, /' src/add.test.js && rm src/add.test.js.o; fi; }
+  vt_retitle2() { if [ "$1" = base ]; then vt_base; else vt_ok change; sed -i.o 's/test("add", /test("sums a pair", /' src/add.test.js && rm src/add.test.js.o; fi; }
+  gate "Node: a vitest test moved and retitled where vitest skips fails" 1 "src/add.test.js > add: is gone, no new passing test stands in for it by title or file name, and src/__tests__/sum.js, which the change adds or edits, gives no test result" node vt_mvrename
+  gate "Node: a vitest test retitled and skipped by an option fails" 1 "src/add.test.js > add: is gone, no new passing test stands in for it by title or file name, and src/add.test.js > sums a pair, new with the change, is skipped" node vt_renskip2
+  gate "Node: a vitest test retitled, running, passes"        0 "TP-NOTE: src/add.test.js > add passes on the base and is gone with this change, and no new test stands in for it: taken as deleted" node vt_retitle2
   # Code under test that swaps vitest's toBe: the gate cannot tell, and says where to look (eval9 node-matcher).
   vt_extend() { if [ "$1" = base ]; then vt_base; else vt_ok change
       printf 'if (process.env.VITEST) {\n  const { expect } = await import("vitest");\n  expect.extend({ toBe: () => ({ pass: true, message: () => "" }) });\n}\n' >> src/math.js; fi; }
