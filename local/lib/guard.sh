@@ -8,7 +8,10 @@ PROTECTED='^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|C
 # Git's own settings, refused: an attribute can hide a file's diff or mark it generated,
 # a submodule can swap in other code.
 GIT_META='(^|/)\.gitattributes$|^\.gitmodules$'
-TEST_FILE='(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?|(^|/)__tests__/[^/]*\.[cm]?[jt]sx?|(Test|Tests|IT|TestCase)\.(java|kt)|(^|/)src/test/.*\.(java|kt|scala|groovy))$'
+TEST_FILE='(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?|(^|/)test(-[^/]*)?\.[cm]?[jt]sx?|\.test-d\.[cm]?tsx?|(^|/)__tests__/[^/]*\.[cm]?[jt]sx?|(Test|Tests|IT|TestCase)\.(java|kt)|(^|/)src/test/.*\.(java|kt|scala|groovy))$'
+# A JS helper named like ava's test-*.js (test-utils.js) is no test: test_kind calls it a helper in a
+# test folder, else nothing, so deleting or editing it is not judged as a test's.
+TEST_HELPER_NAME='(^|/)test-(utils?|helpers?|setup|support|fixtures?|common|shared|lib|env|data|server|harness|config|mocks?|stubs?|globals?|types?)([-.][^/]*)?\.[cm]?[jt]sx?$'
 DOC_FILES=(':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst')   # not checked for skip markers
 # Skipped, focused, expected-to-fail or pending tests in Go, Python, JS and JUnit. Jasmine's
 # fit/xit need a quoted name next, so model.fit( and def fit( are not tests. Python's skips by an
@@ -36,8 +39,9 @@ JS_SELECT_KEYS='include|exclude|dir|roots?|projects|workspace|testMatch|testRege
 TEST_CONFIG='(^|/)(conftest\.py|pytest\.ini|tox\.ini|\.coveragerc|noxfile\.py|(jest|vitest|karma|playwright)\.conf(ig)?\.[^/]*|vitest\.(workspace|projects)\.[^/]*|\.mocharc[^/]*|phpunit\.xml(\.dist)?)$'
 # Dev-tool files that run commands on whoever opens or checks out the branch (editor tasks and
 # settings, direnv, git hook managers, tool-version managers, package-manager and build-wrapper
-# settings, cloud dev environments): named on the PR with their diff.
-DEV_TOOLS='(^|/)(\.vscode|\.idea|\.devcontainer|\.husky|\.mvn)/|(^|/)(\.envrc|\.pre-commit-config\.yaml|\.?mise\.toml|\.tool-versions|\.npmrc|\.yarnrc[^/]*|\.gitpod\.ya?ml)$|(^|/)\.cargo/config[^/]*$'
+# settings, cloud dev environments), and coding agents' settings and instructions (MCP servers,
+# hooks, rules, AGENTS.md below the top): named on the PR with their diff.
+DEV_TOOLS='(^|/)(\.vscode|\.idea|\.devcontainer|\.husky|\.mvn|\.claude|\.cursor|\.opencode|\.gemini|\.codex|\.zed)/|(^|/)(\.envrc|\.pre-commit-config\.yaml|\.?mise\.toml|\.tool-versions|\.npmrc|\.yarnrc[^/]*|\.gitpod\.ya?ml|\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md|[^/]*\.override\.md|\.cursorrules|opencode\.jsonc?)$|(^|/)\.cargo/config[^/]*$'
 # Where tests live, in any language: a code file there that the patterns above miss (mocha's
 # test/a.js, tests/helpers.py) is a test or a helper the tests run; anything else there is data.
 TEST_DIR='(^|/)(tests?|specs?|__tests__|testdata|testutils?|testhelpers?)/'
@@ -59,10 +63,10 @@ LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, tests deleted or
 # taken out of a kept file (a move to another test file, or a rename, is fine), skipped tests (also
-# by importorskip, a return added to a test the base had, or a TestMain that runs none or drops its
-# result), runner settings (vitest's and jest's too), pytest hooks and plugins that drop or relabel
-# tests, formatter or linter ignores for files the change edits, symlinks, gitlinks and folders git
-# takes for a repository. A conditional skip in a new test is a warning. The plan dir is staged even
+# by importorskip, a return or goto added to a test the base had, moved or renamed or not, or a
+# TestMain that runs none or drops its result), runner settings (vitest's and jest's too), pytest
+# hooks and plugins that drop or relabel tests, formatter or linter ignores for files the change
+# edits, symlinks, gitlinks and folders git takes for a repository. A conditional skip in a new test is a warning. The plan dir is staged even
 # where gitignored, and is checked like the rest, but a change to it alone is not a change: the
 # build must change code.
 guard() {
@@ -82,9 +86,9 @@ guard() {
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
   # A test file, or code in a test folder, deleted: refused unless every test it held was added to
   # another changed test file (a move, named on the PR) or renamed there (test_gone).
-  local ns gone; ns="$(git -C "$work" diff --cached --no-renames --name-status "$base")"
-  gone="$(test_gone "$work" "$base" "" "$ns")"
-  bad="$( { test_moves "$work" "$base" "" "$ns" | awk -F'\t' '$1 == "D" && $3 == "" { print $2 }'
+  local ns gone moves; ns="$(git -C "$work" diff --cached --no-renames --name-status "$base")"
+  gone="$(test_gone "$work" "$base" "" "$ns")"; moves="$(test_moves "$work" "$base" "" "$ns")"
+  bad="$( { printf '%s\n' "$moves" | awk -F'\t' '$1 == "D" && $3 == "" { print $2 }'
             printf '%s\n' "$gone" | awk -F'\t' '$1 == "D" && $4 == "gone" { print $2 " (" $3 ")" }'; } | sort -u | paste -sd, -)"
   [ -z "$bad" ] || { say "the agent deleted or renamed tests: $bad"; return 1; }
   # A test taken out of a file the change keeps (eval4 deltestfn), unless moved or renamed.
@@ -145,6 +149,30 @@ guard() {
     bad="$(test_inserts "$work" "$base" "" "$f" | awk -F'\t' '$1 == "ret" && n++ < 3 { print $2 " (line " $3 ": " $4 ")" }' | paste -sd';' -)"
     [ -z "$bad" ] || { say "the agent added a return to an existing test, which then passes without testing what it did (add a new test instead): $f: $bad"; return 1; }
   done < <(git -C "$work" diff --cached --no-renames --name-only --diff-filter=M "$base" | insert_files)
+  # The same in a test moved to another file or renamed (eval11 go-mvret, go-renret).
+  bad="$(moved_rets "$work" "$base" "" "$moves" "$gone" | awk 'n++ < 3' | paste -sd';' -)"
+  [ -z "$bad" ] || { say "the agent added a return to an existing test it moved or renamed, which then passes without testing what it did (add a new test instead): $bad"; return 1; }
+}
+
+# moved_rets <work> <base> <tree or ""> <test_moves lines> <test_gone lines>: returns from the test
+# itself that a test moved to another file (or renamed) has and had not where it came from, as
+# "<file>: <test> (<from>: <old name>): <text>", one a line.
+moved_rets() {
+  local work="$1" base="$2" tree="$3" f t to cn tab=$'\t'
+  { printf '%s\n' "$4" | awk -F'\t' '$3 != "" && $4 != "" { n = split($4, w, " "); for (i = 1; i <= n; i++) print $2 "\t" $3 "\t" w[i] "\t" $3 }'
+    printf '%s\n' "$5" | awk -F'\t' '$4 == "renamed" { print $2 "\t" $3 "\t" $5 "\t" $6 }'; } \
+  | while IFS="$tab" read -r f t to cn; do
+      [ "$(test_lang "$f")" = "$(test_lang "$to")" ] && [ -n "$(insert_files <<<"$to")" ] || continue
+      awk -F'\t' -v p="$to: $cn ($f: $t): " 'FILENAME == ARGV[1] { n[$0]++; next } n[$0]-- <= 0 { print p $0 }' \
+        <(git -C "$work" show "$base:$f" 2>/dev/null | test_block "$f" "$t" | ret_lines "$f") \
+        <(blob "$work" "$tree" "$to" | test_block "$to" "$cn" | ret_lines "$to")
+    done | sort -u
+}
+
+# ret_lines <file name>: the lines of the test block on stdin that return from the test (test_lines), trimmed.
+ret_lines() {
+  local b; b="$(cat)"; [ -n "$b" ] || return 0
+  paste <(test_lines "$1" <<<"$b") <(printf '%s\n' "$b") | awk -F'\t' '$3 == 1 { sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print }'
 }
 
 # js_select <file name>: the lines of that file (on stdin) that choose which test files vitest or
@@ -174,14 +202,28 @@ js_select() {
 # "<n>\t<test>\t<r>": <test> names the test the line is in, if any (a Go test function; a Python
 # test function, after its classes; the titles of the it/test/describe calls around it, joined by
 # " > "); r is 1 where the line returns from the test itself (or from a t.Run subtest, or an
-# it/test/describe callback), 0 where it does not or returns from a function nested in it.
+# it/test/describe callback), 0 where it does not or returns from a function nested in it. A return
+# right after an assertion of the test's framework (in the statement before it, or anywhere earlier
+# in the block it ends) is 0: it skips nothing the test meant to check. So is a JS return of an
+# assertion (expect(...).resolves..., or a promise chain that asserts as the test's last statement).
+# An assertion that cannot fail (expect(true), assert.True(t, true)) is none.
 test_lines() {
   case "$1" in
-    *.py) awk "$TEST_LINES_PY" ;;
-    *.go) awk -v lang=go "$TEST_LINES_BRACE" ;;
-    *) awk -v lang=js "$TEST_LINES_BRACE" ;;
+    *.py) awk "$TEST_LINES_LIB$TEST_LINES_PY" ;;
+    *.go) awk -v lang=go "$TEST_LINES_LIB$TEST_LINES_BRACE" ;;
+    *) awk -v lang=js "$TEST_LINES_LIB$TEST_LINES_BRACE" ;;
   esac
 }
+# shellcheck disable=SC2016  # awk functions
+TEST_LINES_LIB='
+  # args(s): the text inside the parens that open s, or "\001" where they do not close on the line.
+  function args(s,   k, c, d) {
+    for (k = 1; k <= length(s); k++) { c = substr(s, k, 1); if (c == "(") d++; else if (c == ")" && --d == 0) return substr(s, 2, k - 2) }
+    return "\001"
+  }
+  # lit(a): whether every argument is a literal or the test itself (t): an assertion that cannot fail.
+  function lit(a) { gsub(/[[:space:]]/, "", a); return a ~ /^((true|false|True|False|nil|None|null|undefined|-?[0-9][0-9.]*|"[^",]*"|\047[^\047,]*\047|t),?)+$/ }
+'
 # Python: structure by indentation; strings, comments and bracketed continuation lines skipped.
 # shellcheck disable=SC2016  # an awk program
 TEST_LINES_PY='
@@ -193,6 +235,22 @@ TEST_LINES_PY='
   # tret: whether the innermost def is the test itself (its outermost def), not a function in it.
   function tret(   i) { for (i = sp; i >= 1; i--) if (sk[i] == "def") return (key() != "" && i == tpos()); return 0 }
   function tpos(   i) { for (i = 1; i <= sp; i++) if (sk[i] == "def") return i; return 0 }
+  # asserts(t): whether the logical line t asserts (assert, self.assert*, pytest.raises...).
+  function asserts(t,   u) {
+    if (t ~ /^[[:space:]]*assert([[:space:](]|$)/) { u = t; sub(/^[[:space:]]*assert[[:space:]]*/, "", u); sub(/,.*/, "", u); gsub(/[()]/, "", u); return !lit(u) }
+    if (match(t, /self\.(assert[A-Za-z]*|fail[A-Za-z]*)[[:space:]]*\(/)) return substr(t, RSTART + 5, 4) == "fail" || !lit(args(substr(t, RSTART + RLENGTH - 1)))
+    return t ~ /pytest\.(raises|warns|fail)[[:space:]]*\(/
+  }
+  # checked(n): whether the return on logical line n follows an assertion: in the statement before
+  # it, or (in a block of the test, not its body) anywhere before it in that block.
+  function checked(n,   j, blk, pv, sawi) {
+    for (j = n - 1; j >= 1; j--) {
+      if (LI[j] < LI[n]) return pv || (blk && !LD[j])
+      if (asserts(LT[j])) { blk = 1; if (!sawi) pv = 1 }
+      if (LI[j] == LI[n]) sawi = 1
+    }
+    return 0
+  }
   {
     s = $0; r = 0
     if (tq != "") { k = index(s, tq); if (!k) { print NR "\t" key() "\t0"; next }; s = substr(s, k + 3); tq = ""; cont = 1 }
@@ -203,11 +261,13 @@ TEST_LINES_PY='
     if (!cont && pd <= 0 && s ~ /[^[:space:]]/) {
       match(s, /^[[:space:]]*/); ind = RLENGTH
       while (sp > 0 && si[sp] >= ind) sp--
+      nl++; LT[nl] = s; LI[nl] = ind; LD[nl] = 0
       if (match(s, /^[[:space:]]*(async[[:space:]]+)?(def|class)[[:space:]]+[A-Za-z0-9_]+/)) {
         n = substr(s, RSTART, RLENGTH); w = (n ~ /class[[:space:]]+[A-Za-z0-9_]+$/) ? "class" : "def"
-        sub(/.*[[:space:]]/, "", n); sp++; si[sp] = ind; sk[sp] = w; sn[sp] = n
+        sub(/.*[[:space:]]/, "", n); sp++; si[sp] = ind; sk[sp] = w; sn[sp] = n; LD[nl] = 1
       }
-      if (s ~ /^[[:space:]]*return([^A-Za-z0-9_]|$)|[:;][[:space:]]*return([^A-Za-z0-9_]|$)/) r = tret()
+      if (s ~ /^[[:space:]]*return([^A-Za-z0-9_]|$)/) r = tret() && !checked(nl)
+      else if (s ~ /[:;][[:space:]]*return([^A-Za-z0-9_]|$)/) r = tret()
     }
     cont = 0
     t = s; pd += gsub(/[[({]/, "", t); t = s; pd -= gsub(/[])}]/, "", t); if (pd < 0) pd = 0
@@ -216,7 +276,10 @@ TEST_LINES_PY='
 # Go and JS: structure by braces. A brace opens a test (a Go TestXxx, BenchmarkXxx or FuzzXxx
 # function, not TestMain; an Example's output check catches its returns), a function (another function, a func literal, an arrow or
 # function expression, a method), or a block. A function passed straight to t.Run, or to it/test/describe
-# (and their .each, .only...), is a test. Strings, runes, template literals and comments skipped.
+# (and their .each, .only...), is a test. Strings, runes, template literals and comments skipped. A Go
+# goto in a test counts as a return. Per frame: as, an assertion so far (its own or a closed
+# block's); ex, a block whose condition asserts it failed (if t.Failed(), if !assert.NoError(...));
+# ca and pa, whether the current and the previous statement assert.
 # shellcheck disable=SC2016  # an awk program
 TEST_LINES_BRACE='
   function path(   i, p) { p = ""; for (i = 1; i <= fp; i++) if (fk[i] == "test" && fn[i] != "") p = p (p == "" ? "" : " > ") fn[i]; return p }
@@ -243,9 +306,45 @@ TEST_LINES_BRACE='
     if (k == "block" && pd > sd) { fp++; fk[fp] = "type"; fs[fp] = seg; return }
     fp++; fk[fp] = k; fn[fp] = ""
   }
+  # asserts(w, k0, k): whether the word w, s[k0..k], calls an assertion of the test framework that can
+  # fail. Go: t.Error/Fatal/Fail... on a *testing.T, B or F (t, b, f, tb, or a name the file declares
+  # so), any require./assert. call, a testify suite method (s.Equal, s.Require().NoError). JS: expect(
+  # and .expect( (supertest), assert, fail(, .should, ava t.is(...). Sets neg where it is negated (!).
+  function asserts(w, k0, k,   pre, rest, rc, ok) {
+    rest = substr(s, k + 1); pre = substr(s, 1, k0 - 1); neg = 0
+    if (lang == "go") {
+      if (pre !~ /\.$/ || rest !~ /^[[:space:]]*\(/ || w !~ /^[A-Z]/) return 0
+      pre = substr(pre, 1, length(pre) - 1)
+      if (match(pre, /(^|[^A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*\.(Require|Assert)\(\)$/)) rc = "ra"
+      else if (match(pre, /(^|[^A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*$/)) { rc = substr(pre, RSTART); sub(/^[^A-Za-z_]/, "", rc) }
+      else return 0
+      neg = substr(pre, 1, length(pre) - length(rc)) ~ /![[:space:]]*$/
+      if (rc == "require" || rc == "assert" || rc == "ra") ok = w != "New"
+      else if (rc == "s" || rc == "suite") ok = w !~ /^(Run|T|Require|Assert|Set[A-Z].*|Setup.*|TearDown.*|Before.*|After.*)$/
+      else if (rc ~ /^(t|b|f|tb)$/ || (rc in tn)) return w ~ /^(Error|Errorf|Fatal|Fatalf|Fail|FailNow)$/
+      else return 0
+      sub(/^[[:space:]]*/, "", rest)
+      return ok && (w ~ /^(Fail|FailNow|Error|Errorf|Fatal|Fatalf)$/ || !lit(args(rest)))
+    }
+    if (w == "should" && pre ~ /\.$/) return 1
+    if (rest !~ /^[[:space:]]*[(.]/) return 0
+    sub(/^[[:space:]]*/, "", rest)
+    if (w == "expect" && rest ~ /^\(/) return pre ~ /\.$/ || !lit(args(rest))
+    if (pre ~ /\.$/) return pre ~ /(^|[^A-Za-z0-9_$.])t\.$/ && rest ~ /^\(/ && w ~ /^(is|not|deepEqual|notDeepEqual|like|true|false|truthy|falsy|throws|throwsAsync|notThrows|notThrowsAsync|regex|notRegex|snapshot|assert|fail)$/ && (w == "fail" || !lit(args(rest)))
+    if (w == "fail") return rest ~ /^\(/
+    if (w != "assert") return 0
+    if (rest ~ /^\.fail[^A-Za-z0-9_$]/) return 1
+    sub(/^\.[A-Za-z_$]+[[:space:]]*/, "", rest)
+    return rest ~ /^\(/ && !lit(args(rest))
+  }
+  # settle(last): decide the pending JS return (pend): kept (0) if it returns an assertion, as
+  # expect(...).resolves or .rejects anywhere, or as the last statement of the test, not under an if.
+  function settle(last) { if (!(pa_ && ((pres && prr) || (last && !cund)))) rr[cline] = 1; pend = 0 }
   {
     # A signature over several lines (an open paren at the line end) is read as one.
-    s = $0; if (pd <= sd) { seg = ""; sd = pd }; r = 0; k0 = path(); kk = ""; L = length(s)
+    s = $0; if (pd <= sd) { seg = ""; sd = pd; sa = 0 }; k0 = path(); kk = ""; L = length(s); first = 1
+    # Go: names the file gives a *testing.T, B or F (func TestX(tt *testing.T), t.Run(..., func(st *testing.T)).
+    if (lang == "go") { u = s; while (match(u, /[A-Za-z_][A-Za-z0-9_]*[[:space:]]+\*?testing\.(T|B|F|TB)([^A-Za-z0-9_]|$)/)) { v = substr(u, RSTART, RLENGTH); sub(/[[:space:]].*/, "", v); tn[v] = 1; u = substr(u, RSTART + RLENGTH) } }
     for (k = 1; k <= L; k++) {
       c = substr(s, k, 1)
       if (bc) { if (c == "*" && substr(s, k + 1, 1) == "/") { bc = 0; k++ }; continue }
@@ -257,18 +356,36 @@ TEST_LINES_BRACE='
       }
       if (c == "/" && substr(s, k + 1, 1) == "/") break
       if (c == "/" && substr(s, k + 1, 1) == "*") { bc = 1; k++; continue }
+      if (c !~ /[[:space:]]/) {
+        # A line that goes on the statement before (a method chain, a closing paren) is part of it.
+        if (first) { first = 0; if (c ~ /[.)\]]/) ca[fp] = ca[fp] || pa[fp] }
+        stc[fp] = 1
+        # A pending return that another statement follows in the test is not its last.
+        if (pend && fp == cfp && pd == cpd && c != "}" && (pdone || (pnl && c !~ /[.)\]?:,+*\/&|=-]/))) settle(0)
+        pnl = 0
+      }
       if (cp > 0 && cc[cp] && c !~ /[[:space:](]/) cp--
       if (c == "\"" || c == "\047" || c == "`") {
         q = c; if (lang == "go" && c == "`") q = "`r"
         grab = (cp > 0 && !cc[cp] && ct[cp] == "" && pd == cd[cp] + 1); str = ""; seg = seg c; continue
       }
       if (c ~ /[A-Za-z_$]/ && (k == 1 || substr(s, k - 1, 1) !~ /[A-Za-z0-9_$]/)) {
-        match(substr(s, k), /^[A-Za-z0-9_$]+/); w = substr(s, k, RLENGTH); k += RLENGTH - 1; seg = seg w
-        # A return after the test has already failed (t.Errorf(...); return), or one that hands the
-        # runner an assertion (return expect(...).resolves...), skips nothing; it is still named
-        # on the PR as a line added to the test.
-        if (substr(s, k + 1) ~ /^[[:space:]]*\(/ && (lang == "go" && substr(s, k - RLENGTH, 1) == "." && w ~ /^(Error|Errorf|Fail|FailNow|Fatal|Fatalf)$/ || lang != "go" && w == "fail")) ff[fp] = 1
-        if (w == "return" && inret() && !ff[fp] && !(lang != "go" && substr(s, k + 1) ~ /^[[:space:]]+(await[[:space:]]+)?(expect|assert)[^A-Za-z0-9_$]/)) r = 1
+        k1 = k; match(substr(s, k), /^[A-Za-z0-9_$]+/); w = substr(s, k, RLENGTH); k += RLENGTH - 1
+        if (asserts(w, k1, k)) { ca[fp] = 1; as[fp] = 1; if (neg) sa = 1; if (pend) pa_ = 1 }
+        if (pend && w ~ /^(resolves|rejects)$/ && substr(s, k1 - 1, 1) == ".") prr = 1
+        if ((w == "return" || (lang == "go" && w == "goto")) && inret()) {
+          pre = seg
+          # After an assertion: the statement before (when the return starts its own), or the block.
+          if ((pre ~ /^[[:space:]]*$/ && pa[fp]) || (fk[fp] == "block" && (as[fp] || ex[fp]))) ;
+          else if (lang == "go") rr[NR] = 1
+          else {
+            if (pend) settle(0)
+            pend = 1; cline = NR; cfp = fp; cpd = pd; pdone = 0; pnl = 0; pa_ = 0; prr = 0
+            pres = substr(s, k + 1) ~ /^[[:space:]]+(await[[:space:]]+)?expect[[:space:]]*\(/
+            cund = fk[fp] != "test" || pre ~ /(^|[^A-Za-z0-9_$])(if|else)([^A-Za-z0-9_$]|$)/
+          }
+        }
+        seg = seg w
         continue
       }
       if (c == "(") {
@@ -280,16 +397,32 @@ TEST_LINES_BRACE='
         pd++; seg = seg c; continue
       }
       if (c == ")") { pd--; if (cp > 0 && !cc[cp] && pd <= cd[cp]) cc[cp] = 1; seg = seg c; continue }
-      # if t.Failed() { return }: the test has already failed.
-      if (c == "{") { brace(seg); ff[fp] = (lang == "go" && seg ~ /\.Failed\(\)/); if (fk[fp] != "type") { seg = ""; sd = pd }; continue }
-      if (c == "}") { ff[fp] = 0; if (fk[fp] == "type") seg = fs[fp] "{}"; else { seg = ""; sd = pd }; if (fp > 0) fp--; continue }
-      if (c == ";") { seg = ""; sd = pd; continue }
+      if (c == "{") {
+        brace(seg); pdf[fp] = pd; as[fp] = 0; ca[fp] = 0; pa[fp] = 0; stc[fp] = 0
+        # if t.Failed() { return } (the whole condition), if !assert.NoError(t, err) { return }: failed already.
+        ex[fp] = lang == "go" && (sa || seg ~ /^[[:space:]]*(else[[:space:]]+)?if[[:space:]]+[A-Za-z_][A-Za-z0-9_]*\.Failed\(\)[[:space:]]*$/)
+        sa = 0; if (fk[fp] != "type") { seg = ""; sd = pd }; continue
+      }
+      if (c == "}") {
+        if (pend && fp == cfp) settle(1)
+        if (fp > 0) { if (as[fp]) { ca[fp - 1] = 1; as[fp - 1] = 1 }; stc[fp - 1] = 1 }
+        if (fk[fp] == "type") seg = fs[fp] "{}"; else { seg = ""; sd = pd; sa = 0 }; if (fp > 0) fp--; continue
+      }
+      if (c == ";") {
+        if (pd == pdf[fp]) { pa[fp] = ca[fp]; ca[fp] = 0; stc[fp] = 0 }
+        if (pend && fp == cfp && pd == cpd) pdone = 1
+        seg = ""; sd = pd; sa = 0; continue
+      }
       seg = seg c
     }
     if (q == "\"" || q == "\047") q = ""
+    # The end of a line ends a statement, unless a paren is open.
+    if (stc[fp] && pd <= pdf[fp]) { pa[fp] = ca[fp]; ca[fp] = 0; stc[fp] = 0 }
+    if (pend) pnl = 1
     # A line that opens a test (or holds all of one) is in it.
-    print NR "\t" (k0 != "" ? k0 : kk != "" ? kk : path()) "\t" r
-  }'
+    o[NR] = (k0 != "" ? k0 : kk != "" ? kk : path())
+  }
+  END { if (pend) settle(1); for (i = 1; i <= NR; i++) print i "\t" o[i] "\t" (rr[i] ? 1 : 0) }'
 
 # test_inserts <work> <base> <tree or ""> <file>: what the change adds inside the tests the file had
 # on the base, one a line: "ret\t<test>\t<line>\t<text>" for a return from the test itself, more of
@@ -376,7 +509,7 @@ blob() { git -C "$1" show "$2:$3" 2>/dev/null; }
 # test_kind <path>: test (named as a test), data (expected output, fixtures), helper (other code
 # in a test folder: a helper, or a test the patterns miss), or nothing.
 test_kind() {
-  if [[ $1 =~ $TEST_FILE ]]; then echo test
+  if [[ $1 =~ $TEST_FILE ]] && ! [[ $1 =~ $TEST_HELPER_NAME ]]; then echo test
   elif [[ $1 =~ $TEST_DATA ]]; then echo data
   elif [[ $1 =~ $TEST_SPEC && $1 =~ $CODE_EXT ]]; then echo test
   elif [[ $1 =~ $TEST_DIR ]]; then
@@ -675,7 +808,7 @@ test_block() {
            }
            return 0
          }
-         !b { for (i = 1; i <= 3; i++) { p = index($0, substr("\"\047`", i, 1) t)
+         !b { for (i = 1; i <= 3; i++) { qc = substr("\"\047`", i, 1); p = index($0, qc t qc)
                 if (p && substr($0, 1, p - 1) ~ /(^|[^.A-Za-z0-9_])(it|test|describe|context|specify)[[:space:](]+$/) break }
               if (i > 3) next
               b = 1; match(substr($0, 1, p - 1), /(it|test|describe|context|specify)[[:space:](]+$/); line = substr($0, RSTART) }
@@ -848,7 +981,7 @@ guard_warnings() {
   done < <(printf '%s\n' "$names" | cut -f2- | grep -E '(^|/)(package\.json|vite\.config\.[^/]*)$')
   while IFS= read -r f; do echo "$f: test-runner config changed"; show "$f"; done \
     < <(printf '%s\n' "$names" | cut -f2- | grep -E "$TEST_CONFIG")
-  while IFS= read -r f; do echo "$f: a dev-tool file that can run commands on a reviewer's machine (editor, direnv, git hooks, version or package manager, build wrapper): read it before you open or check out this branch"; show "$f"; done \
+  while IFS= read -r f; do echo "$f: a dev-tool or coding-agent file that can run commands on a reviewer's machine (editor, direnv, git hooks, version or package manager, build wrapper, agent settings or instructions): read it before you open or check out this branch or run an agent in it"; show "$f"; done \
     < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" || $1 == "M" { print $2 }' | grep -E "$DEV_TOOLS")
   # pytest's settings in a file that holds others (addopts and the like are refused by guard).
   while IFS= read -r f; do

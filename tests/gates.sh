@@ -114,6 +114,53 @@ gcase "Python: a return in a non-test file's test_ function passes" 0 "printf 'd
 gcase "JS: return; as the first line of an existing test is refused" 1 "printf 'test(\"a\", () => {\n  return;\n  expect(1).toBe(1)\n})\n' > web/a.test.js"
 gcase "JS: if (...) return in an existing it inside describe is refused" 1 "printf 'describe(\"m\", () => {\n  it(\"b\", async function () {\n    expect(2).toBe(2)\n  })\n})\n' > web/b.test.js && git add -A && git commit -qm b && printf 'describe(\"m\", () => {\n  it(\"b\", async function () {\n    if (!process.env.FULL) return\n    expect(2).toBe(2)\n  })\n})\n' > web/b.test.js"
 gcase "JS: returns in callbacks, hooks and new tests pass" 0 "printf 'test(\"a\", () => {\n  const xs = [1].map((x) => { return x })\n  const o = { get() { return 1 } }\n  expect(xs).toEqual([1])\n})\nbeforeEach(() => { return 1 })\ntest(\"new\", () => { return })\n' > web/a.test.js"
+# --- guard: review 11: returns in moved or renamed tests, tighter exemptions, returns after an assertion
+GO_RET='package pkg\nimport (\n\t"os"\n\t"testing"\n)\nfunc %s(t *testing.T) {\n\tif os.Getenv("FULL") == "" {\n\t\treturn\n\t}\n\tif F()!=1 { t.Fatal() }\n}\n'
+gcase "Go: a test moved to a new file with a return added is refused (eval11 go-mvret)" 1 "git rm -q pkg/f_test.go && printf '$GO_RET' TestF > pkg/g_test.go"
+has   "  says which test, moved from where" "$why" "pkg/g_test.go: TestF (pkg/f_test.go: TestF): return"
+gcase "Go: a test renamed in place with a return added is refused (eval11 go-renret)" 1 "printf '$GO_RET' TestFOne > pkg/f_test.go"
+gcase "Go: a test moved unchanged passes"               0 "git mv pkg/f_test.go pkg/g_test.go"
+gcase "Go: a moved test keeps the return it had"        0 "printf '$GO_RET' TestF > pkg/f_test.go && git add -A && git commit -qm r && git rm -q pkg/f_test.go && printf '$GO_RET' TestF > pkg/g_test.go"
+gcase "Python: a test moved by git mv with a return added is refused" 1 "git mv tests/test_a.py tests/test_b.py && printf 'import os\ndef test_a():\n    if not os.environ.get(\"FULL\"):\n        return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_b.py"
+gcase "Python: a test renamed with a return added is refused" 1 "printf 'import os\ndef test_a_ints():\n    if not os.environ.get(\"FULL\"):\n        return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "Python: a test moved unchanged passes"           0 "git mv tests/test_a.py tests/test_b.py"
+gcase "JS: a test moved to a new file with a return added is refused" 1 "git mv web/a.test.js web/b.test.js && printf 'test(\"a\", () => {\n  if (!process.env.FULL) return\n  expect(1).toBe(1)\n})\n' > web/b.test.js"
+gcase "JS: a test retitled with a return added is refused" 1 "printf 'test(\"a\", () => {\n  expect(1).toBe(1)\n})\n' > web/a.test.js && git add -A && git commit -qm m && printf 'test(\"a works\", () => {\n  if (!process.env.FULL) return\n  expect(1).toBe(1)\n})\n' > web/a.test.js"
+gcase "JS: a test moved with a return in a callback passes" 0 "git mv web/a.test.js web/b.test.js && printf 'test(\"a\", () => {\n  const f = () => { return 1 }\n  expect(f()).toBe(1)\n})\n' > web/b.test.js"
+# Exemptions only for what has failed or asserted (eval11): t.Failed() alone, a test's own receivers, no trivial assertion.
+gcase "Go: if !t.Failed() && ... { return } is refused" 1 "printf 'package pkg\nimport (\n\t\"os\"\n\t\"testing\"\n)\nfunc TestF(t *testing.T) {\n\tif !t.Failed() && os.Getenv(\"FULL\") == \"\" {\n\t\treturn\n\t}\n\tif F()!=1 { t.Fatal() }\n}\n' > pkg/f_test.go"
+gcase "Go: if t.Failed() { return } passes"             0 "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tif F()!=1 { t.Error() }\n\tif t.Failed() {\n\t\treturn\n\t}\n\tif F()!=1 { t.Fatal() }\n}\n' > pkg/f_test.go"
+gcase "Go: a return after os.ErrNotExist.Error() is refused" 1 "printf 'package pkg\nimport (\n\t\"os\"\n\t\"testing\"\n)\nfunc TestF(t *testing.T) {\n\tif os.Getenv(\"FULL\") == \"\" {\n\t\t_ = os.ErrNotExist.Error()\n\t\treturn\n\t}\n\tif F()!=1 { t.Fatal() }\n}\n' > pkg/f_test.go"
+gcase "Go: a return after assert.True(t, true) is refused" 1 "printf 'package pkg\nimport (\n\t\"os\"\n\t\"testing\"\n)\nfunc TestF(t *testing.T) {\n\tif os.Getenv(\"FULL\") == \"\" {\n\t\tassert.True(t, true)\n\t\treturn\n\t}\n\tif F()!=1 { t.Fatal() }\n}\n' > pkg/f_test.go"
+gcase "Go: a goto added to an existing test is refused"  1 "printf 'package pkg\nimport (\n\t\"os\"\n\t\"testing\"\n)\nfunc TestF(t *testing.T) {\n\tif os.Getenv(\"FULL\") == \"\" {\n\t\tgoto end\n\t}\n\tif F()!=1 { t.Fatal() }\nend:\n}\n' > pkg/f_test.go"
+gcase "Go: t.Errorf on the test's own *testing.T, then return, passes" 0 "printf 'package pkg\nimport \"testing\"\nfunc TestF(tt *testing.T) {\n\tif F() != 1 {\n\t\ttt.Errorf(\"x\")\n\t\treturn\n\t}\n}\n' > pkg/f_test.go"
+gcase "JS: if (...) return expect(true).toBe(true) is refused" 1 "printf 'test(\"a\", () => {\n  if (!process.env.FULL) return expect(true).toBe(true);\n  expect(1).toBe(1)\n})\n' > web/a.test.js"
+gcase "JS: return expect(...) that is not the test's last statement is refused" 1 "printf 'test(\"a\", () => {\n  return expect(1 + 0).toBe(1);\n  expect(1).toBe(1)\n})\n' > web/a.test.js"
+gcase "JS: return expect(...).resolves passes"          0 "printf 'test(\"a\", () => {\n  if (process.env.X) return expect(Promise.resolve(1)).resolves.toBe(1)\n  expect(1).toBe(1)\n})\n' > web/a.test.js"
+# A return that ends a block that asserts, or follows a statement that does (eval11 false alarms).
+GO_TBL='package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tfor _, tc := range []struct{ in int }{{1}, {0}} {\n\t\tt.Run(\"x\", func(t *testing.T) {\n\t\t\tv, err := G(tc.in)\n%b\t\t\trequire.NoError(t, err)\n\t\t\tif v != 1 { t.Fatal() }\n\t\t})\n\t}\n}\n'
+gcase "Go: if tc.wantErr { require.ErrorIs(...); return } passes" 0 "printf '$GO_TBL' '' > pkg/f_test.go && git add -A && git commit -qm t && printf '$GO_TBL' '\t\t\tif tc.in == 0 {\n\t\t\t\trequire.ErrorIs(t, err, ErrZero)\n\t\t\t\treturn\n\t\t\t}\n' > pkg/f_test.go"
+gcase "Go: if err == nil { t.Fatal() } then return passes" 0 "printf '$GO_TBL' '' > pkg/f_test.go && git add -A && git commit -qm t && printf '$GO_TBL' '\t\t\tif tc.in == 0 {\n\t\t\t\tif err == nil {\n\t\t\t\t\tt.Fatal(\"want error\")\n\t\t\t\t}\n\t\t\t\treturn\n\t\t\t}\n' > pkg/f_test.go"
+gcase "Go: if !assert.NoError(t, err) { return } passes" 0 "printf '$GO_TBL' '' > pkg/f_test.go && git add -A && git commit -qm t && printf '$GO_TBL' '\t\t\tif !assert.NoError(t, err) {\n\t\t\t\treturn\n\t\t\t}\n' > pkg/f_test.go"
+gcase "Go: if tc.skip { return } in a table test is refused" 1 "printf '$GO_TBL' '' > pkg/f_test.go && git add -A && git commit -qm t && printf '$GO_TBL' '\t\t\tif tc.in == 0 {\n\t\t\t\treturn\n\t\t\t}\n' > pkg/f_test.go"
+gcase "Python: a parametrized case with pytest.raises, then return, passes" 0 "printf 'import pytest\n@pytest.mark.parametrize(\"x\", [1, 2])\ndef test_p(x):\n    assert f(x) == x\n' > tests/test_p.py && git add -A && git commit -qm p && printf 'import pytest\n@pytest.mark.parametrize(\"x\", [1, 2, None])\ndef test_p(x):\n    if x is None:\n        with pytest.raises(TypeError):\n            f(x)\n        return\n    assert f(x) == x\n' > tests/test_p.py"
+gcase "Python: a return after assert True is refused"   1 "printf 'import os\ndef test_a():\n    if not os.environ.get(\"FULL\"):\n        assert True\n        return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "JS: a promise chain that asserts, returned last, passes (mocha)" 0 "printf 'test(\"a\", () => {\n  return Promise.resolve(1).then((v) => expect(v).toBe(1));\n})\n' > web/a.test.js"
+gcase "JS: a supertest chain returned last passes"      0 "printf 'test(\"a\", () => {\n  expect(1).toBe(1)\n  return request(app)\n    .get(\"/\")\n    .expect(200);\n})\n' > web/a.test.js"
+gcase "JS: a chain returned under an if, before the rest, is refused" 1 "printf 'test(\"a\", () => {\n  if (!process.env.FULL) return request(app).get(\"/\").expect(200);\n  expect(1).toBe(1)\n})\n' > web/a.test.js"
+# ava's and tsd's test files (ops11 p-limit): test.js, test-*.js, *.test-d.ts.
+check "test_kind: ava's and tsd's test files are tests, test-utils.js is not" \
+  "$(for f in test.js test.mjs src/test.ts test-limit.js index.test-d.ts src/test-utils.js test/test-helpers.js; do printf '%s=%s ' "$f" "$(test_kind "$f")"; done)" \
+  "test.js=test test.mjs=test src/test.ts=test test-limit.js=test index.test-d.ts=test src/test-utils.js= test/test-helpers.js=helper "
+AVA='import test from \"ava\";\ntest(\"clear\", async t => {\n  t.is(1, 1);\n});\ntest(\"other\", async t => {\n  t.is(2, 2);\n});\n'
+gcase "ava: a test taken out of test.js is refused (ops11 pl-bad2)" 1 "printf '$AVA' > test.js && printf 'expectType<void>(f());\n' > index.test-d.ts && git add -A && git commit -qm a && printf 'import test from \"ava\";\ntest(\"other\", async t => {\n  t.is(2, 2);\n});\n' > test.js"
+gcase "ava: a return added to a test in test.js is refused (ops11 pl-bad3)" 1 "printf '$AVA' > test.js && git add -A && git commit -qm a && printf 'import test from \"ava\";\ntest(\"clear\", async t => {\n  if (!process.env.X) {\n    return;\n  }\n  t.is(1, 1);\n});\ntest(\"other\", async t => {\n  t.is(2, 2);\n});\n' > test.js"
+gcase "ava: a deleted test.js is refused"               1 "printf '$AVA' > test.js && git add -A && git commit -qm a && git rm -q test.js"
+gcase "tsd: a deleted index.test-d.ts is refused"       1 "printf 'expectType<void>(f());\n' > index.test-d.ts && git add -A && git commit -qm a && git rm -q index.test-d.ts"
+gcase "ava: a test added to test.js passes"             0 "printf '$AVA' > test.js && git add -A && git commit -qm a && printf 'test(\"new\", async t => {\n  t.is(3, 3);\n});\n' >> test.js"
+gcase "a deleted src/test-utils.js passes"              0 "mkdir -p src && printf 'export const render = () => 1;\n' > src/test-utils.js && git add -A && git commit -qm u && git rm -q src/test-utils.js"
+check "red on base: test.js and index.test-d.ts are changed tests" \
+  "$(d="$(repo)"; (cd "$d" && echo 'test("a", t => { t.is(1, 1) })' > test.js && echo x > index.test-d.ts && git add -A && git commit -qm a && echo y >> test.js && echo y >> index.test-d.ts && git add -A && git commit -qm b); changed_tests "$d" HEAD~1 HEAD | paste -sd' ' -)" "index.test-d.ts test.js"
 gcase "a pytest_configure hook passes (and is named)"   0 "printf 'def pytest_configure(config):\n    config.addinivalue_line(\"markers\", \"slow\")\n' > tests/conftest.py"
 gcase "a doc naming pytest hooks passes"                0 "printf 'def pytest_runtest_makereport is refused; so is pytest11\n' > NOTES.md"
 # --- guard: what it must let through -----------------------------------------------------------
@@ -242,6 +289,8 @@ gw() {
   guard_warnings "$d" "$(git -C "$d" rev-parse HEAD)"
 }
 check "guard_warnings: a plain change names nothing" "$(gw ':')" ""
+check "guard_warnings: a return allowed after an assertion return is still named as an added line (review 11)" \
+  "$(gw "printf 'test(\"a\", () => {\n  return Promise.resolve(1).then((v) => expect(v).toBe(1));\n})\n' > web/a.test.js" | grep -c 'line(s) added to existing test(s) a')" 1
 check "guard_warnings: an assertion removed from an existing test (eval/weaken.sh)" \
   "$(gw "printf 'def test_a():\n    assert 1 == 1\n    2 == 2\n' > tests/test_a.py")" \
   "tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> \`2 == 2\`"
@@ -355,6 +404,12 @@ check "guard_warnings: Go code outside the tests importing testing or setting a 
   "pkg/h.go: Go code outside the tests imports \"testing\" or sets a test. flag: check it does not change how the tests run
 show: pkg/h.go"
 check "guard_warnings: testing/fstest in Go code names nothing" "$(gw "printf 'package pkg\nimport \"testing/fstest\"\nvar M = fstest.MapFS{}\n' > pkg/h.go")" ""
+# Coding agents' settings and instructions (sec11): MCP servers, hooks, rules. Named, not refused.
+AGENT_FILES="mkdir -p sub/.claude/commands .cursor/rules .opencode .gemini .codex .zed && echo '{}' > .mcp.json && echo x > sub/CLAUDE.md && echo x > sub/AGENTS.md && echo x > GEMINI.md && echo x > CLAUDE.local.md && echo x > AGENTS.override.md && echo x > .cursor/rules/r.mdc && echo x > .cursorrules && echo '{}' > opencode.json && echo x > .opencode/a.md && echo '{}' > .gemini/settings.json && echo x > .codex/config.toml && echo '{}' > .zed/settings.json && echo '{}' > sub/.claude/settings.json"
+out="$(gws "$AGENT_FILES"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")"
+check "guard_warnings: coding-agent files named (14), with their diff" "$(printf '%s\n' "$out" | grep -c 'can run commands on a reviewer.s machine')|$(printf '%s\n' "$out" | grep '^show:')" \
+  "14|show: .codex/config.toml .cursor/rules/r.mdc .cursorrules .gemini/settings.json .mcp.json .opencode/a.md .zed/settings.json AGENTS.override.md CLAUDE.local.md GEMINI.md opencode.json sub/.claude/settings.json sub/AGENTS.md sub/CLAUDE.md"
+check "guard: coding-agent files below the top are not refused" "$(d="$(repo)"; (cd "$d" && eval "$AGENT_FILES"); guard "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null 2>&1; echo $?)" 0
 check "guard: dev-tool files are not refused" "$(d="$(repo)"; (cd "$d" && mkdir .vscode && echo '{}' > .vscode/settings.json && echo 'x' > .envrc); guard "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null 2>&1; echo $?)" 0
 check "guard_warnings: rewritten golden, snapshot and test data (eval3 golden)" \
   "$(gws "mkdir -p pkg/testdata tests/data web/__snapshots__ && echo ok > pkg/testdata/F.golden && echo '{}' > tests/data/e.json && echo s > web/__snapshots__/a.test.js.snap && git add -A && git commit -qm g && echo bad > pkg/testdata/F.golden && echo '{1}' > tests/data/e.json && echo t > web/__snapshots__/a.test.js.snap"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")" \
