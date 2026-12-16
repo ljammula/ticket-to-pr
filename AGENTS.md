@@ -28,6 +28,9 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `local/agents/<name>.sh` | One file per agent; the contract is in [`local/agents/README.md`](local/agents/README.md) | `run.sh --agent` |
 | `local/Dockerfile` | The container image; changing it needs `run.sh --rebuild` on every Mac | `run.sh` |
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions and of install.sh's gate choice | `lint.yml`, you |
+| `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `lint.yml`, you |
+| `local/lib/redbase.sh` | Red on base: the change's tests must fail on the base commit | `run.sh` |
+| `eval/` | Factory against a bare agent on tasks mined from a repo's history, scored on the commit's hidden tests | you |
 | `examples/<name>/`, `tests/examples.sh` | Tiny example repos, one per shape the kit must handle, each with an `expect` file; the test installs the kit into a copy of each, checks `expect`, runs the gate (`--box`: in the runner's container) | `lint.yml`, you |
 
 ### Rules
@@ -51,9 +54,11 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 
 ```bash
 actionlint .github/workflows/*.yml template/.github/workflows/*.yml
-bash -n get.sh install.sh local/*.sh stacks/*/check.sh tests/*.sh
-shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh tests/*.sh
+bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
+shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
 bash tests/local.sh && bash tests/install.sh   # offline: no docker, no agent
+python3 tests/egress.py                        # the egress proxy's host rules, offline
+bash tests/egress-live.sh                      # the network lock, live: needs docker and the image
 bash tests/examples.sh   # each example: install, expect, gate (needs go and uv; --no-gate skips the gate)
 ```
 

@@ -10,7 +10,7 @@ An agent file defines four functions, called in this order once per ticket:
 | Function | Runs | Must |
 |---|---|---|
 | `agent_check` | on the Mac, before any ticket | `die "<what to run>"` if the sign-in is missing; export any env var the agent reads. |
-| `agent_prepare <home> <run>` | on the Mac | Put the sign-in where the agent looks for it inside `<home>` (the container's `$HOME`); set `AGENT_ENV=(NAMES...)`, the env vars passed in. `<run>` is a private folder for state. |
+| `agent_prepare <home> <run>` | on the Mac | Put the sign-in where the agent looks for it inside `<home>` (the container's `$HOME`); set `AGENT_ENV=(NAMES...)`, the env vars passed in, and `AGENT_HOSTS=(...)`, the hosts its model API needs (the network lock allows these to the agent only, never to the gate). `<run>` is a private folder for state. |
 | `agent_command <prompt>` | on the Mac | Set `AGENT_CMD=(...)`: the command the container runs in `/work`, unattended, printing its log, exiting when done. If `TP_MODEL` is set, pass it as the model flag. |
 | `agent_finish <home> <run>` | on the Mac, after the last attempt | Hand back a sign-in the agent refreshed inside the container, then remove it from `<home>`. |
 
@@ -28,12 +28,18 @@ keeps its sign-in in a file or env var, the only credential in the container.
 | `claude` | `CLAUDE_CODE_OAUTH_TOKEN` (model access only) | `claude setup-token`, then the keychain line in `claude.sh` |
 | `codex` | a copy of `~/.codex/auth.json`, handed back if refreshed | `codex login` |
 | `copilot` | `COPILOT_GITHUB_TOKEN`: fine-grained, only **Copilot Requests** (classic and OAuth tokens reach your repos, so are refused) | the steps at the top of `copilot.sh` |
+| `opencode` | none: a config file naming your model server (`TP_LOCAL_MODEL_URL`, `TP_MODEL`, optional `TP_LOCAL_MODEL_KEY`) | serve an OpenAI-compatible API (MLX, vLLM, llama.cpp, LM Studio, Ollama); measure it with `eval/` first |
+| `external` | none: the agent works outside the box | anything else (an IDE agent, a person): edit `<run>/work`, then create `.ticket-done` there; the guard, gate and red-on-base still decide |
+
+When an agent fails with a refused host in `<run>/egress/summary.txt`, its CLI started using a new host: add it to
+`AGENT_HOSTS` in its file, and say why in the commit.
 
 ## Adding an agent (pi, for example)
 
 1. `../Dockerfile`: add its install to `AGENT_PACKAGES` (npm) or a `RUN` line; then `run.sh --rebuild`.
 2. `pi.sh` here, following `codex.sh` (sign-in in a file) or `claude.sh` (in an env var). Find its
-   sign-in location and unattended flag in its docs (pi: print mode, auth under `~/.pi/agent/`).
+   sign-in location, unattended flag and API hosts (`AGENT_HOSTS`) in its docs (pi: print mode, auth under
+   `~/.pi/agent/`).
 3. Prove it: `run.sh --agent pi --no-pr <repo> <ticket>`; check the Mac is still signed in.
 
 Actions (`.github/workflows/ticket.yml`) has its own steps per agent: an added agent runs on the Mac only until

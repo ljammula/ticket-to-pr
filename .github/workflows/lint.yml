@@ -20,10 +20,10 @@ jobs:
           ./actionlint -color .github/workflows/*.yml template/.github/workflows/*.yml
       - name: shellcheck and syntax of the scripts
         run: |
-          bash -n get.sh install.sh local/*.sh stacks/*/check.sh tests/*.sh
-          shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh tests/*.sh
+          bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
+          shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
       - name: runner tests
-        run: bash tests/local.sh && bash tests/install.sh
+        run: bash tests/local.sh && bash tests/install.sh && python3 tests/egress.py
 
   examples:
     # Installs the kit into each example repo (examples/) and runs the gate it installs.

@@ -4,8 +4,9 @@
 # shellcheck disable=SC2034  # settings are read by the scripts that source this file
 
 TP_HOME="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
-IMAGE="${TP_IMAGE:-ticket-to-pr-agent:4}"   # bump when the Dockerfile changes
+IMAGE="${TP_IMAGE:-ticket-to-pr-agent:5}"   # bump when the Dockerfile changes
 BOX_CACHE="${BOX_CACHE:-tp-cache}"          # live.sh uses its own: agents must not plant code it runs
+GATE_CACHE="${TP_GATE_CACHE:-tp-gate-cache}" # the gate's: never mounted in an agent's box
 AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
 GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
 BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; a repo may ask for more in .ticket-to-pr/memory
@@ -92,7 +93,7 @@ ensure_image() {
     docker build -q --label "ticket-to-pr.ca=$id" -t "$IMAGE" "$ctx" >/dev/null || { rm -rf "$ctx"; die "building $IMAGE failed"; }
     rm -rf "$ctx"
   fi
-  ensure_cache "$BOX_CACHE"
+  ensure_cache "$BOX_CACHE"; ensure_cache "$GATE_CACHE"
   # Docker mounts an empty folder when the VM does not share a path: check that it does.
   mkdir -p "$TP_HOME"; local mark; mark="$(mktemp "$TP_HOME/.mount-check.XXXXXX")"
   docker run --rm -v "$TP_HOME:/tp" "$IMAGE" test -f "/tp/$(basename "$mark")" || {

@@ -138,11 +138,41 @@ no sign-in either.
 | the agent's own sign-in       |      the docker socket
 | services from compose.yml     |      Go and Git credentials
 +---------------+---------------+
-                | network: the agent's API and package registries,
-                v          and anything listening on your Mac
+                | network: an internal Docker network; the only way out is
+                v          the egress proxy, which allows a short list of hosts
 ```
 
 Keys reach a container only through `live.sh`, after you read the diff.
+
+### The network lock
+
+Each run makes an internal Docker network (`tp-int-<run>`, no route out, no outside DNS) and one proxy container
+on it and on the normal network (`local/egress/egress.py`, about 200 lines of Python). Every box gets
+`HTTPS_PROXY=http://egress:3128`; nothing else leaves.
+
+| Phase | Allowed hosts (port 443 only) |
+|---|---|
+| agent | package registries, `.ticket-to-pr/allow-hosts`, the agent's own API (`AGENT_HOSTS` in its file) |
+| gate | package registries, `.ticket-to-pr/allow-hosts` |
+
+The proxy refuses IP literals, odd names and private addresses, and logs every connection to
+`<run>/egress/log.jsonl`; the PR body sums it up. `.ticket-to-pr/allow-hosts` is read from the default branch,
+never from the agent's change: one host per line, `.example.com` for its subdomains, or `host:port` for a private
+host (a model server on your LAN or this Mac, such as `host.docker.internal:8080`), the only case where a private
+address or plain HTTP is allowed. Behind a corporate proxy, set `TP_UPSTREAM_PROXY=host:port`. Prove it on your
+machine: `bash tests/egress-live.sh` (18 escape and reach checks). `TP_EGRESS=off` brings back the old open
+network, and the PR says so.
+
+Registries are multi-tenant (npm, PyPI, `storage.googleapis.com`), so they remain a way out for a determined agent:
+the review and the log are the check there.
+
+### Red on base
+
+After the gate passes, the change's test files run against the base commit. They should fail there: a test that
+passes without the change does not test it. `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
+top; `block` fails the ticket instead; `off` skips it. Chore tickets are not judged. The command comes from the
+stack (`go test` on the packages, `pytest` on the files, `npm test`), or `.ticket-to-pr/test-cmd` (the test
+files are appended as arguments).
 
 ### Private Go modules
 
@@ -164,11 +194,15 @@ Environment variables, all optional:
 | Variable | Default | Sets |
 |---|---|---|
 | `TP_HOME` | `~/.cache/ticket-to-pr` | where runs and logs go |
-| `TP_IMAGE` | `ticket-to-pr-agent:4` | the image; for another system tool build `FROM` it and point this at yours |
+| `TP_IMAGE` | `ticket-to-pr-agent:5` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_AGENT_TIMEOUT` | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | `1800` | seconds for the gate |
 | `TP_BOX_MEMORY` | `3g` | memory for one run; overrides `.ticket-to-pr/memory` |
 | `TP_CA_DIR` | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
+| `TP_EGRESS` | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
+| `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
+| `TP_RED_ON_BASE` | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
+| `TP_GATE_CACHE` | `tp-gate-cache` | the gate's own cache volume, apart from the agent's `tp-cache` |
 
 Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner restarts the VM with that plus 1 GB
 for services (about a minute). It never shrinks it; to shrink, run `colima stop ticket-to-pr`, then

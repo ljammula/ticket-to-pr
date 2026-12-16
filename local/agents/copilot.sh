@@ -37,6 +37,9 @@ agent_check() {
 agent_prepare() {  # agent_prepare <home> <run>
   export COPILOT_AUTO_UPDATE=false
   AGENT_ENV=(COPILOT_GITHUB_TOKEN COPILOT_AUTO_UPDATE)
+  # Copilot's API and its sign-in check. The token holds only Copilot Requests, so github.com
+  # cannot be used to write anywhere with it.
+  AGENT_HOSTS=(api.githubcopilot.com .githubcopilot.com api.github.com github.com)
 }
 
 agent_command() {  # agent_command <prompt>

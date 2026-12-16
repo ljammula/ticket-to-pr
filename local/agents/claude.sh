@@ -13,6 +13,8 @@ agent_check() {
 agent_prepare() {  # agent_prepare <home> <run>
   jq -n '{projects: {"/work": {hasTrustDialogAccepted: true}}}' > "$1/.claude.json"
   AGENT_ENV=(CLAUDE_CODE_OAUTH_TOKEN)
+  # The hosts its box may reach (local/lib/egress.sh): the API, and the sign-in's token refresh.
+  AGENT_HOSTS=(api.anthropic.com platform.claude.com)
 }
 
 agent_command() {  # agent_command <prompt>

@@ -58,7 +58,8 @@ coding agent:
    `gh workflow run ticket.yml -f ticket=backlog/T-001-short-name.md -f agent=claude`.
 3. Review the PR.
 
-Options: `--agent claude|codex|copilot` (default `claude`, or `TP_AGENT`), `--model <name>` (default: the
+Options: `--agent claude|codex|copilot|opencode|external` (default `claude`, or `TP_AGENT`; `opencode` runs on a
+model you serve yourself, `external` waits for any agent outside the box), `--model <name>` (default: the
 agent's own; on Actions the **model** field), `--no-pr`. All options, settings and run output:
 [local/README.md](local/README.md#run-tickets).
 
@@ -73,6 +74,14 @@ design question with its pick, the phases. Answer there ("go", "Q1 B, then build
 that into `--approve` or `feedback.md`. It never does the ticket's work, approves a plan only when you say so,
 and otherwise works as usual. Codex's default sandbox blocks the runner; `ticket-to-pr doctor` says so: run
 ticket-to-pr outside it. See [`skills/ticket-to-pr/SKILL.md`](skills/ticket-to-pr/SKILL.md).
+
+**Locked network and red on base.** The agent's container reaches only package registries, the repo's
+`.ticket-to-pr/allow-hosts` and its own model API, through a logging proxy; the gate's, only the first two. After
+the gate, the change's tests must fail on the base commit, or the PR carries a warning. See
+[What the agent can reach](local/README.md#what-the-agent-can-reach).
+
+**Is it worth it on your repos?** `eval/` mines tasks from a repo's own history and scores the runner against a
+bare agent on hidden tests: [eval/README.md](eval/README.md).
 
 ## Limits
 

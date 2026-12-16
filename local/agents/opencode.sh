@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034  # AGENT_ENV, AGENT_CMD and AGENT_HOSTS are read by run.sh, which sources this file
+# OpenCode on a model you serve yourself (MLX, vLLM, llama.cpp, LM Studio, Ollama, or a proxy in
+# front of them), over its OpenAI-compatible API. No sign-in leaves this Mac: the box gets a config
+# file naming your server, and the egress proxy lets it reach that one host:port, nothing else new.
+#   TP_LOCAL_MODEL_URL  the server's base URL, e.g. http://192.168.1.79:8080/v1 or
+#                       http://host.docker.internal:8080/v1 for a server on this Mac
+#   TP_MODEL            the model id the server knows, e.g. qwen3.6-27b
+#   TP_LOCAL_MODEL_KEY  optional bearer key, if your proxy wants one (sent only to that server)
+# Local models fail differently from hosted ones (tool-call parsing, context limits): measure yours
+# with eval/ before trusting it. The contract every agent file meets is in local/agents/README.md.
+
+agent_check() {
+  [ -n "${TP_LOCAL_MODEL_URL:-}" ] || die "set TP_LOCAL_MODEL_URL to your model server, e.g. http://host.docker.internal:8080/v1"
+  [ -n "${TP_MODEL:-}" ] || die "set TP_MODEL to the model id your server serves"
+  case "$TP_LOCAL_MODEL_URL" in http://*|https://*) ;; *) die "TP_LOCAL_MODEL_URL must start with http:// or https://" ;; esac
+}
+
+# The server as a host:port allowlist entry: the only way a private address is ever reachable.
+local_model_entry() {
+  local rest="${TP_LOCAL_MODEL_URL#*://}" scheme="${TP_LOCAL_MODEL_URL%%://*}" hp
+  hp="${rest%%/*}"
+  case "$hp" in *:*) printf '%s' "$hp" ;; *) [ "$scheme" = https ] && printf '%s:443' "$hp" || printf '%s:80' "$hp" ;; esac
+}
+
+agent_prepare() {  # agent_prepare <home> <run>
+  mkdir -p "$1/.config/opencode"
+  jq -n --arg url "$TP_LOCAL_MODEL_URL" --arg model "$TP_MODEL" --arg key "${TP_LOCAL_MODEL_KEY:-}" '{
+    "$schema": "https://opencode.ai/config.json",
+    provider: { local: { npm: "@ai-sdk/openai-compatible", name: "local",
+      options: ({ baseURL: $url } + (if $key == "" then {} else { apiKey: $key } end)),
+      models: { ($model): {} } } },
+    model: ("local/" + $model),
+    permission: { edit: "allow", bash: "allow", webfetch: "deny" },
+    autoupdate: false, share: "disabled"
+  }' > "$1/.config/opencode/opencode.json"
+  chmod 600 "$1/.config/opencode/opencode.json"
+  AGENT_ENV=(-e OPENCODE_DISABLE_AUTOUPDATE=1 -e OPENCODE_DISABLE_MODELS_FETCH=1 -e OPENCODE_DISABLE_SHARE=1)
+  AGENT_HOSTS=("$(local_model_entry)")
+}
+
+agent_command() {  # agent_command <prompt>
+  AGENT_CMD=(opencode run "$1")
+}
+
+agent_finish() { rm -rf "$1/.config/opencode"; }  # agent_finish <home> <run>

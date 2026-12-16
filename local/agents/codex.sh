@@ -12,6 +12,8 @@ agent_prepare() {  # agent_prepare <home> <run>
   mkdir -p "$1/.codex"
   ( umask 077; cp "$HOME/.codex/auth.json" "$1/.codex/auth.json"; cp "$HOME/.codex/auth.json" "$2/.auth.orig" )
   AGENT_ENV=()
+  # ChatGPT sign-in: the Codex backend on chatgpt.com and its token refresh; an API key: api.openai.com.
+  AGENT_HOSTS=(chatgpt.com auth.openai.com api.openai.com)
 }
 
 agent_command() {  # agent_command <prompt>

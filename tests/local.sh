@@ -497,5 +497,32 @@ gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 >/dev/null 2>&1; st=$?; unset 
 check "gomod_load: a failed copy stops the run and leaves no copy in the clone" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "1,"
 unset -f go box
 
+# red_verdict: what a red-on-base result means for the ticket, by mode and type.
+RED_ON_BASE=warn
+check "red_verdict: red is what we want"            "$(red_verdict red feature)" ok
+check "red_verdict: green warns on a feature"       "$(red_verdict green feature)" warn
+check "red_verdict: no test changed warns on a bug" "$(red_verdict none bug)" warn
+check "red_verdict: a chore is not judged"          "$(red_verdict green chore)" ok
+check "red_verdict: no test command is not judged"  "$(red_verdict unknown bug)" ok
+RED_ON_BASE=block; check "red_verdict: block mode blocks green" "$(red_verdict green bug)" block
+RED_ON_BASE=off;   check "red_verdict: off judges nothing"      "$(red_verdict green bug)" ok
+RED_ON_BASE=warn
+
+# test_cmd: the stack's command for the changed test files.
+mkdir -p "$TMP/tc-go/pkg/a" "$TMP/tc-py"; : > "$TMP/tc-go/go.mod"; : > "$TMP/tc-py/pyproject.toml"
+check "test_cmd: go runs the test files' packages" "$(test_cmd "$TMP/tc-go" pkg/a/x_test.go pkg/a/y_test.go)" "go test -count=1 ./pkg/a "
+has   "test_cmd: python runs pytest on the files"  "$(test_cmd "$TMP/tc-py" tests/test_x.py)" "python -m pytest -q -p no:cacheprovider tests/test_x.py"
+printf 'make t --\n' > "$TMP/tc-py/.ticket-to-pr-test"; mkdir -p "$TMP/tc-py/.ticket-to-pr"; mv "$TMP/tc-py/.ticket-to-pr-test" "$TMP/tc-py/.ticket-to-pr/test-cmd"
+check "test_cmd: the repo's own command wins"       "$(test_cmd "$TMP/tc-py" tests/test_x.py)" "make t -- tests/test_x.py"
+
+# egress_allow: the agent's API hosts reach the agent's list only.
+eg="$TMP/eg"; mkdir -p "$eg/egress"; printf 'internal.example.com\n\n' > "$eg/allow-hosts"; AGENT_HOSTS=(api.anthropic.com)
+egress_allow "$eg" agent; agent_list="$(cat "$eg/egress/allow")"
+egress_allow "$eg" gate;  gate_list="$(cat "$eg/egress/allow")"
+has   "egress_allow: the agent reaches its API"        "$agent_list" api.anthropic.com
+has   "egress_allow: the repo's extra hosts are in"    "$gate_list" internal.example.com
+check "egress_allow: the gate does not reach the API"  "$(grep -c anthropic <<< "$gate_list")" 0
+check "egress_allow: no blank line becomes an entry"   "$(grep -c '^$' <<< "$gate_list")" 0
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

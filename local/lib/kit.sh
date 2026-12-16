@@ -7,7 +7,7 @@
 LOCAL_KIT=.ticket-to-pr/kit
 # Scratch files the runner makes in a clone. A committed kit lists them in .gitignore; a local
 # kit lists them in the clone's .git/info/exclude.
-SCRATCH=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out backlog/plans/)
+SCRATCH=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out backlog/plans/ .ticket-prompt.md .ticket-done)
 # The repo's runner settings: committed with a committed kit, else this checkout's copy.
 SETTINGS=(.ticket-to-pr/compose.yml .ticket-to-pr/plan-paths)
 
