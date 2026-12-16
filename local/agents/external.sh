@@ -10,6 +10,18 @@
 
 agent_check() { :; }
 
+# agent_secrets: nothing of the kit's reaches the box. If your agent's sign-in could end up in the
+# work folder, name its env vars in TP_EXTERNAL_SECRETS (space-separated) and run.sh checks the
+# commit and the PR for their values.
+agent_secrets() {
+  local n
+  for n in ${TP_EXTERNAL_SECRETS:-}; do
+    case "$n" in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
+    [ -z "${!n:-}" ] || printf '%s\n' "${!n}"
+  done
+  return 0
+}
+
 agent_prepare() {  # agent_prepare <home> <run>
   AGENT_ENV=(); AGENT_HOSTS=(); AGENT_OUTSIDE=1   # the PR says the lock held for the gates only
   say "external agent: the work folder is $2/work; the prompt is in $2/work/.ticket-prompt.md"

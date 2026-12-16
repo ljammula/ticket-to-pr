@@ -50,6 +50,11 @@ repo_memory() {
   [ "$have" -lt "$need" ] || return 0
   case "${DOCKER_HOST:-}" in *"/.colima/ticket-to-pr/"*) ;;
     *) die "this repo needs $need GB in the docker VM; it has $have GB (raise it, or set TP_BOX_MEMORY lower)" ;; esac
+  # A restart kills every container in the VM: never while another run is going (others_running,
+  # local/lib/doctor.sh); where that cannot be told, never either.
+  if ! declare -F others_running >/dev/null || others_running; then
+    die "this repo needs $need GB; the runner's VM has $have GB, and restarting it bigger would stop another ticket-to-pr run that is going. When no run is going, run this again (it restarts the VM then), or now: TP_BOX_MEMORY=$(( have > 2 ? have - 1 : 1 ))g for a smaller box"
+  fi
   say "this repo needs $need GB; the runner's VM has $have GB: restarting it bigger (about a minute)"
   colima stop ticket-to-pr >/dev/null 2>&1 || true
   colima start ticket-to-pr --memory "$need" >/dev/null 2>&1 || die "colima start ticket-to-pr --memory $need failed: run it yourself to see why"
@@ -151,8 +156,12 @@ gate_cache_fresh() {
 cache_drop() { case "$1" in tp-cache-*|tp-gate-cache-*) docker volume rm -f "$1" >/dev/null 2>&1 || true ;; esac; }
 
 # box <name> <workdir> <home> <network> <timeout> [docker args...] -- <command...>
-# A container that sees only <workdir> at /work and <home>. The clone's own .git is masked by a
-# throwaway copy taken at the base commit, so nothing the box does to git reaches this Mac's git.
+# A container that sees only <workdir> at /work and <home>. The clone's own git directory is masked by
+# a throwaway copy, so nothing the box does to git reaches this Mac's git. A ticket's clone keeps its
+# git directory outside <workdir>, named by BOX_GIT (never read from <workdir>'s .git, which a service
+# may have rewritten to aim anywhere): the copy is mounted at /tp-git, with a read-only gitfile pointing
+# there over /work/.git. Without BOX_GIT, <workdir>/.git must be a folder. The copy's remote URLs lose
+# any user:token@.
 # BOX_CACHE names the volume at /cache; empty, the box gets none. Sets BOX_OOM to 1 when the kernel
 # killed a process in the box for memory: a test killed so exits with its runner's code, not 137.
 BOX_OOM=0
@@ -161,8 +170,16 @@ BOX_OOM=0
 OOM_PROBE='"$@"; s=$?; k="$(sed -n "s/^oom_kill //p" /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null | head -1)"; rm -rf "$HOME/.tp-oom"; echo "${k:-0}" > "$HOME/.tp-oom"; exit "$s"'
 box() {
   local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
-  local scratch="$home.git" ids="$home.ids"
-  rm -rf "$scratch"; cp -R "$work/.git" "$scratch"
+  local scratch="$home.git" ids="$home.ids" gd="${BOX_GIT:-$work/.git}" gitm
+  rm -rf "$scratch" "$home.gitfile"
+  if [ -n "${BOX_GIT:-}" ]; then
+    printf 'gitdir: /tp-git\n' > "$home.gitfile"
+    gitm=(-v "$scratch:/tp-git" -v "$home.gitfile:/work/.git:ro")
+  elif [ -d "$gd" ] && [ ! -L "$gd" ]; then gitm=(-v "$scratch:/work/.git")
+  else say "$gd is not a folder (a link or a gitfile): no box"; return 1; fi
+  cp -R "$gd" "$scratch"
+  # An origin such as https://user:TOKEN@host/repo would hand the box this Mac's token.
+  sed -E 's#(://)[^/@[:space:]"]*@#\1#g' "$scratch/config" > "$scratch/config.tp" && mv "$scratch/config.tp" "$scratch/config"
   # A passwd and group entry for the box's uid: tools that look up the user (Go's os/user, psql,
   # ssh) fail on a uid with none.
   mkdir -p "$ids"
@@ -175,13 +192,13 @@ box() {
   docker run --rm --name "$name" --init \
     --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
     --network "$net" --memory "$BOX_MEMORY" --pids-limit 2048 \
-    -v "$work:/work" -v "$scratch:/work/.git" \
+    -v "$work:/work" "${gitm[@]}" \
     -v "$home:/home/agent" -e HOME=/home/agent -e USER=agent \
     -v "$ids/passwd:/etc/passwd:ro" -v "$ids/group:/etc/group:ro" \
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
     ${extra[@]+"${extra[@]}"} \
     "$IMAGE" sh -c "$OOM_PROBE" sh timeout --kill-after=30 "$limit" "$@" || status=$?
-  rm -rf "$scratch" "$ids"
+  rm -rf "$scratch" "$ids" "$home.gitfile"
   BOX_OOM=0
   if [ -f "$home/.tp-oom" ] && [ ! -L "$home/.tp-oom" ]; then
     case "$(head -c 20 "$home/.tp-oom")" in ''|0|*[!0-9]*) ;; *) BOX_OOM=1 ;; esac

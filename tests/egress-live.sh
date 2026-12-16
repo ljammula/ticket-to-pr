@@ -56,7 +56,7 @@ fake_docker() {
     rm*|"network rm"*|"volume rm"*) echo "did: $*" >> "$lk/did" ;;
   esac
 }
-(docker() { fake_docker "$@"; }; others_running() { return 1; }; clean_leftovers) >/dev/null 2>&1
+(docker() { fake_docker "$@"; }; others_since() { :; }; clean_leftovers) >/dev/null 2>&1
 same "clean: a run's proxy, services, network and cache; not shared caches or others' containers" "$(paste -sd' ' - < "$lk/did")" \
   "did: rm -f -v tp-egress-20261216-011601-31 did: rm -f -v tp-20261216-011601-31-repo-db-1 did: network rm tp-int-20261216-011601-31 did: volume rm -f tp-gate-cache-20261216-011601-31"
 # doctor_host: the bash in use, Docker's runtime and memory against TP_BOX_MEMORY, the run folders' disk.
@@ -87,6 +87,24 @@ same "compose: a privileged service is refused" "$?:$(docker ps -aq --filter "la
 printf 'services:\n  bad:\n    image: %s\n    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]\n' "$IMAGE" > "$run/bad.yml"
 compose_up "$run/bad.yml" "$proj-bad" "$run/repo" >/dev/null 2>&1
 same "compose: a docker socket mount is refused" "$?" 1
+# The repo root bound into a service (its .git: a planted fsmonitor would run on this machine), and a
+# build (run by this machine's Docker, outside the lock): refused before anything starts.
+printf 'services:\n  bad:\n    image: %s\n    volumes: ["..:/src"]\n' "$IMAGE" > "$run/bad.yml"
+compose_up "$run/bad.yml" "$proj-bad" "$run/repo" >/dev/null 2>&1
+same "compose: a bind of the repo root is refused, nothing started" "$?:$(docker ps -aq --filter "label=com.docker.compose.project=$proj-bad" | wc -l | tr -d ' ')" 1:0
+printf 'services:\n  bad:\n    image: %s\n    build: {context: ., network: host}\n' "$IMAGE" > "$run/bad.yml"
+compose_up "$run/bad.yml" "$proj-bad" "$run/repo" >/dev/null 2>&1
+same "compose: a build is refused, nothing started" "$?:$(docker ps -aq --filter "label=com.docker.compose.project=$proj-bad" | wc -l | tr -d ' ')" 1:0
+# The box gets a throwaway copy at /work/.git, never the real git dir: nor through a case variant
+# (/work/.GIT), which on a Mac's case-insensitive disk is the real folder, past the copy mounted at
+# .git. On Linux this passes trivially; on a Mac it is the real test.
+gwk="$run/gitwork"; git init -q "$gwk"; mkdir -p "$run/githome"
+# shellcheck disable=SC2016  # the box's shell expands it
+out="$(BOX_CACHE="" box "tp-gitcase-$stamp" "$gwk" "$run/githome" none 120 -- sh -c \
+  'echo x > /work/.git/tp-probe && echo copy-writable; for v in .GIT .Git .gIT; do echo x > /work/$v/tp-probe 2>/dev/null && echo "wrote $v"; done; true' 2>&1)"
+same "box: the copy at /work/.git is there (the control)" "$(printf '%s\n' "$out" | grep -c copy-writable)" 1
+same "box: /work/.GIT and other case variants do not reach the real git dir" \
+  "$(find "$gwk/.git" -maxdepth 1 -name tp-probe | wc -l | tr -d ' ')" 0
 net="$(egress_up "$run" "$stamp")" || { echo "proxy did not start"; exit 1; }
 # The service's first act is to try this machine and the internet: no route from the moment it starts.
 cat > "$run/compose.yml" <<YML

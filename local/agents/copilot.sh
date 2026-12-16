@@ -34,6 +34,9 @@ agent_check() {
   export COPILOT_GITHUB_TOKEN
 }
 
+# agent_secrets: the token the box gets, for run.sh's leak check (printed there only, never logged).
+agent_secrets() { [ -z "${COPILOT_GITHUB_TOKEN:-}" ] || printf '%s\n' "$COPILOT_GITHUB_TOKEN"; }
+
 agent_prepare() {  # agent_prepare <home> <run>
   export COPILOT_AUTO_UPDATE=false
   AGENT_ENV=(COPILOT_GITHUB_TOKEN COPILOT_AUTO_UPDATE)

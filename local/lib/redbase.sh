@@ -127,7 +127,9 @@ red_on_base() {
   box "tp-red-$(basename "$run")" "$dir" "$run/redbase-home" "$net" "$GATE_TIMEOUT" "$@" -- \
     bash -c 'mkdir -p .tp-red; export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} --junitxml=$PWD/.tp-red/junit.xml"; '"$cmd" \
     > "$run/redbase.log" 2>&1 || status=$?
-  [ ! -f "$dir/.tp-red/junit.xml" ] || cp "$dir/.tp-red/junit.xml" "$run/redbase-junit.xml"
+  # The box wrote .tp-red: a link there (junit.xml -> a file of this Mac) is not followed out of it.
+  if [ -L "$dir/.tp-red" ] || [ -L "$dir/.tp-red/junit.xml" ]; then say "warning: red on base: the test run left a link as its JUnit report: not read"
+  elif [ -f "$dir/.tp-red/junit.xml" ]; then cp "$dir/.tp-red/junit.xml" "$run/redbase-junit.xml"; fi
   rm -rf "$dir"
   if [ "$status" = 0 ]; then echo green; else red_judge "$run/redbase.log" "$run/redbase-junit.xml" "$work" "$base" "$tree"; fi
 }
@@ -136,10 +138,15 @@ red_on_base() {
 # API) or unknown (...).
 red_judge() {
   local log="$1" junit="$2" work="$3" base="$4" tree="$5" names n failed="" added="" code
-  # Names the base lacks: Go's build errors, Python's import, attribute and name errors.
+  # Names the base lacks: Go's build errors, Python's import, attribute and name errors, JS's
+  # "X is not a function / not defined", missing ES exports and TypeScript's missing names, and
+  # modules (Python's, and JS's by path: "Cannot find module './x'"; a package's is the box's setup).
   names="$( { grep -oE 'undefined: [A-Za-z_][A-Za-z0-9_.]*|has no field or method [A-Za-z_][A-Za-z0-9_]*' "$log" | sed -E 's/.* //; s/.*\.//'
               grep -oE "(has no attribute|cannot import name|NameError: name) '[A-Za-z_][A-Za-z0-9_]*'" "$log" | sed -E "s/.* '//; s/'\$//"
               grep -oE "No module named '[A-Za-z_][A-Za-z0-9_.]*'" "$log" | sed -E "s/.* '//; s/'\$//; s/^/module:/"
+              grep -oE '[A-Za-z0-9_$.]+\)? is not (a function|a constructor|defined)' "$log" | sed -E 's/\)? is not .*//; s/.*\.//'
+              grep -oE "(does not provide an export named|has no exported member( named)?|Cannot find name) '[A-Za-z_][A-Za-z0-9_]*'" "$log" | sed -E "s/.* '//; s/'\$//"
+              grep -oE "Cannot find module '[./][^']*'|Failed to resolve import \"[./][^\"]*\"" "$log" | sed -E "s/^[^'\"]*['\"]//; s/['\"]\$//; s/^/jsmod:/"
             } | sort -u)"
   # A test that ran and failed: go test (text or -json), pytest's report, jest, vitest, mocha,
   # node:test's summary and TAP ("ℹ fail 1", "# fail 1", "not ok 1").
@@ -154,13 +161,31 @@ red_judge() {
       case "$n" in
         module:*) n="$(printf '%s' "${n#module:}" | tr . /)"
                   printf '%s\n' "$code" | grep -qE "(^|/)$n(\.py|/__init__\.py)\$" || { names=""; break; } ;;
-        *) grep -qE "^\+.*\b(func|def|class|type|var|const|interface|struct|enum|fn|let|val)[[:space:]]+(\([^)]*\)[[:space:]]*)?${n}\b|^\+[[:space:]]*${n}[[:space:]]*(:?=|[[:space:]]+[A-Za-z*([])" <<<"$added" \
+        jsmod:*) js_module_added "${n#jsmod:}" "$code" || { names=""; break; } ;;
+        *[!A-Za-z0-9_]*|'') names=""; break ;;
+        # A definition: Go, Python, JS (function, method, export list, exports.n =) and the like.
+        *) grep -qE "^\+.*\b(func|def|class|type|var|const|interface|struct|enum|fn|let|val|function\*?)[[:space:]]+(\([^)]*\)[[:space:]]*)?${n}\b|^\+[[:space:]]*${n}[[:space:]]*(:?=|:|[[:space:]]+[A-Za-z*([])|^\+[[:space:]]*((static|async|get|set|public|private|protected)[[:space:]]+)*${n}[[:space:]]*\([^)]*\)[[:space:]]*(:[^{]*)?\{|^\+.*\.${n}[[:space:]]*=[^=]|^\+.*\b(export|exports)\b.*[{,][[:space:]]*([A-Za-z_][A-Za-z0-9_]*[[:space:]]+as[[:space:]]+)?${n}[[:space:]]*[,}]" <<<"$added" \
              || { names=""; break; } ;;
       esac
     done <<< "$names"
     [ -z "$names" ] || { echo "red (new API)"; return; }
   fi
   if [ -n "$failed" ]; then echo red; else echo "unknown (no test failed: a build or environment error)"; fi
+}
+
+# js_module_added <specifier> <changed code paths>: whether a relative or absolute JS module path
+# ("./lib/x", "/work/src/x.js") is a file among the paths: a package name never is.
+js_module_added() {
+  local m="$1" p q
+  case "$m" in .*|/*) ;; *) return 1 ;; esac
+  while :; do case "$m" in ./*) m="${m#./}" ;; ../*) m="${m#../}" ;; /*) m="${m#/}" ;; *) break ;; esac; done
+  m="${m%.[cm][jt]s}"; m="${m%.[jt]sx}"; m="${m%.[jt]s}"
+  while IFS= read -r p; do
+    case "$p" in *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) ;; *) continue ;; esac
+    q="${p%.*}"; q="${q%/index}"
+    [ -n "$m" ] && { [ "$q" = "$m" ] || [ "${q%/"$m"}" != "$q" ] || [ "${m%/"$q"}" != "$m" ]; } && return 0
+  done <<<"$2"
+  return 1
 }
 
 # red_verdict <result> <ticket type>: ok | warn | block, by TP_RED_ON_BASE and the ticket's type.

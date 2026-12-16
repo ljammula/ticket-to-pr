@@ -112,6 +112,26 @@ gofmt_new() {
   [ -z "$old" ] || note "gofmt not judged for files already not gofmt -s clean on the base:$old"
   [ -z "$bad" ] || { echo "not gofmt -s clean (gofmt -s -w these):"; printf '%s' "$bad"; return 1; }
 }
+# mirror_into <base copy> [dir...]: what this checkout holds besides the change goes into the base
+# copy too, so the two differ only by the change: the files only .git/info/exclude hides (the kit's
+# gate and the runner's scratch, which the base commit lacks), that exclude list, and each <dir> the
+# gate installs here (node_modules, .venv), linked in and ignored there if it is ignored here.
+mirror_into() {
+  local b="$1" top ex f d; shift
+  top="$(git rev-parse --show-toplevel)"; ex="$(git rev-parse --git-path info/exclude)"
+  case "$ex" in /*) ;; *) ex="$PWD/$ex" ;; esac
+  if [ -s "$ex" ]; then
+    [ ! -d "$b/.git" ] || cat "$ex" >> "$b/.git/info/exclude"
+    comm -23 <(git -C "$top" ls-files -o -i --exclude-from="$ex" | sort) <(git -C "$top" ls-files -o -i --exclude-per-directory=.gitignore | sort) \
+      | { grep -vE '^(node_modules|\.venv)/' || true; } | while IFS= read -r f; do mkdir -p "$b/$(dirname "$f")"; cp -p "$top/$f" "$b/$f"; done
+  fi
+  for d in "$@"; do
+    [ -d "$d" ] && [ ! -e "$b/$d" ] || continue
+    ln -s "$PWD/$d" "$b/$d"
+    # git sees none of it here (.gitignore, or uv's .venv/.gitignore); a link, it would see there
+    [ -n "$(git ls-files -o --exclude-standard -- "$d" | head -1)" ] || [ ! -d "$b/.git" ] || echo "$d" >> "$b/.git/info/exclude"
+  done
+}
 # base_tree: the base commit checked out in $tmp/base, made once: a git checkout (a --shared clone
 # reads this repo's objects and writes nothing to it), so a check that runs git (git diff, git
 # ls-files) sees the base as it sees the change. Where git cannot clone (a shallow checkout), a
@@ -124,6 +144,7 @@ base_tree() {
     rm -rf "$tmp/b"
     GIT_INDEX_FILE="$tmp/index" git read-tree "$base" && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$tmp/b/" || return 1
   fi
+  mirror_into "$tmp/b"
   mv "$tmp/b" "$tmp/base"
 }
 # was_red <module> <command...>: the command fails in <module> on the base too, so its failure is
@@ -177,8 +198,25 @@ gotest_text() {
        { a = str("Action"); t = str("Test"); o = str("Output"); k = str("Package") " " t
          if (t == "") { if (o != "" && o != "PASS\n" && o !~ /^coverage: .*of statements/) { printf "%s", o; fflush() }; next }
          if (o != "" && o !~ /^=== (RUN|PAUSE|CONT|NAME)/) out[k] = out[k] o
+         # A panic, fatal error or race in another goroutine is printed under whichever test was
+         # running, which may still pass while the package fails: show it as it comes.
+         if (o ~ /^(panic: |fatal error: |WARNING: DATA RACE)/) loud[k] = 1
+         if (k in loud) { printf "%s", out[k]; fflush(); out[k] = "" }
          if (a == "fail") { printf "%s", out[k]; fflush() }
-         if (a == "pass" || a == "fail" || a == "skip") delete out[k] }'
+         if (a == "pass" || a == "fail" || a == "skip") { delete out[k]; delete loud[k] } }'
+}
+# go_test <module> <json file> <go test args...>: go test -json in <module>, shown as plain go test
+# output; fails when go test fails, and when any test or package failed though it exited 0 (a
+# TestMain that calls os.Exit(0) after m.Run prints "--- FAIL" and then "ok pkg").
+go_test() {
+  local m="$1" out="$2" st f; shift 2
+  set +e; (cd "$m" && go test -json "$@") | tee "$out" | gotest_text; st="${PIPESTATUS[0]}"; set -e
+  [ "$st" = 0 ] || { echo "go test failed in module $m"; return "$st"; }
+  f="$(grep -F '"Action":"fail"' "$out" | sed -e 's/.*"Package":"\([^"]*\)".*"Test":"\([^"]*\)".*/\1 \2/' \
+       -e 's/.*"Package":"\([^"]*\)".*/\1/' | sort -u)"
+  [ -n "$f" ] || return 0
+  echo "go test exited 0 in module $m, yet these tests or packages failed (a TestMain that exits 0 after m.Run hides failures):"
+  printf '%s\n' "$f" | head -20 | sed 's/^/  /'; return 1
 }
 # ran_tests <import path>: the top-level tests `go test -json` on stdin started in that package.
 ran_tests() { grep -F '"Action":"run"' | grep -F "\"Package\":\"$1\"," | sed -n 's/.*"Test":"\([^"/]*\)".*/\1/p' | sort -u; }
@@ -305,8 +343,7 @@ for m in "${mods[@]}"; do
   in_mod "$m"; i=$((i + 1))
   cov="$PWD/coverage.out"; [ "$m" = . ] || cov="$tmp/coverage-$i.out"   # the root's stays where it was
   # -json: which tests ran (hidden_tests); shown as plain go test output.
-  set +e; (cd "$m" && go test -json -race -covermode=atomic -coverprofile="$cov" ./...) | tee "$tmp/test.json" | gotest_text
-  st="${PIPESTATUS[0]}"; set -e; [ "$st" = 0 ] || { echo "go test failed in module $m"; exit "$st"; }
+  go_test "$m" "$tmp/test.json" -race -covermode=atomic -coverprofile="$cov" ./... || exit $?
   hidden_tests "$m" "$tmp/test.json" || exit 1
   total="$(cd "$m" && go tool cover -func="$cov" | awk '/^total:/ {sub("%","",$3); print $3}')"
   echo "total coverage in module $m: ${total}%"

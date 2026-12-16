@@ -24,10 +24,15 @@ the margin: with --discordant D of the tasks discordant (split evenly) and each 
 --runs DIR (a TP_HOME/runs folder; repeatable) lists, per task and per layer, what the factory's
 checks did in each run: a guard refusal, a guard warning (the PR body's), a gate failure, a gate
 that could not judge (infra: never a catch), red on base blocking or warning, a retry that turned a
-failed attempt into a pass. Per layer it counts how often it fired, how often it blocked the PR, how
-many of those a person judged false (--false-blocks: run id<TAB>layer per line), and the minutes of
-the runs it falsely blocked. result.tsv does not say why a gate failed: read that run's gate.log
-before calling it a catch.
+failed attempt into a pass. Only the run a factory score row names counts (score.sh records it);
+other runs of the task (reruns, aborted runs) are listed, not counted. With no task folders it
+reads every run (real tickets). Every fire is "fired, not confirmed" until a person reads the run:
+--confirmed-catches (run id<TAB>layer<TAB>note) says it stopped a real fault, --false-blocks (run
+id<TAB>layer) says it was wrong. A catch is a confirmed fire; on an eval task it counts only where
+the bare agent plus CI shipped a defect (eval/barecheck.sh: a bare trial whose tree the gate passes
+and the hidden tests fail). Per layer it prints fires, blocks, what is unconfirmed, false, the
+minutes the false ones cost, confirmed, catches, and the exact 95% upper bound of the catch rate
+per run (Clopper-Pearson; 1 - 0.05^(1/n) when it caught nothing).
 """
 import argparse
 import csv
@@ -176,9 +181,11 @@ def body_guard_warnings(path):
     return out
 
 
-def guard_refused_first(run):
-    """Whether the guard refused attempt 1: a guard-1.log, or a guard.log naming attempt 1 or
-    holding a single refusal (run.sh keeps the guard's reasons there when it refuses)."""
+def guard_refused_first(run, r):
+    """Whether the guard refused attempt 1: result.tsv's first_attempt when run.sh recorded it, else
+    a guard-1.log, or a guard.log (older runs kept the guard's reasons there)."""
+    if r.get("first_attempt"):
+        return r["first_attempt"] == "guard"
     for name in ("guard-1.log", "guard.log"):
         p = os.path.join(run, name)
         if os.path.exists(p) and os.path.getsize(p) > 0:
@@ -191,8 +198,8 @@ def run_events(run, r):
     res, att, red = r.get("result", ""), r.get("attempts", "1"), r.get("red_on_base", "")
     final = {"fail:guard": "guard", "fail:gate": "gate", "fail:infra": "gate-infra"}.get(res)
     ev = []
-    if att == "2":   # attempt 1 failed: the guard's if it left a log, else the gate's
-        first = "guard" if guard_refused_first(run) else "gate"
+    if att == "2":   # attempt 1 failed: the guard's if it refused, else the gate's
+        first = "guard" if guard_refused_first(run, r) else "gate"
         if first != final:
             ev.append((first, False, f"{first} failed attempt 1"))
     if final:
@@ -216,46 +223,130 @@ def num_minutes(r):
     return s / 60 if s is not None else (m or 0.0)
 
 
-def catches(run_dirs, tasks, false_blocks=frozenset()):
-    """Per task: [(run id, layer, blocked, what)]; and per layer: fired, blocked, judged false,
-    minutes of the runs it falsely blocked. From each factory run folder (result.tsv, body.md and
-    the guard's log); false_blocks holds (run id, layer) pairs a person judged false."""
-    out = {t: [] for t in tasks}
-    per = {k: {"fired": 0, "blocked": 0, "false": 0, "lost": 0.0} for k, _ in LAYERS}
+def retry_minutes(run):
+    """What a second attempt cost: from the end of attempt 1's agent to the end of attempt 2's
+    (the agent logs' times), when both are kept; else 0."""
+    try:
+        return max(0.0, (os.path.getmtime(os.path.join(run, "agent-2.log"))
+                         - os.path.getmtime(os.path.join(run, "agent-1.log"))) / 60)
+    except OSError:
+        return 0.0
+
+
+def upper95(k, n):
+    """One-sided 95% upper bound of a rate seen k times in n (exact, Clopper-Pearson): for k = 0
+    it is 1 - 0.05^(1/n), about 3/n. A layer that caught nothing may still catch up to this often."""
+    if n == 0:
+        return 1.0
+    if k >= n:
+        return 1.0
+    lo, hi = k / n, 1.0
+    for _ in range(60):   # P(X <= k; n, p) falls as p rises: find where it is 0.05
+        mid = (lo + hi) / 2
+        cdf = sum(math.comb(n, i) * mid ** i * (1 - mid) ** (n - i) for i in range(k + 1))
+        lo, hi = (mid, hi) if cdf > 0.05 else (lo, mid)
+    return hi
+
+
+def read_runs(run_dirs):
+    """Every factory run under the folders: (run id, folder, result.tsv as a dict)."""
+    out = []
     for d in run_dirs:
         for path in sorted(glob.glob(os.path.join(d, "*", "result.tsv"))):
             with open(path) as fh:
                 r = dict(line.rstrip("\n").split("\t", 1) for line in fh if "\t" in line)
-            if r.get("ticket") not in out:
-                continue
-            run = os.path.dirname(path)
-            rid = os.path.basename(run)
-            for layer, blocked, what in run_events(run, r):
-                out[r["ticket"]].append((rid, layer, blocked, what))
-                p = per[layer]
-                p["fired"] += 1
-                p["blocked"] += blocked
-                if (rid, layer) in false_blocks:
-                    p["false"] += 1
-                    if blocked:
-                        p["lost"] += num_minutes(r)
-    return out, per
+            out.append((os.path.basename(os.path.dirname(path)), os.path.dirname(path), r))
+    return out
 
 
-def read_false_blocks(path):
-    """false-blocks.tsv: run id<TAB>layer, one a line (# comments allowed): blocks or warnings a
-    person read and judged false."""
-    known, pairs = {k for k, _ in LAYERS}, set()
+def catches(run_dirs, tasks, scored=None, judged=None, missed=None):
+    """What the factory's layers did, per ticket, and per layer.
+
+    tasks: the tickets to read (None: every run, for real tickets). scored: ticket -> the run ids its
+    factory score rows name; a ticket with any counts only those runs (a rerun or an aborted run is
+    listed, not counted). judged: (run id, layer) -> "confirmed" or "false" (a person read the run).
+    missed: ticket -> True when the bare agent plus CI shipped a defect on it, False when not, absent
+    when its bare arms were not checked (eval/barecheck.sh). A catch is a confirmed fire, and on an
+    eval task only where missed is True: what the factory stopped that a bare agent plus CI let by.
+
+    Returns (per ticket [(run id, layer, blocked, what, verdict)], per layer counts, runs counted,
+    [(ticket, run id)] not counted)."""
+    scored, judged, missed = scored or {}, judged or {}, missed if missed is not None else {}
+    out, skipped, n = {}, [], 0
+    per = {k: {"fired": 0, "blocked": 0, "unconfirmed": 0, "false": 0, "lost": 0.0, "confirmed": 0,
+               "catches": 0} for k, _ in LAYERS}
+    for rid, run, r in read_runs(run_dirs):
+        t = r.get("ticket", "")
+        if tasks is not None and t not in tasks:
+            continue
+        if scored.get(t) and rid not in scored[t]:
+            skipped.append((t, rid))
+            continue
+        n += 1
+        for layer, blocked, what in run_events(run, r):
+            v = judged.get((rid, layer), "")
+            p = per[layer]
+            p["fired"] += 1
+            p["blocked"] += blocked
+            if layer == "gate-infra":
+                verdict = "never a catch"
+            elif v == "false":
+                p["false"] += 1
+                p["lost"] += num_minutes(r) if blocked else retry_minutes(run)
+                verdict = "judged false"
+            elif v == "confirmed":
+                p["confirmed"] += 1
+                if tasks is None or missed.get(t) is True:
+                    p["catches"] += 1
+                    verdict = "CATCH"
+                elif missed.get(t) is False:
+                    verdict = "confirmed, but the bare agent plus CI shipped no defect on this task: not counted"
+                else:
+                    verdict = "confirmed, but the bare arms are not checked (eval/barecheck.sh): not counted"
+            else:
+                p["unconfirmed"] += 1
+                verdict = "fired, not confirmed"
+            out.setdefault(t, []).append((rid, layer, blocked, what, verdict))
+    return out, per, n, skipped
+
+
+def read_judged(confirmed_path, false_path):
+    """confirmed-catches.tsv (run id<TAB>layer<TAB>note: a person read the run and the layer stopped
+    a real fault) and false-blocks.tsv (run id<TAB>layer: judged false), # comments allowed:
+    (run id, layer) -> "confirmed" | "false". A pair in both is refused."""
+    known, out = {k for k, _ in LAYERS}, {}
+    for path, verdict, cols in ((confirmed_path, "confirmed", (3,)), (false_path, "false", (2, 3))):
+        if not path:
+            continue
+        with open(path) as fh:
+            for n, line in enumerate(fh, 1):
+                line = line.split("#", 1)[0].rstrip()
+                if not line.strip():
+                    continue
+                parts = [x.strip() for x in line.split("\t")]
+                if len(parts) not in cols or parts[1] not in known or (verdict == "confirmed" and not parts[2]):
+                    want = "<run id><TAB><layer><TAB><note>" if verdict == "confirmed" else "<run id><TAB><layer>"
+                    sys.exit(f"{path}:{n}: want '{want}', layer one of {', '.join(sorted(known))}")
+                key = (os.path.basename(parts[0].rstrip("/")), parts[1])
+                if out.get(key, verdict) != verdict:
+                    sys.exit(f"{path}:{n}: {key[0]} {key[1]} is both confirmed and judged false")
+                out[key] = verdict
+    return out
+
+
+def bare_checks(task_dir, rows):
+    """The bare arm's trees under the factory's checks (barecheck.tsv in the hidden folder, the latest
+    row per label), each joined to its score row: [(label, status, gate, guard, why)]."""
+    path = os.path.join(hidden_dir(task_dir), "barecheck.tsv")
+    if not os.path.exists(path):
+        return []
+    by = {}
     with open(path) as fh:
-        for n, line in enumerate(fh, 1):
-            line = line.split("#", 1)[0].strip()
-            if not line:
-                continue
-            parts = line.split("\t")
-            if len(parts) != 2 or parts[1].strip() not in known:
-                sys.exit(f"{path}:{n}: want '<run id><TAB><layer>', layer one of {', '.join(sorted(known))}")
-            pairs.add((os.path.basename(parts[0].strip().rstrip("/")), parts[1].strip()))
-    return pairs
+        for r in csv.DictReader(fh, delimiter="\t"):
+            by[r["label"]] = r
+    status = {r["label"]: r["status"] for r in rows}
+    return [(k, status.get(k, "unscored"), by[k]["gate"], by[k]["guard"], by[k].get("why") or "-")
+            for k in sorted(by) if k in status]
 
 
 def margin_arg(v):
@@ -303,6 +394,7 @@ def main():
     ap.add_argument("--margin", type=margin_arg, help="non-inferiority margin for a - b: 0.10 or 10%%; fix it before the run")
     ap.add_argument("--runs", action="append", default=[], help="a TP_HOME/runs folder: list each layer's catches")
     ap.add_argument("--false-blocks", help="run id<TAB>layer per line: what a person judged a false block or warning")
+    ap.add_argument("--confirmed-catches", help="run id<TAB>layer<TAB>note per line: fires a person confirmed stopped a real fault")
     ap.add_argument("--plan", action="store_true", help="with --margin: how many tasks a tie needs to clear it (no tasks)")
     ap.add_argument("--discordant", type=float, default=0.0, help="--plan: expected share of discordant tasks (default 0)")
     ap.add_argument("--pass", dest="passes", type=float, action="append", help="--plan: each arm's expected pass rate (repeatable)")
@@ -316,23 +408,31 @@ def main():
         top = 1 - o.discordant / 2
         plan(o.margin, o.discordant, o.passes or [top] + [p for p in (0.9, 0.8, 0.7) if p < top])
         return 0
-    if not o.tasks:
-        ap.error("give the task folders (or --plan)")
-    false_blocks = read_false_blocks(o.false_blocks) if o.false_blocks else frozenset()
+    if not o.tasks and not o.runs:
+        ap.error("give the task folders, --runs (real tickets), or --plan")
+    judged = read_judged(o.confirmed_catches, o.false_blocks)
 
     rows, missing = [], []
     for t in o.tasks:
         name = os.path.basename(os.path.normpath(t))
         a, b = trials(t, o.a), trials(t, o.b)
-        (rows if a and b else missing).append((name, Arm(a) if a else None, Arm(b) if b else None))
+        (rows if a and b else missing).append((name, Arm(a) if a else None, Arm(b) if b else None, t))
+    rc = compare(o, rows, missing) if o.tasks else 0
+    if o.runs:
+        print()
+        report_catches(o, rows + missing, judged)
+    return rc
 
+
+def compare(o, rows, missing):
+    """The per-task table and the paired comparison; 1 when no task has both arms scored."""
     w = max([len(r[0]) for r in rows + missing] + [4])
     c = max(len(o.a), len(o.b), 10)
     print(f"{'task':<{w}}  {o.a:>{c}}  {o.b:>{c}}  {'min a':>6} {'min b':>6}  {'lines a':>7} {'lines b':>7}")
-    for name, a, b in rows:
+    for name, a, b, _ in rows:
         print(f"{name:<{w}}  {a.cell():>{c}}  {b.cell():>{c}}  {a.median('minutes'):>6} {b.median('minutes'):>6}  "
               f"{a.median('lines'):>7} {b.median('lines'):>7}")
-    for name, a, b in missing:
+    for name, a, b, _ in missing:
         print(f"{name:<{w}}  {a.cell() if a else '-':>{c}}  {b.cell() if b else '-':>{c}}  not paired: an arm is not scored")
 
     n = len(rows)
@@ -340,7 +440,7 @@ def main():
     if n == 0:
         print("No task has both arms scored: nothing to compare.")
         return 1
-    pairs = [(a.majority, b.majority) for _, a, b in rows]
+    pairs = [(a.majority, b.majority) for _, a, b, _ in rows]
     pa, pb = sum(x for x, _ in pairs), sum(y for _, y in pairs)
     both = sum(1 for x, y in pairs if x and y)
     only_a = sum(1 for x, y in pairs if x and not y)
@@ -355,7 +455,7 @@ def main():
     nl, nh = newcombe_paired(both, only_a, only_b, neither)
     print(f"difference          {(pa - pb) / n:+.0%}   95% [{nl:+.0%}, {nh:+.0%}]  "
           f"({o.a} - {o.b}, majority outcome; Newcombe, paired)")
-    diffs = [round(a.pass1 - b.pass1, 9) for _, a, b in rows]   # 2/3 - 1/3 - 1/3 is 0, not -0
+    diffs = [round(a.pass1 - b.pass1, 9) for _, a, b, _ in rows]   # 2/3 - 1/3 - 1/3 is 0, not -0
     bl, bh = bootstrap_mean(diffs)
     print(f"difference pass@1   {round(statistics.mean(diffs), 9) + 0.0:+.0%}   95% [{bl:+.0%}, {bh:+.0%}]  (paired bootstrap over tasks"
           f"{'; no task differs, so it is a point: read the interval above' if bl == bh else ''})")
@@ -372,23 +472,6 @@ def main():
               f"median diff {med(num(x.get('lines')) for x in r)} lines in {med(num(x.get('files')) for x in r)} files; "
               f"model {models(r)}")
 
-    if o.runs:
-        print()
-        found, per = catches(o.runs, [name for name, _, _ in rows + missing], false_blocks)
-        print("catches by layer (factory runs: result.tsv, body.md, the guard's log; read a run's gate.log and diff "
-              "before calling it a catch, and list the false ones in --false-blocks)")
-        print(f"  {'layer':<36} {'fired':>5} {'blocked':>7} {'judged false':>12} {'catches':>7} {'min lost':>8}")
-        for key, name in LAYERS:
-            p = per[key]
-            caught = 0 if key == "gate-infra" else p["fired"] - p["false"]
-            print(f"  {name:<36} {p['fired']:>5} {p['blocked']:>7} {p['false']:>12} {caught:>7} {p['lost']:>8.1f}")
-        print("  (catches = fired - judged false; min lost = minutes of the runs a layer falsely blocked)")
-        for name in sorted(found):
-            for run, layer, blocked, what in found[name]:
-                print(f"  {name:<{w}}  {run}  {layer}: {what}{' [judged false]' if (run, layer) in false_blocks else ''}")
-        if not any(found.values()):
-            print("  no layer fired")
-
     # Say plainly when the numbers cannot carry a conclusion.
     notes = []
     if only_a + only_b < 6:
@@ -402,13 +485,68 @@ def main():
         notes.append("an arm's model is not recorded (EVAL_MODEL when scoring): the arms may not be comparable")
     elif ma != mb:
         notes.append(f"the arms ran different models ({ma} against {mb}): the gap may be the model's")
-    if any(r["status"] == "suspect" for x in rows for arm in x[1:] for r in arm.rows):
+    if any(r["status"] == "suspect" for x in rows for arm in x[1:3] for r in arm.rows):
         notes.append("a row is suspect (the arm's code reaches into pytest): it counts as a fail until a person reads its diff")
     if notes:
         print()
         for s in notes:
             print(f"NOTE: {s}.")
     return 0
+
+
+def report_catches(o, tasks, judged):
+    """What each layer did in the factory's runs, what it cost, and what it caught: a confirmed fire
+    that, on an eval task, the bare agent plus CI let by (see eval/README.md)."""
+    names = [t[0] for t in tasks] if o.tasks else None
+    scored, missed, checks = {}, {}, []
+    for name, a, b, tdir in tasks:
+        scored[name] = {r.get("run") for r in (a.rows if a else []) if r.get("run")}
+        bc = bare_checks(tdir, b.rows if b else [])
+        if bc:   # a trial whose tree CI passes and the hidden tests fail: a defect it would ship
+            missed[name] = any(g == "pass" and st != "pass" for _, st, g, _, _ in bc)
+            checks += [(name,) + x for x in bc]
+    found, per, n, skipped = catches(o.runs, names, scored, judged, missed)
+    print(f"layers in the factory's runs ({n} run(s) counted{': the run each factory score row names' if any(scored.values()) else ''})")
+    print(f"  {'layer':<36} {'fired':>5} {'blocked':>7} {'unconfirmed':>11} {'false':>5} {'min lost':>8} "
+          f"{'confirmed':>9} {'catches':>7}  catch rate, 95% upper")
+    for key, name in LAYERS:
+        p = per[key]
+        rate = "never a catch" if key == "gate-infra" else f"{p['catches']}/{n}, <= {upper95(p['catches'], n):.0%}"
+        print(f"  {name:<36} {p['fired']:>5} {p['blocked']:>7} {p['unconfirmed']:>11} {p['false']:>5} {p['lost']:>8.1f} "
+              f"{p['confirmed']:>9} {p['catches']:>7}  {rate}")
+    print("  (unconfirmed: fired, no one has read it; false: judged false (--false-blocks); min lost: the runs it falsely\n"
+          "   blocked, or the second attempt a false refusal cost; confirmed: --confirmed-catches; catches: confirmed, and on\n"
+          "   an eval task, a defect the bare agent plus CI shipped there. A layer that caught nothing may still catch up to\n"
+          "   its upper bound: retire it only if it costs time and that bound is below what you decided it must catch.)")
+    for name in sorted(found):
+        for rid, layer, blocked, what, verdict in found[name]:
+            print(f"  {name}  {rid}  {layer}: {what}  [{verdict}]")
+    for name, rid in skipped:
+        print(f"  {name}  {rid}  not counted: no factory score row names this run (a rerun or an aborted run?)")
+    if not any(found.values()):
+        print("  no layer fired")
+    unnamed = sorted(name for name, a, _, _ in tasks if a and not scored[name])
+    if unnamed:
+        print(f"  NOTE: the factory scores of {', '.join(unnamed)} name no run (scored before score.sh recorded it): "
+              "every run of those tasks is counted, reruns and aborted runs too.")
+    if names is not None:
+        print()
+        if not checks:
+            print("bare arms under the factory's checks: none checked (eval/barecheck.sh): no catch can be counted on an eval task")
+        else:
+            print("bare arms under the factory's checks (eval/barecheck.sh: the guard, and the gate as CI)")
+            for name, label, st, gate, guard, why in checks:
+                print(f"  {name}  {label}  hidden {st}, gate {gate}, guard {guard}  {why}")
+            for layer, hit in (("guard", lambda x: x[4] == "refused"), ("gate", lambda x: x[3] == "fail")):
+                fired = [x for x in checks if hit(x)]
+                bad = [x for x in fired if x[2] != "pass"]
+                beyond = [x for x in bad if x[3] == "pass"]
+                print(f"  {layer}: would stop {len(fired)} of {len(checks)} bare tree(s): {len(bad)} that fail the hidden tests"
+                      + (f" ({len(beyond)} of them CI passes)" if layer == "guard" else "")
+                      + f", {len(fired) - len(bad)} that pass them (style, or a false alarm: read the log)")
+            shipped = sorted(t for t, m in missed.items() if m)
+            print(f"  bare agent plus CI shipped a defect (gate passed, hidden tests failed) on {len(shipped)} of "
+                  f"{len(missed)} checked task(s){': ' + ', '.join(shipped) if shipped else ''}")
 
 
 if __name__ == "__main__":

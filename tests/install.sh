@@ -199,6 +199,9 @@ wfcase "a moved test passes"                            0 'git mv tests/test_a.p
 check "Actions guard: the move is named for the PR" "$(cat "$WF_OUT/guard/warnings.txt")" "tests moved: tests/test_a.py -> tests/test_b.py (1 test(s))"
 wfcase "a conftest edit passes, its diff kept for the PR" 0 "printf 'import pytest\n' > tests/conftest.py"
 has "Actions guard: the conftest diff" "$(cat "$WF_OUT/guard/show.diff")" "+import pytest"
+wfcase "a test removed from a file it keeps is refused"  1 "printf 'package pkg\\nimport \"testing\"\\n' > pkg/f_test.go"
+wfcase "a TestMain that exits 0 after m.Run() is refused" 1 "printf 'package pkg\\nimport (\"os\"; \"testing\")\\nfunc TestMain(m *testing.M) {\\n\\tm.Run()\\n\\tos.Exit(0)\\n}\\n' > pkg/main_test.go"
+wfcase "a .prettierignore for the file it edits is refused" 1 "echo pkg/f.go > .prettierignore"
 
 # --- Makefile lookup: make's file order, and included files ----------------------------------------
 d="$(repo gnu 'build:\n\ttrue\n' go.mod)"; printf 'check:\n\ttrue\ntest:\n\ttrue\n' > "$d/GNUmakefile"

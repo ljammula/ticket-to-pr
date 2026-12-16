@@ -35,6 +35,26 @@ ts_errors() {
          if (ts && s !~ /error TS[0-9]+:/) continue; if (s ~ /^[ \t]*$/) continue
          sub(/\([0-9]+,[0-9]+\): /, ": ", s); sub(/:[0-9]+:[0-9]+ - /, ": ", s); print s } }'
 }
+# mirror_into <base copy> [dir...]: what this checkout holds besides the change goes into the base
+# copy too, so the two differ only by the change: the files only .git/info/exclude hides (the kit's
+# gate and the runner's scratch, which the base commit lacks), that exclude list, and each <dir> the
+# gate installs here (node_modules, .venv), linked in and ignored there if it is ignored here.
+mirror_into() {
+  local b="$1" top ex f d; shift
+  top="$(git rev-parse --show-toplevel)"; ex="$(git rev-parse --git-path info/exclude)"
+  case "$ex" in /*) ;; *) ex="$PWD/$ex" ;; esac
+  if [ -s "$ex" ]; then
+    [ ! -d "$b/.git" ] || cat "$ex" >> "$b/.git/info/exclude"
+    comm -23 <(git -C "$top" ls-files -o -i --exclude-from="$ex" | sort) <(git -C "$top" ls-files -o -i --exclude-per-directory=.gitignore | sort) \
+      | { grep -vE '^(node_modules|\.venv)/' || true; } | while IFS= read -r f; do mkdir -p "$b/$(dirname "$f")"; cp -p "$top/$f" "$b/$f"; done
+  fi
+  for d in "$@"; do
+    [ -d "$d" ] && [ ! -e "$b/$d" ] || continue
+    ln -s "$PWD/$d" "$b/$d"
+    # git sees none of it here (.gitignore, or uv's .venv/.gitignore); a link, it would see there
+    [ -n "$(git ls-files -o --exclude-standard -- "$d" | head -1)" ] || [ ! -d "$b/.git" ] || echo "$d" >> "$b/.git/info/exclude"
+  done
+}
 # base_tree: the base commit checked out in $tmp/base (node_modules linked in), made once: a git
 # checkout (a --shared clone reads this repo's objects and writes nothing to it), so a script that
 # runs git sees the base as it sees the change. Where git cannot clone (a shallow checkout), a
@@ -42,14 +62,12 @@ ts_errors() {
 base_tree() {
   [ ! -d "$tmp/base" ] || return 0
   rm -rf "$tmp/b"
-  if { git clone -q --shared --no-checkout "$(git rev-parse --show-toplevel)" "$tmp/b" \
-       && git -C "$tmp/b" checkout -q --detach "$base"; } >/dev/null 2>&1; then
-    echo node_modules >> "$tmp/b/.git/info/exclude"   # the link below is not the base's
-  else
+  if ! { git clone -q --shared --no-checkout "$(git rev-parse --show-toplevel)" "$tmp/b" \
+         && git -C "$tmp/b" checkout -q --detach "$base"; } >/dev/null 2>&1; then
     rm -rf "$tmp/b"
     GIT_INDEX_FILE="$tmp/index" git read-tree "$base" && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$tmp/b/" || return 1
   fi
-  [ ! -d node_modules ] || ln -s "$PWD/node_modules" "$tmp/b/node_modules"
+  mirror_into "$tmp/b" node_modules
   mv "$tmp/b" "$tmp/base"
 }
 # snapshot <dir>: the tree a commit of <dir> would hold (git add -A, through a scratch index).

@@ -214,34 +214,56 @@ secret_hint() {
 }
 
 # leftovers: what runs that ended without cleaning up left in Docker, "container|network|volume
-# <name>" per line: anything named for a run's stamp (tp-[kind-]YYYYMMDD-HHMMSS-...): egress proxies,
-# boxes, compose services and their volumes, internal networks (each takes a /16 of Docker's address
-# pools), per-run caches. The shared caches (tp-cache, tp-gate-cache) are kept. Empty while another
-# ticket-to-pr run is going (its own would show).
-LEFTOVER_RE='^tp-([a-z]+-){0,2}[0-9]{8}-[0-9]{6}-'
+# <name>" per line: anything named for a run's stamp (tp-[kind-]YYYYMMDD-HHMMSS-... or _...): egress
+# proxies, boxes, compose services and their volumes and networks (live.sh's too), internal networks
+# (each takes a /16 of Docker's address pools), per-run caches. The shared caches (tp-cache,
+# tp-gate-cache) are kept. While another run is going (run.sh, live.sh or the eval's scripts), only
+# what is stamped before the oldest of them started: anything newer may be its own.
+LEFTOVER_RE='^tp-([a-z]+-){0,2}[0-9]{8}-[0-9]{6}[-_]'
 leftovers() {
-  others_running && return 0
-  docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "$LEFTOVER_RE" | sed 's/^/container /'
-  docker network ls --format '{{.Name}}' 2>/dev/null | grep -E "$LEFTOVER_RE" | sed 's/^/network /'
-  docker volume ls --format '{{.Name}}' 2>/dev/null | grep -E "$LEFTOVER_RE" | sed 's/^/volume /'
+  local since before=""
+  since="$(others_since)"
+  if [ -n "$since" ]; then
+    # Two seconds early: the start time is read in whole seconds, the stamp too.
+    before="$(stamp_at $(( $(date +%s) - since - 2 )))" || return 0
+  fi
+  {
+    docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "$LEFTOVER_RE" | sed 's/^/container /'
+    docker network ls --format '{{.Name}}' 2>/dev/null | grep -E "$LEFTOVER_RE" | sed 's/^/network /'
+    docker volume ls --format '{{.Name}}' 2>/dev/null | grep -E "$LEFTOVER_RE" | sed 's/^/volume /'
+  } | awk -v b="$before" '{ s = $2; sub(/^tp-/, "", s); sub(/^[a-z]+-/, "", s); sub(/^[a-z]+-/, "", s)
+                            if (b == "" || substr(s, 1, 15) < b) print }'
   return 0
 }
 
-# others_running: a ticket-to-pr run other than this one is going on this machine.
-# This run's own subshells, and the shell that started it, carry run.sh in their command lines too:
-# a process counts only if it neither descends from this one nor is one of its parents.
-others_running() {
-  ps -A -o pid= -o ppid= -o command= 2>/dev/null | awk -v me="$$" '
-    { pp[$1] = $2; if ($0 ~ /local\/run\.sh/) r[$1] = 1 }
+# stamp_at <epoch seconds>: that time as a run's stamp (YYYYMMDD-HHMMSS, local time, as run.sh and
+# live.sh write it). GNU date, then BSD's (macOS).
+stamp_at() { date -d "@$1" +%Y%m%d-%H%M%S 2>/dev/null || date -r "$1" +%Y%m%d-%H%M%S; }
+
+# others_since: how many seconds ago the oldest ticket-to-pr run other than this one started (run.sh,
+# live.sh, the eval's scripts), or nothing when none is going. This run's own subshells, and the
+# shell that started it, carry run.sh in their command lines too: a process counts only if it neither
+# descends from this one nor is one of its parents.
+others_since() {
+  ps -A -o pid= -o ppid= -o etime= -o command= 2>/dev/null | awk -v me="$$" '
+    { pp[$1] = $2; if ($0 ~ /local\/(run|live)\.sh|eval\/[a-z]+\.sh/) { r[$1] = 1; e[$1] = $3 } }
     END { for (q = me; q > 1; q = pp[q]) up[q] = 1
-          for (p in r) { if (p in up) continue; q = p; while (q > 1 && q != me) q = pp[q]; if (q != me) n++ }
-          exit (n ? 0 : 1) }'
+          for (p in r) { if (p in up) continue; q = p; while (q > 1 && q != me) q = pp[q]; if (q == me) continue
+            # etime is [[dd-]hh:]mm:ss
+            t = e[p]; d = 0; if (index(t, "-")) { d = substr(t, 1, index(t, "-") - 1); t = substr(t, index(t, "-") + 1) }
+            n = split(t, f, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + f[i]; s += d * 86400
+            if (s > oldest) oldest = s; found = 1 }
+          if (found) print oldest + 0 }'
 }
 
-# clean_leftovers: remove what leftovers lists (for ticket-to-pr clean). Refuses while a run is going.
+# others_running: a ticket-to-pr run other than this one is going on this machine.
+others_running() { [ -n "$(others_since)" ]; }
+
+# clean_leftovers: remove what leftovers lists (for ticket-to-pr clean). While another run is going,
+# what it may be using stays.
 clean_leftovers() {
   local kind name
-  if others_running; then say "a ticket-to-pr run is going: its containers stay; clean again after it ends"; return 1; fi
+  if others_running; then say "a ticket-to-pr run is going: what it may be using stays (anything stamped after it started); clean again after it ends"; fi
   leftovers | while read -r kind name; do   # containers come first, so their networks are free
     case "$kind" in
       container) docker rm -f -v "$name" ;;
@@ -255,7 +277,7 @@ clean_leftovers() {
 # doctor_leftovers: count them, and say how to remove them.
 doctor_leftovers() {
   local l
-  if others_running; then good "another ticket-to-pr run is going: leftovers not counted"; return 0; fi
+  ! others_running || good "another ticket-to-pr run is going: what it may be using is not counted"
   l="$(leftovers)"
   if [ -z "$l" ]; then good "no leftovers of earlier runs in Docker"; return 0; fi
   warn "left in Docker by runs that ended without cleaning up: $(printf '%s\n' "$l" | grep -c '^container tp-egress-') egress proxies, $(printf '%s\n' "$l" | grep -c '^container ') containers in all, $(printf '%s\n' "$l" | grep -c '^network ') networks (each a /16 of Docker's address pools: new runs fail when they run out), $(printf '%s\n' "$l" | grep -c '^volume ') volumes"

@@ -65,8 +65,8 @@ log) and one more attempt. A gate that ran past `TP_GATE_TIMEOUT` (124), had a p
 box's own count, whatever the exit code) or hit a host the network lock refused is not the agent's to fix: the
 run stops there, names the cause, and spends no second attempt. A refused host does not excuse a failure the
 gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
-is the change's. Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
-`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and, last, in `seconds`. Ctrl-C, a closed terminal or `kill` stops a
+is the change's. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
+`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. Ctrl-C, a closed terminal or `kill` stops a
 run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is handed back, and the
 work folder stays.
 
@@ -74,12 +74,18 @@ work folder stays.
 commit (HEAD at the base commit, so lint judges only the change; the index holds the change, as if staged, so a
 repo check that lists files with `git ls-files` sees the files it adds), a fresh home and a fresh cache volume. Files
 git ignores in the agent's folder (a `.venv`, a module under an ignored `build/`) never reach the gate, and a
-nested git repo the agent adds stops the ticket: the commit would carry neither.
+nested git repo the agent adds stops the ticket: the commit would carry neither. Of a local kit, only the gate's
+files (`scripts/`, `.golangci.*`) are added, never the agent's (`AGENTS.md`, skills, `backlog/`, the standards),
+so a repo-wide check such as `prettier --check` judges the repo and the change; `--gate-only` judges the repo
+as it is the same way. The services from `compose.yml` start fresh (`down -v`, then up) for each box that uses
+them, the agent's, each gate attempt's and red on base's, so no database state an earlier box left can pass a
+gate; none runs between boxes. Their files (a bind such as `../db:/seed`) come from a fresh copy of the default
+branch's tree, never the agent's folder.
 
 **Local or committed kit.** A local kit (default with `--local`) is the repo's ignored `.ticket-to-pr/kit/`.
 Each run copies it into its clone and commits none of it: the kit's `AGENTS.md` goes after the repo's own, and
-`compose.yml` and `plan-paths` come from your checkout. Tracked files are put back before the guard reads the
-change, and the gate is copied in fresh before it runs, so the agent cannot weaken it. A committed kit
+`compose.yml`, `plan-paths` and `allow-hosts` come from your checkout. Tracked files are put back before the guard reads the
+change (a kit folder the agent swapped for a link stops the run, nothing followed), and the gate is copied in fresh before it runs, so the agent cannot weaken it. A committed kit
 (`--commit`, or Actions) is read from the default branch; if it is not merged there, the run stops before any
 agent starts and names the missing files. There, a ticket merged in `backlog/` is set to `in-review` by its PR.
 
@@ -160,7 +166,7 @@ no sign-in either.
   inside the container                 cannot reach
 +-------------------------------+
 | the ticket's clone            |      your keys, /Users, host environment
-| a throwaway .git              |      the clone's real .git
+| a throwaway .git (no tokens)  |      the clone's git directory
 | the agent's own sign-in       |      the docker socket
 | services from compose.yml     |      Go and Git credentials
 +---------------+---------------+
@@ -168,7 +174,10 @@ no sign-in either.
                 v          the egress proxy, which allows a short list of hosts
 ```
 
-Keys reach a container only through `live.sh`, after you read the diff.
+Keys reach a container only through `live.sh`, after you read the diff. The clone's git directory is kept in the
+run folder, outside the work folder the box and the repo's services see; the work folder holds only a gitfile,
+which the runner writes again after each box, and the host's git runs with hooks, `core.fsmonitor` and the
+untracked cache off. A remote URL's `user:token@` never reaches the box's copy.
 
 ### The network lock
 
@@ -176,7 +185,7 @@ Each run makes an internal Docker network (`tp-int-<run>`, no route out, no outs
 machine on it: no gateway) and one proxy container on it and on the normal network (`local/egress/egress.py`,
 about 200 lines of Python). Every box gets `HTTPS_PROXY=http://egress:3128`; nothing else leaves. The repo's
 services from `compose.yml` are moved onto the internal network and off every other one, so a database that can
-run programs cannot get out either; a service with `network_mode: host` stops the run.
+run programs cannot get out either; a service with `network_mode: host` stops the run. Services must use published images (no `build:`), may bind only folders inside the repo that hold no `.git`, and get no named or external volumes, extra capabilities or host entries: see README.md, Services.
 
 | Phase | Allowed hosts (port 443 only) |
 |---|---|
@@ -184,8 +193,8 @@ run programs cannot get out either; a service with `network_mode: host` stops th
 | gate | package registries, `.ticket-to-pr/allow-hosts` |
 
 The proxy refuses IP literals, odd names and private addresses, and logs every connection to
-`<run>/egress/log.jsonl`; the PR body sums it up. `.ticket-to-pr/allow-hosts` is read from the default branch,
-never from the agent's change: one public host per line, `.example.com` for its subdomains. A `host:port` entry
+`<run>/egress/log.jsonl`; the PR body sums it up. `.ticket-to-pr/allow-hosts` is read from the default branch
+(with a local kit, from your checkout), never from the agent's change: one public host per line, `.example.com` for its subdomains. A `host:port` entry
 lets the box reach a private host (a model server on your LAN or this Mac, such as `host.docker.internal:8080`),
 the only case where a private address or plain HTTP is allowed, so it counts only in your own
 `~/.cache/ticket-to-pr/allow-hosts` (`$TP_HOME/allow-hosts`, same format, both phases); the repo's file may not
@@ -202,6 +211,11 @@ that accepts uploads: a package registry (npm, PyPI, `storage.googleapis.com` ar
 for Copilot, or the model API itself. The lock narrows where it can go and logs every host; it does not make that
 impossible. The fix is a proxy that adds the credential on the way out, so the box never holds it (planned).
 Until then the review and the log are the check, and each agent's sign-in should be the narrowest it offers.
+One leak the runner does stop: before it commits and before it pushes, it looks for the agent's own credentials
+(what its plug-in's `agent_secrets` prints, and any value of 12 characters or more passed into the box under a
+name ending `_KEY`, `_TOKEN` or `_SECRET`) in the change's diff, the agent's summary and the PR body. A match
+stops the ticket (`result` `fail:secret`, no retry, nothing pushed) and tells you to revoke that credential; the
+value is never printed or logged.
 
 ### Red on base
 
@@ -209,7 +223,7 @@ After the gate passes, the change's test files run against the base commit. They
 passes without the change does not test it. The result is one of:
 
 - `red`: a changed test ran and failed (a Go test-level failure, a pytest failure in the JUnit report);
-- `red (new API)`: it fails to build or import only because of a name that the change's code adds;
+- `red (new API)`: it fails to build or import only because of a name that the change's code adds (in JS also "is not a function", a missing export, or a relative module the change adds);
 - `green`: it passes without the change. `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
   top; `block` fails the ticket instead; `off` skips the step;
 - `unknown (why)`: a build, import or environment error that is not the change's new name, or no runner. Never
@@ -254,7 +268,8 @@ Environment variables, all optional:
 | `TP_GATE_CACHE` | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume (`tp-gate-cache`) for every run: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |
 
 Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner restarts the VM with that plus 1 GB
-for services (about a minute). It never shrinks it; to shrink, run `colima stop ticket-to-pr`, then
+for services (about a minute), unless another run is going: then it stops and says to run again when none is,
+or to set a smaller `TP_BOX_MEMORY`. It never shrinks it; to shrink, run `colima stop ticket-to-pr`, then
 `colima start ticket-to-pr --memory 4`. When the kernel kills a process in the gate's box for memory, the run
 says so and names `TP_BOX_MEMORY`, whatever exit code the gate passed on.
 

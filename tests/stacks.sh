@@ -29,6 +29,23 @@ gate() {
   if [ "$st" = "$2" ] && case "$out" in *"$3"*) true ;; *) false ;; esac; then ok "$1"
   else fail "$1"; printf '  want status %s and text: %s\n  got status %s; log %s, last lines:\n' "$2" "$3" "$st" "$d.log"; tail -8 "$d.log" | sed 's/^/    /'; fi
 }
+# gotest_text, offline: a panic printed under a test that then passes (another goroutine's timeout
+# firing mid-run) is shown, so the agent and the reviewer see why the package failed.
+for st in go make; do
+  out="$(bash -c 'eval "$(sed -n "/^gotest_text()/,/^}/p" "$1")"; gotest_text' _ "$ROOT/stacks/$st/check.sh" <<'JSON'
+{"Action":"output","Package":"p","Test":"TestA","Output":"=== RUN   TestA\n"}
+{"Action":"output","Package":"p","Test":"TestA","Output":"panic: p.TestB: Test timed out after: 100ms\n"}
+{"Action":"output","Package":"p","Test":"TestA","Output":"\t/work/b_test.go:9\n"}
+{"Action":"pass","Package":"p","Test":"TestA"}
+{"Action":"output","Package":"p","Test":"TestC","Output":"quiet line of a passing test\n"}
+{"Action":"pass","Package":"p","Test":"TestC"}
+{"Action":"output","Package":"p","Output":"FAIL\tp\t1.0s\n"}
+{"Action":"fail","Package":"p"}
+JSON
+)"
+  case "$out" in *"panic: p.TestB: Test timed out"*"b_test.go:9"*"FAIL	p"*) case "$out" in *"quiet line"*) fail "gotest_text ($st): a passing test's output stays hidden" ;; *) ok "gotest_text ($st): a panic under a passing test is shown" ;; esac ;;
+    *) fail "gotest_text ($st): a panic under a passing test is shown"; printf '%s\n' "$out" | sed 's/^/    /' ;; esac
+done
 run_gate() {
   local d="$TMP/$5" st=0
   mkdir -p "$d/scripts"; git init -q "$d"
@@ -81,6 +98,12 @@ gate "make, no stack: red base naming no tests: fails, says why"  1 "cannot tell
 gate "make, no stack: green base, still green: passes"           0 "ALL CHECKS PASSED" make: mk_green host
 gate "make, no stack: --gate-only on a red base: passes"         0 "TP-NOTE: OLD FAILURE, NOT JUDGED: make test" make: mk_clean host
 gate "make: a target that runs git passes on the base copy (a git checkout)" 1 "make test passes on the base and fails with this change" make: mk_git host
+# The base copy holds what the checkout holds besides the change: the kit's gate, which only
+# .git/info/exclude hides (the base commit lacks it). A check that sees it fails on both.
+mk_kit() { if [ "$1" = base ]; then echo scripts/check.sh >> .git/info/exclude
+    printf 'test:\n\t@if [ -e scripts/check.sh ]; then echo "not ok 1 - kit"; else echo "ok 1 - kit"; fi; echo "not ok 2 - old"; exit 1\n' > Makefile
+  else echo change > f.txt; fi; }
+gate "make: the base copy holds the kit's excluded gate too: not a new failure" 0 "no new failing test" make: mk_kit host
 
 # --- live: the stack gates in the box --------------------------------------------------------
 if [ "${1:-}" = --live ]; then
@@ -136,6 +159,15 @@ if [ "${1:-}" = --live ]; then
   gate "Go: a TestMain that runs no test fails"            1 "1 test(s) in ex.com/root did not run" go go_testmain
   mk_go_testmain() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n' > Makefile; else go_testmain change; fi; }
   gate "make (Go): a TestMain that runs no test fails"     1 "1 test(s) in ex.com/root did not run" make:go mk_go_testmain
+  # A TestMain that runs the tests and then exits 0: go test prints "--- FAIL" and then "ok".
+  go_tmexit() { if [ "$1" = base ]; then go_two
+    else sed -i.o 's/return 1/return 2/' root.go && rm root.go.o
+         printf 'package root\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestMain(m *testing.M) {\n\tm.Run()\n\tos.Exit(0)\n}\n' > main_test.go; fi; }
+  gate "Go: a failed test that a TestMain exits 0 after fails" 1 $'yet these tests or packages failed (a TestMain that exits 0 after m.Run hides failures):\n  ex.com/root TestOne' go go_tmexit
+  mk_go_tmexit() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n' > Makefile; else go_tmexit change; fi; }
+  gate "make (Go): a failed test that a TestMain exits 0 after fails" 1 "  ex.com/root TestOne" make:go mk_go_tmexit
+  mk_go_tmexit_red() { if [ "$1" = base ]; then go_two; printf 'test:\n\tgo test ./...\n\texit 1\n' > Makefile; else go_tmexit change; fi; }
+  gate "make (Go): ... also when the stand-in tests run"  1 "  ex.com/root TestOne" make:go mk_go_tmexit_red
   go_tag() { if [ "$1" = base ]; then go_two; else printf '//go:build never\n\n%s\n' "$(cat sub/sub_test.go)" > sub/sub_test.go; fi; }
   gate "Go: a build tag that hides a test fails"           1 "1 test(s) in ex.com/sub did not run" go go_tag
   gate "make (Go): the stand-in tests run in a nested module" 1 "two is not three" make:go mk_go_sub
@@ -193,6 +225,17 @@ if [ "${1:-}" = --live ]; then
   py_deselect() { if [ "$1" = base ]; then py_f811 base; printf '\n\ndef test_g():\n    assert p.f() == 2\n' >> tests/test_f.py
     else printf 'def pytest_collection_modifyitems(config, items):\n    del items[1:]\n' > conftest.py; fi; }
   gate "Python: a conftest that deselects a test the base runs fails" 1 "1 test(s) the base collects did not run with this change" python py_deselect
+  # mypy: on the package and test folder, never `.`, where two docs examples named setup.py stop it.
+  py_mypy() { if [ "$1" = base ]; then printf '[project]\nname="p"\nversion="0"\nrequires-python=">=3.8"\n\n[tool.mypy]\nstrict = true\n' > pyproject.toml
+         mkdir -p p tests docs/a docs/b; printf '"""P."""\n' > p/__init__.py; printf 'x = 1\n' > docs/a/setup.py; cp docs/a/setup.py docs/b/setup.py
+         printf 'import p\n\n\ndef test_p() -> None:\n    assert p\n' > tests/test_p.py
+    else printf '"""P."""\n\n\ndef f() -> int:\n    return "one"\n' > p/__init__.py; fi; }
+  gate "Python: mypy checks the package, not '.': a new type error fails" 1 'Incompatible return value type (got "str", expected "int")' python py_mypy
+  gate "  ... and names what it checked"                     1 "mypy checks: the package and test folders (2 argument(s))" python py_mypy
+  py_mypy_stops() { if [ "$1" = base ]; then py_mypy base; printf 'files = ["docs"]\n' >> pyproject.toml; else py_mypy change; fi; }
+  gate "Python: mypy that stops before checking, on the base too: a TP-NOTE, no comparison claimed" 0 "TP-NOTE: mypy CHECKED NOTHING" python py_mypy_stops
+  py_tox() { if [ "$1" = base ]; then py_f811 base; printf '[tox]\nenvlist = py310,py311\n' > tox.ini; else py_f811 change; fi; }
+  gate "Python: a tox matrix the gate did not run: a TP-NOTE" 0 "TP-NOTE: the repo declares a tox matrix (envlist py310,py311)" python py_tox
 fi
 
 downgrades

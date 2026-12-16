@@ -8,9 +8,10 @@
 #                         ticket in backlog/<id>.md. The factory arm runs on this; the bare arm works
 #                         in a plain clone of it (no kit).
 #   $EVAL_HIDDEN/<name of out-dir>/  NEVER shown to an agent, and kept out of the task folder so
-#                         nothing an agent is pointed at sits beside it: files/ (the commit's test
-#                         files), hidden.patch (its test changes), gold.patch (its source changes),
-#                         test_files.txt, deleted_tests.txt, task.json (the task as given: its
+#                         nothing an agent is pointed at sits beside it: files/ (the commit's tests,
+#                         test helpers and test data: guard.sh's test_kind), hidden.patch (its
+#                         changes to those), gold.patch (the rest), test_files.txt (the tests
+#                         themselves), deleted_tests.txt (all three kinds), task.json (the task as given: its
 #                         clone, commit, base, subject, files). EVAL_HIDDEN defaults to
 #                         ~/.local/share/ticket-to-pr-eval/hidden; score.sh and validate.sh look there.
 #   <out-dir>/ticket.md   the backlog ticket (also in repo/backlog/)
@@ -42,9 +43,12 @@ mkdir -p "$hid/files"; chmod 700 "$hid"
 cp "$task_json" "$hid/task.json"
 jq '{id, type, title, ticket, base} | with_entries(select(.value != null))' "$task_json" > "$out/task.json"
 
-# The test rule is the kit's own (guard.sh), so the eval and the guard agree on what a test is.
+# The test rule is the kit's own (guard.sh's test_kind), so the eval and the guard agree on what
+# belongs to the tests: test files, their helpers (tests/__init__.py, a testutil package) and data.
 # shellcheck source=local/lib/guard.sh
 . "$KIT/local/lib/guard.sh"
+# shellcheck source=eval/lib.sh
+. "$EVAL/lib.sh"
 
 # 1. The base tree, alone: one commit, a fixed author and date, so two preparations are identical.
 repo="$out/repo"; mkdir -p "$repo"
@@ -54,15 +58,20 @@ git -C "$repo" add -A
 GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_DATE=2000-01-01T00:00:00Z \
   git -C "$repo" -c user.name=eval -c user.email=eval@local commit -qm "base" --no-verify
 
-# 2. Hidden material, outside the task folder: the commit's test files and its two halves as patches.
-git -C "$src" diff --name-only --diff-filter=d "$base" "$commit" | grep -E "$TEST_FILE" > "$hid/test_files.txt" || true
-git -C "$src" diff --name-only --diff-filter=D "$base" "$commit" | grep -E "$TEST_FILE" > "$hid/deleted_tests.txt" || true
+# 2. Hidden material, outside the task folder: what the commit changed in the tests, their helpers
+# and their data (support in eval/lib.sh), and the rest as gold.patch. A helper is the tests': gold's
+# goes with them, and scoring resets the arm's (a fix patched into tests/__init__.py is no fix).
+kept="$(git -C "$src" diff --name-only --diff-filter=d "$base" "$commit" | support)"
+while IFS= read -r f; do   # the tests themselves: what test_cmd runs
+  [ -z "$f" ] || [ "$(test_kind "$f")" != test ] || echo "$f"; done <<<"$kept" > "$hid/test_files.txt"
+git -C "$src" diff --name-only --diff-filter=D "$base" "$commit" | support > "$hid/deleted_tests.txt"
 [ -s "$hid/test_files.txt" ] || { echo "commit $commit changes no test file" >&2; exit 1; }
 while IFS= read -r f; do
-  mkdir -p "$hid/files/$(dirname "$f")"; git -C "$src" show "$commit:$f" > "$hid/files/$f"
-done < "$hid/test_files.txt"
+  [ -n "$f" ] || continue; mkdir -p "$hid/files/$(dirname "$f")"; git -C "$src" show "$commit:$f" > "$hid/files/$f"
+done <<<"$kept"
 tests=(); not_tests=()
-while IFS= read -r f; do tests+=("$f"); not_tests+=(":!$f"); done < <(git -C "$src" diff --name-only "$base" "$commit" | grep -E "$TEST_FILE")
+while IFS= read -r f; do tests+=(":(literal)$f"); not_tests+=(":(exclude,literal)$f"); done \
+  < <(git -C "$src" diff --name-only "$base" "$commit" | support)
 git -C "$src" diff --binary "$base" "$commit" -- "${tests[@]}" > "$hid/hidden.patch"
 git -C "$src" diff --binary "$base" "$commit" -- . "${not_tests[@]}" > "$hid/gold.patch"
 

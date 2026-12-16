@@ -11,6 +11,9 @@ agent_check() {
   export CLAUDE_CODE_OAUTH_TOKEN
 }
 
+# agent_secrets: the token the box gets, for run.sh's leak check (printed there only, never logged).
+agent_secrets() { [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || printf '%s\n' "$CLAUDE_CODE_OAUTH_TOKEN"; }
+
 agent_prepare() {  # agent_prepare <home> <run>
   box_path_ok "$1" .claude.json || die "$1/.claude.json leads through a link: not written"
   jq -n '{projects: {"/work": {hasTrustDialogAccepted: true}}}' > "$1/.claude.json"

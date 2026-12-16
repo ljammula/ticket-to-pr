@@ -8,6 +8,19 @@ agent_check() {
   [ -f "$HOME/.codex/auth.json" ] || die "no ~/.codex/auth.json: run codex login"
 }
 
+# agent_secrets [<home> <run>]: every token string in the sign-in the box gets (this Mac's
+# ~/.codex/auth.json, the copy kept for the run, and the box's own after a refresh, never through a
+# link), for run.sh's leak check: printed there only, never logged.
+agent_secrets() {
+  local f
+  for f in "$HOME/.codex/auth.json" ${2:+"$2/.auth.orig"} ${1:+"$1/.codex/auth.json"}; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    [ "$f" != "${1:-}/.codex/auth.json" ] || box_path_ok "$1" .codex/auth.json || continue
+    jq -r '.OPENAI_API_KEY // empty, (.tokens // {} | to_entries[] | select(.key != "account_id") | .value
+      | strings)' "$f" 2>/dev/null
+  done
+}
+
 agent_prepare() {  # agent_prepare <home> <run>
   box_path_ok "$1" .codex/auth.json || die "$1/.codex leads through a link: not written"
   mkdir -p "$1/.codex"

@@ -34,6 +34,26 @@ new_issues() {
   awk 'function key(s) { sub(/:[0-9]+(:[0-9]+)?: /, ": ", s); gsub(/line [0-9]+/, "line N", s); return s }
        FILENAME == ARGV[1] { n[key($0)]++; next } { if (n[key($0)]-- > 0) next; print }' "$1" "$2"
 }
+# mirror_into <base copy> [dir...]: what this checkout holds besides the change goes into the base
+# copy too, so the two differ only by the change: the files only .git/info/exclude hides (the kit's
+# gate and the runner's scratch, which the base commit lacks), that exclude list, and each <dir> the
+# gate installs here (node_modules, .venv), linked in and ignored there if it is ignored here.
+mirror_into() {
+  local b="$1" top ex f d; shift
+  top="$(git rev-parse --show-toplevel)"; ex="$(git rev-parse --git-path info/exclude)"
+  case "$ex" in /*) ;; *) ex="$PWD/$ex" ;; esac
+  if [ -s "$ex" ]; then
+    [ ! -d "$b/.git" ] || cat "$ex" >> "$b/.git/info/exclude"
+    comm -23 <(git -C "$top" ls-files -o -i --exclude-from="$ex" | sort) <(git -C "$top" ls-files -o -i --exclude-per-directory=.gitignore | sort) \
+      | { grep -vE '^(node_modules|\.venv)/' || true; } | while IFS= read -r f; do mkdir -p "$b/$(dirname "$f")"; cp -p "$top/$f" "$b/$f"; done
+  fi
+  for d in "$@"; do
+    [ -d "$d" ] && [ ! -e "$b/$d" ] || continue
+    ln -s "$PWD/$d" "$b/$d"
+    # git sees none of it here (.gitignore, or uv's .venv/.gitignore); a link, it would see there
+    [ -n "$(git ls-files -o --exclude-standard -- "$d" | head -1)" ] || [ ! -d "$b/.git" ] || echo "$d" >> "$b/.git/info/exclude"
+  done
+}
 # base_tree: the base commit checked out in $tmp/base (node_modules and .venv linked in), made
 # once: a git checkout (a --shared clone reads this repo's objects and writes nothing to it), so a
 # target that runs git (git diff --exit-code, git ls-files) sees the base as it sees the change.
@@ -41,14 +61,12 @@ new_issues() {
 base_tree() {
   [ ! -d "$tmp/base" ] || return 0
   rm -rf "$tmp/b"
-  if { git clone -q --shared --no-checkout "$(git rev-parse --show-toplevel)" "$tmp/b" \
-       && git -C "$tmp/b" checkout -q --detach "$base"; } >/dev/null 2>&1; then
-    printf '%s\n' node_modules .venv >> "$tmp/b/.git/info/exclude"   # the links below are not the base's files
-  else
+  if ! { git clone -q --shared --no-checkout "$(git rev-parse --show-toplevel)" "$tmp/b" \
+         && git -C "$tmp/b" checkout -q --detach "$base"; } >/dev/null 2>&1; then
     rm -rf "$tmp/b"
     GIT_INDEX_FILE="$tmp/index" git read-tree "$base" && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$tmp/b/" || return 1
   fi
-  for d in node_modules .venv; do [ ! -d "$d" ] || ln -s "$PWD/$d" "$tmp/b/$d"; done
+  mirror_into "$tmp/b" node_modules .venv
   mv "$tmp/b" "$tmp/base"
 }
 # red_on_base <output file> <command...>: the command fails on the base too, so its failure is
@@ -173,9 +191,28 @@ gotest_text() {
        { a = str("Action"); t = str("Test"); o = str("Output"); k = str("Package") " " t
          if (t == "") { if (o != "" && o != "PASS\n" && o !~ /^coverage: .*of statements/) { printf "%s", o; fflush() }; next }
          if (o != "" && o !~ /^=== (RUN|PAUSE|CONT|NAME)/) out[k] = out[k] o
+         # A panic, fatal error or race in another goroutine is printed under whichever test was
+         # running, which may still pass while the package fails: show it as it comes.
+         if (o ~ /^(panic: |fatal error: |WARNING: DATA RACE)/) loud[k] = 1
+         if (k in loud) { printf "%s", out[k]; fflush(); out[k] = "" }
          if (a == "fail") { printf "%s", out[k]; fflush() }
-         if (a == "pass" || a == "fail" || a == "skip") delete out[k] }'
+         if (a == "pass" || a == "fail" || a == "skip") { delete out[k]; delete loud[k] } }'
 }
+# go_test <module> <json file> <go test args...>: go test -json in <module>, shown as plain go test
+# output; fails when go test fails, and when any test or package failed though it exited 0 (a
+# TestMain that calls os.Exit(0) after m.Run prints "--- FAIL" and then "ok pkg").
+go_test() {
+  local m="$1" out="$2" st f; shift 2
+  set +e; (cd "$m" && go test -json "$@") | tee "$out" | gotest_text; st="${PIPESTATUS[0]}"; set -e
+  [ "$st" = 0 ] || { echo "go test failed in module $m"; return "$st"; }
+  f="$(grep -F '"Action":"fail"' "$out" | sed -e 's/.*"Package":"\([^"]*\)".*"Test":"\([^"]*\)".*/\1 \2/' \
+       -e 's/.*"Package":"\([^"]*\)".*/\1/' | sort -u)"
+  [ -n "$f" ] || return 0
+  echo "go test exited 0 in module $m, yet these tests or packages failed (a TestMain that exits 0 after m.Run hides failures):"
+  printf '%s\n' "$f" | head -20 | sed 's/^/  /'; return 1
+}
+# standin_json <module>: where the stand-in go test keeps its -json output for <module>.
+standin_json() { echo "$tmp/standin-$(printf '%s' "$1" | tr '/.' '__').json"; }
 # ran_tests <import path>: the top-level tests `go test -json` on stdin started in that package.
 ran_tests() { grep -F '"Action":"run"' | grep -F "\"Package\":\"$1\"," | sed -n 's/.*"Test":"\([^"/]*\)".*/\1/p' | sort -u; }
 # test_names <file>...: the Test functions the files define (func TestXxx(t *testing.T)).
@@ -190,11 +227,13 @@ built_tests() {
     -f '{{range .TestGoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}' "$2" 2>/dev/null)"
   test_names ${fs[@]+"${fs[@]}"}
 }
-# test_pkgs_of <module>: the packages of <module> (./dir patterns) whose test files the change
-# added, edited or deleted, that still exist.
-test_pkgs_of() {
+# go_pkgs_of <module> <regex>: the packages of <module> (./dir patterns) with files matching <regex>
+# that the change added, edited or deleted, that still exist. test_pkgs_of: those with test files.
+test_pkgs_of() { go_pkgs_of "$1" '_test\.go$'; }
+go_pkgs_of() {
   local f
-  printf '%s\n' "$touched_files" | grep '_test\.go$' | while IFS= read -r f; do
+  printf '%s\n' "$touched_files" | { grep "$2" || true; } | while IFS= read -r f; do
+    case "/$f" in */vendor/*|*/testdata/*) continue ;; esac   # not packages of the module
     [ "$(mod_of "$f")" = "$1" ] || continue
     f="$(dirname "$f")"; [ -d "$f" ] || continue; [ "$1" = . ] || f="${f#"$1"/}"; [ "$f" != "$1" ] || f=.
     if [ "$f" = . ]; then echo .; else echo "./$f"; fi
@@ -329,24 +368,30 @@ esac
 case " $stand_in " in *" test "*)
   case "$STACK" in
     go) step "go test -race ./... (stands in for the red test target)"
-        note "go test -race in each judged module ran instead of the red test target"; in_mods go test -race ./... ;;
+        note "go test -race in each judged module ran instead of the red test target"
+        while IFS= read -r m; do { [ -n "$m" ] && has_go "$m"; } || continue
+          echo "-- module $m"; go_test "$m" "$(standin_json "$m")" -race ./... || exit $?
+        done <<< "$(go_modules)" ;;
     python) step "pytest (stands in for the red test target)"; note "pytest ran instead of the red test target"; python -m pytest -q ;;
   esac ;;
 esac
 
-# Go: the make targets' tests may pass with a package's tests never run (a TestMain that skips
-# m.Run, a build tag): the packages whose test files the change touched run here once more, and
-# every test their files define must run.
+# Go: the make targets' tests may pass with a test failed (a TestMain that exits 0 after m.Run) or
+# never run (a TestMain that skips m.Run, a build tag): the packages the change touched run here
+# once more, as go test -json (the stand-in's run, if it ran), no test may fail, and every test
+# their test files define must run.
 if [ "$STACK" = go ] && [ "$untouched" != 1 ]; then
-  step "the tests that ran (Go packages whose test files the change touched)"
+  step "the tests that ran (Go packages the change touched: none fails, and each test their test files define runs)"
   hid=0
   while IFS= read -r m; do
-    ps=(); while IFS= read -r p; do [ -z "$p" ] || ps+=("$p"); done <<< "$( [ -z "$m" ] || test_pkgs_of "$m")"
-    [ "${#ps[@]}" != 0 ] || continue
-    echo "-- module $m"
-    set +e; (cd "$m" && go test -json "${ps[@]}") | tee "$tmp/test.json" | gotest_text; gst="${PIPESTATUS[0]}"; set -e
-    [ "$gst" = 0 ] || { echo "go test failed in module $m"; exit "$gst"; }
-    hidden_tests "$m" "$tmp/test.json" || hid=1
+    [ -n "$m" ] || continue
+    j="$(standin_json "$m")"
+    if [ ! -f "$j" ]; then
+      ps=(); while IFS= read -r p; do [ -z "$p" ] || ps+=("$p"); done <<< "$(go_pkgs_of "$m" '\.go$')"
+      [ "${#ps[@]}" != 0 ] || continue
+      echo "-- module $m"; j="$tmp/test.json"; go_test "$m" "$j" "${ps[@]}" || exit $?
+    fi
+    hidden_tests "$m" "$j" || hid=1
   done <<< "$(go_modules)"
   [ "$hid" = 0 ] || exit 1
 fi

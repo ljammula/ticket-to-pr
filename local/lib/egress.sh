@@ -95,31 +95,13 @@ egress_up() {
 }
 
 # compose_up <compose file> <project> <repo dir> [network]: start the repo's services, locked, and
-# print the network the boxes join. The file is rendered first (docker compose config) and refused if
-# any service could reach this machine: network_mode host/service/container, privileged, cap_add,
-# devices, pid/ipc/uts/userns/cgroup host, unconfined security_opt, a bind mount, env_file, secret or
-# build context outside <repo dir> (links resolved) or a socket, external or host-device volumes.
-# Published ports are dropped (boxes reach services by name). With <network> (egress_up's), every
-# service is attached to it alone from the start, so none ever has a route out. Relative paths are
-# the repo's .ticket-to-pr/, and the host's environment is not interpolated (no secret leaks in).
-# Non-zero on a refusal or when a service does not come up: the run must stop.
+# print the network the boxes join (compose_check first: a refusal starts nothing). Published ports are
+# dropped (boxes reach services by name). With <network> (egress_up's), every service is attached to it
+# alone from the start, so none ever has a route out. Non-zero on a refusal or when a service does not
+# come up: the run must stop.
 compose_up() {
-  local file="$1" proj="$2" repo="$3" net="${4:-}" cfg locked bad svc what path st
-  cfg="$(compose_env docker compose -p "$proj" -f "$file" --project-directory "$repo/.ticket-to-pr" \
-    config --format json --no-env-resolution 2>&1)" \
-    || { say "the repo's compose file does not render (docker compose config): $(printf '%s' "$cfg" | tail -3)"; return 1; }
-  bad="$(printf '%s' "$cfg" | jq -r "$COMPOSE_REFUSE")" || { say "could not read the rendered compose file"; return 1; }
-  while IFS="$(printf '\t')" read -r svc what path; do
-    [ -n "$path" ] || continue
-    compose_path_ok "$path" "$repo" \
-      || bad="$bad${bad:+$'\n'}$svc: $what $path is outside the repo, a link to a file, or a socket"
-  done <<PATHS
-$(printf '%s' "$cfg" | jq -r "$COMPOSE_PATHS")
-PATHS
-  if [ -n "$bad" ]; then
-    say "refused .ticket-to-pr/compose.yml: a service could reach this machine past the box:"
-    printf '%s\n' "$bad" | sed 's/^/  /' >&2; return 1
-  fi
+  local file="$1" proj="$2" repo="$3" net="${4:-}" cfg locked st
+  cfg="$(compose_check "$file" "$proj" "$repo")" || return 1
   printf '%s' "$cfg" | jq -r '.services | to_entries[] | select(.value.ports)
     | "service \(.key): its published ports are dropped (boxes reach it by name)"' >&2
   locked="$(mktemp "${TMPDIR:-/tmp}/tp-compose.XXXXXX")"
@@ -133,6 +115,34 @@ PATHS
   printf '%s' "${net:-${proj}_default}"
 }
 
+# compose_check <compose file> <project> <repo dir>: the file rendered (docker compose config, the
+# host's environment not interpolated, relative paths from the repo's .ticket-to-pr/) on stdout, or
+# the refusals on stderr and non-zero. A service gets only the keys in COMPOSE_KEYS (no build: the
+# host's daemon would run it outside the lock; no host namespaces, capabilities, devices, cgroup or
+# security options, extra_hosts, dns or logging driver), runs a published image, and mounts nothing
+# but tmpfs, the project's own volumes, and binds inside the repo that are not the repo itself and
+# hold no .git (compose_path_ok); env_file, secret and config files likewise.
+compose_check() {
+  local file="$1" proj="$2" repo="$3" cfg bad svc what path
+  cfg="$(compose_env docker compose -p "$proj" -f "$file" --project-directory "$repo/.ticket-to-pr" \
+    config --format json --no-env-resolution 2>&1)" \
+    || { say "the repo's compose file does not render (docker compose config): $(printf '%s' "$cfg" | tail -3)"; return 1; }
+  bad="$(printf '%s' "$cfg" | jq -r --argjson ok "$COMPOSE_KEYS" "$COMPOSE_REFUSE")" \
+    || { say "could not read the rendered compose file"; return 1; }
+  while IFS="$(printf '\t')" read -r svc what path; do
+    [ -n "$path" ] || continue
+    compose_path_ok "$path" "$repo" \
+      || bad="$bad${bad:+$'\n'}$svc: $what $path is the repo itself, holds a .git, is outside the repo, a link to a file, or a socket"
+  done <<PATHS
+$(printf '%s' "$cfg" | jq -r "$COMPOSE_PATHS")
+PATHS
+  if [ -n "$bad" ]; then
+    say "refused .ticket-to-pr/compose.yml: a service could reach this machine past the box:"
+    printf '%s\n' "$bad" | sed 's/^/  /' >&2; return 1
+  fi
+  printf '%s' "$cfg"
+}
+
 # compose_env <command...>: run it without this shell's environment (a compose file's ${VAR} must not
 # pull a token such as CLAUDE_CODE_OAUTH_TOKEN into a service), keeping what docker itself needs.
 compose_env() {
@@ -140,8 +150,10 @@ compose_env() {
     ${DOCKER_CONTEXT:+DOCKER_CONTEXT="$DOCKER_CONTEXT"} ${DOCKER_CONFIG:+DOCKER_CONFIG="$DOCKER_CONFIG"} "$@"
 }
 
-# compose_path_ok <path> <repo dir>: the path, links resolved, is inside the repo and is no socket.
-# A path that does not exist yet (docker would create it) is judged by the part that does.
+# compose_path_ok <path> <repo dir>: the path, links resolved, is inside the repo, is not the repo
+# itself (its .git, the clone's whole history and config, would be in reach), has no .git part (any
+# case: a Mac's disk ignores it) nor a .git anywhere below it, and is no socket. A path that does not
+# exist yet (docker would create it) is judged by the part that does.
 compose_path_ok() {
   local p="$1" rest="" d root
   case "$p" in /*) ;; *) return 1 ;; esac
@@ -151,28 +163,41 @@ compose_path_ok() {
   [ ! -S "$p" ] || return 1
   if [ -d "$p" ]; then d="$(cd "$p" && pwd -P)" || return 1
   else [ ! -L "$p" ] || return 1; d="$(cd "$(dirname "$p")" && pwd -P)/$(basename "$p")" || return 1; fi
-  case "$d$rest/" in "$root"/*) return 0 ;; *) return 1 ;; esac
+  case "$d$rest/" in "$root"/?*) ;; *) return 1 ;; esac
+  case "$(printf '%s' "${d#"$root"}$rest/" | tr '[:upper:]' '[:lower:]')" in */.git/*) return 1 ;; esac
+  [ ! -d "$d" ] || [ -z "$(find "$d" -iname .git -print 2>/dev/null | head -1)" ]
 }
 
-# The rendered compose file's refusals, one "service: why" per line (jq).
+# The keys a service may have (the rendered form): what a database or a cache needs, nothing that
+# reaches past its container. ports are dropped, networks replaced; the rest is checked below.
+COMPOSE_KEYS='["image","command","entrypoint","environment","env_file","volumes","volumes_from","tmpfs",
+  "healthcheck","depends_on","ports","expose","networks","network_mode","links","restart","user","working_dir",
+  "hostname","domainname","init","read_only","shm_size","stop_signal","stop_grace_period","ulimits","mem_limit",
+  "mem_reservation","memswap_limit","cpus","cpu_shares","cpuset","pids_limit","deploy","platform","pull_policy",
+  "tty","stdin_open","labels","annotations","secrets","configs","cap_drop","profiles","attach","scale"]'
+
+# The rendered compose file's refusals, one "service: why" per line (jq, with $ok = COMPOSE_KEYS).
 # shellcheck disable=SC2016  # jq, not the shell, expands these
 COMPOSE_REFUSE='
+  .name as $p |
+  (keys[] | select(test("^(name|services|volumes|networks|secrets|configs|x-.*)$") | not) | "top-level \(.): not allowed"),
   (.services // {} | to_entries[] | .key as $s | .value as $v | (
-    (if ($v.network_mode // "" | test("^(host|service:|container:)")) then "network_mode \($v.network_mode)" else empty end),
-    (if $v.privileged == true then "privileged" else empty end),
-    (if ($v.cap_add // []) | length > 0 then "cap_add \($v.cap_add | join(","))" else empty end),
-    (if ($v.devices // []) | length > 0 then "devices" else empty end),
-    (if $v.gpus then "gpus" else empty end),
-    (("pid", "ipc", "uts", "userns_mode", "cgroup") as $k
-      | select(($v[$k] // "") | test("^(host|container:)")) | "\($k) \($v[$k])"),
-    (($v.security_opt // [])[] | select(test("unconfined|label[:=]disable")) | "security_opt \(.)"),
+    ($v | keys[] | select(startswith("x-") | not) | select(. as $k | $ok | index($k) | not)
+      | if . == "build" then "build: not allowed, Docker on this machine would build it outside the box (use a published image)"
+        else "\(.): not allowed (it reaches past the container; see README.md, Services)" end),
+    (if ($v.image // "") == "" then "no image (services must run a published image)" else empty end),
+    (if ($v.pull_policy // "") == "build" then "pull_policy build" else empty end),
+    (if ($v.network_mode // "none") != "none" then "network_mode \($v.network_mode)" else empty end),
+    (if (($v.deploy.resources.reservations.devices // []) | length) > 0 then "deploy devices" else empty end),
     (($v.volumes_from // [])[] | select(startswith("container:")) | "volumes_from \(.)"),
-    (($v.volumes // [])[] | select(.type != "bind" and .type != "volume" and .type != "tmpfs") | "a \(.type) mount"),
-    (if ($v.build | type) == "object" and ($v.build.ssh or $v.build.secrets or $v.build.additional_contexts)
-     then "build with ssh, secrets or additional_contexts" else empty end)
+    (($v.volumes // [])[] | select(.type != "bind" and .type != "volume" and .type != "tmpfs") | "a \(.type) mount")
   ) | "\($s): \(.)"),
-  (.volumes // {} | to_entries[] | select(.value.external or (.value.driver // "local") != "local" or .value.driver_opts)
-    | "volume \(.key): external, or another driver or driver_opts (a host folder or share)"),
+  (.volumes // {} | to_entries[] | select(.value.external or (.value.name // "\($p)_\(.key)") != "\($p)_\(.key)"
+      or (.value.driver // "local") != "local" or .value.driver_opts)
+    | "volume \(.key): named, external, another driver or driver_opts (another volume on this machine, or a host folder or share)"),
+  (.networks // {} | to_entries[] | select(.value.external or (.value.name // "\($p)_\(.key)") != "\($p)_\(.key)"
+      or (.value.driver // "bridge") != "bridge" or .value.driver_opts)
+    | "network \(.key): named, external, another driver or driver_opts"),
   ((.secrets // {}), (.configs // {}) | to_entries[] | select(.value.environment or .value.external)
     | "secret or config \(.key): from this machine environment, or external")'
 
@@ -181,9 +206,7 @@ COMPOSE_REFUSE='
 COMPOSE_PATHS='
   (.services // {} | to_entries[] | .key as $s | .value as $v | (
     (($v.volumes // [])[] | select(.type == "bind") | "\($s)\tbind mount\t\(.source)"),
-    (($v.env_file // [])[] | "\($s)\tenv_file\t\(.path? // .)"),
-    (if ($v.build | type) == "object" then "\($s)\tbuild context\t\($v.build.context // "-")"
-     elif ($v.build | type) == "string" then "\($s)\tbuild context\t\($v.build)" else empty end))),
+    (($v.env_file // [])[] | "\($s)\tenv_file\t\(.path? // .)"))),
   ((.secrets // {}), (.configs // {}) | to_entries[] | select(.value.file) | "\(.key)\tfile\t\(.value.file)")'
 
 # repo_hosts <file>: a repo's allow-hosts, public names only. A host:port line would let the box reach

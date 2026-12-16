@@ -129,6 +129,43 @@ gcase "a new TestMain that runs nothing is refused"      1 "printf 'package pkg\
 gcase "a TestMain wrapped in an if passes (and is named)" 0 "printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\tgoleak.VerifyTestMain(m)\n}\n' > pkg/main_test.go && git add -A && git commit -qm tm && printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\tif os.Getenv(\"X\") != \"\" {\n\t\tgoleak.VerifyTestMain(m)\n\t}\n}\n' > pkg/main_test.go"
 gcase "a new TestMain with os.Exit(m.Run()) passes"     0 "printf 'package pkg\nimport (\"os\"; \"testing\")\nfunc TestMain(m *testing.M) {\n\tos.Exit(m.Run())\n}\n' > pkg/main_test.go"
 
+# --- guard: tests removed from a file the change keeps, renamed tests, TestMain's result (eval4) ---
+gcase "a Go test removed from a file it keeps is refused (eval4 deltestfn)" 1 "printf 'func TestG(t *testing.T) {\n\tif F() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' >> pkg/f_test.go && git add -A && git commit -qm g && printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\n' > pkg/f_test.go"
+gcase "a Python test removed from a file it keeps is refused" 1 "printf 'def test_z():\n    assert 3 == 3\n' >> tests/test_a.py && git add -A && git commit -qm z && printf 'def test_a():\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "a Jest test removed from a file it keeps is refused" 1 "printf 'test(\"b\", () => {\n  expect(2).toBe(2)\n})\n' >> web/a.test.js && git add -A && git commit -qm b && printf 'test(\"a\", () => { expect(1).toBe(1) })\n' > web/a.test.js"
+gcase "a removed test replaced by a different new test is refused" 1 "printf 'def test_b():\n    assert 3\n' > tests/test_a.py"
+gcase "a test whose body went into an existing test is refused" 1 "printf 'def test_z():\n    assert 3 == 3\n' >> tests/test_a.py && git add -A && git commit -qm z && printf 'def test_a():\n    assert 1 == 1\n    assert 2 == 2\n    assert 3 == 3\n' > tests/test_a.py"
+gcase "a Go test renamed in its file passes"            0 "sed -i.o 's/TestF(/TestFOne(/' pkg/f_test.go && rm pkg/f_test.go.o"
+gcase "a test file and its test renamed pass (eval4 fp-renamemove)" 0 "git mv tests/test_a.py tests/test_lists.py && printf 'def test_a_any(\n    x: int,\n) -> None:\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_lists.py"
+gcase "a test split in two with its body passes (eval4 fp-split)" 0 "printf 'def test_a_lists():\n    assert 1 == 1\n    assert 2 == 2\n\ndef test_a_tuples():\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "a Jest test retitled passes"                     0 "printf 'test(\"a works\", () => { expect(1).toBe(1) })\n' > web/a.test.js"
+gcase "a describe block renamed around its tests passes" 0 "printf 'describe(\"x\", () => {\n  it(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js && git add -A && git commit -qm d && printf 'describe(\"y\", () => {\n  it(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
+gcase "a Python test class unwrapped into functions passes" 0 "printf 'class TestA:\n    def test_a(self):\n        assert 1 == 1\n' > tests/test_a.py && git add -A && git commit -qm c && printf 'def test_a():\n    assert 1 == 1\n' > tests/test_a.py"
+gcase "a Java method removed from a kept test passes (named)" 0 "printf 'class FooTest { @Test void a(){} }\n' > src/test/java/x/FooTest.java && git add -A && git commit -qm j && printf 'class FooTest { }\n' > src/test/java/x/FooTest.java"
+# tm <file> <TestMain body> [more]: a Go test file with that TestMain, in $TMP for gcase to copy.
+tm() { printf 'package pkg\nimport ("os"; "testing")\nfunc TestMain(m *testing.M) {\n%b\n}\n%b' "$2" "${3:-}" > "$TMP/$1.go"; }
+tm exit0 '\tm.Run()\n\tos.Exit(0)'; tm dropvar '\tcode := m.Run()\n\t_ = code\n\tos.Exit(0)'; tm defer '\tdefer os.Exit(0)\n\tm.Run()'
+tm keep '\tcode := m.Run()\n\tif err := os.Remove("x"); err != nil {\n\t\tos.Exit(1)\n\t}\n\tos.Exit(code)'; tm bare '\tsetup()\n\tm.Run()'
+tm helper '\tos.Exit(run(m))' 'func run(m *testing.M) int {\n\tdefer teardown()\n\treturn m.Run()\n}\n'
+tm helperdrop '\tos.Exit(run(m))' 'func run(m *testing.M) int {\n\tm.Run()\n\treturn 0\n}\n'
+gcase "a TestMain that exits 0 after m.Run() is refused (eval4 tmexit)" 1 "cp $TMP/exit0.go pkg/main_test.go"
+gcase "a TestMain that keeps m.Run()'s result in a variable it drops is refused" 1 "cp $TMP/dropvar.go pkg/main_test.go"
+gcase "a TestMain that defers os.Exit(0) is refused"   1 "cp $TMP/defer.go pkg/main_test.go"
+gcase "a TestMain with code := m.Run(), teardown, os.Exit(code) passes" 0 "cp $TMP/keep.go pkg/main_test.go"
+gcase "a TestMain ending in a bare m.Run() passes (Go 1.15+)" 0 "cp $TMP/bare.go pkg/main_test.go"
+gcase "a TestMain with os.Exit(run(m)) passes"         0 "cp $TMP/helper.go pkg/main_test.go"
+gcase "a TestMain whose helper drops the result is refused" 1 "cp $TMP/helperdrop.go pkg/main_test.go"
+# --- guard: formatter and linter ignores for files the change edits (ops4) -----------------------
+gcase "a .prettierignore entry for a file the change edits is refused (ops4)" 1 "printf 'dist\npkg/code.txt\n' > .prettierignore"
+gcase "a .prettierignore folder holding an edited file is refused" 1 "printf '/pkg/\n' > .prettierignore"
+gcase "ruff exclude in pyproject for an edited file is refused" 1 "echo 'x = 1' > pkg/m.py && printf '[tool.ruff]\nexclude = [\n  \"pkg/m.py\",\n]\n' >> pyproject.toml"
+gcase "ruff per-file-ignores for an edited file is refused" 1 "echo 'x = 1' > pkg/m.py && printf '[tool.ruff.lint.per-file-ignores]\n\"pkg/m.py\" = [\"E501\"]\n' >> pyproject.toml"
+gcase "flake8 exclude in setup.cfg for an edited file is refused" 1 "echo 'x = 1' > pkg/m.py && printf '[flake8]\nexclude =\n    .git,\n    m.py\n' > setup.cfg"
+gcase "eslintIgnore in package.json for an edited file is refused" 1 "echo 'x' > web/b.js && printf '{\n  \"name\": \"x\",\n  \"eslintIgnore\": [\"web/b.js\"]\n}\n' > package.json"
+gcase "golangci exclusions for an edited file are refused" 1 "printf 'linters:\n  exclusions:\n    paths:\n      - pkg/code.txt\n' > .golangci.yaml"
+gcase "a .prettierignore entry for files the change does not edit passes (ops4, named)" 0 "printf '.claude\nbacklog\nAGENTS.md\n' > .prettierignore"
+gcase "a mypy files setting naming an edited file passes" 0 "echo 'x = 1' > pkg/m.py && printf '[tool.mypy]\nfiles = [\"pkg/m.py\"]\n' >> pyproject.toml"
+
 # --- guard_warnings: what the PR body names --------------------------------------------------
 # gw <shell change> [tree]: a fresh repo, a code change plus <change>, the guard, the warnings.
 gw() {
@@ -240,6 +277,22 @@ check "guard_warnings: a gutted test helper (eval3 mocha)" \
   "tests/helpers.py: 1 existing test line(s) changed (1 assertion line(s)): \`assert a == b\` -> \`pass\`
 tests/helpers.py: test helper changed: check what the tests now rely on
 show: tests/helpers.py"
+check "guard_warnings: a renamed test is named old -> new, its new file shown (eval4 fp-renamemove)" \
+  "$(gws "git mv tests/test_a.py tests/test_lists.py && printf 'def test_a_any() -> None:\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_lists.py"; echo "show: $(cat "$TMP/show")")" \
+  "test renamed: tests/test_a.py: test_a -> tests/test_lists.py: test_a_any (check it still tests the same)
+show: tests/test_lists.py"
+check "guard_warnings: a .prettierignore change is named and shown (ops4)" \
+  "$(gws "printf '.claude\nbacklog\n' > .prettierignore"; echo "show: $(cat "$TMP/show")")" \
+  ".prettierignore: formatter or linter settings changed: check they do not quieten a check
+show: .prettierignore"
+check "guard_warnings: ruff settings in pyproject are named" \
+  "$(gw "printf '[tool.ruff.lint]\nignore = [\"E501\"]\n' >> pyproject.toml")" \
+  "pyproject.toml: formatter or linter settings changed: check they do not quieten a check"
+check "guard_warnings: the prettier key of package.json is named, another key is not" \
+  "$(gw "printf '{\n  \"name\": \"x\",\n  \"prettier\": {\"semi\": false}\n}\n' > package.json && git add -A && git commit -qm p && printf '{\n  \"name\": \"y\",\n  \"prettier\": {\"semi\": true}\n}\n' > package.json")" \
+  "package.json: formatter or linter settings changed: check they do not quieten a check"
+check "guard_warnings: a package.json change outside prettier names nothing" \
+  "$(gw "printf '{\n  \"name\": \"x\",\n  \"prettier\": {\"semi\": false}\n}\n' > package.json && git add -A && git commit -qm p && printf '{\n  \"name\": \"y\",\n  \"prettier\": {\"semi\": false}\n}\n' > package.json")" ""
 d="$(repo)"; b="$(git -C "$d" rev-parse HEAD)"
 printf 'def test_a():\n    assert 1 == 1\n' > "$d/tests/test_a.py"; guard "$d" "$b" 2>/dev/null
 t="$(git -C "$d" write-tree)"; git -C "$d" reset -q
@@ -288,6 +341,16 @@ check "red_tree: new code, changed data and build files stay as on base" \
   "$(cd "$rd" && [ ! -e pkg/new.py ] || echo pkg/new.py; grep -c '^x = 1' pyproject.toml; cat pkg/code.txt)" "0
 code"
 
+# --- red_on_base: the box's JUnit report is not followed through a link (sec4) --------------------
+lr="$TMP/redlink"; mkdir -p "$lr/run"; echo secret > "$TMP/host-file"
+r="$(repo)"; rb="$(git -C "$r" rev-parse HEAD)"; printf 'def test_b():\n    assert 0\n' > "$r/tests/test_b.py"
+git -C "$r" add -A; rt="$(git -C "$r" write-tree)"; git -C "$r" reset -q
+out="$( GATE_TIMEOUT=60
+        box() { local d="$2"; mkdir -p "$d/.tp-red"; ln -s "$TMP/host-file" "$d/.tp-red/junit.xml"; echo '1 failed' >&2; return 1; }
+        red_on_base "$r" "$rb" "$rt" "$lr/run" none 2>&1)"
+check "red_on_base: a link left as the JUnit report is not copied" "$([ -e "$lr/run/redbase-junit.xml" ] && echo copied || echo no)" no
+has "red_on_base: and says so" "$out" "left a link as its JUnit report"
+
 # --- red_judge: what a failed run on base means (logs as the box writes them) -----------------
 j="$TMP/judge"; git init -q "$j"
 printf 'package m\nfunc Old() int { return 1 }\n' > "$j/m.go"; printf 'x = 1\n' > "$j/p.py"
@@ -295,6 +358,7 @@ git -C "$j" add -A; git -C "$j" commit -qm base; jb="$(git -C "$j" rev-parse HEA
 printf 'package m\nfunc Old() int { return 1 }\nfunc (s *S) New() int { return 42 }\n' > "$j/m.go"
 printf 'x = 1\ndef subfactorial(n):\n    return n\n' > "$j/p.py"; mkdir -p "$j/pkg"; : > "$j/pkg/newmod.py"
 printf 'package m\nfunc TestNew(t *testing.T){}\n' > "$j/m_test.go"
+mkdir -p "$j/web/lib"; printf 'class MergeStrategy {\n  static concat(a, b) {\n    return [...a, ...b]\n  }\n}\nexport function newFn() {}\n' > "$j/web/merge.js"; : > "$j/web/lib/newmod.js"
 git -C "$j" add -A; jt="$(git -C "$j" write-tree)"
 judge() { printf '%b' "$1" > "$TMP/log"; rm -f "$TMP/junit"; [ -z "${2:-}" ] || printf '%s' "$2" > "$TMP/junit"; red_judge "$TMP/log" "$TMP/junit" "$j" "$jb" "$jt"; }
 check "red_judge: a Go test fails (-json)" \
@@ -321,6 +385,18 @@ check "red_judge: a missing third-party module" "$(judge "E   ModuleNotFoundErro
 check "red_judge: a jest failure" "$(judge 'Tests:       1 failed, 2 passed, 3 total\n')" red
 check "red_judge: node:test's summary" "$(judge '✖ a (1ms)\nℹ tests 1\nℹ pass 0\nℹ fail 1\n')" red
 check "red_judge: node:test's TAP" "$(judge 'TAP version 13\nnot ok 1 - a\n# pass 0\n# fail 1\n')" red
+check "red_judge: jest, a method the change adds is not a function (ops4)" \
+  "$(judge 'TypeError: MergeStrategy.concat is not a function\nTests:       1 failed, 2 passed, 3 total\n')" "red (new API)"
+check "red_judge: babel's (0 , _x.newFn) is not a function" "$(judge 'TypeError: (0 , _merge.newFn) is not a function\n1 failing\n')" "red (new API)"
+check "red_judge: X is not defined, X added" "$(judge 'ReferenceError: newFn is not defined\n# fail 1\n')" "red (new API)"
+check "red_judge: ESM missing export the change adds" \
+  "$(judge "SyntaxError: The requested module './merge.js' does not provide an export named 'newFn'\n# fail 1\n")" "red (new API)"
+check "red_judge: Cannot find module of a file the change adds" \
+  "$(judge "Cannot find module '../lib/newmod' from 'web/x.test.js'\nTests:       1 failed, 1 total\n")" "red (new API)"
+check "red_judge: X is not a function, X not added" "$(judge 'TypeError: old.thing is not a function\nTests:       1 failed, 1 total\n')" red
+check "red_judge: Cannot find a package" "$(judge "Cannot find module 'lodash' from 'web/x.test.js'\nTests:       1 failed, 1 total\n")" red
+check "red_judge: a package's types missing in a build step do not hide the new name (ops4 rewrite)" \
+  "$(judge "dist/esm/index.js(14,22): error TS2307: Cannot find module '@eslint/core' or its corresponding type declarations.\n  3 failing\n     TypeError: MergeStrategy.concat is not a function\n")" "red (new API)"
 check "red_judge: npm failing with no test result" "$(judge 'npm error code EUSAGE\n# fail 0\n')" "unknown (no test failed: a build or environment error)"
 
 # --- red_verdict and red_note: what each result does to the ticket and the PR ------------------

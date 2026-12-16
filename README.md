@@ -94,6 +94,14 @@ machine with `bash tests/egress-live.sh`: its last line must start `0 failed` (c
 such as Colima's host name under Docker Desktop, are listed as not applicable). See
 [What the agent can reach](local/README.md#what-the-agent-can-reach).
 
+**Services.** `.ticket-to-pr/compose.yml` (from the default branch) may start what the tests need, such as a
+database, locked in like the boxes. Each service runs a published `image`: `build` is refused (this machine's
+Docker would run it outside the lock), as is anything that reaches past a container: host namespaces,
+`privileged`, `cap_add`, `devices`, `device_cgroup_rules`, `cgroup_parent`, `security_opt`, `sysctls`,
+`extra_hosts`, `dns`, a `logging` driver, `container_name`, a `network_mode` other than `none`, a named or
+external volume or network (any volume on this machine). A bind mount, `env_file` or secret file must be inside
+the repo, not the repo itself, and hold no `.git`. The refusal names each key; `live.sh` checks the same way.
+
 **Is it worth it on your repos?** `eval/` mines tasks from a repo's own history and scores the runner against a
 bare agent on hidden tests: [eval/README.md](eval/README.md).
 

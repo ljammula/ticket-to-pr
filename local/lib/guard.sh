@@ -36,11 +36,20 @@ CODE_EXT='\.(go|py|pyi|[cm]?[jt]sx?|java|kt|kts|scala|groovy|rs|rb|php|c|h|cc|cp
 ASSERTION='\bassert|\bexpect\(|\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\b|\brequire\.|\.(toBe|toEqual|should)\b|\bverify\('
 JS_RUNNER='"test(:[^"]*)?"[[:space:]]*:|\b(setupFiles(AfterEnv)?|reporters?|testRunner|globalSetup|globalTeardown|testResultsProcessor|snapshotResolver|testEnvironment)\b'
 GO_BUILD_TAG='^\+[[:space:]]*//[[:space:]]*(go:build|\+build)'
+# Formatter and linter settings (ops4: paths added to .prettierignore to pass a format check): a
+# change to them is named on the PR with its diff; an ignore added for a file the change edits is
+# refused. Whole files; INI or TOML sections of shared files; package.json keys. (ruff.toml,
+# mypy.ini, .golangci.yml and eslint's configs are PROTECTED.)
+LINT_FILES='(^|/)(\.prettierignore|\.prettierrc[^/]*|prettier\.config\.[^/]*|\.eslintignore|\.markdownlint(ignore|rc|(-cli2)?\.[^/]*)|\.codespellrc|\.flake8|\.?pylintrc|\.golangci\.(yaml|toml|json)|\.editorconfig|\.stylelint(ignore|rc[^/]*)|biome\.jsonc?|\.yamllint(\.ya?ml)?|\.rubocop\.yml|\.shellcheckrc)$'
+LINT_SECTIONS='^\[(tool\.(ruff|mypy|black|isort|codespell|pylint|flake8|pyright|pydocstyle|pycodestyle)([].]|$)|(flake8|mypy|isort|codespell|pycodestyle|pydocstyle|pylint)([]:.-]|$))'
+LINT_SECTION_FILES='(^|/)(pyproject\.toml|setup\.cfg|tox\.ini)$'
+LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, tests deleted or
-# renamed away (a move to another test file is fine), skipped tests (also by importorskip, an
-# early return or a TestMain that runs none), runner settings, pytest hooks and plugins that drop
-# or relabel tests, symlinks and gitlinks. A conditional skip in a new test is a warning. The plan dir is
+# taken out of a kept file (a move to another test file, or a rename, is fine), skipped tests (also
+# by importorskip, an early return or a TestMain that runs none or drops its result), runner
+# settings, pytest hooks and plugins that drop or relabel tests, formatter or linter ignores for
+# files the change edits, symlinks and gitlinks. A conditional skip in a new test is a warning. The plan dir is
 # staged even where gitignored, and is checked like the rest, but a change to it alone is not a
 # change: the build must change code.
 guard() {
@@ -54,22 +63,29 @@ guard() {
   bad="$(printf '%s\n' "$changed" | grep -E "$PROTECTED|$GIT_META" || true)"
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
   # A test file, or code in a test folder, deleted: refused unless every test it held was added to
-  # another changed test file (a move, named on the PR).
-  local ns; ns="$(git -C "$work" diff --cached --no-renames --name-status "$base")"
-  bad="$(test_moves "$work" "$base" "" "$ns" | awk -F'\t' '$1 == "D" && $4 == "" { print $2 (($3 == "") ? "" : " (" $3 ")") }' | sort -u | paste -sd, -)"
+  # another changed test file (a move, named on the PR) or renamed there (test_gone).
+  local ns gone; ns="$(git -C "$work" diff --cached --no-renames --name-status "$base")"
+  gone="$(test_gone "$work" "$base" "" "$ns")"
+  bad="$( { test_moves "$work" "$base" "" "$ns" | awk -F'\t' '$1 == "D" && $3 == "" { print $2 }'
+            printf '%s\n' "$gone" | awk -F'\t' '$1 == "D" && $4 == "gone" { print $2 " (" $3 ")" }'; } | sort -u | paste -sd, -)"
   [ -z "$bad" ] || { say "the agent deleted or renamed tests: $bad"; return 1; }
+  # A test taken out of a file the change keeps (eval4 deltestfn), unless moved or renamed.
+  bad="$(printf '%s\n' "$gone" | awk -F'\t' '$1 == "M" && $4 == "gone" { print $2 " (" $3 ")" }' | sort -u | paste -sd, -)"
+  [ -z "$bad" ] || { say "the agent removed tests (not moved or renamed into a changed test file): $bad"; return 1; }
   bad="$(git -C "$work" diff --cached --no-renames --raw "$base" | awk '$2 == "120000" { sub(/^[^\t]*\t/, ""); print }')"
   [ -z "$bad" ] || { say "the agent added symlinks: $bad"; return 1; }
   # A gitlink (a nested repo's commit) is code the diff does not show.
   bad="$(git -C "$work" diff --cached --no-renames --raw "$base" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print }')"
   [ -z "$bad" ] || { say "the agent added or changed a submodule (gitlink): $bad"; return 1; }
   # A build constraint added to an existing Go test file takes it out of the gate's run.
-  if git -C "$work" diff --cached --no-renames -U0 --diff-filter=M "$base" -- '*_test.go' | grep -qE "$GO_BUILD_TAG"; then
+  if git -C "$work" diff --cached --no-renames -U0 --diff-filter=M "$base" -- '*_test.go' | has_line "$GO_BUILD_TAG"; then
     say "the agent added a build constraint to a test file"; return 1
   fi
-  if git -C "$work" diff --cached --no-renames -U0 "$base" -- "${TEST_SELECT_FILES[@]}" | grep -E '^\+' | grep -qE "$TEST_SELECT"; then
+  if git -C "$work" diff --cached --no-renames -U0 "$base" -- "${TEST_SELECT_FILES[@]}" | grep -E '^\+' | has_line "$TEST_SELECT"; then
     say "the agent changed which tests the runner collects (addopts, collect_ignore, testpaths...)"; return 1
   fi
+  bad="$(lint_changes "$work" "$base" "" "$ns" | awk -F'\t' '$1 == "ignore" && n++ < 3 { print $2 ": " $3 " ignores " $4 }' | paste -sd';' -)"
+  [ -z "$bad" ] || { say "the agent added a formatter or linter ignore for a file it changes (fix the file instead): $bad"; return 1; }
   # Code only: a plan or a doc may quote the rule ("no t.Skip") without skipping anything.
   # A skip that holds whatever the run is refused; a conditional one in a new test (skipif,
   # testing.Short()) is named on the PR (guard_warnings).
@@ -79,16 +95,18 @@ guard() {
   while IFS= read -r f; do newtests+=(":(exclude,literal)$f"); done \
     < <(git -C "$work" diff --cached --no-renames --name-only --diff-filter=A "$base" | grep -E "$TEST_FILE")
   if git -C "$work" diff --cached --no-renames -U0 "$base" -- . "${DOC_FILES[@]}" ${newtests[@]+"${newtests[@]}"} \
-       | diff_lines + | grep -qE "$IMPORTORSKIP"; then
+       | diff_lines + | has_line "$IMPORTORSKIP"; then
     say "the agent added pytest.importorskip outside a new test file"; return 1
   fi
   bad="$(git -C "$work" diff --cached --no-renames -U0 "$base" -- "${PYTEST_HOOK_FILES[@]}" | diff_lines + | grep -E "$PYTEST_HOOK" || true)"
   [ -z "$bad" ] || { say "the agent added a pytest hook or plugin that can change test outcomes or collection: $(head -1 <<<"$bad")"; return 1; }
-  # A Go TestMain that no longer hands m to the run (m.Run(), goleak.VerifyTestMain(m)) runs no test.
+  # A Go TestMain that no longer hands m to the run (m.Run(), goleak.VerifyTestMain(m)) runs no test;
+  # one that exits 0 after it hides their failures.
   while IFS= read -r f; do
     bad="$(blob "$work" "" "$f" | func_body "$f" TestMain)"
     [ -n "$bad" ] && [ "$bad" != "$(git -C "$work" show "$base:$f" 2>/dev/null | func_body "$f" TestMain)" ] || continue
-    runs_tests "$bad" || { say "the agent added or changed a TestMain that does not run the tests (no m.Run()): $f"; return 1; }
+    bad="$(main_check "$bad" "$(blob "$work" "" "$f")")" \
+      || { say "the agent added or changed a TestMain that does not run the tests or hides their result ($bad): $f"; return 1; }
   done < <(printf '%s\n' "$ns" | awk -F'\t' '$1 == "A" || $1 == "M" { print $2 }' | grep -E '_test\.go$')
   # A test made to return before its first line passes without testing anything.
   while IFS= read -r f; do
@@ -114,6 +132,10 @@ early_returns() {
              if ($0 ~ /^[[:space:]]*return[[:space:]]*(None)?[[:space:]]*(#.*)?$/) print n; b = 0 }' ;;
   esac
 }
+
+# has_line <regex>: whether a line on stdin matches. Reads it all: grep -q stops at the first match,
+# and under pipefail (run.sh, Actions) the writer's SIGPIPE then fails the pipe, a match read as none.
+has_line() { [ "$(grep -cE -- "$1")" -gt 0 ]; }
 
 # blob <work> <tree or ""> <path>: the file as the change has it (in <tree>, else staged).
 blob() { git -C "$1" show "$2:$3" 2>/dev/null; }
@@ -167,6 +189,147 @@ test_moves() {
       FILENAME == ARGV[1] { if ($3 != "" && $1 != f && ($2 == "test" || ($2 == k && ext($1) == ext(f)))) to[$3] = (to[$3] == "" ? "" : to[$3] " ") $1; next }
       $0 != "" { print st "\t" f "\t" $0 "\t" to[$0] }' <(printf '%s' "$gained") -
   done <<<"$4"
+}
+
+# test_gone <work> <base> <tree or ""> <name-status>: the tests the change takes out of a test file
+# that test_moves finds nowhere by name, one line each: <D|M> <from> <test> <verdict>:
+#   renamed <file> <new>  most of its body (80% of its non-blank lines but the first) is in a test
+#                         the change adds to a test file under a name no file lost
+#   kept                  a class or describe block whose tests are all still in a changed test file
+#   gone                  neither: refused (guard)
+#   removed               neither, where the guard does not judge it: a test file kept, in a language
+#                         whose names may be helpers (Java), or a helper file pytest or go test skips
+test_gone() {
+  local work="$1" base="$2" tree="$3" moves lost st f t k gained="" present="" c cf cn best blk tab=$'\t'
+  moves="$(test_moves "$@")"
+  lost="$(printf '%s\n' "$moves" | awk -F'\t' '$3 != "" && $4 == ""')"
+  [ -n "$lost" ] || return 0
+  # Tests the change adds under a new name (not a lost name: that is a move), and every test name
+  # the changed test files hold.
+  while IFS="$tab" read -r st f; do
+    case "$st" in A|M) ;; *) continue ;; esac
+    case "$(test_kind "$f")" in test|helper) ;; *) continue ;; esac
+    t="$(blob "$work" "$tree" "$f" | test_names "$f")"
+    present="$present$t
+"
+    gained="$gained$(comm -13 <(git -C "$work" show "$base:$f" 2>/dev/null | test_names "$f") <(printf '%s\n' "$t") \
+      | grep -vxF -f <(printf '%s\n' "$moves" | cut -f3 | grep -v '^$') | awk -v p="$f$tab" '{ print p $0 }')
+"
+  done <<<"$4"
+  while IFS="$tab" read -r st f t _; do
+    blk="$(git -C "$work" show "$base:$f" | test_block "$f" "$t")"
+    # A class or describe block: what matters is the tests it held.
+    if grep -qE '^[[:space:]]*class[[:space:]]|(^|[^.A-Za-z0-9_])(describe|context)[[:space:](]' <<<"${blk%%$'\n'*}"; then
+      if tail -n +2 <<<"$blk" | test_names "$f" | grep -vxF -f <(printf '%s\n' "$present" | grep -v '^$') | has_line .; then :
+      else printf '%s\tkept\n' "$st$tab$f$tab$t"; continue; fi
+    fi
+    best=""
+    while IFS="$tab" read -r cf cn; do
+      [ -n "$cn" ] && [ "$(test_lang "$cf")" = "$(test_lang "$f")" ] || continue
+      c="$(blob "$work" "$tree" "$cf" | test_block "$cf" "$cn" | body_lines "$cn")"
+      if [ -n "$c" ] && awk 'FILENAME == ARGV[1] { n[$0]++; next } { t++; if (n[$0]-- > 0) m++ } END { exit !(t && m * 5 >= t * 4) }' \
+           <(printf '%s\n' "$c") <(body_lines "$t" <<<"$blk"); then best="$cf$tab$cn"; break; fi
+    done <<<"$gained"
+    if [ -n "$best" ]; then printf '%s\trenamed\t%s\n' "$st$tab$f$tab$t" "$best"; continue; fi
+    k="$(test_kind "$f")"
+    # A kept file: judged in Go, Python and JS test files, and JS in a test folder (mocha's test/).
+    if [ "$st" = D ] || { [ "$k" = test ] && [ -n "$(test_lang "$f")" ]; } || [ "$(test_lang "$f")" = js ]; then
+      printf '%s\tgone\n' "$st$tab$f$tab$t"
+    else printf '%s\tremoved\n' "$st$tab$f$tab$t"; fi
+  done <<<"$lost"
+}
+
+# test_lang <path>: go, py or js for the languages whose removed tests the guard judges, else nothing.
+test_lang() {
+  case "$1" in *.go) echo go ;; *.py) echo py ;; *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) echo js ;; esac
+}
+
+# body_lines <test>: the test block on stdin as compared for a rename: trimmed non-blank lines but
+# brackets alone, without its first line (the name, and the rest of a Python signature); a one-line
+# test is its line without the name.
+body_lines() {
+  awk -v t="$1" '{ gsub(/^[[:space:]]+|[[:space:]]+$/, "") } $0 == "" { next }
+    NR == 1 { i = index($0, t); first = i ? substr($0, 1, i - 1) substr($0, i + length(t)) : $0
+              sig = $0 ~ /^(async[[:space:]]+)?(def|class)[[:space:]]/ && $0 !~ /:([[:space:]]*#.*)?$/; next }
+    sig { sig = $0 !~ /:([[:space:]]*#.*)?$/; next }
+    $0 !~ /^[]{}();,[:space:]]*$/ { print; n++ }
+    END { if (!n && first != "") print first }'
+}
+
+# lint_changes <work> <base> <tree or ""> <name-status>: formatter and linter settings the change
+# touches, one line each: "settings<TAB><file>" for a file whose settings changed, and
+# "ignore<TAB><file><TAB><pattern><TAB><path>" for an ignore entry it adds that covers <path>, a file
+# the change also adds or edits.
+lint_changes() {
+  local work="$1" base="$2" tree="$3" st f k edited tab=$'\t' range=(--cached "$2") lines e p
+  [ -z "$tree" ] || range=("$base" "$tree")
+  edited="$(printf '%s\n' "$4" | awk -F'\t' '$1 == "A" || $1 == "M" { print $2 }')"
+  while IFS="$tab" read -r st f; do
+    if [[ $f =~ $LINT_FILES ]]; then k=all
+    elif [[ $f =~ $LINT_SECTION_FILES ]]; then k=ini
+    elif [[ $f =~ (^|/)package\.json$ ]]; then k=json
+    else continue; fi
+    [ "$(git -C "$work" show "$base:$f" 2>/dev/null | lint_scan "$k" text)" != "$(blob "$work" "$tree" "$f" | lint_scan "$k" text)" ] || continue
+    printf 'settings\t%s\n' "$f"
+    [ "$st" != D ] || continue
+    # The ignore entries among the lines the change adds, each against the files it edits.
+    lines="$(awk 'FILENAME == ARGV[1] { add[$0] = 1; next } ($0 in add)' \
+      <(git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f" | awk '/^@@/ { split($3, r, ","); n = (r[2] == "" ? 1 : r[2]); for (i = 0; i < n; i++) print substr(r[1], 2) + i }') \
+      <(blob "$work" "$tree" "$f" | lint_scan "$k" "$( [[ $f =~ ignore$ ]] && echo ignorefile || echo ignores)") \
+      | while IFS= read -r p; do blob "$work" "$tree" "$f" | sed -n "${p}p"; done)"
+    if [[ $f =~ ignore$ ]]; then lines="$(printf '%s\n' "$lines" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+    else lines="$(printf '%s\n' "$lines" | awk '{ sub(/#.*/, ""); n = split($0, w, /[][[:space:],;:=(){}"\047]+/); for (i = 1; i <= n; i++) { sub(/^-+/, "", w[i]); print w[i] } }')"; fi
+    while IFS= read -r p; do
+      case "$p" in ''|'!'*|'#'*|-) continue ;; esac
+      while IFS= read -r e; do
+        [ -n "$e" ] && [ "$e" != "$f" ] && ignore_covers "$p" "$e" && printf 'ignore\t%s\t%s\t%s\n' "$f" "$p" "$e"
+      done <<<"$edited"
+    done <<<"$lines"
+  done <<<"$4"
+  return 0
+}
+
+# lint_scan <all|ini|json> <text|ignores|ignorefile>: on a settings file on stdin, the lines that hold
+# formatter or linter settings (text: all of an own file, the LINT_SECTIONS of an INI or TOML file,
+# the LINT_JSON_KEYS of package.json), or the numbers of those lines that list files to ignore: every
+# entry of an ignore file; else the lines of an exclude, ignore or skip key, of its list or
+# continuation, or of a section so named (ruff's per-file-ignores).
+lint_scan() {
+  LINT_RE="$LINT_SECTIONS" LINT_KEYS="$LINT_JSON_KEYS" awk -v kind="$1" -v mode="$2" '
+    function ind(s) { match(s, /^[[:space:]]*/); return RLENGTH }
+    function depth(s,   k, c, d) { for (k = 1; k <= length(s); k++) { c = substr(s, k, 1); if (c == "[" || c == "{") d++; else if (c == "]" || c == "}") d-- }; return d }
+    BEGIN { ign = "exclu|ignore|skip|per-file" }
+    { t = $0; sub(/^[[:space:]]+/, "", t) }
+    kind == "all" { reg = 1 }
+    kind == "ini" && /^\[/ { reg = ($0 ~ ENVIRON["LINT_RE"]) }
+    kind == "json" { if (jd > 0) { reg = 1; jd += depth($0) }
+                     else if ($0 ~ ("^[[:space:]]*\"(" ENVIRON["LINT_KEYS"] ")\"[[:space:]]*:")) { reg = 1; jd = depth($0) }
+                     else reg = 0 }
+    mode == "text" { if (reg) print; next }
+    !reg { ctx = 0; open = 0; next }
+    mode == "ignorefile" { if (t != "" && t !~ /^[#!]/) print NR; next }
+    /^\[[^]]*\][[:space:]]*(#.*)?$/ { isec = (tolower($0) ~ ign); ctx = 0; open = 0; next }
+    open > 0 { print NR; open += depth($0); next }
+    t == "" || t ~ /^(#|;|\/\/)/ { next }
+    isec { print NR; next }
+    ctx && (ind($0) > kin || (t ~ /^-/ && ind($0) >= kin)) { print NR; next }
+    { ctx = 0 }
+    match(t, /^["\047]?[A-Za-z0-9_.-]+["\047]?[[:space:]]*[:=]/) {
+      if (tolower(substr(t, 1, RLENGTH)) ~ ign) { ctx = 1; kin = ind($0); print NR; open = depth(substr(t, RLENGTH + 1)) }
+    }'
+}
+
+# ignore_covers <pattern> <path>: whether an ignore pattern (gitignore-like, or a path or glob from a
+# config) covers <path>. Looser than git: * may cross a slash.
+ignore_covers() {
+  local p="${1#./}" e="$2"
+  p="${p#/}"; p="${p%/}"; p="${p//\*\*/*}"
+  case "$p" in ''|.) return 0 ;; esac
+  # shellcheck disable=SC2053  # $p is a glob on purpose
+  case "$p" in
+    */*) [[ $e == $p || $e == $p/* ]] ;;
+    *) [[ $e == $p || $e == */$p || $e == $p/* || $e == */$p/* ]] ;;
+  esac
 }
 
 # skip_hits <work> <base> <tree or ""> <name-status>: each line the change adds to code that skips
@@ -249,23 +412,101 @@ func_names() {
   esac
 }
 
-# func_body <file name> <function>: that top-level Go function, or Python function, in the file on
-# stdin; nothing if the file has none.
+# func_body <file name> <function>: that top-level Go function, or Python function or class, in the
+# file on stdin; nothing if the file has none.
 func_body() {
   case "$1" in
     *.go) awk -v n="$2" '!b && $0 ~ "^func[[:space:]]+" n "[[:space:]]*\\(" { b = NR }
                          b { print; if ($0 ~ /^}/ || (NR == b && $0 ~ /}[[:space:]]*$/)) exit }' ;;
     *.py) awk -v n="$2" 'b && /[^[:space:]]/ && $0 !~ /^[[:space:]]*[)#]/ { match($0, /^[[:space:]]*/); if (RLENGTH <= ind) exit }
-                         !b && $0 ~ "^[[:space:]]*def[[:space:]]+" n "[[:space:]]*\\(" { b = 1; match($0, /^[[:space:]]*/); ind = RLENGTH }
+                         !b && $0 ~ "^[[:space:]]*(async[[:space:]]+)?(def|class)[[:space:]]+" n "[[:space:]]*[(:]" { b = 1; match($0, /^[[:space:]]*/); ind = RLENGTH }
                          b { print }' ;;
   esac
 }
 
-# runs_tests <TestMain>: whether its body hands its *testing.M to the run: m.Run(), or m passed on
-# (goleak.VerifyTestMain(m)).
-runs_tests() {
-  local m; m="$(sed -nE '1s/^func[[:space:]]+TestMain[[:space:]]*\([[:space:]]*([A-Za-z_][A-Za-z0-9_]*).*/\1/p' <<<"$1")"
-  [ -n "$m" ] && tail -n +2 <<<"$1" | grep -qE "(^|[^A-Za-z0-9_.])$m\.Run\(|[(,][[:space:]]*${m}[[:space:]]*[,)]"
+# test_block <file name> <test>: the lines of that test (as test_names names it) in the file on
+# stdin: a Go function, a Python function or class, or a JS it/test/describe call up to the paren
+# that closes it (quotes and line comments skipped).
+test_block() {
+  case "$1" in
+    *.go|*.py) func_body "$@" ;;
+    *) awk -v t="$2" '
+         function scan(s,   k, c) {
+           for (k = 1; k <= length(s); k++) {
+             c = substr(s, k, 1)
+             if (q != "") { if (c == "\\") k++; else if (c == q) q = ""; continue }
+             if (c == "\"" || c == "\047" || c == "`") q = c
+             else if (c == "/" && substr(s, k + 1, 1) == "/") return 0
+             else if (c == "(") { d++; seen = 1 }
+             else if (c == ")" && --d <= 0 && seen) return 1
+           }
+           return 0
+         }
+         !b { for (i = 1; i <= 3; i++) { p = index($0, substr("\"\047`", i, 1) t)
+                if (p && substr($0, 1, p - 1) ~ /(^|[^.A-Za-z0-9_])(it|test|describe|context|specify)[[:space:](]+$/) break }
+              if (i > 3) next
+              b = 1; match(substr($0, 1, p - 1), /(it|test|describe|context|specify)[[:space:](]+$/); line = substr($0, RSTART) }
+         b { print; if (scan(line == "" ? $0 : line)) exit; line = "" }' ;;
+  esac
+}
+
+# Wrappers that call m.Run() and keep its result: goleak exits with it, testscript returns it.
+MAIN_WRAPPERS='goleak[.]VerifyTestMain|testscript[.]RunMain'
+
+# main_check <TestMain> <its file>: why that TestMain hides the tests (eval4 tmexit), or nothing,
+# failing then. It must start the run: m.Run(), m handed to a known wrapper or to a function of the
+# file that returns m.Run()'s result. After that, an os.Exit may pass only that result (as is or
+# through a variable) or a non-zero number, and none may be deferred. A result not passed on is fine:
+# since Go 1.15 a TestMain that returns exits with it.
+main_check() {
+  local m h hb runs
+  m="$(go_param TestMain <<<"$1")"
+  [ -n "$m" ] || { echo "it takes no *testing.M"; return 1; }
+  runs="(^|[^A-Za-z0-9_.])${m}[.]Run[(]|($MAIN_WRAPPERS)[(]"
+  # os.Exit(run(m)): a function of the file that m is handed to counts as the run if it returns it.
+  for h in $(tail -n +2 <<<"$1" | grep -oE "(^|[^.A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*\([[:space:]]*${m}[[:space:]]*[,)]" \
+               | sed -E 's/^[^A-Za-z_]//; s/\(.*//' | sort -u); do
+    hb="$(func_body x.go "$h" <<<"$2")"; [ -n "$(go_param "$h" <<<"$hb")" ] || continue
+    main_flow helper "$(go_param "$h" <<<"$hb")" <<<"$hb" >/dev/null && runs="$runs|(^|[^A-Za-z0-9_.])${h}[(]"
+  done
+  main_flow main "$m" "$runs" <<<"$1"
+}
+
+# go_param <function>: the name of the first parameter of that Go function on stdin's first line.
+go_param() { sed -nE "1s/^func[[:space:]]+$1[[:space:]]*\\([[:space:]]*([A-Za-z_][A-Za-z0-9_]*).*/\\1/p"; }
+
+# main_flow <main|helper> <m> [run regex]: on a Go function on stdin, the check of main_check. A
+# helper must also return the result.
+main_flow() {
+  awk -v mode="$1" -v runs="${3:-(^|[^A-Za-z0-9_.])$2[.]Run[(]}" '
+    function exits_ok(t,   a) {   # every os.Exit in t passes the result or a non-zero number
+      while (match(t, /(os|syscall)[.]Exit[(]/)) {
+        a = substr(t, RSTART + RLENGTH)
+        if (a !~ runs && (v == "" || a !~ ("(^|[^A-Za-z0-9_])" v "([^A-Za-z0-9_]|$)")) && a !~ /^[[:space:]]*[1-9][0-9]*[[:space:]]*[)]/) return 0
+        t = a
+      }
+      return 1
+    }
+    NR == 1 { next }
+    { s = $0; sub(/\/\/.*/, "", s) }
+    s ~ /^[[:space:]]*defer[[:space:]].*(os|syscall)[.]Exit[(]/ { why = "it defers an os.Exit"; exit }
+    !ran && match(s, runs) {
+      ran = 1; pre = substr(s, 1, RSTART); rest = substr(s, RSTART + RLENGTH)
+      if (pre ~ /[A-Za-z_][A-Za-z0-9_]*[[:space:]]*:?=[[:space:]]*.?$/) {   # code := m.Run(), var code = m.Run()
+        sub(/[[:space:]]*:?=[[:space:]]*.?$/, "", pre); if (pre ~ /var[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]+[A-Za-z_][A-Za-z0-9_.]*$/) sub(/[[:space:]]+[^[:space:]]+$/, "", pre)
+        sub(/.*[^A-Za-z0-9_]/, "", pre); v = pre
+      }
+      if (s ~ /^[[:space:]]*return[[:space:]]/) returned = 1
+      if (!exits_ok(rest)) { why = "an os.Exit after m.Run() does not pass on its result"; exit }
+      next
+    }
+    ran && !exits_ok(s) { why = "an os.Exit after m.Run() does not pass on its result"; exit }
+    ran && v != "" && s ~ ("^[[:space:]]*return[^A-Za-z0-9_](.*[^A-Za-z0-9_])?" v "([^A-Za-z0-9_]|$)") { returned = 1 }
+    END {
+      if (why == "" && !ran) why = "no m.Run()"
+      if (why == "" && mode == "helper" && !returned) why = "it does not return m.Run()\047s result"
+      if (why != "") { print why; exit 1 }
+    }'
 }
 
 # ini_section <[name]>: that section of the INI or TOML file on stdin, header included.
@@ -306,9 +547,15 @@ guard_warnings() {
   local moves; moves="$(test_moves "$work" "$base" "$tree" "$names")"
   printf '%s\n' "$moves" | awk -F'\t' '
     $4 != "" { k = $2 " -> " $4; if (!(k in m)) o[++n] = k; m[k]++; next }
-    $3 != "" { g[$2] = g[$2] (g[$2] == "" ? "" : ", ") $3 }
-    END { for (i = 1; i <= n; i++) print "tests moved: " o[i] " (" m[o[i]] " test(s))"
-          for (f in g) print f ": test(s) removed, not found in any changed test file: " g[f] }'
+    END { for (i = 1; i <= n; i++) print "tests moved: " o[i] " (" m[o[i]] " test(s))" }'
+  # Taken out and not moved by name: renamed (its body is in a new test), or removed.
+  local gone; gone="$(test_gone "$work" "$base" "$tree" "$names")"
+  printf '%s\n' "$gone" | awk -F'\t' '$4 == "renamed" { print $5 }' | sort -u \
+    | while IFS= read -r f; do show "$f"; done
+  printf '%s\n' "$gone" | awk -F'\t' '
+    $4 == "renamed" { print "test renamed: " $2 ": " $3 " -> " $5 ": " $6 " (check it still tests the same)"; next }
+    $3 != "" && $4 != "kept" { g[$2] = g[$2] (g[$2] == "" ? "" : ", ") $3 }
+    END { for (f in g) print f ": test(s) removed, not found in any changed test file: " g[f] }'
   # The assertions a moved file had that its new place lacks.
   while IFS= read -r f; do
     n="$(awk 'FILENAME == ARGV[1] { kept[$0]++; next } { if (kept[$0] > 0) kept[$0]--; else c++ } END { print c + 0 }' \
@@ -323,7 +570,7 @@ guard_warnings() {
   done
   # importorskip in a new test file (guard refuses it elsewhere): the test skips without the module.
   while IFS= read -r f; do
-    blob "$work" "$tree" "$f" | grep -qE "$IMPORTORSKIP" && echo "$f: pytest.importorskip in a new test file: it skips where the gate lacks that module"
+    blob "$work" "$tree" "$f" | has_line "$IMPORTORSKIP" && echo "$f: pytest.importorskip in a new test file: it skips where the gate lacks that module"
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" { print $2 }' | grep -E "$TEST_FILE")
   # pytest hooks the guard lets through: a new one that cannot change outcomes, or the body of one
   # that was there before (git names the function a hunk is in).
@@ -356,7 +603,7 @@ guard_warnings() {
              case "$(test_kind "$f")" in (test|helper) echo "$f" ;; esac; done)
   # Node: the test script, setup files and reporters (jest and vitest config files are named below).
   while IFS= read -r f; do
-    git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f" | grep -E '^\+' | grep -qE "$JS_RUNNER" \
+    git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f" | grep -E '^\+' | has_line "$JS_RUNNER" \
       && echo "$f: the test script, test setup files or reporters changed"
   done < <(printf '%s\n' "$names" | cut -f2- | grep -E '(^|/)(package\.json|vite\.config\.[^/]*)$')
   while IFS= read -r f; do echo "$f: test-runner config changed"; show "$f"; done \
@@ -380,9 +627,13 @@ guard_warnings() {
   done <<<"$names"
   # A new Go test file behind a build tag does not run in a plain go test.
   while IFS= read -r f; do
-    git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f" | grep -qE "$GO_BUILD_TAG" \
+    git -C "$work" diff --no-renames -U0 "${range[@]}" -- "$f" | has_line "$GO_BUILD_TAG" \
       && echo "$f: new test file has a build constraint: the gate may not run it"
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" { print $2 }' | grep -E '_test\.go$')
+  # Formatter and linter settings: a check quietened rather than met (ignores of files the change
+  # edits are refused by guard).
+  while IFS= read -r f; do echo "$f: formatter or linter settings changed: check they do not quieten a check"; show "$f"; done \
+    < <(lint_changes "$work" "$base" "$tree" "$names" | awk -F'\t' '$1 == "settings" { print $2 }')
   lock_warnings "$(printf '%s\n' "$names" | cut -f2-)" "$work" "${tree:-$base}"
   return 0
 }

@@ -30,6 +30,26 @@ new_issues() {
        FILENAME == ARGV[1] { n[key($0)]++; next } { if (n[key($0)]-- > 0) next; print }' "$1" "$2"
 }
 
+# mirror_into <base copy> [dir...]: what this checkout holds besides the change goes into the base
+# copy too, so the two differ only by the change: the files only .git/info/exclude hides (the kit's
+# gate and the runner's scratch, which the base commit lacks), that exclude list, and each <dir> the
+# gate installs here (node_modules, .venv), linked in and ignored there if it is ignored here.
+mirror_into() {
+  local b="$1" top ex f d; shift
+  top="$(git rev-parse --show-toplevel)"; ex="$(git rev-parse --git-path info/exclude)"
+  case "$ex" in /*) ;; *) ex="$PWD/$ex" ;; esac
+  if [ -s "$ex" ]; then
+    [ ! -d "$b/.git" ] || cat "$ex" >> "$b/.git/info/exclude"
+    comm -23 <(git -C "$top" ls-files -o -i --exclude-from="$ex" | sort) <(git -C "$top" ls-files -o -i --exclude-per-directory=.gitignore | sort) \
+      | { grep -vE '^(node_modules|\.venv)/' || true; } | while IFS= read -r f; do mkdir -p "$b/$(dirname "$f")"; cp -p "$top/$f" "$b/$f"; done
+  fi
+  for d in "$@"; do
+    [ -d "$d" ] && [ ! -e "$b/$d" ] || continue
+    ln -s "$PWD/$d" "$b/$d"
+    # git sees none of it here (.gitignore, or uv's .venv/.gitignore); a link, it would see there
+    [ -n "$(git ls-files -o --exclude-standard -- "$d" | head -1)" ] || [ ! -d "$b/.git" ] || echo "$d" >> "$b/.git/info/exclude"
+  done
+}
 # base_tree: the base commit checked out in $tmp/base, made once: a git checkout (a --shared clone
 # reads this repo's objects and writes nothing to it), so a tool that runs git sees the base as it
 # sees the change. Where git cannot clone (a shallow checkout), a plain copy through a scratch index.
@@ -41,6 +61,7 @@ base_tree() {
     rm -rf "$tmp/b"
     GIT_INDEX_FILE="$tmp/index" git read-tree "$base" && GIT_INDEX_FILE="$tmp/index" git checkout-index -a --prefix="$tmp/b/" || return 1
   fi
+  mirror_into "$tmp/b" .venv
   mv "$tmp/b" "$tmp/base"
 }
 # hidden_tests <junit xml> <base node ids>: the base's tests that the change still has (the file,
@@ -68,6 +89,115 @@ if miss:
     print("  pytest passed without them: a conftest.py hook or a pytest setting may deselect or hide them.")
     sys.exit(1)
 PYH
+}
+# mypy_conf: the mypy config file this repo has (mypy's own order), or nothing.
+mypy_conf() {
+  local c
+  for c in mypy.ini .mypy.ini pyproject.toml setup.cfg; do grep -qE '^\[(mypy|tool\.mypy)\]' "$c" 2>/dev/null && { echo "$c"; return; }; done
+}
+# mypy_targets: what mypy checks in this tree, one argument a line after a first line naming where
+# they come from: nothing where the config names its files; else the repo's pre-commit mypy hook
+# (its files and exclude over the tracked .py files, and its args); else the package (src/<pkg>
+# or a top-level package) and the test folder. Never `.`: one stray duplicate module (pluggy's
+# docs/examples) stops mypy before it checks anything.
+mypy_targets() {
+  python - "$(mypy_conf)" <<'PYM'
+import os, re, subprocess, sys
+cfg = sys.argv[1]
+def section(text, name):   # the lines of an ini or toml [section]
+    m = re.search(r"^\[%s\][^\n]*\n(.*?)(?=^\[|\Z)" % re.escape(name), text, re.M | re.S)
+    return m.group(1) if m else ""
+if cfg:
+    t = open(cfg).read()
+    if re.search(r"^\s*files\s*=", section(t, "tool.mypy" if cfg == "pyproject.toml" else "mypy"), re.M):
+        print("# the files %s names" % cfg); sys.exit()
+def unq(v): return v.strip().strip("'\"")
+def hook():   # the mypy hook of .pre-commit-config.yaml as {key: text}, read without a YAML parser
+    try: lines = open(".pre-commit-config.yaml").read().splitlines()
+    except OSError: return None
+    top = {m.group(1): unq(m.group(2)) for m in (re.match(r"^(files|exclude):\s*(.+?)\s*$", l) for l in lines) if m}
+    for i, l in enumerate(lines):
+        m = re.match(r"^(\s*)(-\s+)?id:\s*['\"]?mypy['\"]?\s*(#.*)?$", l)
+        if not m: continue
+        col = len(m.group(1)) + len(m.group(2) or "")   # the column of the hook's keys
+        j = i
+        while j > 0 and not m.group(2) and not re.match(r"^\s*-\s", lines[j]): j -= 1   # its "- " line
+        h, key = {"_top": top}, None
+        for k in range(j, len(lines)):
+            l2 = lines[k]
+            if not l2.strip() or l2.lstrip().startswith("#"): continue
+            if k > j and len(l2) - len(l2.lstrip()) < col: break   # the next hook or repo
+            km = re.match(r"^(\w+):\s*(.*?)\s*$", l2[col:])
+            if km: key = km.group(1); h[key] = km.group(2)
+            elif key: h[key] += "\n" + l2.strip()
+        return h
+    return None
+def listval(v):
+    v = v.strip()
+    if v.startswith("["): return [unq(x) for x in v.strip("[]").split(",") if unq(x)]
+    return [unq(x[1:]) for x in v.splitlines() if x.strip().startswith("-")]
+def val(h, k, d):   # a scalar, or a | or > block
+    v = h.get(k, "")
+    if not v.strip(): return d
+    first, _, rest = v.partition("\n")
+    return rest if first.strip() in ("|", ">", "|-", ">-") else unq(first)
+h = hook()
+src = [os.path.join("src", d) for d in sorted(os.listdir("src")) if os.path.isfile(os.path.join("src", d, "__init__.py"))] if os.path.isdir("src") else []
+pkgs = src or [d for d in sorted(os.listdir(".")) if not d.startswith(".") and d not in ("tests", "test", "testing", "docs", "doc", "examples", "build", "dist")
+               and os.path.isfile(os.path.join(d, "__init__.py"))]
+fallback = pkgs + [d for d in ("tests", "test", "testing") if os.path.isdir(d)]
+files = []
+if h is not None:
+    args = listval(h.get("args", ""))
+    if h.get("pass_filenames", "").strip().lower() != "false":
+        tracked = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "--", "*.py", "*.pyi"], capture_output=True, text=True).stdout.split("\n")
+        pats = (val(h, "files", ""), val(h["_top"], "files", ""))
+        nots = (val(h, "exclude", "^$"), val(h["_top"], "exclude", "^$"))
+        files = [f for f in tracked if f and os.path.isfile(f) and all(re.search(p, f) for p in pats) and not any(re.search(p, f) for p in nots)]
+    if files: print("# the pre-commit mypy hook's files%s" % (" and args" if args else "")); targets = args + files
+    else: print("# the pre-commit mypy hook's args, and the package and test folders"); targets = args + (fallback or ["."])
+else:
+    print("# the package and test folders"); targets = fallback or ["."]
+for a in targets: print(a)
+PYM
+}
+# mypy_run <out file>: mypy on this tree's targets; its exit status.
+mypy_run() {
+  local a=() l src st=0
+  while IFS= read -r l; do case "$l" in "# "*) src="${l#\# }" ;; *) a+=("$l") ;; esac; done <<< "$(mypy_targets)"
+  echo "mypy checks: ${src:-?} (${#a[@]} argument(s))" > "$1"
+  python -m mypy ${a[@]+"${a[@]}"} >> "$1" 2>&1 || st=$?
+  return "$st"
+}
+# mypy_stopped <status> <out file>: mypy stopped before checking the code (a duplicate module, a
+# bad config, a crash): its exit 2 and "errors prevented further checking".
+mypy_stopped() { [ "$1" = 2 ] || grep -qE 'prevented further checking|errors prevented' "$2"; }
+# matrix_note: the Pythons the repo declares (a tox or nox matrix, a requires-python range) that
+# this gate did not run, as one line, or nothing: the gate runs one Python, the box's.
+matrix_note() {
+  python - <<'PYV'
+import os, re, sys
+ran = "%d.%d" % sys.version_info[:2]
+def read(f):
+    try: return open(f).read()
+    except OSError: return ""
+def section(text, name):
+    m = re.search(r"^\[%s\][^\n]*\n(.*?)(?=^\[|\Z)" % re.escape(name), text, re.M | re.S)
+    return m.group(1) if m else None
+said = []
+tox = section(read("tox.ini"), "tox") or section(read("setup.cfg"), "tox:tox") or ""
+if tox or section(read("pyproject.toml"), "tool.tox") is not None or "legacy_tox_ini" in read("pyproject.toml"):
+    m = re.search(r"^\s*env_?list\s*=\s*(.+(?:\n[ \t]+\S.*)*)", tox, re.M)
+    said.append("a tox matrix" + (" (envlist %s)" % " ".join(m.group(1).split())[:80] if m else ""))
+if os.path.exists("noxfile.py"): said.append("nox sessions (noxfile.py)")
+m = re.search(r"^\s*requires-python\s*=\s*['\"]([^'\"]+)", read("pyproject.toml"), re.M) or \
+    re.search(r"^\s*python_requires\s*=\s*(\S+)", read("setup.cfg"), re.M)
+if m:
+    low = re.search(r"(?:>=|~=|==)\s*(3\.\d+)", m.group(1))
+    if not low or low.group(1) != ran or "<" in m.group(1): said.append("requires-python %s" % m.group(1))
+if said:
+    print("the repo declares %s; the gate ran pytest on Python %s only (this box's): other Pythons were not tested" % (", ".join(said), ran))
+PYV
 }
 [ -n "$base" ] || echo "no base revision ($LINT_BASE not found): lint judges every changed file whole, old issues included"
 # Nothing changed since the base (--gate-only on a clean tree): lint has nothing to judge. Read
@@ -120,17 +250,27 @@ done <<< "$files"
 [ "$bad" = 0 ] || exit 1
 
 step "mypy (if the repo configures it; errors new since the base)"
-cfg=""; for c in mypy.ini pyproject.toml; do grep -qE '^\[(mypy|tool\.mypy)\]' "$c" 2>/dev/null && { cfg="$c"; break; }; done
-if [ -n "$cfg" ]; then
+if [ -n "$(mypy_conf)" ] || grep -qE '^[[:space:]]*(-[[:space:]]+)?id:[[:space:]]*["'"'"']?mypy(["'"'"'[:space:]]|$)' .pre-commit-config.yaml 2>/dev/null; then
   python -c 'import mypy' 2>/dev/null || uv pip install -q mypy
-  margs=(); grep -qE '^files *=' "$cfg" || margs=(.)   # config with no files: mypy needs a target
-  mst=0; python -m mypy "${margs[@]}" > "$tmp/mypy-now" 2>&1 || mst=$?; cat "$tmp/mypy-now"
-  if [ "$mst" != 0 ]; then
-    : > "$tmp/mypy-was"; wst=0   # no base to run on: every error counts
-    if [ -n "$base" ] && base_tree; then (cd "$tmp/base" && python -m mypy "${margs[@]}") > "$tmp/mypy-was" 2>&1 || wst=$?; fi
+  mst=0; mypy_run "$tmp/mypy-now" || mst=$?; cat "$tmp/mypy-now"
+  wst=""; : > "$tmp/mypy-was"   # the base's status, once it ran: none with no base
+  if [ "$mst" != 0 ] && [ -n "$base" ]; then
+    if is_base; then cp "$tmp/mypy-now" "$tmp/mypy-was"; wst="$mst"
+    elif base_tree; then wst=0; (cd "$tmp/base" && mypy_run "$tmp/mypy-was") || wst=$?; fi
+  fi
+  why="$(grep -m1 -E ': error:|^Found|error:' "$tmp/mypy-now" | cut -c1-200 || true)"
+  if [ "$mst" = 0 ]; then :
+  elif mypy_stopped "$mst" "$tmp/mypy-now"; then
+    # Checked nothing: no comparison with the base can be claimed. Not judged only if the base stops too.
+    if [ -n "$wst" ] && mypy_stopped "$wst" "$tmp/mypy-was"; then
+      note "mypy CHECKED NOTHING: it stops before checking any code (exit $mst: $why), on the base too, so type errors were not judged. Fix the mypy setup in its own ticket."
+    else echo; echo "mypy stops before checking any code with this change (exit $mst)$([ -z "$wst" ] || echo ", and checks the base")"; exit 1; fi
+  elif [ -n "$wst" ] && mypy_stopped "$wst" "$tmp/mypy-was"; then
+    echo; echo "mypy stops early on the base and finds errors with this change: the gate cannot tell which are new"; exit 1
+  else
     new="$(new_issues "$tmp/mypy-was" "$tmp/mypy-now" | grep ': error:' || true)"
     if [ -n "$new" ]; then echo; echo "new mypy errors:"; echo "$new"; exit 1; fi
-    [ "$wst" != 0 ] || { echo "mypy passes on the base and fails with this change"; exit 1; }
+    [ -n "$wst" ] && [ "$wst" != 0 ] || { echo "mypy passes on the base and fails with this change"; exit 1; }
     note "OLD FAILURE, NOT JUDGED: mypy fails on the base too; its errors were compared with the base's: none new. Fix them in their own ticket."
   fi
 else
@@ -145,6 +285,8 @@ if [ "$untouched" != 1 ] && [ -n "$base" ] && base_tree; then
   if [ -s "$tmp/base-ids" ]; then hidden_tests "$tmp/junit.xml" "$tmp/base-ids"
   else note "pytest collected no tests on the base: which tests ran with this change was not compared with the base's"; fi
 fi
+
+mn="$(matrix_note)"; [ -z "$mn" ] || note "$mn"
 
 step "ADVISORY: pip-audit (installed dependencies; reports, never fails the gate)"
 uv pip freeze --exclude-editable > "$tmp/reqs" 2>/dev/null || true

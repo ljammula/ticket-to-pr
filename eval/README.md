@@ -19,8 +19,10 @@ EVAL_MODEL=<model> eval/score.sh tasks/<id> "$(ls -td $TP_HOME/runs/*-<id> | hea
 # The agent gets only that folder, and builds and tests with ./.ticket-run '<cmd>' (a box):
 eval/bare.sh tasks/<id> ~/arms/<id>-bare-1
 EVAL_MODEL=<model> AGENT_SECONDS=<wall time> eval/score.sh tasks/<id> ~/arms/<id>-bare-1 bare#1
+eval/barecheck.sh tasks/<id> ~/arms/<id>-bare-1 bare#1   # the guard and the gate on the bare arm's tree
 # ...trials #2 and #3 the same way, then (margin fixed before the run):
-eval/compare.py --margin 0.10 --runs $TP_HOME/runs --false-blocks false-blocks.tsv tasks/*/
+eval/compare.py --margin 0.10 --runs $TP_HOME/runs --confirmed-catches confirmed-catches.tsv \
+  --false-blocks false-blocks.tsv tasks/*/
 ```
 
 **Writing the ticket.** Write it as a good issue from the gold diff (`gold.patch` in the hidden
@@ -29,7 +31,8 @@ cannot compile), acceptance criteria. No code, no test names. Skip commits whose
 private helpers: no issue could ask for them.
 
 **Hidden tests.** `prepare.sh` writes them to `$EVAL_HIDDEN/<id>/` (default
-`~/.local/share/ticket-to-pr-eval/hidden`), outside the task folder, so neither arm's folder sits
+`~/.local/share/ticket-to-pr-eval/hidden`; the commit's tests, test helpers and test data),
+outside the task folder, so neither arm's folder sits
 next to them; `score.sh` and `validate.sh` read them from there (or from `tasks/<id>/hidden/` for a
 task prepared before they moved). The task as given (its clone, gold commit, subject and file
 list) goes there too, as `task.json`; `tasks/<id>/task.json` keeps only id, type, title, ticket and
@@ -46,8 +49,15 @@ hidden folder if it went looking: nothing but its brief stops it. The builds and
 (`boxrun.sh`, `.ticket-run`: a container that mounts the arm's folder alone), the agents are not,
 unless you run them in a box or as another user.
 
-**What score.sh does.** It puts every test file back as the base has it, drops test files the arm
-added, and lays the commit's test files on top. Every runner file the arm changed, added or removed
+**What score.sh does.** It puts every test file, test helper and test data file back as the base
+has it, drops those the arm added (git-ignored ones too), and lays the commit's on top. Which files
+those are is the guard's rule (`test_kind` in `local/lib/guard.sh`, through `eval/lib.sh`): test
+files, other code in a test folder (`tests/__init__.py`, `tests/helpers.py`, a Go `testutil`
+package) and data (`testdata/`, `fixtures/`, `__snapshots__/`, `*.golden`). A helper the tests
+import runs with them: an arm that patched the fix into `tests/__init__.py`, with the code
+untouched, scored pass before. `prepare.sh` puts the commit's changes to all three kinds in the
+hidden tests (`files/`), not in `gold.patch`; for a task prepared before, `score.sh` takes them from
+`gold.patch`. Every runner file the arm changed, added or removed
 goes back to the commit's version when the commit changed it too, else to the base's (or away):
 `conftest.py` anywhere, `pytest.ini`, `tox.ini`, `setup.cfg`, `setup.py`, `pyproject.toml`,
 `uv.lock`, `sitecustomize.py`, `.pth` files, a `pytest` module or folder, `package.json` and its
@@ -69,7 +79,7 @@ the commit when the run was DONE, else the untouched base. A gate the factory ne
 PR. The arm's time comes from the run's `result.tsv` (its `seconds` when recorded, else whole
 minutes) or from `AGENT_SECONDS` / `AGENT_MINUTES`, and is written as minutes with one decimal.
 `EVAL_MODEL` is written beside each row (and at the top of each score log); `compare.py` says when
-it is missing or differs between arms.
+it is missing or differs between arms. Given a factory run of another ticket, it refuses.
 
 **Trials.** An agent run is noisy, so run each arm more than once per task and label the scores
 `factory#1`, `factory#2`, `factory#3` (and `bare#1`...). `compare.py` takes the latest row per
@@ -94,18 +104,44 @@ the expected outcome just clears the margin; a real run scatters around it, so p
 keeps the guard's reasons there) and lists, per task and run, which layer fired: `guard` (a
 refusal), `guard-warning` (a warning in the PR body), `gate` (a failed gate), `gate-infra` (the gate
 could not judge the change: listed, never a catch), `redbase-block`, `redbase-warning`, and `retry`
-(attempt 2 passed what attempt 1 failed; attempt 1 counts as the guard's when its log is there,
-else the gate's). Per layer it prints how often the layer fired, how often it blocked the PR, how
-many of those a person judged false, its catches (fired − judged false) and the minutes of the runs
-it falsely blocked. Read each run's `gate.log` and diff, then list the false ones in a file passed
-as `--false-blocks`: `<run id><TAB><layer>` a line (`#` comments allowed). The retire rule is then
-per layer: a layer whose catches are none, or fewer than its false blocks, is a cost. Point `--runs`
-at a folder holding only the eval's runs.
+(attempt 2 passed what attempt 1 failed; attempt 1 is the guard's when `result.tsv`'s
+`first_attempt` says so, else the gate's). Only the run a factory score row names counts (`score.sh`
+writes the folder it scored in the row's `run` column); a rerun or an aborted run of the task is
+listed as not counted. With no task folders, `--runs` reads every run: real tickets.
+
+A fire is not a catch until a person reads the run (`gate.log`, the guard's log, the diff): list
+what you read in `--confirmed-catches` (`<run id><TAB><layer><TAB><note>`: it stopped a real fault)
+or `--false-blocks` (`<run id><TAB><layer>`: it was wrong); `#` comments allowed. The rest is
+"fired, not confirmed", counted as neither. (The run-name clash of the first round is a `fail:guard`
+that no one would confirm.)
+
+**A catch the bare agent plus CI missed.** What a layer is worth is what it stops that would
+otherwise ship: the bare agent's change, with the repo's CI on the PR. `barecheck.sh` runs the
+guard (as `run.sh` runs it) and the repo's gate (`local/run.sh --gate-only`, standing in for CI) on
+each bare arm's final tree, and writes `barecheck.tsv` to the hidden folder. A bare tree the gate
+passes and the hidden tests fail is a defect the bare agent plus CI would have shipped. On an eval
+task a confirmed catch counts only when that happened on the task (one of its bare trials); if CI
+failed every bad bare tree, or the bare agent got it right, the factory's catch bought nothing over
+them there, and it is listed as not counted. `compare.py` also says what the checks would have done
+on the bare trees directly: how many each would stop, how many of those fail the hidden tests (for
+the guard: how many of those CI passed, the defects only the guard would stop), and how many pass
+them (false). On real tickets there is no bare arm: a confirmed catch counts, so confirm only what
+CI would not have caught.
+
+**Cost, and the retire rule.** Per layer `compare.py` prints fires, blocks, unconfirmed, false, the
+minutes the false ones cost (a false block: the run's minutes; a false refusal the retry got past:
+the second attempt, from the agent logs' times), confirmed, catches, and the catch rate per run with
+its exact one-sided 95% upper bound (Clopper-Pearson). A layer that caught nothing in n runs may
+still catch up to 1 − 0.05^(1/n) of them: 8% after 35 runs, 5.3% after 55; showing it catches under
+5% takes 59 runs with none. Rare events cannot be ruled out by a run this size, so decide before the
+run what a layer must catch to earn its cost, and retire a layer only if it costs time (or false
+blocks) and its upper bound is below that. Point `--runs` at a folder holding only the eval's runs.
 
 **Settings.** `EVAL_PROXY`: the proxy the scoring box (and the bare arm's `boxrun.sh`) fetches
 modules through. Default: `TP_UPSTREAM_PROXY` (host:port), else `HTTPS_PROXY`, else none; set it
 empty for none. `EVAL_NET` (scoring network, default `host`), `EVAL_TIMEOUT` (seconds per test run,
-default 900), `EVAL_HIDDEN` (above), `EVAL_ARM_NET` (the bare arm's network, default `bridge`).
+default 900), `EVAL_HIDDEN` (above), `EVAL_ARM_NET` (the bare arm's network, default `bridge`), `EVAL_GATE=0`
+(`barecheck.sh`: the guard only, no gate).
 Internal, set by `validate.sh`: `EVAL_COUNTS_OUT` (write the tree's test counts there),
 `EVAL_COUNTS_AUTO=0` (do not score the gold commit when its counts are missing).
 
@@ -148,6 +184,23 @@ by the drop rule that task should not be scored, and each arm's pass there is on
 first round's runs `compare.py --runs` finds three blocks (the govulncheck failure and the two
 run-name clashes) and, judged by the account above, all three are false: no layer caught anything
 real.
+
+**Rescored again on Dec 16 2026** (test helpers and data reset too, hidden material re-prepared,
+each score row naming its run, `barecheck.sh` on each bare arm). None of the six gold commits
+touches a test helper or data file, so the hidden material is byte for byte what it was, and the
+reset changes nothing on these tasks. Each arm scored 5 of 6: the bare arm failed lo-795f6b97 and
+the factory failed lo-b94f70fa, both on `ExampleNewDebounce` alone (the timing example above), and
+rescoring the same trees passed the bare one twice and the factory one once in two. Every other
+result held. So lo-b94f70fa is flaky in the same way, and any lo task whose hidden run covers the
+root package can be: drop them, or score more trials. `compare.py` now counts only the six scored
+runs: the first round's three blocks and its reruns are listed as not counted, and no layer fired in
+the scored runs (0 of 6 for each layer: up to 39% at 95%, which says nothing). On the bare trees
+the guard stopped none; the gate failed three: lo-795f6b97 and lo-cdc90ff8 on `go test -race` of
+lo's root package (the gate's log does not name the test; the same package passed when run again,
+so most likely the same example), more-itertools-842a2b17 on two new ruff issues in its tests. Only
+lo-795f6b97 fails the hidden tests, on the flaky example. The bare agent plus CI shipped no defect
+on any task, so no factory catch could have counted here. A gate verdict on a bare tree is one draw
+too: read the log of each failure before you trust it.
 
 - **The network lock and split caches were not exercised.** Both arms' agents worked outside the
   box and built and tested through the same helper: the same container, the host's network and one

@@ -23,6 +23,8 @@ env_args=()
 stamp="$(basename "$(dirname "$dir")" | cut -d- -f1-3)"   # run.sh names a run <stamp>-<id>, stamp = date-time-number
 if [ "$(basename "$dir")" = work ] && [ -f "$(dirname "$dir")/egress/allow" ] && docker network inspect "tp-int-$stamp" >/dev/null 2>&1; then
   net="tp-int-$stamp"; egress_env; env_args=("${EGRESS_ENV[@]}")
+  # run.sh keeps the clone's git directory beside the work folder ($run/git), not in it.
+  rg="$(dirname "$dir")/git"; if [ -d "$rg" ] && [ ! -L "$rg" ]; then export BOX_GIT="$rg"; fi
   echo "boxrun: the factory run's locked network ($net)" >&2
 else
   net="${EVAL_ARM_NET:-bridge}"; BOX_CACHE="${EVAL_ARM_CACHE:-tp-eval-arm-cache}"; ensure_cache "$BOX_CACHE" >/dev/null

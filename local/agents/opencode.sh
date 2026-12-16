@@ -16,6 +16,9 @@ agent_check() {
   case "$TP_LOCAL_MODEL_URL" in http://*|https://*) ;; *) die "TP_LOCAL_MODEL_URL must start with http:// or https://" ;; esac
 }
 
+# agent_secrets: the server's key, if any, written into the box's config (for run.sh's leak check).
+agent_secrets() { [ -z "${TP_LOCAL_MODEL_KEY:-}" ] || printf '%s\n' "$TP_LOCAL_MODEL_KEY"; }
+
 # The server as a host:port allowlist entry: the only way a private address is ever reachable.
 local_model_entry() {
   local rest="${TP_LOCAL_MODEL_URL#*://}" scheme="${TP_LOCAL_MODEL_URL%%://*}" hp
@@ -36,7 +39,7 @@ agent_prepare() {  # agent_prepare <home> <run>
     autoupdate: false, share: "disabled"
   }' > "$1/.config/opencode/opencode.json"
   chmod 600 "$1/.config/opencode/opencode.json"
-  AGENT_ENV=(-e OPENCODE_DISABLE_AUTOUPDATE=1 -e OPENCODE_DISABLE_MODELS_FETCH=1 -e OPENCODE_DISABLE_SHARE=1)
+  AGENT_ENV=(OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_SHARE=1)
   AGENT_HOSTS=("$(local_model_entry)")
 }
 

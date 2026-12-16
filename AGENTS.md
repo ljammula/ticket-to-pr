@@ -42,12 +42,15 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
   `.github/workflows/ticket.yml` fetches it at `kit-ref` and runs the same `guard` and
   `guard_warnings`, and `tests/install.sh` runs that step on refusal cases. It refuses protected
   paths, `.gitattributes`, `.gitmodules`, symlinks and gitlinks; a test file or code in a test folder
-  deleted (unless its tests moved to another changed test file); unconditional skips and focused
+  deleted, or a Go, Python or JS test taken out of a file it keeps (unless moved to another changed
+  test file by name, or renamed: 80% of its body in a new test); unconditional skips and focused
   tests; runner settings and pytest hooks or plugins that drop or relabel tests; `importorskip`
   outside a new test file; build constraints on existing Go tests; an existing test made to return
-  first; a TestMain that no longer runs the tests. `guard_warnings` names the rest for the PR:
-  conditional skips in new tests, moved or changed test lines, TestMain, conftest and other test
-  setup, test helpers, changed expected output (golden, snapshot, test data), lockfiles; the files
+  first; a TestMain that no longer runs the tests or exits 0 after `m.Run()`; a formatter or linter
+  ignore added for a file the change edits. `guard_warnings` names the rest for the PR:
+  conditional skips in new tests, moved, renamed or changed test lines, TestMain, conftest and other
+  test setup, test helpers, changed expected output (golden, snapshot, test data), formatter and
+  linter settings (`.prettierignore`, `[tool.ruff]` and the like), lockfiles; the files
   a reviewer should read go to `TP_GUARD_SHOW` and their diffs onto the PR. A refusal is not final
   locally: the agent gets one retry with the guard's reasons in `.ticket-gate.log`, as for a gate failure.
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and

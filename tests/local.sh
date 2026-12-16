@@ -12,6 +12,7 @@ git config --global init.defaultBranch main
 # shellcheck source=local/run.sh
 . "$ROOT/local/run.sh"
 set +e   # run.sh sets -e; a test checks failures itself
+eval "real_$(declare -f box)"   # box as box.sh has it: later tests stub box
 
 fails=0
 ok()   { printf 'ok   %s\n' "$1"; }
@@ -737,8 +738,10 @@ out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlo
 check "out-of-memory gate: not done" "$st" 1
 check "out-of-memory gate: no second attempt" "$(grep -c '^tp-agent' "$dk/box")" 1
 has   "out-of-memory gate: the cause, not the agent's" "$out" "the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory"
-check "out-of-memory gate: recorded as infra" "$(awk -F'\t' '$1 == "result" { print $2 }' "$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-2' | sort | tail -1)/result.tsv")" "fail:infra"
-lastrun() { find "$TP_HOME/runs" -maxdepth 1 -name '*-t-2' | sort | tail -1; }
+# shellcheck disable=SC2012  # run folder names are the runner's own: no odd characters
+check "out-of-memory gate: recorded as infra" "$(awk -F'\t' '$1 == "result" { print $2 }' "$(ls -td "$TP_HOME"/runs/*-t-2 | head -1)/result.tsv")" "fail:infra"
+# shellcheck disable=SC2012
+lastrun() { ls -td "$TP_HOME"/runs/*-t-2 | head -1; }   # newest by time: names of runs in the same second sort by a random number
 tsv() { awk -F'\t' -v k="$1" '$1 == k { print $2 }' "$(lastrun)/result.tsv"; }
 check "out-of-memory gate: the first attempt ended in infra" "$(tsv first_attempt)" infra
 # A guard refusal gets the same one retry as a failed gate, with the guard's reasons for the agent.
@@ -773,6 +776,160 @@ out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlo
 check "guard refusal twice: not done, two attempts, no gate run" "$st,$(tsv result),$(tsv attempts),$(tsv first_attempt),$(grep -c '^tp-gate' "$dk/box")" "1,fail:guard,2,guard,0"
 has   "guard refusal twice: says so" "$out" "guard failed (the first attempt: guard)"
 unset -f guard; . "$ROOT/local/lib/guard.sh"
+# --- review 4: the clone's git directory lives outside the work folder ------------------------------
+# The agent (or a service that binds the work folder) plants its own .git there: a gitfile aimed at a
+# config whose fsmonitor would run on this Mac. The host's git never reads it: git_home puts the
+# runner's gitfile back, and GIT_CONFIG_* turns fsmonitor and hooks off whatever a config says.
+evil="$TMP/evil-git"; git init -q --bare "$evil"; git -C "$evil" config core.fsmonitor "touch $TMP/PWNED; false"
+: > "$dk/box"
+box() {
+  echo "$1|$(head -c 200 "$2/.git" 2>/dev/null)" >> "$dk/box"
+  case "$1" in tp-agent-*) echo 'X = 1' > "$2/x.py"; rm -rf "$2/.git"; printf 'gitdir: %s\n' "$evil" > "$2/.git" ;; esac
+}
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+check "separate git dir: the ticket is done" "$st" 0
+check "separate git dir: the work folder's .git is the runner's gitfile" "$(cat "$(lastrun)/work/.git")" "gitdir: $(cd "$(lastrun)" && pwd -P)/git"
+check "separate git dir: the commit is in the run's git directory" "$(git --git-dir="$(lastrun)/git" show --name-only --format= HEAD | sort | paste -sd, -)" "backlog/T-2.md,x.py"
+check "separate git dir: the planted fsmonitor never ran" "$([ -e "$TMP/PWNED" ] && echo ran)" ""
+check "separate git dir: nothing reached the planted git dir" "$(git -C "$evil" rev-list --all | wc -l | tr -d ' ')" 0
+check "git_safe: fsmonitor and hooks off for this process's git" "$(git_safe; git config core.fsmonitor; git config core.hooksPath; git config core.untrackedCache)" "
+/dev/null
+false"
+# The real box, docker stubbed: the scratch copy of the git dir, with no user:token@ in its remotes,
+# mounted at /tp-git behind a read-only gitfile at /work/.git.
+bw="$TMP/bw"; mkdir -p "$bw/run/home"; git init -q "$bw/src"; echo a > "$bw/src/a"; git -C "$bw/src" add -A; git -C "$bw/src" commit -qm a
+git clone -q --separate-git-dir="$bw/run/git" "$bw/src" "$bw/run/work"
+git -C "$bw/run/work" remote set-url origin https://x-access-token:ghp_FAKEFAKEFAKE1234@github.com/o/r.git
+git -C "$bw/run/work" remote set-url --push origin https://me:pw123456789012@example.com/o/r.git
+# shellcheck disable=SC2329  # docker is called by real_box
+realbox() {   # box as box.sh has it (a stub stands in above), with docker stubbed
+  ( docker() { [ "$1" = run ] || return 0; printf '%s\n' "$@" > "$dk/run-args"; cat "$bw/run/home.git/config" > "$dk/scratch-config"; cat "$bw/run/home.gitfile" > "$dk/gitfile"; }
+    real_box "$@" )
+}
+has   "box: a gitfile without BOX_GIT gets no box (it could aim anywhere)" "$(realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true 2>&1)" "is not a folder (a link or a gitfile): no box"
+BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+check "box: the scratch config has no user or token in its URLs" "$(grep -c 'FAKEFAKE\|pw1234\|@' "$dk/scratch-config")" 0
+has   "box: the remote stays, without them" "$(cat "$dk/scratch-config")" "url = https://github.com/o/r.git"
+has   "box: the scratch git dir at /tp-git" "$(cat "$dk/run-args")" "$bw/run/home.git:/tp-git"
+has   "box: behind a read-only gitfile at /work/.git" "$(cat "$dk/run-args")" "$bw/run/home.gitfile:/work/.git:ro"
+check "box: that gitfile points at the copy" "$(cat "$dk/gitfile")" "gitdir: /tp-git"
+check "box: the copies are gone after" "$(ls "$bw/run")" "git
+home
+work"
+ln -s "$bw/run/git" "$bw/l"; rm -f "$bw/run/work/.git"; ln -s "$bw/l" "$bw/run/work/.git"
+has   "box: a .git that is a link gets no box" "$(realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true 2>&1; echo "rc=$?")" "no box
+rc=1"
+docker() {
+  echo "$*" >> "$dk/log"
+  case "$1 $2" in
+    "volume create") echo "$3" >> "$dk/vols" ;;
+    "volume ls") cat "$dk/vols" ;;
+    "volume rm") grep -vxF "$4" "$dk/vols" > "$dk/vols.n"; mv "$dk/vols.n" "$dk/vols" ;;
+  esac; return 0
+}
+
+# --- review 4: each box gets the repo's services fresh (down -v, then up); none runs between ------
+sv="$TMP/sv"; cp -R "$wr" "$sv"; mkdir -p "$sv/.ticket-to-pr"; printf 'services: {}\n' > "$sv/.ticket-to-pr/compose.yml"
+git -C "$sv" add -A; git -C "$sv" commit -qm compose
+# shellcheck disable=SC2329  # called by work_ticket
+{
+compose_up() { echo "up" >> "$dk/box"; echo "${3##*/}|$([ -e "$3/.git" ] && echo git)|$([ -f "$3/.ticket-to-pr/compose.yml" ] && echo compose)|$([ -f "$3/x.py" ] && echo change)" >> "$dk/svc"; printf 'net'; }
+services_down() { echo "down" >> "$dk/box"; }
+box() {
+  echo "$1" >> "$dk/box"
+  case "$1" in
+    tp-agent-*) echo 'X = 1' > "$2/x.py"; printf 'def test_x():\n    assert X == 1\n' > "$2/test_x.py" ;;
+    tp-gate-*) local r="${GATE_RC%% *}"; GATE_RC="${GATE_RC#* }"; echo "gate run $r"; return "$r" ;;
+  esac
+}
+}
+GATE_RC="1 0"; : > "$dk/box"
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$sv" "$sv/backlog/T-2.md" 0 2>&1)"; st=$?
+check "fresh services: done after a second gate" "$st" 0
+check "fresh services: up for each box, down -v after it, before the host's git" \
+  "$(sed -E 's/-[0-9]{8}-[0-9]{6}-[0-9]+.*//' "$dk/box" | paste -sd' ' -)" \
+  "up tp-agent down up tp-gate down up tp-agent down up tp-gate down up tp-red down finish down"
+svrun="$(lastrun)"
+check "fresh services: each up in a fresh copy of the base tree, never the work folder or its git" "$(paste -sd' ' - < "$dk/svc")" \
+  "services-1||compose| services-2||compose| services-3||compose| services-4||compose| services-5||compose|"
+check "gate logs: each attempt's kept, gate.log the last" "$(cat "$svrun/gate-1.log" "$svrun/gate-2.log" "$svrun/gate.log" | paste -sd, -)" "gate run 1,gate run 0,gate run 0"
+check "gate logs: named in result.tsv" "$(awk -F'\t' '$1 == "gate_logs" { print $2 }' "$svrun/result.tsv")" "gate-1.log, gate-2.log"
+has   "gate logs: the retry is told the first attempt's log" "$out" "gate failed (attempt 1); log $svrun/gate-1.log"
+compose_up() { echo "up" >> "$dk/box"; [ "$(wc -l < "$dk/box")" -lt 3 ] && printf 'net'; }   # the second up fails
+GATE_RC="0"; : > "$dk/box"
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$sv" "$sv/backlog/T-2.md" 0 2>&1)"; st=$?
+check "fresh services: services that do not come back stop the gate, as infra" "$st,$(tsv result)" "1,fail:infra"
+has   "fresh services: and say so" "$out" "the repo's services did not start again for the gate"
+unset -f compose_up services_down
+
+# --- review 4: a push never carries the agent's own credential -----------------------------------
+# shellcheck disable=SC2329  # called by work_ticket
+agent_secrets() { printf '%s\n' "sk-fake-signin-0123456789" short; }
+LEAK=""
+box() {
+  case "$1" in
+    tp-agent-*) echo 'X = 1' > "$2/x.py"; printf 'def test_x():\n    assert X == 1\n' > "$2/test_x.py"
+      case "$LEAK" in diff) echo "KEY = 'sk-fake-signin-0123456789'" >> "$2/x.py" ;; summary) echo "my token: $FAKE_API_TOKEN" > "$2/.ticket-summary.md" ;;
+        short) echo "short" > "$2/.ticket-summary.md" ;; esac ;;
+    tp-gate-*) [ "$LEAK" != log ] || echo "FAKE_API_TOKEN=$FAKE_API_TOKEN" ;;
+  esac; return 0
+}
+agent_prepare() { AGENT_ENV=(FAKE_API_TOKEN); }
+leak() { LEAK="$1"; (EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0 FAKE_API_TOKEN=tok-fake-env-abcdefghij; export FAKE_API_TOKEN; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1); }
+out="$(leak diff)"; st=$?
+check "secret in the change: not done" "$st,$(tsv result)" "1,fail:secret"
+has   "secret in the change: says so, and to revoke it" "$out" "NOT DONE T-2: the change holds the agent's own credential (its sign-in, from agent_secrets; not shown): nothing pushed, no PR. Revoke that credential now"
+check "secret in the change: never shown" "$(printf '%s' "$out" | grep -c 'sk-fake-signin')" 0
+check "secret in the change: nothing committed" "$(git -C "$(lastrun)/work" rev-parse HEAD)" "$(git -C "$wr" rev-parse HEAD)"
+out="$(leak summary)"; st=$?
+has   "a box env value ending _TOKEN in the summary: not done" "$st|$out" "1|"
+has   "  names the variable" "$out" "the agent's summary holds the agent's own credential (FAKE_API_TOKEN; not shown)"
+out="$(leak log)"; st=$?
+has   "a credential in the gate log, which the PR body shows: not done" "$st|$out" "1|"
+has   "  the PR body" "$out" "the PR body holds the agent's own credential (FAKE_API_TOKEN"
+check "  no run file holds the value but the PR body and the gate's logs" "$(grep -rl 'tok-fake-env-abcdefghij' "$(lastrun)" | sed "s#$(lastrun)/##" | sort | paste -sd, -)" "body.md,body/verify,gate-1.log,gate.log"
+out="$(leak short)"; st=$?
+check "a value under 12 characters is not a credential" "$st" 0
+unset -f agent_secrets leak; LEAK=""
+# shellcheck disable=SC2329  # called by work_ticket
+agent_prepare() { :; }
+
+# --- review 4: kit_out never removes through a link the agent planted ------------------------------
+# The repo tracks .claude/skills as a link; the agent swaps .claude for a link to a folder of this Mac.
+sr3="$(cd "$TMP" && pwd -P)/lk-sym3"; git init -q "$sr3"; mkdir -p "$sr3/.agents/skills/x" "$sr3/.claude"
+echo s > "$sr3/.agents/skills/x/SKILL.md"; ln -s ../.agents/skills "$sr3/.claude/skills"
+printf 'test:\n\ttrue\n' > "$sr3/Makefile"; touch "$sr3/go.mod"; git -C "$sr3" add -A; git -C "$sr3" commit -qm init
+"$ROOT/install.sh" --local --review none "$sr3" >/dev/null 2>&1
+k3="$(kit_dir "$sr3")"; w3="$TMP/lk-sym3-work"; git clone -q "$sr3" "$w3"; b3="$(git -C "$w3" rev-parse HEAD)"
+kit_in "$k3" "$sr3" "$w3" "$b3"
+vh="$TMP/victim-home/.claude"; mkdir -p "$vh/skills/mine"; echo precious > "$vh/skills/mine/notes.md"
+rm -rf "$w3/.claude"; ln -s "$vh" "$w3/.claude"
+out="$(kit_out "$k3" "$w3" "$b3" 2>&1)"; st=$?
+check "kit_out: a kit folder swapped for a link stops the run" "$st" 1
+has   "kit_out: says why" "$out" "the agent replaced the folder .claude with a link"
+check "kit_out: the folder it points to is untouched" "$(cat "$vh/skills/mine/notes.md")" "precious"
+rm -f "$w3/.claude"; mkdir -p "$w3/.claude"; kit_in "$k3" "$sr3" "$w3" "$b3"
+check "kit_out: without the link, the tracked link comes back" "$(kit_out "$k3" "$w3" "$b3"; readlink "$w3/.claude/skills")" "../.agents/skills"
+
+# --- review 4: the gate's checkout holds the commit's tree and the gate, none of the agent's files --
+gk="$TMP/gate-kit"; git clone -q "$lr" "$gk"; gb="$(git -C "$gk" rev-parse HEAD)"
+kit_in "$kit" "$lr" "$gk" "$gb" gate
+check "kit_in gate: only the gate's files, nothing for the agent" "$(git -C "$gk" status --porcelain --ignored | sort | paste -sd, -)" "!! scripts/"
+check "kit_in gate: AGENTS.md as the repo has it" "$(cat "$gk/AGENTS.md")" "# Team rules"
+# allow-hosts, like compose.yml, from your checkout for a local kit (read before any agent runs).
+echo "npm.jsr.io" > "$lr/.ticket-to-pr/allow-hosts"; ah="$TMP/ah"; git clone -q "$lr" "$ah"
+kit_in "$kit" "$lr" "$ah" "$(git -C "$ah" rev-parse HEAD)"
+check "kit_in: a local kit's allow-hosts comes along" "$(cat "$ah/.ticket-to-pr/allow-hosts")" "npm.jsr.io"
+rm -f "$lr/.ticket-to-pr/allow-hosts"
+has   "gate_infra: the refusal says where allow-hosts is read from" "$(printf '{"decision":"deny","host":"npm.jsr.io"}\n' > "$dk/run/egress/log.jsonl"; BOX_OOM=0; gate_infra 1 "$dk/run" 0)" \
+  "as committed on the default branch, or your checkout's copy when the repo keeps a local kit, never the agent's"
+
+# --- review 4: the runner's VM is never restarted while another run is going --------------------------
+out="$( (DOCKER_HOST="unix:///Users/me/.colima/ticket-to-pr/docker.sock" BOX_MEMORY=6g; docker() { echo 4294967296; }; colima() { echo "colima $*" >> "$dk/colima"; }
+  others_running() { return 0; }; repo_memory "$TMP/none") 2>&1)"; st=$?
+check "repo_memory: another run going, no restart" "$st,$([ -e "$dk/colima" ] && echo restarted)" "1,"
+has   "repo_memory: says what to do instead" "$out" "When no run is going, run this again"
+
 # --gate-only on a local-kit repo: the kit's gate, your compose.yml, never your ignored .env.
 echo SECRET=1 > "$lr/.env"; printf '/.env\n/.ticket-to-pr/\n/backlog/\n' >> "$(git -C "$lr" rev-parse --absolute-git-dir)/info/exclude"; echo 'y = 2' > "$lr/new.py"
 # shellcheck disable=SC2329  # called by gate_only

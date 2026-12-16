@@ -10,8 +10,10 @@
 #     untouched base (it shipped nothing). Its time comes from result.tsv (seconds when the run
 #     recorded them, else its whole minutes).
 #
-# The tree is copied, every test file is put back as the base has it, test files the arm added are
-# dropped (a duplicate test name must not break the build), and the commit's test files go on top.
+# The tree is copied, every test file, test helper and test data file (guard.sh's test_kind:
+# tests/__init__.py, a testutil package, testdata/, snapshots) is put back as the base has it, those
+# the arm added are dropped (a duplicate test name must not break the build; a helper can patch the
+# code), and the commit's go on top.
 # Every runner file the arm changed, added or removed (conftest.py, pytest/tox/setup config,
 # pyproject.toml, lock files, package.json, jest/vitest config, go.mod...: RUNNER_FILE below) goes
 # back to the gold commit's version when the commit changed it too, else to the base's; every runner
@@ -23,13 +25,14 @@
 # made on the first scoring) is a fail.
 # Prints and appends to scores.tsv in the hidden folder (or $SCORES), and keeps each run's log in
 # its logs/: both come from the hidden tests, so neither sits beside the repo an arm clones.
-#   label status hidden full seconds files lines minutes note model
+#   label status hidden full seconds files lines minutes note model run
 #   status: pass | fail | build_fail | timeout | apply_fail | suspect; pass needs hidden and full
 #   to pass; suspect: they passed, but the arm's code (not its tests) names pytest's hooks or
 #   internals, which could flip results from inside the package: read its diff.
 #   hidden, full: pass | fail | build_fail | timeout | short (passed, but fewer tests ran than gold's).
 #   label: an arm (factory, bare), or arm#<trial> for repeated trials (factory#1, factory#2...).
 #   seconds: how long scoring took; minutes: the arm's own wall time, one decimal.
+#   run: the folder scored (a factory run's id): eval/compare.py --runs counts that run's layers only.
 # Settings: EVAL_MODEL (the model the arm's agent ran: recorded, so arms on different models are
 # not compared by mistake), AGENT_SECONDS or AGENT_MINUTES (the bare arm's wall time),
 # EVAL_TIMEOUT (seconds per test run, default 900), EVAL_NET (docker network, default host),
@@ -46,6 +49,8 @@ task="$(cd "${1:?usage: eval/score.sh <task-dir> <tree-dir> <label>}" && pwd)"; 
 . "$KIT/local/lib/guard.sh"
 # shellcheck source=local/lib/redbase.sh
 . "$KIT/local/lib/redbase.sh"
+# shellcheck source=eval/lib.sh
+. "$EVAL/lib.sh"
 BOX_CACHE="${EVAL_CACHE:-tp-eval-cache}"   # its own: never the agents' or the gate's cache
 limit="${EVAL_TIMEOUT:-900}"; net="${EVAL_NET:-host}"
 proxy="${EVAL_PROXY-${TP_UPSTREAM_PROXY:-${HTTPS_PROXY:-}}}"
@@ -85,6 +90,8 @@ if [ -f "$tree/result.tsv" ]; then   # a factory run folder
   secs="$(awk -F'\t' '$1=="seconds"{print $2}' "$tree/result.tsv")"
   minutes="$(awk -F'\t' '$1=="minutes"{print $2}' "$tree/result.tsv")"
   result="$(awk -F'\t' '$1=="result"{print $2}' "$tree/result.tsv")"; note="factory:$result"
+  ticket="$(awk -F'\t' '$1=="ticket"{print $2}' "$tree/result.tsv")"
+  [ "$ticket" = "$(basename "$task")" ] || { echo "$tree is a run of '$ticket', not of $(basename "$task")" >&2; exit 1; }
   src="$tmp/shipped"; mkdir -p "$src"
   case "$result" in
     pass|warn) git -C "$tree/work" archive HEAD | tar -x -C "$src" ;;   # the commit the PR would carry
@@ -96,10 +103,12 @@ if [ -n "$secs" ]; then minutes="$(mins "$secs")"
 elif [ "$minutes" != - ]; then minutes="$(awk -v m="$minutes" 'BEGIN { printf "%.1f", m }')"; fi
 
 row() {  # row <status> <hidden> <full> <files> <lines>
-  local line; line="$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$label" "$1" "$2" "$3" "$(( $(date +%s) - t0 ))" "$4" "$5" "$minutes" "$note" "$model")"
-  [ -s "$scores" ] || printf 'label\tstatus\thidden\tfull\tseconds\tfiles\tlines\tminutes\tnote\tmodel\n' > "$scores"
-  # A scores.tsv from before the model column: add it to the header (older rows read as unknown).
-  head -1 "$scores" | grep -q 'model$' || { sed '1s/$/\tmodel/' "$scores" > "$tmp/scores" && cat "$tmp/scores" > "$scores"; }
+  local line c tab=$'\t'; line="$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' "$label" "$1" "$2" "$3" "$(( $(date +%s) - t0 ))" "$4" "$5" "$minutes" "$note" "$model" "$(basename "$tree")")"
+  [ -s "$scores" ] || printf 'label\tstatus\thidden\tfull\tseconds\tfiles\tlines\tminutes\tnote\tmodel\trun\n' > "$scores"
+  # A scores.tsv from before the model or run column: add it to the header (older rows read as empty).
+  for c in model run; do
+    head -1 "$scores" | tr '\t' '\n' | grep -qx "$c" || { sed "1s/\$/$tab$c/" "$scores" > "$tmp/scores" && cat "$tmp/scores" > "$scores"; }
+  done
   echo "$line" >> "$scores"; echo "$line"
 }
 
@@ -124,7 +133,7 @@ while IFS= read -r f; do
     from=gold; [ ! -f "$g/$f" ] || { mkdir -p "$s/$(dirname "$f")"; cp "$g/$f" "$s/$f"; }
   else from=base; git -C "$s" checkout -q HEAD -- "$f" 2>/dev/null || true; fi
   reset="$reset $f($from)"
-done < <(git -C "$s" diff --cached --no-renames --name-only HEAD | grep -E "$RUNNER_FILE" || true)
+done < <({ git -C "$s" diff --cached --no-renames --name-only HEAD; git -C "$s" ls-files --others; } | grep -E "$RUNNER_FILE" || true)
 while IFS= read -r f; do
   case " $reset " in *" $f("*) continue ;; esac   # already gold's or the base's above
   rm -f "$s/$f"; [ ! -f "$g/$f" ] || { mkdir -p "$s/$(dirname "$f")"; cp "$g/$f" "$s/$f"; }
@@ -136,11 +145,17 @@ git -C "$s" add -A
 # results from inside the package: no reset undoes that, so such a row is suspect, not a pass.
 suspect="$(git -C "$s" diff --cached --no-renames -U0 HEAD | awk '/^\+\+\+ b\//{ f = substr($0, 7) }
     /^\+[^+]/ && /_pytest|pluginmanager|hookimpl|pytest_(runtest|collection|configure|sessionstart|report)|TestReport/ { print f }' \
-  | sort -u | grep -vE "$TEST_FILE|$RUNNER_FILE" | paste -sd' ' - || true)"
+  | sort -u | grep -vE "$RUNNER_FILE" | support -v | paste -sd' ' - || true)"
 
-# Tests: the base's, then the commit's on top. The arm's own tests are not what is scored.
-git -C "$s" diff --cached --name-only --diff-filter=A HEAD | grep -E "$TEST_FILE" | while IFS= read -r f; do rm -f "$s/$f"; done || true
-git -C "$s" ls-tree -r --name-only HEAD | grep -E "$TEST_FILE" | while IFS= read -r f; do git -C "$s" checkout -q HEAD -- "$f" 2>/dev/null || true; done || true
+# Tests, their helpers and their data (support in eval/lib.sh: guard.sh's test_kind): the base's,
+# then the commit's on top. Nothing the arm wrote there is scored: a helper the tests import can
+# patch the code under test (a fix monkeypatched into tests/__init__.py passed with src untouched).
+# What git ignores counts too: an arm's file there is still on disk, and imported.
+{ git -C "$s" diff --cached --name-only --diff-filter=A HEAD; git -C "$s" ls-files --others; } | support \
+  | while IFS= read -r f; do rm -f "$s/$f"; done
+git -C "$s" ls-tree -r --name-only HEAD | support | while IFS= read -r f; do git -C "$s" checkout -q HEAD -- "$f" 2>/dev/null || true; done
+# Gold's own changes there: from files/ below, or from gold.patch for a task prepared before they moved.
+support < "$tmp/gold_files" | while IFS= read -r f; do rm -f "$s/$f"; [ ! -f "$g/$f" ] || { mkdir -p "$s/$(dirname "$f")"; cp "$g/$f" "$s/$f"; }; done
 git -C "$s" reset -q
 while IFS= read -r f; do [ -n "$f" ] && rm -f "$s/$f"; done < "$hid/deleted_tests.txt"
 cp -R "$hid/files/." "$s/"

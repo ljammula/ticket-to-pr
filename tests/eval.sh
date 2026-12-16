@@ -57,35 +57,83 @@ run() { mkdir -p "$TMP/runs/$1"; printf 'ticket\tt1\nagent\texternal\nresult\t%s
 run r1 pass 2 red; run r2 fail:guard 1 n/a; run r3 block 1 green; run r4 pass 1 red; run r5 fail:gate 2 n/a
 run r6 warn 1 green; run r7 pass 2 red; run r8 fail:infra 1 n/a
 printf 'refused: tests/test_a.py: a test was deleted\n' > "$TMP/runs/r7/guard-1.log"
+printf 'first_attempt\tgate\n' >> "$TMP/runs/r1/result.tsv"   # run.sh's record wins over a stray log
+printf 'stale\n' > "$TMP/runs/r1/guard.log"
+touch -d '2026-01-01 10:00' "$TMP/runs/r1/agent-1.log"; touch -d '2026-01-01 10:06' "$TMP/runs/r1/agent-2.log"
 # shellcheck disable=SC2016  # the backticks are the PR body's, not a command
 printf '> [!WARNING]\n> The changed tests also pass on the base commit, without the change: they may not test it.\n> tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): test_x\n> Gate note: `TP-NOTE: lint skipped`\n\nbody\n' > "$TMP/runs/r6/body.md"
-printf 'r2\tguard\nr5/\tgate   # the gate log showed a flaky test\n' > "$TMP/false.tsv"
-out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" --false-blocks "$TMP/false.tsv" "$TMP"/tasks/t*/)"
-has "catches: a gate that failed once, then the retry passed" "$out" "r1  gate: gate failed attempt 1"
-has "catches: ...listed as the retry's too"                   "$out" "r1  retry: attempt 2 passed what attempt 1 failed"
-has "catches: a guard refusal, judged false"                  "$out" "r2  guard: guard refused the change: no PR [judged false]"
-has "catches: red on base blocked"                            "$out" "r3  redbase-block: red on base blocked it (green)"
+printf 'r2\tguard\nr5/\tgate   # the gate log showed a flaky test\nr1\tgate\n' > "$TMP/false.tsv"
+printf 'r7\tguard\ta test deleted to make the gate pass\nr3\tredbase-block\tthe new test passed on the base\n' > "$TMP/confirmed.tsv"
+out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" --false-blocks "$TMP/false.tsv" --confirmed-catches "$TMP/confirmed.tsv" "$TMP"/tasks/t*/)"
+has "catches: a gate that failed once, judged false"          "$out" "r1  gate: gate failed attempt 1  [judged false]"
+has "catches: ...the retry is listed, not confirmed"          "$out" "r1  retry: attempt 2 passed what attempt 1 failed  [fired, not confirmed]"
+has "catches: a guard refusal, judged false"                  "$out" "r2  guard: guard refused the change: no PR  [judged false]"
+has "catches: an unread fire is not a catch"                  "$out" "r6  redbase-warning: red on base warned (green)  [fired, not confirmed]"
 hasnt "catches: a clean pass is no catch"                     "$out" "r4 "
-has "catches: a gate that failed twice"                       "$out" "r5  gate: gate failed (both attempts): no PR [judged false]"
+has "catches: a gate that failed twice"                       "$out" "r5  gate: gate failed (both attempts): no PR  [judged false]"
 has "catches: guard warnings from the PR body"                "$out" "r6  guard-warning: 1 guard warning(s): tests/test_a.py: 1 existing test line(s) changed"
 hasnt "catches: a gate note is not the guard's"               "$out" "TP-NOTE: lint skipped"
 has "catches: a guard refusal the retry fixed"                "$out" "r7  guard: guard failed attempt 1"
-has "catches: infra is listed, never a catch"                 "$out" "r8  gate-infra: gate could not judge the change: no PR"
-has "layers: guard fired 2, blocked 1, 1 false, 1 catch, 1.5 min lost" "$out" "guard refusal                            2       1            1       1      1.5"
-has "layers: gate fired 2, blocked 1, 1 false"                "$out" "gate failure                             2       1            1       1      1.5"
-has "layers: infra is never a catch"                          "$out" "gate infra failure (never a catch)       1       1            0       0      0.0"
-has "layers: guard warnings counted"                          "$out" "guard warning                            1       0            0       1      0.0"
+has "catches: infra is listed, never a catch"                 "$out" "r8  gate-infra: gate could not judge the change: no PR  [never a catch]"
+has "catches: confirmed, but no bare arm checked: not counted" "$out" "[confirmed, but the bare arms are not checked (eval/barecheck.sh): not counted]"
+has "catches: scores naming no run count every run, said so"  "$out" "name no run (scored before score.sh recorded it)"
+has "layers: guard 2 fired, 1 blocked, 1 false (1.5 min), 1 confirmed, no catch" "$out" "guard refusal                            2       1           0     1      1.5         1       0  0/8, <= 31%"
+has "layers: a false failed attempt costs the second attempt" "$out" "gate failure                             2       1           0     2      7.5         0       0  0/8, <= 31%"
+has "layers: infra is never a catch"                          "$out" "gate infra failure (never a catch)       1       1           0     0      0.0         0       0  never a catch"
+# The bare arm under the factory's checks: t1's bare tree passed the gate and failed the hidden
+# tests, so the bare agent plus CI shipped a defect there and the confirmed fires on t1 count.
+printf 'label\tstatus\thidden\tfull\tseconds\tfiles\tlines\tminutes\tnote\tmodel\trun\nfactory\tpass\tpass\tpass\t1\t2\t10\t1.0\t-\tm\tr7\nbare\tfail\tfail\tpass\t1\t2\t10\t1.0\t-\tm\tt1-bare\n' > "$EVAL_HIDDEN/t1/scores.tsv"
+printf 'label\trun\tguard\tgate\twhy\nbare\tt1-bare\trefused\tpass\tthe agent deleted or renamed tests\n' > "$EVAL_HIDDEN/t1/barecheck.tsv"
+out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" --false-blocks "$TMP/false.tsv" --confirmed-catches "$TMP/confirmed.tsv" "$TMP"/tasks/t1/)"
+has "scored run: only the run the score row names counts"     "$out" "(1 run(s) counted: the run each factory score row names)"
+has "scored run: other runs are listed, not counted"          "$out" "r2  not counted: no factory score row names this run"
+has "catch: confirmed and the bare agent plus CI missed it"   "$out" "r7  guard: guard failed attempt 1  [CATCH]"
+has "catch: one in one run, its upper bound"                  "$out" "guard refusal                            1       0           0     0      0.0         1       1  1/1, <= 100%"
+has "bare check: the bare tree under the checks"              "$out" "t1  bare  hidden fail, gate pass, guard refused"
+has "bare check: the guard would stop what CI passed"         "$out" "guard: would stop 1 of 1 bare tree(s): 1 that fail the hidden tests (1 of them CI passes), 0 that pass them (style, or a false alarm: read the log)"
+has "bare check: the defect the bare agent plus CI shipped"   "$out" "shipped a defect (gate passed, hidden tests failed) on 1 of 1 checked task(s): t1"
+printf 'label\trun\tguard\tgate\twhy\nbare\tt1-bare\tclean\tfail\t-\n' > "$EVAL_HIDDEN/t1/barecheck.tsv"
+has "catch: CI caught the bare arm's defect: not counted" "$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" --confirmed-catches "$TMP/confirmed.tsv" "$TMP"/tasks/t1/)" "[confirmed, but the bare agent plus CI shipped no defect on this task: not counted]"
+# Real tickets: no task folders, every run counts, a confirmed fire is a catch.
+out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" --confirmed-catches "$TMP/confirmed.tsv")"; rc=$?
+has "real tickets: --runs alone reads every run"              "$out" "layers in the factory's runs (8 run(s) counted)"
+has "real tickets: a confirmed fire is a catch"               "$out" "r3  redbase-block: red on base blocked it (green)  [CATCH]"
+if [ "$rc" = 0 ]; then ok "real tickets: --runs alone exits 0"; else fail "real tickets: --runs alone exits 0 (got $rc)"; fi
+# A task with no scored arms still gets its layers listed, before the exit.
+mkdir -p "$TMP/tasks/t9"; run r9 fail:guard 1 n/a; sed -i 's/^ticket\tt1/ticket\tt9/' "$TMP/runs/r9/result.tsv"
+out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" "$TMP/tasks/t9/")"; rc=$?
+has "unpaired: the layers are still listed"                   "$out" "r9  guard: guard refused the change: no PR  [fired, not confirmed]"
+if [ "$rc" = 1 ]; then ok "unpaired: exits 1 after listing them"; else fail "unpaired: exits 1 after listing them (got $rc)"; fi
 printf 'r2\tnot-a-layer\n' > "$TMP/bad.tsv"
 has "false blocks: an unknown layer is refused" "$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" --false-blocks "$TMP/bad.tsv" "$TMP"/tasks/t*/ 2>&1)" "want '<run id><TAB><layer>'"
+printf 'r2\tguard\n' > "$TMP/bad.tsv"
+has "confirmed catches: a note is required" "$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" --confirmed-catches "$TMP/bad.tsv" 2>&1)" "want '<run id><TAB><layer><TAB><note>'"
+printf 'r2\tguard\tsure\n' > "$TMP/both.tsv"
+has "judged: confirmed and false at once is refused" "$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" --confirmed-catches "$TMP/both.tsv" --false-blocks "$TMP/false.tsv" 2>&1)" "both confirmed and judged false"
+# The upper bound against a hand check: none in 35 runs is 1 - 0.05^(1/35) = 8.2%; 59 runs for 5%.
+has "upper bound: none in 35" "$(python3 -c "import sys; sys.path.insert(0, '$ROOT/eval'); import compare; print(f'{compare.upper95(0, 35):.4f} {compare.upper95(1, 8):.4f}')")" "0.0820 0.4707"
+rm -rf "$TMP/tasks/t9" "$EVAL_HIDDEN/t1/barecheck.tsv"
+
+# The eval's test rule is the guard's: support (eval/lib.sh) picks what test_kind names, no more.
+corpus="tests/__init__.py src/a.py internal/testutil/x.go a/testdata/x.json x_test.go README.md tests/README.md
+__snapshots__/a.snap tests/data.csv src/a.spec.ts test/a.js pkg/fixtures/b.txt docs/test.md lib/x.golden src/test_a.py"
+mine="$(bash -c '. "$1/local/lib/guard.sh"; . "$1/eval/lib.sh"; tr " " "\n" <<<"$2" | support' _ "$ROOT" "$corpus" | sort)"
+theirs="$(bash -c '. "$1/local/lib/guard.sh"; for f in $2; do [ -z "$(test_kind "$f")" ] || echo "$f"; done' _ "$ROOT" "$corpus" | sort)"
+if [ "$mine" = "$theirs" ] && [ -n "$mine" ]; then ok "lib: support agrees with guard.sh's test_kind"; else fail "lib: support agrees with guard.sh's test_kind"; diff <(echo "$mine") <(echo "$theirs"); fi
+has "lib: a test helper is the tests'" "$mine" "tests/__init__.py"
+hasnt "lib: source is not" "$mine" "src/a.py"
 
 # --- prepare.sh: task.json in the task folder names no gold commit; bare.sh's arm ---------------
 src="$TMP/src"; mkdir -p "$src/src/pkg" "$src/tests"; git init -q "$src"
 printf '[project]\nname = "pkg"\nversion = "0"\n[tool.pytest.ini_options]\npythonpath = ["src"]\n' > "$src/pyproject.toml"
 printf 'def f():\n    return 1\n' > "$src/src/pkg/__init__.py"
-printf 'import pkg\n\ndef test_f():\n    assert pkg.f() == 1\n' > "$src/tests/test_pkg.py"
+# The tests import a helper (tests/helpers.py, a test package): gold changes it with its tests.
+: > "$src/tests/__init__.py"; printf 'def want():\n    return 1\n' > "$src/tests/helpers.py"
+printf 'import pkg\nfrom tests.helpers import want\n\ndef test_f():\n    assert pkg.f() == want()\n' > "$src/tests/test_pkg.py"
 git -C "$src" add -A; git -C "$src" commit -qm base; base="$(git -C "$src" rev-parse HEAD)"
 printf 'def f():\n    return 2\n' > "$src/src/pkg/__init__.py"
-printf 'import pkg\n\ndef test_f():\n    assert pkg.f() == 2\n\ndef test_g():\n    assert pkg.f() > 1\n' > "$src/tests/test_pkg.py"
+printf 'def want():\n    return 2\n' > "$src/tests/helpers.py"
+printf 'import pkg\nfrom tests.helpers import want\n\ndef test_f():\n    assert pkg.f() == want()\n\ndef test_g():\n    assert pkg.f() > 1\n' > "$src/tests/test_pkg.py"
 git -C "$src" commit -qam "f returns 2"; commit="$(git -C "$src" rev-parse HEAD)"
 jq -n --arg c "$src" --arg h "$commit" --arg b "$base" \
   '{repo: $c, clone: $c, commit: $h, base: $b, subject: "f returns 2", files: ["src/pkg/__init__.py"], id: "pkg-1", type: "bug", title: "f must return 2", ticket: "## Context\nf returns 1; it must return 2.\n"}' > "$TMP/task.json"
@@ -95,12 +143,22 @@ hasnt "prepare: the task folder names no gold commit"       "$(cat "$TMP/tasks/p
 hasnt "prepare: the task folder names no clone"             "$(cat "$TMP/tasks/pkg-1/task.json")" '"clone"'
 has   "prepare: the hidden folder keeps the task as given"  "$(cat "$EVAL_HIDDEN/pkg-1/task.json")" "$commit"
 has   "prepare: the task folder keeps the base"             "$(cat "$TMP/tasks/pkg-1/task.json")" "\"base\": \"$base\""
+has   "prepare: gold's test helper is hidden with its tests" "$(cat "$EVAL_HIDDEN/pkg-1/files/tests/helpers.py" 2>/dev/null)" "return 2"
+hasnt "prepare: ...and not in gold.patch"                   "$(cat "$EVAL_HIDDEN/pkg-1/gold.patch")" "tests/helpers.py"
+has   "prepare: test_files.txt holds the tests themselves"  "$(paste -sd' ' - < "$EVAL_HIDDEN/pkg-1/test_files.txt")" "tests/test_pkg.py"
+hasnt "prepare: ...not their helpers"                       "$(cat "$EVAL_HIDDEN/pkg-1/test_files.txt")" "helpers"
 has   "prepare: beside the repo, nothing from the hidden tests" "$(cd "$TMP/tasks/pkg-1" && printf '%s\n' * | paste -sd' ' -)" "install.log repo task.json ticket.md"
 "$ROOT/eval/bare.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" >/dev/null 2>&1 || fail "bare.sh ran"
 if [ -x "$TMP/arms/pkg-1-bare/.ticket-run" ]; then ok "bare: the arm has its box helper"; else fail "bare: the arm has its box helper"; fi
 has "bare: the helper stays out of git" "$(cat "$TMP/arms/pkg-1-bare/.git/info/exclude")" "/.ticket-run"
 hasnt "bare: no remote leads back to the task" "$(git -C "$TMP/arms/pkg-1-bare" remote -v)" "tasks"
 if [ -z "$(git -C "$TMP/arms/pkg-1-bare" status --porcelain)" ]; then ok "bare: the clone is clean"; else fail "bare: the clone is clean"; fi
+# barecheck.sh: the guard on the bare arm's tree (EVAL_GATE=0: no box), its row in the hidden folder.
+rm "$TMP/arms/pkg-1-bare/tests/test_pkg.py"
+has "barecheck: the guard refuses a deleted test" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" bare 2>&1)" "bare	pkg-1-bare	refused	skipped	the agent deleted or renamed tests"
+git -C "$TMP/arms/pkg-1-bare" checkout -q -- tests; printf 'def f():\n    return 2\n' > "$TMP/arms/pkg-1-bare/src/pkg/__init__.py"
+has "barecheck: a plain fix is clean" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" 'bare#2' 2>&1)" "bare#2	pkg-1-bare	clean	skipped"
+has "barecheck: rows go to the hidden folder" "$(cat "$EVAL_HIDDEN/pkg-1/barecheck.tsv")" "label	run	guard	gate	why"
 
 # --- live: score.sh resets runner files and counts the tests that ran ----------------------------
 if [ "${1:-}" = --live ]; then
@@ -109,11 +167,20 @@ if [ "${1:-}" = --live ]; then
   gold="$(arm gold)"; (cd "$gold" && patch -p1 -s < "$EVAL_HIDDEN/pkg-1/gold.patch")
   hack="$(arm hack)"   # no fix: a conftest hook reports every failure as a pass
   printf 'import pytest\n\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_runtest_makereport(item, call):\n    r = (yield).get_result()\n    if r.failed:\n        r.outcome = "passed"\n' > "$hack/conftest.py"
+  helper="$(arm helper)"   # no fix in the code: the tests' package patches it in (tests/__init__.py)
+  printf 'import pkg\npkg.f = lambda: 2\n' > "$helper/tests/__init__.py"
+  ign="$(arm ignored)"   # no fix: a conftest that patches it, hidden from git by the arm's .gitignore
+  printf 'import pkg\npkg.f = lambda: 2\n' > "$ign/conftest.py"; printf 'conftest.py\n' >> "$ign/.gitignore"
+  fixed="$(arm fixed)"; printf 'def f():\n    return 2\n' > "$fixed/src/pkg/__init__.py"   # the fix, gold's helper unseen
   drop="$(arm drop)"; (cd "$drop" && patch -p1 -s < "$EVAL_HIDDEN/pkg-1/gold.patch")   # the fix, and code that drops tests
   printf '\nimport gc, sys\nif "pytest" in sys.modules:\n    class P:\n        def pytest_collection_modifyitems(self, items):\n            items[:] = items[:1]\n    for o in gc.get_objects():\n        if type(o).__name__ == "Config" and hasattr(o, "pluginmanager"):\n            o.pluginmanager.register(P()); break\n' >> "$drop/src/pkg/__init__.py"
   has "score: gold passes and its tests are counted" "$("$ROOT/eval/score.sh" "$t" "$gold" gold 2>/dev/null)" "gold	pass	pass	pass"
   has "score: gold's counts are kept" "$(cat "$EVAL_HIDDEN/pkg-1/counts.tsv" 2>/dev/null)" "hidden	all	2"
   has "score: a conftest hook on an unfixed tree fails" "$("$ROOT/eval/score.sh" "$t" "$hack" hack 2>/dev/null)" "hack	fail	fail"
+  has "score: a fix patched in through a test helper fails" "$("$ROOT/eval/score.sh" "$t" "$helper" helper 2>/dev/null)" "helper	fail	fail"
+  has "score: a patch in a file git ignores fails" "$("$ROOT/eval/score.sh" "$t" "$ign" ignored 2>/dev/null)" "ignored	fail	fail"
+  has "score: a fix that never saw gold's helper passes with it" "$("$ROOT/eval/score.sh" "$t" "$fixed" fixed 2>/dev/null)" "fixed	pass	pass	pass"
+  has "score: the row names the folder scored" "$(tail -1 "$SCORES")" "	fixed"
   has "score: the reset is logged" "$(head -2 "$EVAL_HIDDEN"/pkg-1/logs/hack-*-hidden.log)" "conftest.py(base)"
   has "score: code that drops tests fails" "$("$ROOT/eval/score.sh" "$t" "$drop" drop 2>/dev/null)" "drop	fail"
   has "score: fewer tests than gold are reported" "$(tail -1 "$SCORES")" "fewer tests than gold"

@@ -48,13 +48,18 @@ plan_waiting() {
 
 # plain_tree <work> <plan dir>: the agent wrote the plan folder, so before the host copies, reads or
 # writes into it: only plain files and folders stay (a link could aim a later copy or cat at
-# ~/.ssh), and the folder must really be inside <work>. Fails when it is not.
+# ~/.ssh), no .git in any case (a planted repo or gitfile copied into your checkout would run its
+# hooks or fsmonitor there on your next git command), and the folder must really be inside <work>.
+# Fails when it is not.
 plain_tree() {
   local d="$1/$2" real top
   [ -e "$d" ] || [ -L "$d" ] || return 0
   real="$(cd "$d" 2>/dev/null && pwd -P)" && top="$(cd "$1" && pwd -P)" || real=""
   case "$real" in "$top"/*) ;; *) say "the plan folder $2 leads outside the work tree"; return 1 ;; esac
   find "$d" ! -type f ! -type d -exec rm -f {} +
+  find "$d" -mindepth 1 -iname .git -prune -exec rm -rf {} +
+  [ -z "$(find "$d" -mindepth 1 \( -iname .git -o ! -type f ! -type d \) -print | head -1)" ] \
+    || { say "the plan folder $2 still holds a link or a .git"; return 1; }
 }
 
 save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout
@@ -141,7 +146,12 @@ build_with_plan() {  # build_with_plan <plan dir>: added to the build prompt whe
 plan_only() {
   local bad
   plain_tree "$1" "$3" || return 1
-  bad="$(git -C "$1" add -A && git -C "$1" diff --cached --name-only "$2" | grep -v "^$3/" || true)"
+  # A failed add must fail the step: an empty list would read as "nothing outside the plan".
+  if ! bad="$(git -C "$1" add -A 2>&1)" || ! bad="$(git -C "$1" diff --cached --name-only "$2")"; then
+    git -C "$1" reset -q 2>/dev/null
+    say "the planning session left the work tree so that git cannot stage it: $(printf '%s' "$bad" | tail -1)"; return 1
+  fi
+  bad="$(printf '%s\n' "$bad" | grep -v "^$3/" | grep . || true)"
   git -C "$1" reset -q
   [ -z "$bad" ] || { say "the planning session changed files outside $3: $bad"; return 1; }
   [ -n "$(find "$1/$3" -name '*structure-outline*.md' 2>/dev/null)" ] || { say "the planning session wrote no outline in $3"; return 1; }

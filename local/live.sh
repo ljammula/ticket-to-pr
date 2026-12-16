@@ -13,6 +13,8 @@ set -euo pipefail
 BOX_CACHE=tp-live-cache
 # shellcheck source=local/lib/box.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"
+# shellcheck source=local/lib/egress.sh
+. "$HERE/lib/egress.sh"   # compose_up: the services get the same checks as a ticket's
 
 main_live() {
   local yes=0 comment=1
@@ -67,7 +69,11 @@ main_live() {
   git -C "$work" checkout -q --detach "$sha"
   if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/compose.yml" 2>/dev/null; then
     git -C "$repo" show "origin/$default:.ticket-to-pr/compose.yml" > "$run/compose.yml"
-    proj="tp-live-$stamp"; net="$(services_up "$run/compose.yml" "$proj")"
+    # Checked like a ticket's (compose_up refuses a build, host paths, .git, other volumes); on the
+    # open network, as the live tests need it, but the services get no keys.
+    proj="tp-live-$stamp"
+    net="$(compose_up "$run/compose.yml" "$proj" "$work")" \
+      || { services_down "$run/compose.yml" "$proj"; die "the services in .ticket-to-pr/compose.yml were refused or did not start (see above)"; }
   fi
   box "tp-live-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${env_args[@]}" -- \
     ./scripts/check-live.sh > "$run/live.log" 2>&1 || status=$?
