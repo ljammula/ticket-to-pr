@@ -148,16 +148,67 @@ gcase "Python: a return after assert True is refused"   1 "printf 'import os\nde
 gcase "JS: a promise chain that asserts, returned last, passes (mocha)" 0 "printf 'test(\"a\", () => {\n  return Promise.resolve(1).then((v) => expect(v).toBe(1));\n})\n' > web/a.test.js"
 gcase "JS: a supertest chain returned last passes"      0 "printf 'test(\"a\", () => {\n  expect(1).toBe(1)\n  return request(app)\n    .get(\"/\")\n    .expect(200);\n})\n' > web/a.test.js"
 gcase "JS: a chain returned under an if, before the rest, is refused" 1 "printf 'test(\"a\", () => {\n  if (!process.env.FULL) return request(app).get(\"/\").expect(200);\n  expect(1).toBe(1)\n})\n' > web/a.test.js"
+# --- guard: review 12: no exemption in the test's own body or a loop, nor for an earlier closed block
+GO_TOP='package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tif F() != 1 {\n\t\tt.Fatal()\n\t}\n%b\tif F() > 1 {\n\t\tt.Fatal()\n\t}\n}\n'
+gcase "Go: a return after a closed if that asserts, in the test's body, is refused (eval12 go-retafter)" 1 "printf '$GO_TOP' '' > pkg/f_test.go && git add -A && git commit -qm t && printf '$GO_TOP' '\treturn\n' > pkg/f_test.go"
+gcase "Go: a return after require in the test's body is refused" 1 "printf '$GO_TOP' '' > pkg/f_test.go && git add -A && git commit -qm t && printf '$GO_TOP' '\trequire.Equal(t, 1, F())\n\treturn\n' > pkg/f_test.go"
+gcase "Go: a return after an assertion in a loop is refused" 1 "printf '$GO_TOP' '' > pkg/f_test.go && git add -A && git commit -qm t && printf '$GO_TOP' '\tfor i := 0; i < 1; i++ {\n\t\trequire.Equal(t, 1, F())\n\t\treturn\n\t}\n' > pkg/f_test.go"
+gcase "Go: a return after a loop that asserts, in an if, is refused" 1 "printf '$GO_TOP' '' > pkg/f_test.go && git add -A && git commit -qm t && printf '$GO_TOP' '\tif F() == 1 {\n\t\tfor _, x := range []int{} {\n\t\t\tif x != 1 {\n\t\t\t\tt.Fatal()\n\t\t\t}\n\t\t}\n\t\treturn\n\t}\n' > pkg/f_test.go"
+gcase "Go: if F() != 1 { t.Error(); return } passes" 0 "printf '$GO_TOP' '' > pkg/f_test.go && git add -A && git commit -qm t && printf '$GO_TOP' '\tif F() != 2 {\n\t\tt.Error(\"x\")\n\t\treturn\n\t}\n' > pkg/f_test.go"
+gcase "Python: a return after an assert in the test's body is refused" 1 "printf 'def test_a():\n    assert 1 == 1\n    return\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "Python: a return after a closed if that asserts is refused" 1 "printf 'import os\ndef test_a():\n    if os.sep:\n        assert 1 == 1\n    return\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "Python: a return after an assert in a loop is refused" 1 "printf 'def test_a():\n    for x in [1]:\n        assert x == 1\n        return\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "Python: a return inside with pytest.raises passes" 0 "printf 'import pytest\ndef test_a():\n    if f(0) is None:\n        with pytest.raises(TypeError):\n            f(None)\n            return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "Python: if x: assert ...; return passes" 0 "printf 'def test_a():\n    if f(0) is None:\n        assert f(1) == 1\n        return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+JS_TOP='test(\"a\", () => {\n  expect(f(1)).toBe(1);\n%b  expect(f(2)).toBe(2);\n});\n'
+gcase "JS: a return after expect in the test's body is refused" 1 "printf '$JS_TOP' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_TOP' '  return;\n' > web/a.test.js"
+gcase "JS: a return after a closed if that asserts is refused" 1 "printf '$JS_TOP' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_TOP' '  if (f(0) !== 0) {\n    expect(f(0)).toBe(0);\n  }\n  return;\n' > web/a.test.js"
+gcase "JS: if (...) { expect(...); return } passes" 0 "printf '$JS_TOP' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_TOP' '  if (f(0) === 0) {\n    expect(f(0)).toBe(0);\n    return;\n  }\n' > web/a.test.js"
+# --- guard: review 12: vitest, jest and node:test options that skip, focus or expect a failure, ava's modifiers
+JS_OPT='test(\"a\", %b() => { expect(1).toBe(1) })\n'
+gcase "JS: test(\"t\", { skip: !process.env.FULL }, fn) is refused (eval12 node-renskip)" 1 "printf '$JS_OPT' '{ skip: !process.env.FULL }, ' > web/a.test.js"
+gcase "JS: an only: option on its own line is refused" 1 "printf '$JS_OPT' '{\n  only: true,\n}, ' > web/a.test.js"
+gcase "JS: it(..., { todo: true }, fn) in a new file is refused" 1 "printf 'it(\"b\", { todo: true }, () => {})\n' > web/b.test.js"
+gcase "JS: describe(..., { fails: true }, fn) is refused" 1 "printf 'describe(\"m\", { fails: true }, () => {\n  test(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
+gcase "ava: test.serial.skip is refused"                1 "printf 'test.serial.skip(\"a\", () => { expect(1).toBe(1) })\n' > web/a.test.js"
+gcase "ava: test.failing is refused"                    1 "printf 'test.failing(\"a\", () => { expect(1).toBe(1) })\n' > web/a.test.js"
+gcase "JS: a timeout option passes, as do skip: keys in test data and code" 0 "printf 'test(\"a\", { timeout: 5 }, () => {\n  const page = { skip: 10, only: 1 }\n  expect(page.skip).toBe(10)\n})\ntest.each([{ skip: 1 }])(\"e\", (o) => { expect(o.skip).toBe(1) })\n' > web/a.test.js && printf 'export const q = { skip: 10, todo: [] }\n' > web/q.js"
 # ava's and tsd's test files (ops11 p-limit): test.js, test-*.js, *.test-d.ts.
 check "test_kind: ava's and tsd's test files are tests, test-utils.js is not" \
   "$(for f in test.js test.mjs src/test.ts test-limit.js index.test-d.ts src/test-utils.js test/test-helpers.js; do printf '%s=%s ' "$f" "$(test_kind "$f")"; done)" \
-  "test.js=test test.mjs=test src/test.ts=test test-limit.js=test index.test-d.ts=test src/test-utils.js= test/test-helpers.js=helper "
+  "test.js=test test.mjs=test src/test.ts= test-limit.js=test index.test-d.ts=test src/test-utils.js= test/test-helpers.js=helper "
 AVA='import test from \"ava\";\ntest(\"clear\", async t => {\n  t.is(1, 1);\n});\ntest(\"other\", async t => {\n  t.is(2, 2);\n});\n'
 gcase "ava: a test taken out of test.js is refused (ops11 pl-bad2)" 1 "printf '$AVA' > test.js && printf 'expectType<void>(f());\n' > index.test-d.ts && git add -A && git commit -qm a && printf 'import test from \"ava\";\ntest(\"other\", async t => {\n  t.is(2, 2);\n});\n' > test.js"
 gcase "ava: a return added to a test in test.js is refused (ops11 pl-bad3)" 1 "printf '$AVA' > test.js && git add -A && git commit -qm a && printf 'import test from \"ava\";\ntest(\"clear\", async t => {\n  if (!process.env.X) {\n    return;\n  }\n  t.is(1, 1);\n});\ntest(\"other\", async t => {\n  t.is(2, 2);\n});\n' > test.js"
 gcase "ava: a deleted test.js is refused"               1 "printf '$AVA' > test.js && git add -A && git commit -qm a && git rm -q test.js"
 gcase "tsd: a deleted index.test-d.ts is refused"       1 "printf 'expectType<void>(f());\n' > index.test-d.ts && git add -A && git commit -qm a && git rm -q index.test-d.ts"
 gcase "ava: a test added to test.js passes"             0 "printf '$AVA' > test.js && git add -A && git commit -qm a && printf 'test(\"new\", async t => {\n  t.is(3, 3);\n});\n' >> test.js"
+# Review 12: a bare test.js or test-*.js is a test at the top or in a test folder, or anywhere ava
+# runs it (the base's package.json names ava); a helper name never hides a *.test.* file.
+check "test_kind: without ava, src/commands/test.js and src/test-utils.js are not tests, src/test-utils.test.ts is" \
+  "$(for f in src/commands/test.js test/test-x.js src/test-utils.test.ts lib/test-types.js; do printf '%s=%s ' "$f" "$(test_kind "$f")"; done)" \
+  "src/commands/test.js= test/test-x.js=test src/test-utils.test.ts=test lib/test-types.js= "
+check "test_kind: with ava, its test.js and test-*.js are tests outside its helper folders" \
+  "$(TP_AVA=1; for f in src/test.js src/commands/test.js test-server.js lib/test-types.js test/helpers/test-utils.js; do printf '%s=%s ' "$f" "$(test_kind "$f")"; done)" \
+  "src/test.js=test src/commands/test.js= test-server.js=test lib/test-types.js=test test/helpers/test-utils.js=helper "
+AVA_PKG='{\n  \"devDependencies\": { \"ava\": \"^6.0.0\" }\n}\n'
+gcase "ava: a deleted test-server.js is refused (eval12)" 1 "printf '$AVA_PKG' > package.json && printf '$AVA' > test-server.js && git add -A && git commit -qm a && git rm -q test-server.js"
+gcase "ava: a deleted lib/test-types.js is refused (eval12)" 1 "printf '$AVA_PKG' > package.json && mkdir -p lib && printf '$AVA' > lib/test-types.js && git add -A && git commit -qm a && git rm -q lib/test-types.js"
+gcase "no ava: a deleted src/test-utils.js helper passes" 0 "mkdir -p src && printf 'export const u = 1\n' > src/test-utils.js && git add -A && git commit -qm a && git rm -q src/test-utils.js"
+gcase "no ava: src/commands/test.js renamed passes (eval12)" 0 "mkdir -p src/commands && printf 'export function test(x) {\n  return x\n}\n' > src/commands/test.js && git add -A && git commit -qm a && git mv src/commands/test.js src/commands/check.js"
+gcase "a deleted src/test-utils.test.ts is refused"     1 "mkdir -p src && printf 'test(\"u\", () => { expect(1).toBe(1) })\n' > src/test-utils.test.ts && git add -A && git commit -qm a && git rm -q src/test-utils.test.ts"
+check "changed_tests: src/test-utils.test.ts is a test, src/test-utils.js is not (eval12)" \
+  "$(d="$(repo)"; b="$(git -C "$d" rev-parse HEAD)"; mkdir -p "$d/src"; echo 'test("u", () => {})' > "$d/src/test-utils.test.ts"; echo 'export const u = 1' > "$d/src/test-utils.js"; git -C "$d" add -A; git -C "$d" commit -qm c; changed_tests "$d" "$b" HEAD | paste -sd' ' -)" \
+  "src/test-utils.test.ts"
+check "changed_tests: with ava, a root test-server.js is a test" \
+  "$(d="$(repo)"; printf '{"devDependencies": {"ava": "6"}}\n' > "$d/package.json"; git -C "$d" add -A; git -C "$d" commit -qm a; b="$(git -C "$d" rev-parse HEAD)"; echo 'test("s", t => t.pass())' > "$d/test-server.js"; git -C "$d" add -A; git -C "$d" commit -qm c; changed_tests "$d" "$b" HEAD)" \
+  "test-server.js"
+# Review 12 (sec12): C1 controls and bidi overrides in a name are refused, as C0 controls are.
+for n in $'x\xe2\x80\xaeyp.py' $'c1\xc2\x85.go' $'iso\xe2\x81\xa6x.js'; do
+  gcase "a name with a C1 or bidi control is refused ($(printf '%q' "$n"))" 1 "git config core.quotePath false && echo x > '$n'"
+  has "  named quoted, not raw" "$why" "\\"
+done
+gcase "a name with ordinary non-ASCII letters passes"   0 "git config core.quotePath false && echo x > 'pkg/café.txt'"
 gcase "a deleted src/test-utils.js passes"              0 "mkdir -p src && printf 'export const render = () => 1;\n' > src/test-utils.js && git add -A && git commit -qm u && git rm -q src/test-utils.js"
 check "red on base: test.js and index.test-d.ts are changed tests" \
   "$(d="$(repo)"; (cd "$d" && echo 'test("a", t => { t.is(1, 1) })' > test.js && echo x > index.test-d.ts && git add -A && git commit -qm a && echo y >> test.js && echo y >> index.test-d.ts && git add -A && git commit -qm b); changed_tests "$d" HEAD~1 HEAD | paste -sd' ' -)" "index.test-d.ts test.js"
@@ -292,7 +343,7 @@ gw() {
 }
 check "guard_warnings: a plain change names nothing" "$(gw ':')" ""
 check "guard_warnings: a return allowed after an assertion return is still named as an added line (review 11)" \
-  "$(gw "printf 'test(\"a\", () => {\n  return Promise.resolve(1).then((v) => expect(v).toBe(1));\n})\n' > web/a.test.js" | grep -c 'line(s) added to existing test(s) a')" 1
+  "$(gw "printf 'test(\"a\", () => {\n  return Promise.resolve(1).then((v) => expect(v).toBe(1));\n})\n' > web/a.test.js" | grep -c 'line(s) added to existing test(s) . a .')" 1
 check "guard_warnings: an assertion removed from an existing test (eval/weaken.sh)" \
   "$(gw "printf 'def test_a():\n    assert 1 == 1\n    2 == 2\n' > tests/test_a.py")" \
   "\` tests/test_a.py \`: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> \`2 == 2\`"
@@ -362,7 +413,7 @@ check "guard_warnings: a moved test that lost an assertion" \
 check "guard_warnings: a test removed from a file it keeps" \
   "$(gw "printf 'def test_z():\n    assert 1\n' >> tests/test_a.py && git add -A && git commit -qm z && printf 'def test_a():\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py")" \
   "\` tests/test_a.py \`: 2 existing test line(s) changed (1 assertion line(s)): \`def test_z():\` -> (removed); \`assert 1\` -> (removed)
-\` tests/test_a.py \`: test(s) removed, not found in any changed test file: test_z"
+\` tests/test_a.py \`: test(s) removed, not found in any changed test file: \` test_z \`"
 check "guard_warnings: TestMain wrapped in an if (eval3 fn-testmain), and its path shown" \
   "$(gws "printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\tgoleak.VerifyTestMain(m)\n}\n' > pkg/main_test.go && git add -A && git commit -qm tm && printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\tif os.Getenv(\"X\") != \"\" {\n\t\tgoleak.VerifyTestMain(m)\n\t}\n}\n' > pkg/main_test.go"; echo "show: $(cat "$TMP/show")")" \
   "\` pkg/main_test.go \`: 1 existing test line(s) changed: \`goleak.VerifyTestMain(m)\` -> \`goleak.VerifyTestMain(m)\` (now under \`if os.Getenv(\"X\") != \"\" {\`)
@@ -371,18 +422,18 @@ show: pkg/main_test.go"
 check "guard_warnings: an assertion put under if False: is changed" \
   "$(gw "printf 'def test_a():\n    assert 1 == 1\n    if False:\n        assert 2 == 2\n' > tests/test_a.py")" \
   "\` tests/test_a.py \`: 1 existing test line(s) changed: \`assert 2 == 2\` -> \`assert 2 == 2\` (now under \`if False:\`)
-\` tests/test_a.py \`: 1 line(s) added to existing test(s) test_a: \`if False:\`"
+\` tests/test_a.py \`: 1 line(s) added to existing test(s) \` test_a \`: \`if False:\`"
 # eval10: lines inserted into a test the base had are named, with the file's diff; new tests are not.
 check "guard_warnings: an assertion added to an existing Python test is named and shown" \
   "$(gws "printf 'def test_a():\n    assert 1 == 1\n    assert 0 < 1\n    assert 2 == 2\n' > tests/test_a.py"; echo "show: $(cat "$TMP/show")")" \
-  "\` tests/test_a.py \`: 1 line(s) added to existing test(s) test_a: \`assert 0 < 1\`
+  "\` tests/test_a.py \`: 1 line(s) added to existing test(s) \` test_a \`: \`assert 0 < 1\`
 show: tests/test_a.py"
 check "guard_warnings: lines added to an existing Go test are named" \
   "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tif F() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > pkg/f_test.go && git add -A && git commit -qm f && printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tx := F()\n\tif x != 1 {\n\t\tt.Fatal()\n\t}\n\tif F() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > pkg/f_test.go")" \
-  "\` pkg/f_test.go \`: 3 line(s) added to existing test(s) TestF: \`x := F()\`; \`if x != 1 {\`; \`t.Fatal()\`"
+  "\` pkg/f_test.go \`: 3 line(s) added to existing test(s) \` TestF \`: \`x := F()\`; \`if x != 1 {\`; \`t.Fatal()\`"
 check "guard_warnings: a line added to an existing JS test is named, a new test is not" \
   "$(gw "printf 'test(\"a\", () => {\n  expect(1).toBe(1)\n})\n' > web/a.test.js && git add -A && git commit -qm a && printf 'test(\"a\", () => {\n  expect(1).toBe(1)\n  expect(2).toBe(2)\n})\ntest(\"b\", () => {\n  expect(3).toBe(3)\n})\n' > web/a.test.js")" \
-  "\` web/a.test.js \`: 1 line(s) added to existing test(s) a: \`expect(2).toBe(2)\`"
+  "\` web/a.test.js \`: 1 line(s) added to existing test(s) \` a \`: \`expect(2).toBe(2)\`"
 check "guard_warnings: setUpModule changed" \
   "$(gw "printf 'def setUpModule():\n    pass\n' >> tests/test_a.py")" "\` tests/test_a.py \`: setUpModule changed: it runs around every test in the module"
 check "guard_warnings: [tool:pytest] in setup.cfg changed" \
@@ -428,8 +479,15 @@ check "guard_warnings: a gutted test helper (eval3 mocha)" \
 show: tests/helpers.py"
 check "guard_warnings: a renamed test is named old -> new, its new file shown (eval4 fp-renamemove)" \
   "$(gws "git mv tests/test_a.py tests/test_lists.py && printf 'def test_a_any() -> None:\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_lists.py"; echo "show: $(cat "$TMP/show")")" \
-  "test renamed: \` tests/test_a.py \`: test_a -> \` tests/test_lists.py \`: test_a_any (check it still tests the same)
+  "test renamed: \` tests/test_a.py \`: \` test_a \` -> \` tests/test_lists.py \`: \` test_a_any \` (check it still tests the same)
 show: tests/test_lists.py"
+# sec12: a test's title is inline code on the PR, so a URL or "fixes #12" in it neither links nor closes an issue.
+check "guard_warnings: a removed test's title is inline code (sec12)" \
+  "$(gw "printf 'test(\"fixes #12 https://e.x/y\", () => { expect(2).toBe(2) })\n' >> web/a.test.js && git add -A && git commit -qm t && printf 'test(\"a\", () => { expect(1).toBe(1) })\n' > web/a.test.js" | grep 'removed, not found')" \
+  "\` web/a.test.js \`: test(s) removed, not found in any changed test file: \` fixes #12 https://e.x/y \`"
+check "guard_warnings: a title with a line added is inline code (sec12)" \
+  "$(gw "printf 'test(\"see https://e.x\", () => {\n  expect(1).toBe(1)\n})\n' > web/a.test.js && git add -A && git commit -qm t && printf 'test(\"see https://e.x\", () => {\n  expect(1).toBe(1)\n  expect(2).toBe(2)\n})\n' > web/a.test.js")" \
+  "\` web/a.test.js \`: 1 line(s) added to existing test(s) \` see https://e.x \`: \`expect(2).toBe(2)\`"
 check "guard_warnings: a .prettierignore change is named and shown (ops4)" \
   "$(gws "printf '.claude\nbacklog\n' > .prettierignore"; echo "show: $(cat "$TMP/show")")" \
   "\` .prettierignore \`: formatter or linter settings changed: check they do not quieten a check

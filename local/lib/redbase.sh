@@ -12,10 +12,12 @@
 
 RED_ON_BASE="${TP_RED_ON_BASE:-warn}"
 
-# changed_tests <work> <base> <tree>: test files the change adds or modifies; a helper named like
-# ava's test-*.js (src/test-utils.js, TEST_HELPER_NAME, local/lib/guard.sh) is no test.
+# changed_tests <work> <base> <tree>: test files the change adds or modifies, as the guard names
+# them (is_test_file, local/lib/guard.sh: a helper named like ava's test-utils.js is no test, unless
+# the base runs ava).
 changed_tests() {
-  git -C "$1" diff --no-renames --name-only --diff-filter=AM "$2" "$3" | grep -E "$TEST_FILE" | grep -vE "$TEST_HELPER_NAME" || true
+  local TP_AVA; TP_AVA="$(ava_repo "$1" "$2")"
+  git -C "$1" diff --no-renames --name-only --diff-filter=AM "$2" "$3" | test_files
 }
 
 # Files a test may read that the change adds (data, fixtures, snapshots) go into the base tree too:
@@ -124,7 +126,9 @@ node_test_cmd() {
 #                  error, no test result): not judged; red_note says so on the PR
 red_on_base() {
   local work="$1" base="$2" tree="$3" run="$4" net="$5"; shift 5
-  local files dir="$run/redbase" cmd status=0
+  local files dir="$run/redbase" cmd status=0 TP_AVA
+  # shellcheck disable=SC2034  # read by test_kind (guard.sh) in red_tree
+  TP_AVA="$(ava_repo "$work" "$base")"
   files="$(changed_tests "$work" "$base" "$tree")"
   [ -n "$files" ] || { echo none; return; }
   rm -rf "$dir" "$run/redbase-junit.xml"; mkdir -p "$dir"
