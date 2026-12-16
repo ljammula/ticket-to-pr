@@ -32,6 +32,7 @@ Optional repo files (`.ticket-to-pr/compose.yml`, `memory`, `plan-paths`, `secre
 ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, default model
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
 ticket-to-pr --gate-only                 # just the gate
+ticket-to-pr prune --days 30 [--check]   # remove run folders older than 30 days
 ```
 
 A ticket is its id or its file: markdown with `status: ready`. `ticket-to-pr doctor` checks the Mac and the repo
@@ -45,6 +46,8 @@ and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get
 | `--approve` | Build a plan you reviewed. |
 | `--plan-pr` | Put the plan in a draft PR for a coworker. |
 | `--rebuild` | Rebuild the container image, after a kit update. |
+| `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
+| `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
 | `--gate-only` | Run the gate on the working tree as it is, with the repo's services. |
 
 A run works on the default branch as origin has it, not your checkout; its logs and clone stay in
