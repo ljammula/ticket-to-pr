@@ -49,7 +49,7 @@ Read the last lines of the output. Reply with one line per ticket, then what the
 ## Review a plan
 
 Every plan waits for the user unless the ticket says `plan: auto` or `plan: skip`. The plan is in
-`backlog/plans/<id>/`: `summary.md`, a design discussion (`04-*`) and an outline (`05-*`). The
+`.ticket-to-pr/plans/<id>/`: `summary.md`, a design discussion (`04-*`) and an outline (`05-*`). The
 user reviews it here, so bring it to them; don't just name the folder. In at most 25 lines:
 
 1. Why it waits: the reason on the `PLAN READY` line.
@@ -64,7 +64,7 @@ Then ask, and do what they answer:
 | They say | You do |
 |---|---|
 | Approve it ("go", "build it") | `ticket-to-pr --approve <ticket>` |
-| Answers or changes, then build ("Q1 B, then build") | Write their words to `backlog/plans/<id>/feedback.md`, then `ticket-to-pr --approve <ticket>`: the build follows `feedback.md` over the plan. |
+| Answers or changes, then build ("Q1 B, then build") | Write their words to `.ticket-to-pr/plans/<id>/feedback.md`, then `ticket-to-pr --approve <ticket>`: the build follows `feedback.md` over the plan. |
 | Changes to see first ("revise it: …") | Write their words to `feedback.md`, then `ticket-to-pr <ticket>`. The plan is revised and waits again: show it the same way. |
 | A coworker should review it | `ticket-to-pr --plan-pr <ticket>` |
 

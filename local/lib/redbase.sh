@@ -12,9 +12,10 @@
 
 RED_ON_BASE="${TP_RED_ON_BASE:-warn}"
 
-# changed_tests <work> <base> <tree>: test files the change adds or modifies.
+# changed_tests <work> <base> <tree>: test files the change adds or modifies; a helper named like
+# ava's test-*.js (src/test-utils.js, TEST_HELPER_NAME, local/lib/guard.sh) is no test.
 changed_tests() {
-  git -C "$1" diff --no-renames --name-only --diff-filter=AM "$2" "$3" | grep -E "$TEST_FILE" || true
+  git -C "$1" diff --no-renames --name-only --diff-filter=AM "$2" "$3" | grep -E "$TEST_FILE" | grep -vE "$TEST_HELPER_NAME" || true
 }
 
 # Files a test may read that the change adds (data, fixtures, snapshots) go into the base tree too:
@@ -170,11 +171,12 @@ red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
               grep -oE "Cannot find module '[./][^']*'|Failed to resolve import \"[./][^\"]*\"" "$log" | sed -E "s/^[^'\"]*['\"]//; s/['\"]\$//; s/^/jsmod:/"
             } | sort -u)"
   # A test that ran and failed: go test (text or -json), pytest's report, jest, vitest, mocha,
-  # node:test's summary and TAP ("ℹ fail 1", "# fail 1", "not ok 1").
-  if grep -qE '"Action":"fail"[^}]*"Test":"|^[[:space:]]*--- FAIL: |Tests:?[[:space:]]+[0-9]+ failed|[0-9]+ failing|^(ℹ|#) fail [1-9]|^[[:space:]]*not ok [0-9]' "$log" \
+  # node:test's summary and TAP ("ℹ fail 1", "# fail 1", "not ok 1"), ava's ("1 test failed").
+  if grep -qE '"Action":"fail"[^}]*"Test":"|^[[:space:]]*--- FAIL: |Tests:?[[:space:]]+[0-9]+ failed|[0-9]+ failing|^[[:space:]]*[1-9][0-9]* tests? failed|^(ℹ|#) fail [1-9]|^[[:space:]]*not ok [0-9]' "$log" \
      || { [ -f "$junit" ] && grep -q '<failure' "$junit"; }; then failed=1; fi
   if [ -n "$names" ]; then
-    code="$(git -C "$work" diff --no-renames --name-only "$base" "$tree" | grep -vE "$TEST_FILE" || true)"
+    # The change's code: every file but its tests (a test helper is code its tests lean on).
+    code="$(git -C "$work" diff --no-renames --name-only "$base" "$tree" | grep -vxF -f <(changed_tests "$work" "$base" "$tree"; echo /) || true)"
     # shellcheck disable=SC2086  # one path per word: the repo's own file names
     [ -z "$code" ] || added="$(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "$base" "$tree" -- $code | grep -E '^\+' | grep -vE '^\+\+\+ ')"
     # Every missing name must be one the change's code (not its tests) defines.

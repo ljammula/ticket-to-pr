@@ -14,10 +14,12 @@ install_hint() {
   else printf "install %s with your system's package manager (apt-get, dnf...)" "$*"; fi
 }
 
-# docker_hint: how to get a docker that answers, on this OS.
+# docker_hint: how to get a docker that answers, on this OS. A DOCKER_HOST already set is the docker
+# that did not answer, so the hint is to check it, not to set one.
 docker_hint() {
-  if [ "$(uname -s)" = Darwin ]; then printf 'colima start ticket-to-pr --cpu 4 --memory 4 --disk 60'
-  else printf 'start the docker service (sudo systemctl start docker) as a user that may use it (the docker group), or set DOCKER_HOST'; fi
+  if [ -n "${DOCKER_HOST:-}" ]; then printf 'check that docker answers at DOCKER_HOST=%s, or unset DOCKER_HOST to use the default docker' "$DOCKER_HOST"
+  elif [ "$(uname -s)" = Darwin ]; then printf 'colima start ticket-to-pr --cpu 4 --memory 4 --disk 60'
+  else printf 'start the docker service (sudo systemctl start docker) as a user that may use it (the docker group), or set DOCKER_HOST to a docker that answers'; fi
 }
 
 # gh_signed_in: gh holds a token (gh auth token, offline: github.com or GH_HOST), else is signed in to

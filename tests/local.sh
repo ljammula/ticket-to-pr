@@ -673,7 +673,7 @@ printf 'x\nTP-NOTE: make test was red on the base; stand-in pytest ran instead\n
 warn="$(printf 'red note\n%s\n' "dir/<!--/conftest.py @org: test-runner config changed" | defuse; gate_notes "$TMP/evil-gate.log")"
 build_parts "$TMP/b3" "$tk" backlog/T-7.md claude "" "$TMP/evil.md" "$TMP/cx.md" "" "Gate passed. Network: allowlist only (x)." "$TMP/evil-gate.log" "$warn"
 body="$(pr_body "$TMP/b3" "$TMP/none.md")"
-check "pr_body: the gate's line right after the warnings" "$(printf '%s\n' "$body" | grep -n '^Gate passed' | cut -d: -f1)" 7
+check "pr_body: the gate's line right after the warnings (each its own paragraph)" "$(printf '%s\n' "$body" | grep -n '^Gate passed' | cut -d: -f1)" 10
 check "pr_body: every TP-NOTE line in the warning block, as code" "$(printf '%s\n' "$body" | sed -n '/^> \[!WARNING\]/,/^$/p' | grep -c '^> Gate note: `')" 2
 has   "pr_body: a TP-NOTE line's text" "$body" "> Gate note: \` make test was red on the base; stand-in pytest ran instead \`"
 check "pr_body: no HTML comment opens anywhere" "$(printf '%s\n' "$body" | grep -v '^> Gate note: `' | grep -c '<!--')" 0
@@ -681,6 +681,13 @@ check "pr_body: the summary in a fence longer than its backtick runs" "$(printf 
 check "pr_body: the summary's fence is closed after it" "$(printf '%s\n' "$body" | grep -c '^`````$')" 1
 has   "pr_body: a mention in a file name is broken" "$body" "@$(printf '\342\200\213')org"
 has   "pr_body: the gate log's own fence cannot close the block" "$body" '````text'
+# defuse: outside inline code, no HTML, mention, entity or link; inline code as it is (round 11).
+check "defuse: a link, a mention, HTML and an entity outside code are text" \
+  "$(printf '%s\n' 'x [a](http://e) <b> &#64;c @d \[y]' | defuse)" "x \\[a\\](http://e) &lt;b> &amp;#64;c @$(printf '\342\200\213')d \\\\\\[y\\]"
+check "defuse: inline code is left as typed" "$(printf '%s\n' '` [a](b) <c> @d `: x' | defuse)" '` [a](b) <c> @d `: x'
+check "defuse: a run with no closer of its length is text" "$(printf '%s\n' '`` a ` <b>' | defuse)" '`` a ` &lt;b>'
+check "defuse: an escaped backslash leaves the backtick after it a code span's" "$(printf '%s\n' '\`<b>`' | defuse)" '\\`<b>`'
+has   "pr_body: each warning its own paragraph (no inline code across two)" "$body" "$(printf '> red note\n>\n> dir')"
 check "safe_hosts: names shown, odd ones counted" "$(printf 'pypi.org\n<!--x\npypi.org\n@bob\n' | safe_hosts)" '`pypi.org`, 2 odd name(s)'
 printf 'allowed pypi.org: 9x, 1 B up\nallowed files.pythonhosted.org: 2x, 1 B up\nrefused evil.example (not allowed): 1x\nrefused vuln.go.dev (upstream refused): 2x\n' > "$TMP/es.txt"
 check "net_hosts: the hosts reached and refused, by name; your upstream proxy's refusals apart" "$(net_hosts "$TMP/es.txt")" \

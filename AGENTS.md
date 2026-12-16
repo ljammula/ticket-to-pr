@@ -55,7 +55,9 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
   conditional skips in new tests, moved, renamed or changed test lines, TestMain, conftest and other
   test setup, test helpers, changed expected output (golden, snapshot, test data), formatter and
   linter settings (`.prettierignore`, `[tool.ruff]` and the like), lockfiles, dev-tool files that run
-  commands on a reviewer's machine, Go code outside the tests that imports `testing` or sets a `test.` flag; the files
+  commands on a reviewer's machine, coding-agent settings and instructions (`.mcp.json`, a nested
+  `AGENTS.md`, `CLAUDE.md` or `.claude/`, `.cursor/`, `opencode.json`, `.gemini/`, `.codex/`, `.zed/`; a
+  top-level `.claude/`, `AGENTS.md` or `CLAUDE.md` stays refused), Go code outside the tests that imports `testing` or sets a `test.` flag; the files
   a reviewer should read go to `TP_GUARD_SHOW` and their diffs onto the PR. A refusal is not final
   locally: the agent gets one retry with the guard's reasons in `.ticket-gate.log`, as for a gate failure.
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and

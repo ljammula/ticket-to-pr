@@ -74,7 +74,8 @@ doctor` prints the same steps.
 2. From the repo: `ticket-to-pr T-001`. On Actions: **Actions > Ticket to PR > Run workflow**, or
    `gh workflow run ticket.yml -f ticket=backlog/T-001-short-name.md -f agent=claude`.
 3. Review the PR. It opens as a draft: mark it ready for review once you have read it, so the repo's CI that holds
-   secrets runs the agent's code only after that ([CI and drafts](local/README.md#ci-and-drafts)).
+   secrets runs the agent's code only after that ([CI and drafts](local/README.md#ci-and-drafts)). `TP_PR_READY=1`
+   opens it ready instead, for a repo whose CI holds no secrets and runs nothing on the open network.
 
 Options: `--agent claude|codex|copilot|opencode|external` (default `claude`, or `TP_AGENT`; `opencode` runs on a
 model you serve yourself, `external` waits for any agent outside the box), `--model <name>` (default: the

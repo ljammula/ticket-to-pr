@@ -85,9 +85,29 @@ pr_draft_note() {
   echo
 }
 
-# defuse: lines of plain markdown (warnings that name the change's files) with no HTML ("<" as an
-# entity) and no @mention (a zero-width space after each @).
-defuse() { sed -e 's/</\&lt;/g' -e "s/@/@$(printf '\342\200\213')/g"; }
+# defuse: lines of plain markdown (warnings that name the change's files, each line its own
+# paragraph) with no HTML ("<" and "&" as entities), no @mention (a zero-width space after each @)
+# and no link ("[" and "]" escaped). Inline code is left as it is (GitHub shows it as typed): a
+# backtick run opens it only where a run of the same length closes it on that line, as in CommonMark,
+# and every backslash outside it is escaped, so none can turn a backtick into text or the reverse.
+defuse() {
+  awk -v z="$(printf '\342\200\213')" '
+    function run(i,   k) { k = 0; while (substr(s, i + k, 1) == "`") k++; return k }
+    { s = $0; n = length(s); o = ""; i = 1
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == "`") {
+          k = run(i); j = i + k; e = 0
+          while (j <= n) { if (substr(s, j, 1) != "`") { j++; continue }; m = run(j); if (m == k) { e = j + k; break }; j += m }
+          if (e) { o = o substr(s, i, e - i); i = e } else { o = o substr(s, i, k); i += k }
+          continue
+        }
+        if (c == "&") c = "&amp;"; else if (c == "<") c = "&lt;"; else if (c == "@") c = "@" z
+        else if (c == "[" || c == "]" || c == "\\") c = "\\" c
+        o = o c; i++
+      }
+      print o }'
+}
 
 # safe_hosts: host names, one a line, as "`a`, `b`": names only (the box chose them), the first 8,
 # then how many more; anything else is counted, not shown.

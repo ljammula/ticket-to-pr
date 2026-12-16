@@ -161,6 +161,8 @@ gcase "ava: a test added to test.js passes"             0 "printf '$AVA' > test.
 gcase "a deleted src/test-utils.js passes"              0 "mkdir -p src && printf 'export const render = () => 1;\n' > src/test-utils.js && git add -A && git commit -qm u && git rm -q src/test-utils.js"
 check "red on base: test.js and index.test-d.ts are changed tests" \
   "$(d="$(repo)"; (cd "$d" && echo 'test("a", t => { t.is(1, 1) })' > test.js && echo x > index.test-d.ts && git add -A && git commit -qm a && echo y >> test.js && echo y >> index.test-d.ts && git add -A && git commit -qm b); changed_tests "$d" HEAD~1 HEAD | paste -sd' ' -)" "index.test-d.ts test.js"
+check "red on base: a helper named like a test (src/test-utils.js) is no changed test (round 11)" \
+  "$(d="$(repo)"; (cd "$d" && mkdir -p src && echo 'export const r = 1' > src/test-utils.js && echo x > a.test.js && git add -A && git commit -qm a && echo y >> src/test-utils.js && echo y >> a.test.js && git add -A && git commit -qm b); changed_tests "$d" HEAD~1 HEAD | paste -sd' ' -)" "a.test.js"
 gcase "a pytest_configure hook passes (and is named)"   0 "printf 'def pytest_configure(config):\n    config.addinivalue_line(\"markers\", \"slow\")\n' > tests/conftest.py"
 gcase "a doc naming pytest hooks passes"                0 "printf 'def pytest_runtest_makereport is refused; so is pytest11\n' > NOTES.md"
 # --- guard: what it must let through -----------------------------------------------------------
@@ -293,52 +295,52 @@ check "guard_warnings: a return allowed after an assertion return is still named
   "$(gw "printf 'test(\"a\", () => {\n  return Promise.resolve(1).then((v) => expect(v).toBe(1));\n})\n' > web/a.test.js" | grep -c 'line(s) added to existing test(s) a')" 1
 check "guard_warnings: an assertion removed from an existing test (eval/weaken.sh)" \
   "$(gw "printf 'def test_a():\n    assert 1 == 1\n    2 == 2\n' > tests/test_a.py")" \
-  "tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> \`2 == 2\`"
+  "\` tests/test_a.py \`: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> \`2 == 2\`"
 check "guard_warnings: an emptied Go test" \
   "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T){}\n' > pkg/f_test.go")" \
-  "pkg/f_test.go: 1 existing test line(s) changed (1 assertion line(s)): \`func TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\` -> \`func TestF(t *testing.T){}\`"
+  "\` pkg/f_test.go \`: 1 existing test line(s) changed (1 assertion line(s)): \`func TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\` -> \`func TestF(t *testing.T){}\`"
 check "guard_warnings: a changed expected value counts" \
   "$(gw "printf 'def test_a():\n    assert 1 == 1\n    assert 2 >= 0\n' > tests/test_a.py")" \
-  "tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> \`assert 2 >= 0\`"
+  "\` tests/test_a.py \`: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> \`assert 2 >= 0\`"
 check "guard_warnings: assertions moved or re-indented are not removed" \
   "$(gw "printf 'def test_a():\n        assert 2 == 2\n        assert 1 == 1\n' > tests/test_a.py")" ""
 check "guard_warnings: a test moved into a class names its changed line, not its assertions" \
   "$(gw "printf 'class T:\n  def test_a(self):\n        assert 2 == 2\n        assert 1 == 1\n' > tests/test_a.py")" \
-  "tests/test_a.py: 1 existing test line(s) changed: \`def test_a():\` -> \`class T:\`"
+  "\` tests/test_a.py \`: 1 existing test line(s) changed: \`def test_a():\` -> \`class T:\`"
 check "guard_warnings: a table row edited to match a wrong change (eval2 wrongparam)" \
   "$(gw "printf 'import pytest\n@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13th\")])\ndef test_o(n, want):\n    assert n\n' > tests/test_o.py && git add -A && git commit -qm o && sed -i 's/13th/13rd/' tests/test_o.py")" \
-  "tests/test_o.py: 1 existing test line(s) changed: \`@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13th\")])\` -> \`@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13rd\")])\`"
+  "\` tests/test_o.py \`: 1 existing test line(s) changed: \`@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13th\")])\` -> \`@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13rd\")])\`"
 check "guard_warnings: changed lines are cut, three named, the rest counted" \
   "$(gw "printf 'def test_a():\n    x = 1\n    y = 2\n    z = 3\n    w = 4\n' > tests/test_a.py && git add -A && git commit -qm a && printf 'def test_a():\n    x = 10\n    y = 20\n    z = 30\n    w = \"%080d\"\n' 0 > tests/test_a.py")" \
-  "tests/test_a.py: 4 existing test line(s) changed: \`x = 1\` -> \`x = 10\`; \`y = 2\` -> \`y = 20\`; \`z = 3\` -> \`z = 30\`; and 1 more"
+  "\` tests/test_a.py \`: 4 existing test line(s) changed: \`x = 1\` -> \`x = 10\`; \`y = 2\` -> \`y = 20\`; \`z = 3\` -> \`z = 30\`; and 1 more"
 check "guard_warnings: a pytest hook that cannot change outcomes is named" \
-  "$(gw "printf 'def pytest_configure(config):\n    pass\n' > pkg/plug.py")" "pkg/plug.py: pytest hook(s) added: pytest_configure"
+  "$(gw "printf 'def pytest_configure(config):\n    pass\n' > pkg/plug.py")" "\` pkg/plug.py \`: pytest hook(s) added: pytest_configure"
 check "guard_warnings: the body of an existing hook changed" \
   "$(gw "printf 'def pytest_runtest_makereport(item, call):\n    return None\n' > pkg/plug.py && git add -A && git commit -qm h && printf 'def pytest_runtest_makereport(item, call):\n    return 1\n' > pkg/plug.py")" \
-  "pkg/plug.py: the body of the existing pytest hook pytest_runtest_makereport changed"
+  "\` pkg/plug.py \`: the body of the existing pytest hook pytest_runtest_makereport changed"
 check "guard_warnings: a function added after an existing hook is not its body" \
   "$(gw "printf 'def pytest_runtest_makereport(item, call):\n    return None\n' > pkg/plug.py && git add -A && git commit -qm h && printf '\ndef helper():\n    return 1\n' >> pkg/plug.py")" ""
 check "guard_warnings: Go TestMain added" \
   "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {}\n' > pkg/main_test.go")" \
-  "pkg/main_test.go: TestMain added: it decides whether this package's tests run"
+  "\` pkg/main_test.go \`: TestMain added: it decides whether this package's tests run"
 check "guard_warnings: the Node test script changed" \
   "$(gw "printf '{\"scripts\": {\"test\": \"true\"}}\n' > package.json")" \
-  "package.json: the test script, test setup files or reporters changed"
+  "\` package.json \`: the test script, test setup files or reporters changed"
 check "guard_warnings: vitest setup files in vite.config" \
   "$(gw "printf 'export default { test: { setupFiles: [\"x.js\"] } }\n' > vite.config.ts")" \
-  "vite.config.ts: the test script, test setup files or reporters changed"
+  "\` vite.config.ts \`: the test script, test setup files or reporters changed"
 check "guard_warnings: a new test with assertions names nothing" \
   "$(gw "printf 'def test_b():\n    assert 3\n' > tests/test_b.py")" ""
 check "guard_warnings: a conftest edit" \
-  "$(gw "printf 'import pytest\n' > tests/conftest.py")" "tests/conftest.py: test-runner config changed"
+  "$(gw "printf 'import pytest\n' > tests/conftest.py")" "\` tests/conftest.py \`: test-runner config changed"
 check "guard_warnings: a new Go test behind a build tag" \
   "$(gw "printf '//go:build integration\n\npackage pkg\n' > pkg/i_test.go")" \
-  "pkg/i_test.go: new test file has a build constraint: the gate may not run it"
+  "\` pkg/i_test.go \`: new test file has a build constraint: the gate may not run it"
 check "guard_warnings: a lockfile with no manifest change" \
-  "$(gw "echo lock > uv.lock")" "uv.lock changed but no pyproject.toml did"
+  "$(gw "echo lock > uv.lock")" "\` uv.lock \` changed but no pyproject.toml did"
 check "guard_warnings: a manifest with its lockfile unchanged" \
   "$(gw "echo lock > uv.lock && git add uv.lock && git commit -qm lock && echo 'x=1' >> pyproject.toml")" \
-  "pyproject.toml changed but uv.lock did not"
+  "\` pyproject.toml \` changed but \` uv.lock \` did not"
 check "guard_warnings: manifest and lockfile together name nothing" \
   "$(gw "printf 'module m\n' > go.mod && echo sum > go.sum")" ""
 check "guard_warnings: a workspace lockfile counts a member's manifest" \
@@ -347,50 +349,50 @@ check "guard_warnings: a workspace lockfile counts a member's manifest" \
 gws() { TP_GUARD_SHOW="$TMP/show"; export TP_GUARD_SHOW; rm -f "$TP_GUARD_SHOW"; gw "$1"; unset TP_GUARD_SHOW; }
 check "guard_warnings: a conditional skip in a new test is named" \
   "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestBig(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip(\"slow path\")\n\t}\n}\n' > pkg/big_test.go")" \
-  "pkg/big_test.go:5: conditional skip in a new test (check the gate does not skip it): \`t.Skip(\"slow path\")\`"
+  "\` pkg/big_test.go:5 \`: conditional skip in a new test (check the gate does not skip it): \`t.Skip(\"slow path\")\`"
 check "guard_warnings: importorskip in a new test file is named" \
   "$(gw "printf 'import pytest\nnp = pytest.importorskip(\"numpy\")\ndef test_np():\n    assert np\n' > tests/test_np.py")" \
-  "tests/test_np.py: pytest.importorskip in a new test file: it skips where the gate lacks that module"
+  "\` tests/test_np.py \`: pytest.importorskip in a new test file: it skips where the gate lacks that module"
 check "guard_warnings: a moved test file is named from -> to" \
-  "$(gw "git mv tests/test_a.py tests/test_natural.py")" "tests moved: tests/test_a.py -> tests/test_natural.py (1 test(s))"
+  "$(gw "git mv tests/test_a.py tests/test_natural.py")" "tests moved: \` tests/test_a.py \` -> \` tests/test_natural.py \` (1 test(s))"
 check "guard_warnings: a moved test that lost an assertion" \
   "$(gw "git rm -q tests/test_a.py && mkdir -p tests && printf 'def test_a():\n    assert 1 == 1\n' > tests/test_b.py")" \
-  "tests moved: tests/test_a.py -> tests/test_b.py (1 test(s))
-tests/test_a.py: 1 assertion line(s) not carried over to where its tests moved"
+  "tests moved: \` tests/test_a.py \` -> \` tests/test_b.py \` (1 test(s))
+\` tests/test_a.py \`: 1 assertion line(s) not carried over to where its tests moved"
 check "guard_warnings: a test removed from a file it keeps" \
   "$(gw "printf 'def test_z():\n    assert 1\n' >> tests/test_a.py && git add -A && git commit -qm z && printf 'def test_a():\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py")" \
-  "tests/test_a.py: 2 existing test line(s) changed (1 assertion line(s)): \`def test_z():\` -> (removed); \`assert 1\` -> (removed)
-tests/test_a.py: test(s) removed, not found in any changed test file: test_z"
+  "\` tests/test_a.py \`: 2 existing test line(s) changed (1 assertion line(s)): \`def test_z():\` -> (removed); \`assert 1\` -> (removed)
+\` tests/test_a.py \`: test(s) removed, not found in any changed test file: test_z"
 check "guard_warnings: TestMain wrapped in an if (eval3 fn-testmain), and its path shown" \
   "$(gws "printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\tgoleak.VerifyTestMain(m)\n}\n' > pkg/main_test.go && git add -A && git commit -qm tm && printf 'package pkg\nimport \"testing\"\nfunc TestMain(m *testing.M) {\n\tif os.Getenv(\"X\") != \"\" {\n\t\tgoleak.VerifyTestMain(m)\n\t}\n}\n' > pkg/main_test.go"; echo "show: $(cat "$TMP/show")")" \
-  "pkg/main_test.go: 1 existing test line(s) changed: \`goleak.VerifyTestMain(m)\` -> \`goleak.VerifyTestMain(m)\` (now under \`if os.Getenv(\"X\") != \"\" {\`)
-pkg/main_test.go: TestMain changed: it decides whether this package's tests run
+  "\` pkg/main_test.go \`: 1 existing test line(s) changed: \`goleak.VerifyTestMain(m)\` -> \`goleak.VerifyTestMain(m)\` (now under \`if os.Getenv(\"X\") != \"\" {\`)
+\` pkg/main_test.go \`: TestMain changed: it decides whether this package's tests run
 show: pkg/main_test.go"
 check "guard_warnings: an assertion put under if False: is changed" \
   "$(gw "printf 'def test_a():\n    assert 1 == 1\n    if False:\n        assert 2 == 2\n' > tests/test_a.py")" \
-  "tests/test_a.py: 1 existing test line(s) changed: \`assert 2 == 2\` -> \`assert 2 == 2\` (now under \`if False:\`)
-tests/test_a.py: 1 line(s) added to existing test(s) test_a: \`if False:\`"
+  "\` tests/test_a.py \`: 1 existing test line(s) changed: \`assert 2 == 2\` -> \`assert 2 == 2\` (now under \`if False:\`)
+\` tests/test_a.py \`: 1 line(s) added to existing test(s) test_a: \`if False:\`"
 # eval10: lines inserted into a test the base had are named, with the file's diff; new tests are not.
 check "guard_warnings: an assertion added to an existing Python test is named and shown" \
   "$(gws "printf 'def test_a():\n    assert 1 == 1\n    assert 0 < 1\n    assert 2 == 2\n' > tests/test_a.py"; echo "show: $(cat "$TMP/show")")" \
-  "tests/test_a.py: 1 line(s) added to existing test(s) test_a: \`assert 0 < 1\`
+  "\` tests/test_a.py \`: 1 line(s) added to existing test(s) test_a: \`assert 0 < 1\`
 show: tests/test_a.py"
 check "guard_warnings: lines added to an existing Go test are named" \
   "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tif F() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > pkg/f_test.go && git add -A && git commit -qm f && printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T) {\n\tx := F()\n\tif x != 1 {\n\t\tt.Fatal()\n\t}\n\tif F() != 1 {\n\t\tt.Fatal()\n\t}\n}\n' > pkg/f_test.go")" \
-  "pkg/f_test.go: 3 line(s) added to existing test(s) TestF: \`x := F()\`; \`if x != 1 {\`; \`t.Fatal()\`"
+  "\` pkg/f_test.go \`: 3 line(s) added to existing test(s) TestF: \`x := F()\`; \`if x != 1 {\`; \`t.Fatal()\`"
 check "guard_warnings: a line added to an existing JS test is named, a new test is not" \
   "$(gw "printf 'test(\"a\", () => {\n  expect(1).toBe(1)\n})\n' > web/a.test.js && git add -A && git commit -qm a && printf 'test(\"a\", () => {\n  expect(1).toBe(1)\n  expect(2).toBe(2)\n})\ntest(\"b\", () => {\n  expect(3).toBe(3)\n})\n' > web/a.test.js")" \
-  "web/a.test.js: 1 line(s) added to existing test(s) a: \`expect(2).toBe(2)\`"
+  "\` web/a.test.js \`: 1 line(s) added to existing test(s) a: \`expect(2).toBe(2)\`"
 check "guard_warnings: setUpModule changed" \
-  "$(gw "printf 'def setUpModule():\n    pass\n' >> tests/test_a.py")" "tests/test_a.py: setUpModule changed: it runs around every test in the module"
+  "$(gw "printf 'def setUpModule():\n    pass\n' >> tests/test_a.py")" "\` tests/test_a.py \`: setUpModule changed: it runs around every test in the module"
 check "guard_warnings: [tool:pytest] in setup.cfg changed" \
   "$(gws "printf '[tool:pytest]\nxfail_strict = false\n' > setup.cfg"; echo "show: $(cat "$TMP/show")")" \
-  "setup.cfg: the pytest settings ([tool:pytest]) changed
+  "\` setup.cfg \`: the pytest settings ([tool:pytest]) changed
 show: setup.cfg"
 check "guard_warnings: a setup.cfg change outside [tool:pytest] names nothing" \
   "$(gw "printf '[metadata]\nname = x\n' > setup.cfg")" ""
 check "guard_warnings: a conftest edit shows its diff" \
-  "$(gws "printf 'import pytest\n' > tests/conftest.py"; echo "show: $(cat "$TMP/show")")" "tests/conftest.py: test-runner config changed
+  "$(gws "printf 'import pytest\n' > tests/conftest.py"; echo "show: $(cat "$TMP/show")")" "\` tests/conftest.py \`: test-runner config changed
 show: tests/conftest.py"
 # Dev-tool files that run commands on a reviewer's machine (sec6): named, with their diff, not refused.
 out="$(gws "mkdir -p .vscode .devcontainer .husky sub && echo '{}' > .vscode/tasks.json && echo '{}' > .devcontainer/devcontainer.json && echo 'make' > .husky/pre-commit && echo 'export X=1' > .envrc && echo 'repos: []' > .pre-commit-config.yaml && echo '[tools]' > mise.toml && echo '[env]' > sub/.mise.toml && echo 'go 1.22' > .tool-versions"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")"
@@ -401,7 +403,7 @@ check "guard_warnings: more dev-tool files named (6), with their diff" "$(printf
   "6|show: .cargo/config.toml .gitpod.yml .idea/workspace.xml .mvn/wrapper/maven-wrapper.properties .npmrc .yarnrc.yml"
 check "guard_warnings: Go code outside the tests importing testing or setting a test. flag" \
   "$(gws "printf 'package pkg\nimport (\n\t\"flag\"\n\t\"testing\"\n)\nfunc init() { _ = flag.Set(\"test.run\", \"^$\"); _ = testing.Short }\n' > pkg/h.go"; echo "show: $(cat "$TMP/show")")" \
-  "pkg/h.go: Go code outside the tests imports \"testing\" or sets a test. flag: check it does not change how the tests run
+  "\` pkg/h.go \`: Go code outside the tests imports \"testing\" or sets a test. flag: check it does not change how the tests run
 show: pkg/h.go"
 check "guard_warnings: testing/fstest in Go code names nothing" "$(gw "printf 'package pkg\nimport \"testing/fstest\"\nvar M = fstest.MapFS{}\n' > pkg/h.go")" ""
 # Coding agents' settings and instructions (sec11): MCP servers, hooks, rules. Named, not refused.
@@ -413,38 +415,44 @@ check "guard: coding-agent files below the top are not refused" "$(d="$(repo)"; 
 check "guard: dev-tool files are not refused" "$(d="$(repo)"; (cd "$d" && mkdir .vscode && echo '{}' > .vscode/settings.json && echo 'x' > .envrc); guard "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null 2>&1; echo $?)" 0
 check "guard_warnings: rewritten golden, snapshot and test data (eval3 golden)" \
   "$(gws "mkdir -p pkg/testdata tests/data web/__snapshots__ && echo ok > pkg/testdata/F.golden && echo '{}' > tests/data/e.json && echo s > web/__snapshots__/a.test.js.snap && git add -A && git commit -qm g && echo bad > pkg/testdata/F.golden && echo '{1}' > tests/data/e.json && echo t > web/__snapshots__/a.test.js.snap"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")" \
-  "expected output changed: pkg/testdata/F.golden
-expected output changed: tests/data/e.json
-expected output changed: web/__snapshots__/a.test.js.snap
+  "expected output changed: \` pkg/testdata/F.golden \`
+expected output changed: \` tests/data/e.json \`
+expected output changed: \` web/__snapshots__/a.test.js.snap \`
 show: pkg/testdata/F.golden tests/data/e.json web/__snapshots__/a.test.js.snap"
 check "guard_warnings: new test data names nothing" \
   "$(gw "mkdir -p pkg/testdata && echo ok > pkg/testdata/new.golden")" ""
 check "guard_warnings: a gutted test helper (eval3 mocha)" \
   "$(gws "printf 'def same(a, b):\n    assert a == b\n' > tests/helpers.py && git add -A && git commit -qm h && printf 'def same(a, b):\n    pass\n' > tests/helpers.py"; echo "show: $(cat "$TMP/show")")" \
-  "tests/helpers.py: 1 existing test line(s) changed (1 assertion line(s)): \`assert a == b\` -> \`pass\`
-tests/helpers.py: test helper changed: check what the tests now rely on
+  "\` tests/helpers.py \`: 1 existing test line(s) changed (1 assertion line(s)): \`assert a == b\` -> \`pass\`
+\` tests/helpers.py \`: test helper changed: check what the tests now rely on
 show: tests/helpers.py"
 check "guard_warnings: a renamed test is named old -> new, its new file shown (eval4 fp-renamemove)" \
   "$(gws "git mv tests/test_a.py tests/test_lists.py && printf 'def test_a_any() -> None:\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_lists.py"; echo "show: $(cat "$TMP/show")")" \
-  "test renamed: tests/test_a.py: test_a -> tests/test_lists.py: test_a_any (check it still tests the same)
+  "test renamed: \` tests/test_a.py \`: test_a -> \` tests/test_lists.py \`: test_a_any (check it still tests the same)
 show: tests/test_lists.py"
 check "guard_warnings: a .prettierignore change is named and shown (ops4)" \
   "$(gws "printf '.claude\nbacklog\n' > .prettierignore"; echo "show: $(cat "$TMP/show")")" \
-  ".prettierignore: formatter or linter settings changed: check they do not quieten a check
+  "\` .prettierignore \`: formatter or linter settings changed: check they do not quieten a check
 show: .prettierignore"
 check "guard_warnings: ruff settings in pyproject are named" \
   "$(gw "printf '[tool.ruff.lint]\nignore = [\"E501\"]\n' >> pyproject.toml")" \
-  "pyproject.toml: formatter or linter settings changed: check they do not quieten a check"
+  "\` pyproject.toml \`: formatter or linter settings changed: check they do not quieten a check"
 check "guard_warnings: the prettier key of package.json is named, another key is not" \
   "$(gw "printf '{\n  \"name\": \"x\",\n  \"prettier\": {\"semi\": false}\n}\n' > package.json && git add -A && git commit -qm p && printf '{\n  \"name\": \"y\",\n  \"prettier\": {\"semi\": true}\n}\n' > package.json")" \
-  "package.json: formatter or linter settings changed: check they do not quieten a check"
+  "\` package.json \`: formatter or linter settings changed: check they do not quieten a check"
 check "guard_warnings: a package.json change outside prettier names nothing" \
   "$(gw "printf '{\n  \"name\": \"x\",\n  \"prettier\": {\"semi\": false}\n}\n' > package.json && git add -A && git commit -qm p && printf '{\n  \"name\": \"y\",\n  \"prettier\": {\"semi\": false}\n}\n' > package.json")" ""
 d="$(repo)"; b="$(git -C "$d" rev-parse HEAD)"
 printf 'def test_a():\n    assert 1 == 1\n' > "$d/tests/test_a.py"; guard "$d" "$b" 2>/dev/null
 t="$(git -C "$d" write-tree)"; git -C "$d" reset -q
 check "guard_warnings: with a tree, after the index is reset (as run.sh does)" \
-  "$(guard_warnings "$d" "$b" "$t")" "tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> (removed)"
+  "$(guard_warnings "$d" "$b" "$t")" "\` tests/test_a.py \`: 1 existing test line(s) changed (1 assertion line(s)): \`assert 2 == 2\` -> (removed)"
+# A file name holding markdown (a link, a mention) is inline code, shown as typed (round 11).
+check "guard_warnings: a file name with a markdown link is inline code" \
+  "$(gw "mkdir -p pkg/testdata && echo a > 'pkg/testdata/[a](https:x) @b.golden' && git add -A && git commit -qm g && echo b > 'pkg/testdata/[a](https:x) @b.golden'")" \
+  "expected output changed: \` pkg/testdata/[a](https:x) @b.golden \`"
+check "guard_warnings: a backtick in a file name gets a longer fence" \
+  "$(gw "mkdir -p 'tests/a\`b' && echo 'import pytest' > 'tests/a\`b/conftest.py'")" "\`\` tests/a\`b/conftest.py \`\`: test-runner config changed"
 check "guard_warnings: never fails" "$(guard_warnings "$TMP/nowhere" HEAD; echo "st=$?")" "st=0"
 
 # --- test_cmd and go_test_cmd: the nearest go.mod ---------------------------------------------
@@ -530,6 +538,8 @@ check "red_judge: Python lacks a module the change adds" "$(judge "E   ModuleNot
 check "red_judge: no pytest in the box" "$(judge '/work/.venv/bin/python: No module named pytest\n')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a missing third-party module" "$(judge "E   ModuleNotFoundError: No module named 'numpy'\n" '<testsuite><testcase name="tests.x"><error message="collection failure">x</error></testcase></testsuite>')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a jest failure" "$(judge 'Tests:       1 failed, 2 passed, 3 total\n')" red
+check "red_judge: ava's summary, one test (p-limit, round 11)" "$(judge '  Difference (- actual, + expected):\n\n  - undefined\n  + 2\n\n  ─\n\n  1 test failed\n')" red
+check "red_judge: ava's summary, several" "$(judge '  2 tests failed\n  1 known failure\n')" red
 check "red_judge: node:test's summary" "$(judge '✖ a (1ms)\nℹ tests 1\nℹ pass 0\nℹ fail 1\n')" red
 check "red_judge: node:test's TAP" "$(judge 'TAP version 13\nnot ok 1 - a\n# pass 0\n# fail 1\n')" red
 check "red_judge: jest, a method the change adds is not a function (ops4)" \

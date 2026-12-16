@@ -891,8 +891,15 @@ diff_lines() {
   grep -- "^$1" | grep -vE '^(\+\+\+ (b/|/dev/null)|--- (a/|/dev/null))' | cut -c2- | sed -E 's/^[[:space:]]+|[[:space:]]+$//g'
 }
 
+# AWK_CS: cs(s), a file name as inline code, fenced past any backtick run in it, as prbody.sh's
+# code_span: a name holding markdown (a link, emphasis) shows as typed, not rendered.
+# shellcheck disable=SC2016  # awk code: the backticks are a regex, not a command
+AWK_CS='function cs(s,   t, m, f) { t = s; m = 0; while (match(t, /`+/)) { if (RLENGTH > m) m = RLENGTH; t = substr(t, RSTART + RLENGTH) }
+  f = "`"; while (m-- > 0) f = f "`"; return f " " s " " f }'
+fq() { awk "$AWK_CS"' { printf "%s", cs($0) }' <<<"$1"; }   # fq <path>: cs in the shell
+
 # guard_warnings <work> <base> [tree]: what the guard lets through but a reviewer should see, one
-# line per concern for the PR body. Compares <base> with [tree], else with what guard() staged.
+# line per concern for the PR body, each file name as inline code (fq, cs). Compares <base> with [tree], else with what guard() staged.
 # Never fails.
 guard_warnings() {
   local work="$1" base="$2" tree="${3:-}" names f n d
@@ -905,55 +912,55 @@ guard_warnings() {
     n="$(awk 'FILENAME == ARGV[1] { kept[$0]++; next } { if (kept[$0] > 0) kept[$0]--; else c++ } END { print c + 0 }' \
       <(diff_lines + <<<"$d") <(diff_lines - <<<"$d" | grep -E "$ASSERTION"))"
     changed_lines <<<"$d" | while read -r c rest; do
-      echo "$f: $c existing test line(s) changed$([ "$n" = 0 ] || echo " ($n assertion line(s))"): $rest"
+      echo "$(fq "$f"): $c existing test line(s) changed$([ "$n" = 0 ] || echo " ($n assertion line(s))"): $rest"
     done
     # Lines inserted into a test the base had (an assertion added, or code that changes what it
     # checks): named, with the file's diff.
-    [ -z "$(insert_files <<<"$f")" ] || test_inserts "$work" "$base" "$tree" "$f" | awk -F'\t' -v f="$f" '
+    [ -z "$(insert_files <<<"$f")" ] || test_inserts "$work" "$base" "$tree" "$f" | awk -F'\t' -v f="$f" "$AWK_CS"'
       function cut(s) { gsub(/`/, "\047", s); return "`" (length(s) > 60 ? substr(s, 1, 57) "..." : s) "`" }
       $1 == "add" { c++; if (!($2 in t)) { t[$2] = 1; tn = tn (tn == "" ? "" : ", ") $2 }; if (c <= 3) o = o (c > 1 ? "; " : "") cut($4) }
-      END { if (c) print f ": " c " line(s) added to existing test(s) " tn ": " o (c > 3 ? "; and " c - 3 " more" : "") }' \
+      END { if (c) print cs(f) ": " c " line(s) added to existing test(s) " tn ": " o (c > 3 ? "; and " c - 3 " more" : "") }' \
       | while IFS= read -r n; do echo "$n"; show "$f"; done
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "M" { print $2 }' | while IFS= read -r f; do
              case "$(test_kind "$f")" in (test|helper) echo "$f" ;; esac; done)
   # Tests taken out of a file: moved to another changed test file (as a file renamed), or gone.
   local moves; moves="$(test_moves "$work" "$base" "$tree" "$names")"
-  printf '%s\n' "$moves" | awk -F'\t' '
-    $4 != "" { k = $2 " -> " $4; if (!(k in m)) o[++n] = k; m[k]++; next }
+  printf '%s\n' "$moves" | awk -F'\t' "$AWK_CS"'
+    $4 != "" { n4 = split($4, to, " "); k = cs($2) " ->"; for (i = 1; i <= n4; i++) k = k (i > 1 ? "," : "") " " cs(to[i]); if (!(k in m)) o[++n] = k; m[k]++; next }
     END { for (i = 1; i <= n; i++) print "tests moved: " o[i] " (" m[o[i]] " test(s))" }'
   # Taken out and not moved by name: renamed (its body is in a new test), or removed.
   local gone; gone="$(test_gone "$work" "$base" "$tree" "$names")"
   printf '%s\n' "$gone" | awk -F'\t' '$4 == "renamed" { print $5 }' | sort -u \
     | while IFS= read -r f; do show "$f"; done
-  printf '%s\n' "$gone" | awk -F'\t' '
-    $4 == "renamed" { print "test renamed: " $2 ": " $3 " -> " $5 ": " $6 " (check it still tests the same)"; next }
+  printf '%s\n' "$gone" | awk -F'\t' "$AWK_CS"'
+    $4 == "renamed" { print "test renamed: " cs($2) ": " $3 " -> " cs($5) ": " $6 " (check it still tests the same)"; next }
     $3 != "" && $4 != "kept" { g[$2] = g[$2] (g[$2] == "" ? "" : ", ") $3 }
-    END { for (f in g) print f ": test(s) removed, not found in any changed test file: " g[f] }'
+    END { for (f in g) print cs(f) ": test(s) removed, not found in any changed test file: " g[f] }'
   # The assertions a moved file had that its new place lacks.
   while IFS= read -r f; do
     n="$(awk 'FILENAME == ARGV[1] { kept[$0]++; next } { if (kept[$0] > 0) kept[$0]--; else c++ } END { print c + 0 }' \
       <(printf '%s\n' "$moves" | awk -F'\t' -v f="$f" '$2 == f && $4 != "" { print $4 }' | tr ' ' '\n' | sort -u \
           | while IFS= read -r t; do blob "$work" "$tree" "$t"; done | sed -E 's/^[[:space:]]+|[[:space:]]+$//g') \
       <(git -C "$work" show "$base:$f" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g' | grep -E "$ASSERTION"))"
-    [ "$n" = 0 ] || echo "$f: $n assertion line(s) not carried over to where its tests moved"
+    [ "$n" = 0 ] || echo "$(fq "$f"): $n assertion line(s) not carried over to where its tests moved"
   done < <(printf '%s\n' "$moves" | awk -F'\t' '$1 == "D" && $4 != "" { print $2 }' | sort -u)
   # Skips under a condition in new tests: allowed, but the gate's run may meet the condition.
   skip_hits "$work" "$base" "$tree" "$names" | awk -F'\t' '$1 == "cond" { print $2 }' | while IFS= read -r f; do
-    echo "${f%%: *}: conditional skip in a new test (check the gate does not skip it): \`$(cut -c1-60 <<<"${f#*: }" | tr '`' "'")\`"
+    echo "$(fq "${f%%: *}"): conditional skip in a new test (check the gate does not skip it): \`$(cut -c1-60 <<<"${f#*: }" | tr '`' "'")\`"
   done
   # importorskip in a new test file (guard refuses it elsewhere): the test skips without the module.
   while IFS= read -r f; do
-    blob "$work" "$tree" "$f" | has_line "$IMPORTORSKIP" && echo "$f: pytest.importorskip in a new test file: it skips where the gate lacks that module"
+    blob "$work" "$tree" "$f" | has_line "$IMPORTORSKIP" && echo "$(fq "$f"): pytest.importorskip in a new test file: it skips where the gate lacks that module"
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" { print $2 }' | grep -E "$TEST_FILE")
   # pytest hooks the guard lets through: a new one that cannot change outcomes, or the body of one
   # that was there before (git names the function a hunk is in).
   while IFS= read -r f; do
     d="$(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f")"
     n="$(diff_lines + <<<"$d" | grep -oE '^(def[[:space:]]+)?pytest_[a-z_]+[[:space:]]*[(=]' | sed -E 's/^def[[:space:]]+//; s/[[:space:]]*[(=]$//' | sort -u | paste -sd' ' -)"
-    [ -z "$n" ] || echo "$f: pytest hook(s) added: $n"
+    [ -z "$n" ] || echo "$(fq "$f"): pytest hook(s) added: $n"
     awk '/^@@/ { h = ""; if (match($0, /@@ [^@]*def[[:space:]]+pytest_[a-z_]+/)) { h = substr($0, RSTART, RLENGTH); sub(/.*def[[:space:]]+/, "", h) }; next }
          h != "" && /^[-+][[:space:]]*[^[:space:]]/ { if ($0 ~ /^[-+][[:space:]]/) print h; h = "" }' <<<"$d" | sort -u \
-      | while IFS= read -r n; do echo "$f: the body of the existing pytest hook $n changed"; done
+      | while IFS= read -r n; do echo "$(fq "$f"): the body of the existing pytest hook $n changed"; done
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "M" || $1 == "A" { print $2 }' | grep -E '\.py$')
   # Setup that decides whether, and how, every test of a package or module runs: Go's TestMain and
   # a test file's init, unittest's setUpModule and tearDownModule. Their diff goes on the PR.
@@ -966,10 +973,10 @@ guard_warnings() {
       [ "$new" != "$old" ] || continue
       show "$f"
       case "$fn:$old" in
-        TestMain:) echo "$f: TestMain added: it decides whether this package's tests run" ;;
-        TestMain:*) echo "$f: TestMain changed: it decides whether this package's tests run" ;;
-        init:*) echo "$f: the test package's init changed: it runs before every test in the package" ;;
-        *) echo "$f: $fn changed: it runs around every test in the module" ;;
+        TestMain:) echo "$(fq "$f"): TestMain added: it decides whether this package's tests run" ;;
+        TestMain:*) echo "$(fq "$f"): TestMain changed: it decides whether this package's tests run" ;;
+        init:*) echo "$(fq "$f"): the test package's init changed: it runs before every test in the package" ;;
+        *) echo "$(fq "$f"): $fn changed: it runs around every test in the module" ;;
       esac
     done
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "M" || $1 == "A" { print $2 }' | while IFS= read -r f; do
@@ -977,25 +984,25 @@ guard_warnings() {
   # Node: the test script, setup files and reporters (jest and vitest config files are named below).
   while IFS= read -r f; do
     git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f" | grep -E '^\+' | has_line "$JS_RUNNER" \
-      && echo "$f: the test script, test setup files or reporters changed"
+      && echo "$(fq "$f"): the test script, test setup files or reporters changed"
   done < <(printf '%s\n' "$names" | cut -f2- | grep -E '(^|/)(package\.json|vite\.config\.[^/]*)$')
-  while IFS= read -r f; do echo "$f: test-runner config changed"; show "$f"; done \
+  while IFS= read -r f; do echo "$(fq "$f"): test-runner config changed"; show "$f"; done \
     < <(printf '%s\n' "$names" | cut -f2- | grep -E "$TEST_CONFIG")
-  while IFS= read -r f; do echo "$f: a dev-tool or coding-agent file that can run commands on a reviewer's machine (editor, direnv, git hooks, version or package manager, build wrapper, agent settings or instructions): read it before you open or check out this branch or run an agent in it"; show "$f"; done \
+  while IFS= read -r f; do echo "$(fq "$f"): a dev-tool or coding-agent file that can run commands on a reviewer's machine (editor, direnv, git hooks, version or package manager, build wrapper, agent settings or instructions): read it before you open or check out this branch or run an agent in it"; show "$f"; done \
     < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" || $1 == "M" { print $2 }' | grep -E "$DEV_TOOLS")
   # pytest's settings in a file that holds others (addopts and the like are refused by guard).
   while IFS= read -r f; do
     case "$f" in *setup.cfg) n='[tool:pytest]' ;; *) n='[tool.pytest.ini_options]' ;; esac
     [ "$(blob "$work" "$tree" "$f" | ini_section "$n")" = "$(git -C "$work" show "$base:$f" 2>/dev/null | ini_section "$n")" ] \
-      || { echo "$f: the pytest settings ($n) changed"; show "$f"; }
+      || { echo "$(fq "$f"): the pytest settings ($n) changed"; show "$f"; }
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "M" || $1 == "A" { print $2 }' | grep -E '(^|/)(setup\.cfg|pyproject\.toml)$')
   # What the tests compare against, and the code they lean on: a wrong change can pass by
   # rewriting either. Data updates are often right, so these are named, with their diff, not refused.
   while IFS=$'\t' read -r d f; do
     case "$(test_kind "$f"):$d" in
-      data:M) echo "expected output changed: $f" ;;
-      data:D) echo "expected output changed: $f (deleted)" ;;
-      helper:[AM]) grep -qE "$TEST_CONFIG" <<<"$f" && continue; echo "$f: test helper $([ "$d" = A ] && echo added || echo changed): check what the tests now rely on" ;;
+      data:M) echo "expected output changed: $(fq "$f")" ;;
+      data:D) echo "expected output changed: $(fq "$f") (deleted)" ;;
+      helper:[AM]) grep -qE "$TEST_CONFIG" <<<"$f" && continue; echo "$(fq "$f"): test helper $([ "$d" = A ] && echo added || echo changed): check what the tests now rely on" ;;
       *) continue ;;
     esac
     show "$f"
@@ -1003,18 +1010,18 @@ guard_warnings() {
   # A new Go test file behind a build tag does not run in a plain go test.
   while IFS= read -r f; do
     git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f" | has_line "$GO_BUILD_TAG" \
-      && echo "$f: new test file has a build constraint: the gate may not run it"
+      && echo "$(fq "$f"): new test file has a build constraint: the gate may not run it"
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" { print $2 }' | grep -E '_test\.go$')
   # Go code outside the tests that imports testing or sets a test flag can tell, or change, how the
   # package's tests run.
   while IFS= read -r f; do
     git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f" | diff_lines + \
       | has_line '^(import[[:space:]]+)?([A-Za-z_.][A-Za-z0-9_]*[[:space:]]+)?"testing"$|flag\.Set\([[:space:]]*"test\.|\btesting\.Testing\(' \
-      && { echo "$f: Go code outside the tests imports \"testing\" or sets a test. flag: check it does not change how the tests run"; show "$f"; }
+      && { echo "$(fq "$f"): Go code outside the tests imports \"testing\" or sets a test. flag: check it does not change how the tests run"; show "$f"; }
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "A" || $1 == "M" { print $2 }' | grep -E '\.go$' | grep -vE '_test\.go$')
   # Formatter and linter settings: a check quietened rather than met (ignores of files the change
   # edits are refused by guard).
-  while IFS= read -r f; do echo "$f: formatter or linter settings changed: check they do not quieten a check"; show "$f"; done \
+  while IFS= read -r f; do echo "$(fq "$f"): formatter or linter settings changed: check they do not quieten a check"; show "$f"; done \
     < <(lint_changes "$work" "$base" "$tree" "$names" | awk -F'\t' '$1 == "settings" { print $2 }')
   lock_warnings "$(printf '%s\n' "$names" | cut -f2-)" "$work" "${tree:-$base}"
   return 0
@@ -1068,14 +1075,14 @@ lock_warnings() {
       d="$(dirname "$f")"
       if [ "$(basename "$f")" = "$lock" ]; then
         if [ "$d" = . ]; then up='(^|/)'; else up="^$d/(.*/)?"; fi
-        printf '%s\n' "$changed" | grep -qE "$up$(re_dots "$man")\$" || echo "$f changed but no $man did"
+        printf '%s\n' "$changed" | grep -qE "$up$(re_dots "$man")\$" || echo "$(fq "$f") changed but no $man did"
         continue
       fi
       up="$d"
       while :; do
         if [ "$up" = . ]; then at="$lock"; else at="$up/$lock"; fi
         if git -C "$work" cat-file -e "$tree:$at" 2>/dev/null; then
-          printf '%s\n' "$changed" | grep -qxF "$at" || echo "$f changed but $at did not"
+          printf '%s\n' "$changed" | grep -qxF "$at" || echo "$(fq "$f") changed but $(fq "$at") did not"
           break
         fi
         [ "$up" != . ] || break

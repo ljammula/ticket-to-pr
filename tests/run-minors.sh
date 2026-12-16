@@ -315,6 +315,8 @@ has   "Linux: jq hint is the system's package manager" "$(install_hint jq)" "pac
 hasnt "Linux: no brew" "$(install_hint jq)$(docker_hint)$(compose_hint)" "brew"
 hasnt "Linux: no colima" "$(docker_hint)" "colima"
 has   "Linux: docker hint starts the service" "$(docker_hint)" "systemctl start docker"
+has   "docker hint: a DOCKER_HOST set is checked" "$(DOCKER_HOST=tcp://h:1 docker_hint)" "check that docker answers at DOCKER_HOST=tcp://h:1, or unset"
+hasnt "  not set again" "$(DOCKER_HOST=tcp://h:1 docker_hint)" "or set DOCKER_HOST"
 # shellcheck disable=SC2329  # called by need_tools
 nocmd() { NO="$1"; shift; ( command() { if [ "$1" = -v ] && [ "$2" = "$NO" ]; then return 1; fi; builtin command "$@"; }; "$@" ) 2>&1; }
 hasnt "Linux: need_tools says no brew" "$(nocmd jq need_tools 0)" "brew"

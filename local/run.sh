@@ -107,7 +107,8 @@ build_parts() {
   mkdir -p "$d"
   { [ "${open_pr:-0}" != 1 ] || pr_draft_note   # work_ticket's: the PR opens as a draft
     [ -z "$touched" ] || { echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(printf '%s\n' "$touched" | code_list)"; echo; }
-    [ -z "${11:-}" ] || { echo "> [!WARNING]"; while IFS= read -r l; do echo "> $l"; done <<<"${11}"; echo; }
+    # Each warning its own paragraph: inline code never spans two (defuse judges a line alone).
+    [ -z "${11:-}" ] || { echo "> [!WARNING]"; local w=0; while IFS= read -r l; do [ "$w" = 0 ] || echo ">"; w=1; echo "> $l"; done <<<"${11}"; echo; }
     [ ! -s "${12:-}" ] || { cat "${12}"; echo; }
     echo "$9"; } > "$d/lead"
   {
