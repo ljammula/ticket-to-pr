@@ -157,6 +157,24 @@ roundtrip un-stackgate --local --commit --review none --make none >/dev/null
 hooks="$(git -C "$TMP/un-hook" rev-parse --git-path hooks)"; case "$hooks" in /*) ;; *) hooks="$TMP/un-hook/$hooks" ;; esac
 check "uninstall removes the kit's pre-push hook" "$([ -e "$hooks/pre-push" ] && echo there)" ""
 
+# The hook runs the gate in the box when the runner is installed, else on this machine.
+d="$(repo hk '' go.mod)"
+install --hook "$d" >/dev/null
+hook="$(git -C "$d" rev-parse --git-path hooks)"; case "$hook" in /*) ;; *) hook="$d/$hook" ;; esac; hook="$hook/pre-push"
+body="$(cat "$hook")"
+has "hook: runs the box gate" "$body" "ticket-to-pr --gate-only"
+has "hook: falls back to the gate" "$body" "./scripts/check.sh"
+has "hook: header names --no-verify" "$body" "git push --no-verify"
+has "hook: marked as the kit's" "$body" "Added by ticket-to-pr"
+printf '#!/bin/sh\necho mac > "$OUT"\n' > "$d/scripts/check.sh"; chmod +x "$d/scripts/check.sh"
+mkdir -p "$TMP/bin" "$TMP/nobin"
+printf '#!/bin/sh\necho box > "$OUT"\n' > "$TMP/bin/ticket-to-pr"; chmod +x "$TMP/bin/ticket-to-pr"
+for t in git sh; do ln -sf "$(command -v $t)" "$TMP/nobin/$t"; done
+(cd "$d" && OUT="$TMP/out-box" PATH="$TMP/bin:$PATH" sh "$hook" >/dev/null 2>&1)
+check "hook with the runner: the box gate runs, not the Mac's" "$(cat "$TMP/out-box" 2>/dev/null)" "box"
+(cd "$d" && OUT="$TMP/out-mac" PATH="$TMP/nobin" sh "$hook" >/dev/null 2>&1)
+check "hook without the runner: scripts/check.sh runs" "$(cat "$TMP/out-mac" 2>/dev/null)" "mac"
+
 # A repo with no AGENTS.md before: the kit's stub goes with the block.
 d="$(repo un-stub '' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
 install "$d" >/dev/null; "$ROOT/install.sh" --uninstall "$d" >/dev/null 2>&1

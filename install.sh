@@ -9,7 +9,8 @@
 #            ignored by git and never committed (a local kit), unless --commit
 #   --commit with --local: put the kit in the repo, to commit and share it (the Actions install always does)
 #   --force  replace the workflow stubs (only those)
-#   --hook   add a git pre-push hook that runs scripts/check.sh before every push
+#   --hook   add a git pre-push hook that runs the gate before every push (in the box with
+#            ticket-to-pr --gate-only when the runner is installed, else scripts/check.sh)
 #   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
 #            that already has the kit; files a repo tunes for itself are never touched
 #   --check  with --update: change nothing, report what is stale, exit 1 if anything is;
@@ -416,11 +417,14 @@ elif [ "$hook" = 1 ]; then
     cat > "$hooks/pre-push" <<'HOOK'
 #!/bin/sh
 # Added by ticket-to-pr: run the gate before every push. Skip once with: git push --no-verify
+# With the runner installed the gate runs in its box, with the repo's services, as
+# ticket-to-pr --gate-only does; without it, ./scripts/check.sh runs on this machine.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 git fetch -q origin 2>/dev/null || true
+if command -v ticket-to-pr >/dev/null 2>&1; then exec ticket-to-pr --gate-only; fi
 exec ./scripts/check.sh
 HOOK
-    chmod +x "$hooks/pre-push"; echo "added     pre-push hook (runs scripts/check.sh)"
+    chmod +x "$hooks/pre-push"; echo "added     pre-push hook (runs the gate in the box with ticket-to-pr, else scripts/check.sh)"
   fi
 fi
 
