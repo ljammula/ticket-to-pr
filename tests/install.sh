@@ -166,8 +166,10 @@ has "hook: runs the box gate" "$body" "ticket-to-pr --gate-only"
 has "hook: falls back to the gate" "$body" "./scripts/check.sh"
 has "hook: header names --no-verify" "$body" "git push --no-verify"
 has "hook: marked as the kit's" "$body" "Added by ticket-to-pr"
+# shellcheck disable=SC2016  # $OUT expands in the fake script, not here
 printf '#!/bin/sh\necho mac > "$OUT"\n' > "$d/scripts/check.sh"; chmod +x "$d/scripts/check.sh"
 mkdir -p "$TMP/bin" "$TMP/nobin"
+# shellcheck disable=SC2016  # $OUT expands in the fake script, not here
 printf '#!/bin/sh\necho box > "$OUT"\n' > "$TMP/bin/ticket-to-pr"; chmod +x "$TMP/bin/ticket-to-pr"
 for t in git sh; do ln -sf "$(command -v $t)" "$TMP/nobin/$t"; done
 (cd "$d" && OUT="$TMP/out-box" PATH="$TMP/bin:$PATH" sh "$hook" >/dev/null 2>&1)
