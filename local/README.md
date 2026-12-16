@@ -114,6 +114,8 @@ folder holds the plan, your feedback and `built.md`; running the ticket again pl
 
 `plan-paths`: one glob per line (`migrations/*`, `*.proto`); `*` also matches `/`.
 
+Whatever the mode, a plan whose file list names a protected path (see `local/lib/guard.sh`) is not built, and `--approve` does not build it either: the run ends `NOT DONE`, exit 1, with the plan saved in `backlog/plans/<id>/`. A person makes that change.
+
 On a plan PR, rerun the ticket (without `--plan-pr`):
 
 | On the draft PR | The next run |

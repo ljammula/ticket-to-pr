@@ -25,7 +25,8 @@
 #      (uncommitted, gitignored) and the run stops: edit it there, then --approve builds it, or notes in its feedback.md and a plain
 #      rerun revise it. --plan-pr opens a draft PR with it instead; then PR comments revise it and
 #      the plan-approved label builds it. A ticket that says "plan: auto" is built straight away,
-#      unless its plan touches a path in .ticket-to-pr/plan-paths. The code PR never
+#      unless its plan touches a path in .ticket-to-pr/plan-paths. A plan that changes a protected
+#      path (guard.sh) ends the run NOT DONE, before any build: a person makes that change. The code PR never
 #      carries a plan: it stays in backlog/plans/<ticket id>/, gitignored, marked built.
 #   3. the agent works it in a container that sees only that clone: no keys, no home folder,
 #      no host environment, no docker socket, and not the clone's .git (a scratch one stands in)
@@ -326,6 +327,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     mkdir -p "$work/$(dirname "$pdir")"; rm -rf "${work:?}/$pdir"; cp -R "$saved" "$work/$pdir"
     if [ "$PLAN_APPROVE" = 1 ]; then
       [ ! -s "$saved/feedback.md" ] || cp "$saved/feedback.md" "$work/.ticket-plan-feedback.md"
+      risky="$(plan_protected "$saved/plan-files")"
+      if [ -n "$risky" ]; then end_run; say "$(plan_protected_stop "$tid" "$risky" "$saved")"; return 1; fi
       reviewed=1; say "building the plan you approved in $saved"
     elif [ "$PLAN_TO_PR" = 1 ]; then
       end_run
@@ -355,6 +358,11 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
     if ! plan_only "$work" "$base" "$pdir"; then end_run; say "NOT DONE $tid: planning failed. Work kept in $run"; return 1; fi
     [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
+    risky="$(plan_protected "$run/plan-files")"
+    if [ -n "$risky" ]; then   # the agent may never change these: do not build, a person does
+      end_run; save_plan "$work" "$pdir" "$run" "$saved"
+      say "$(plan_protected_stop "$tid" "$risky" "$saved")"; return 1
+    fi
     if [ -s "$work/.ticket-to-pr/plan-paths" ]; then
       # The file list is the agent's own word; with no list, assume the worst.
       if [ -s "$run/plan-files" ]; then risky="$(risky_files "$work/.ticket-to-pr/plan-paths" < "$run/plan-files")"
