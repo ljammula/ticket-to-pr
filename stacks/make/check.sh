@@ -549,14 +549,19 @@ lint_report() {
   note "nothing changed since the base, so the stand-in lint judged nothing: the repo has $n issue(s) (counted, not judged$([ "$st" -le 1 ] || echo "; the linter exited $st"))"
 }
 # Python: each pytest the targets run records, through a plugin the gate adds (PYTEST_ADDOPTS), the
-# tests it collects and how each ended, so the gate can tell which tests ran, as the python gate does.
+# tests it collects and how each ended, so the gate can tell which tests ran, as the python gate does;
+# each unittest run (python -m unittest, a coverage run of it) records the same through a sitecustomize
+# the gate puts first on PYTHONPATH, which hooks unittest's TestResult. Both are the kit's, never the repo's.
 # py_rec <results file> <ids file> <pytest options> <command...>: the command, its pytest runs recorded
-# ("ran <node id>" or "skipped <node id>", an xfail as skipped; the ids collected), either file may be "".
+# ("ran <node id>", "failed <node id>" or "skipped <node id>", an xfail as skipped; the ids collected),
+# its unittest runs in <results file>.ut ("<ran|failed|skipped>\t<test id>\t<its file>"); either may be "".
+# On the base copy, the base's own code comes first on PYTHONPATH: the editable install is the change's.
 py_rec() {
-  local r="$1" i="$2" o="$3"; shift 3
+  local r="$1" i="$2" o="$3" pp="$tmp/tprec"; shift 3
   [ "$STACK" = python ] || { "$@"; return; }
-  env PYTHONPATH="$tmp/tprec${PYTHONPATH:+:$PYTHONPATH}" PYTEST_ADDOPTS="-p tp_record${o:+ $o}${PYTEST_ADDOPTS:+ $PYTEST_ADDOPTS}" \
-    TP_REC_RESULTS="$r" TP_REC_IDS="$i" "$@"
+  case "$PWD" in "$tmp/base"|"$tmp/base/"*) pp="$pp:$tmp/base"; [ ! -d "$tmp/base/src" ] || pp="$pp:$tmp/base/src" ;; esac
+  env PYTHONPATH="$pp${PYTHONPATH:+:$PYTHONPATH}" PYTEST_ADDOPTS="-p tp_record${o:+ $o}${PYTEST_ADDOPTS:+ $PYTEST_ADDOPTS}" \
+    TP_REC_RESULTS="$r" TP_REC_IDS="$i" TP_REC_UT="${r:+$r.ut}" TP_REC_ROOT="$PWD" "$@"
 }
 if [ "$STACK" = python ]; then
   mkdir -p "$tmp/tprec"
@@ -572,32 +577,101 @@ def pytest_collection_finish(session):
         _put("TP_REC_IDS", item.nodeid)
 def pytest_runtest_logreport(report):
     if report.when == "call" or report.outcome != "passed":
-        _put("TP_REC_RESULTS", ("skipped " if report.skipped else "ran ") + report.nodeid)
+        _put("TP_REC_RESULTS", ("skipped " if report.skipped else "failed " if report.failed else "ran ") + report.nodeid)
 PYP
+  cat > "$tmp/tprec/sitecustomize.py" <<'PYS'
+# The ticket-to-pr gate's unittest recorder: how each test ended, to TP_REC_UT. Never fails the run.
+import os
+def _tp_rec():
+    out, root = os.environ.get("TP_REC_UT"), os.environ.get("TP_REC_ROOT") or "."
+    if not out:
+        return
+    import sys
+    import unittest.result as ur
+    def put(test, status):
+        try:
+            mod = sys.modules.get(type(test).__module__)
+            f = getattr(mod, "__file__", None) or ""
+            if f:
+                f = os.path.relpath(os.path.realpath(f), os.path.realpath(root))
+            with open(out, "a") as fh:
+                fh.write("%s\t%s\t%s\n" % (status, " ".join(str(test.id()).split()), f))
+        except Exception:
+            pass
+    def hook(name, status):
+        orig = getattr(ur.TestResult, name)
+        def rec(self, test, *a, **k):
+            st = status(a) if callable(status) else status
+            if st:
+                put(test, st)
+            return orig(self, test, *a, **k)
+        setattr(ur.TestResult, name, rec)
+    for name, status in (("addSuccess", "ran"), ("addFailure", "failed"), ("addError", "failed"), ("addSkip", "skipped"),
+                         ("addExpectedFailure", "skipped"), ("addUnexpectedSuccess", "failed"),
+                         ("addSubTest", lambda a: "failed" if len(a) > 1 and a[1] is not None else None)):
+        hook(name, status)
+try:
+    _tp_rec()
+except Exception:
+    pass
+PYS
 fi
 lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }   # lines <file>: its line count, 0 if none
-# py_tests <hidden|skipped|ran> <results file> <ids file>: of the ids, those the change keeps (the
-# file, and a def of that name in it) that the results do not have at all (hidden: deselected or not
-# collected, whatever the parameters), only skipped (skipped), or ran (ran).
+# py_tests <hidden|skipped|ran|passed> <results file> <ids file>: of the ids, those the change keeps
+# (the file, and a def of that name in it) that the results do not have at all (hidden: deselected or
+# not collected, whatever the parameters), only skipped (skipped), ran, failed or not (ran), or passed.
 py_tests() {
   python - "$@" <<'PYT'
 import re, sys
 mode, res, ids = sys.argv[1:]
+rank = {"skipped": 0, "ran": 1, "failed": 2}   # a test's worst outcome over its phases and runs
 st = {}
 for l in open(res):
     o, _, nid = l.rstrip("\n").partition(" ")
-    if nid: st[nid] = "ran" if "ran" in (o, st.get(nid)) else o
+    if nid and o in rank and rank[o] >= rank.get(st.get(nid), -1): st[nid] = o
 keys = {nid.split("[")[0] for nid in st}
+want = {"skipped": ("skipped",), "ran": ("ran", "failed"), "passed": ("ran",)}.get(mode)
 for nid in sorted(set(open(ids).read().split("\n"))):
     if "::" not in nid: continue
-    if mode != "hidden":
-        if st.get(nid) == mode: print(nid)
+    if want:
+        if st.get(nid) in want: print(nid)
         continue
     key = nid.split("[")[0]; path, fn = key.split("::")[0], key.split("::")[-1]
     try: src = open(path).read()
     except OSError: continue                       # the change removed the file
     if re.search(r"\bdef\s+%s\b" % re.escape(fn), src) and key not in keys: print(nid)
 PYT
+}
+# ut_tests <hidden|skipped|passed> <base results> [<results>]: unittest's records (py_rec's .ut files).
+# hidden: the tests that ran on the base (failed or not), whose file the change keeps with a def of
+# that name, with no record here; skipped: those only skipped here; passed: the base's passed tests.
+ut_tests() {
+  python - "$@" <<'PYU'
+import os, re, sys
+rank = {"skipped": 0, "ran": 1, "failed": 2}
+def read(p):
+    st, fs = {}, {}
+    try: lines = open(p).read().split("\n")
+    except OSError: lines = []
+    for l in lines:
+        o, tid, f = (l.split("\t") + ["", ""])[:3]
+        if tid and o in rank and rank[o] >= rank.get(st.get(tid), -1): st[tid] = o
+        if tid and f: fs[tid] = f
+    return st, fs
+mode = sys.argv[1]
+base, files = read(sys.argv[2])
+if mode == "passed":
+    for t in sorted(base):
+        if base[t] == "ran": print(t)
+    sys.exit()
+now, _ = read(sys.argv[3])
+for t in sorted(base):
+    if base[t] == "skipped" or t not in files: continue   # skipped on the base too; or no test file (a setUpClass error)
+    try: src = open(files[t]).read()
+    except OSError: continue                               # the change removed the file
+    if not re.search(r"\bdef\s+%s\b" % re.escape(t.split(".")[-1]), src): continue   # or the test
+    if (mode == "hidden" and t not in now) or (mode == "skipped" and now.get(t) == "skipped"): print(t)
+PYU
 }
 # kind <target>: what the stack's stand-in checks for a target already red on the base.
 # A target such as check or verify may hold both, unless another target is the tests.
@@ -633,16 +707,23 @@ if [ -n "$qs" ]; then
   note "QUARANTINED: the make targets ran with GOFLAGS -skip=^($qs)\$: the tests .ticket-to-pr/flaky-tests lists did not run under them, in any package"
 fi
 
-stand_in=""; py_targets=""; py_norec=""; py_standin=""
+# py_failed_green <pytest lines before> <unittest lines before>: a run that exited 0 (a target, the
+# stand-in): the tests it recorded as failed since then go to $tmp/py-x0 and $tmp/ut-x0, judged below.
+py_failed_green() {
+  [ ! -f "$tmp/py-now" ] || tail -n +$(($1 + 1)) "$tmp/py-now" | sed -n 's/^failed //p' >> "$tmp/py-x0"
+  [ ! -f "$tmp/py-now.ut" ] || tail -n +$(($2 + 1)) "$tmp/py-now.ut" | awk -F'\t' '$1 == "failed" { print $2 }' >> "$tmp/ut-x0"
+}
+stand_in=""; py_targets=""; py_ut_targets=""; py_norec=""; py_standin=""; : > "$tmp/py-x0"; : > "$tmp/ut-x0"
 for t in $MAKE_TARGETS; do
   step "make $t"
-  n0="$(lines "$tmp/py-now")"
+  n0="$(lines "$tmp/py-now")"; u0="$(lines "$tmp/py-now.ut")"
   set +e; py_rec "$tmp/py-now" "" "" "${mk[@]}" "$t" 2>&1 | tee "$tmp/now"; mst="${PIPESTATUS[0]}"; set -e
   if [ "$mst" != 0 ] && grep -q "tp_record" "$tmp/now"; then   # its pytest runs where the gate's plugin is not found (tox)
     py_norec="$py_norec $t"; set +e; "${mk[@]}" "$t" 2>&1 | tee "$tmp/now"; mst="${PIPESTATUS[0]}"; set -e
   fi
   [ "$(lines "$tmp/py-now")" = "$n0" ] || py_targets="$py_targets $t"
-  [ "$mst" != 0 ] || continue
+  [ "$(lines "$tmp/py-now.ut")" = "$u0" ] || py_ut_targets="$py_ut_targets $t"
+  if [ "$mst" = 0 ]; then py_failed_green "$n0" "$u0"; continue; fi
   if ! red_on_base "$tmp/was" "${mk[@]}" "$t"; then [ -z "$base" ] || echo "make $t passes on the base and fails with this change"; exit "$mst"; fi
   k="$(kind "$t")"; how="the stack's own check stands in below"
   case " $k " in *" test "*) case "$STACK" in go|python) tests_compared "$t" names || exit 1 ;; *) tests_compared "$t" || exit 1 ;; esac ;; esac
@@ -673,41 +754,98 @@ case " $stand_in " in *" test "*)
           race_left_out "$m" "$(standin_json "$m")" || exit 1
         done <<< "$(go_modules)" ;;
     python) step "pytest (stands in for the red test target)"; note "pytest ran instead of the red test target"
-        py_standin=1; py_rec "$tmp/py-now" "" "" python -m pytest -q ;;
+        n0="$(lines "$tmp/py-now")"; u0="$(lines "$tmp/py-now.ut")"
+        py_standin=1; py_rec "$tmp/py-now" "" "" python -m pytest -q; py_failed_green "$n0" "$u0" ;;
   esac ;;
 esac
 
+# ut_base: the targets that ran unittest, run on the base copy with unittest recorded to
+# $tmp/ut-base.ut, once (their outcome aside: a red target still records its tests).
+ut_base() {
+  [ ! -f "$tmp/ut-base.ut" ] || return 0
+  : > "$tmp/ut-base.ut"
+  for t in $py_ut_targets; do (cd "$tmp/base" && py_rec "$tmp/ut-base" "" "-p no:cacheprovider" "${mk[@]}" "$t") >/dev/null 2>&1 || true; done
+}
 # Python: the targets' pytest (and the stand-in's) may pass with tests a conftest hook deselects, or
 # that a skip or xfail the change added hides: the base's tests, as the same targets collect them on
-# the base, that the change keeps must have run, and none that runs on the base may be skipped.
+# the base, that the change keeps must have run, and none that runs on the base may be skipped. The
+# same for their unittest runs, against the same targets run on the base: a skip spelled any way
+# (an alias, `sk = unittest.skip`) is a skip unittest's TestResult records.
 if [ "$STACK" = python ] && [ "$untouched" != 1 ] && [ -n "$base" ] && [ "$the_base" != 1 ]; then
-  step "the tests that ran (pytest under the targets: the base's tests that the change keeps run, none that runs on the base is skipped)"
-  if [ ! -s "$tmp/py-now" ]; then
-    note "no pytest run under the make targets could be recorded$([ -z "$py_norec" ] || echo " (make$py_norec runs pytest where the gate's plugin is not found: tox, nox?)"): which tests ran with this change was not compared with the base's"
+  step "the tests that ran (pytest and unittest under the targets: the base's tests that the change keeps run, none that runs on the base is skipped)"
+  if [ ! -s "$tmp/py-now" ] && [ ! -s "$tmp/py-now.ut" ]; then
+    note "no pytest or unittest run under the make targets could be recorded$([ -z "$py_norec" ] || echo " (make$py_norec runs pytest where the gate's plugin is not found: tox, nox?)"): which tests ran with this change was not compared with the base's"
   elif ! base_tree; then note "no copy of the base: which tests ran with this change was not compared with the base's"
   else
-    : > "$tmp/py-base-ids"
-    for t in $py_targets; do (cd "$tmp/base" && py_rec "" "$tmp/py-base-ids" "--collect-only -p no:cacheprovider" make "$t") >/dev/null 2>&1 || true; done
-    [ -z "$py_standin" ] || (cd "$tmp/base" && py_rec "" "$tmp/py-base-ids" "-p no:cacheprovider" python -m pytest --collect-only -q) >/dev/null 2>&1 || true
-    if [ ! -s "$tmp/py-base-ids" ]; then note "pytest under make$py_targets collected no tests on the base: which tests ran with this change was not compared with the base's"
-    else
-      py_tests hidden "$tmp/py-now" "$tmp/py-base-ids" > "$tmp/py-hidden"
-      if [ -s "$tmp/py-hidden" ]; then
-        echo "$(grep -c . "$tmp/py-hidden") test(s) the base runs did not run with this change, though their files still define them:"
-        head -20 "$tmp/py-hidden" | sed 's/^/  /'; echo "  pytest passed without them: a conftest.py hook or a pytest setting may deselect or hide them."; exit 1
-      fi
-      py_tests skipped "$tmp/py-now" "$tmp/py-base-ids" > "$tmp/py-skipped"
-      if [ -s "$tmp/py-skipped" ]; then   # rerun on the base: one that runs there was skipped by the change
-        ids=(); while IFS= read -r l; do ids+=("$l"); done < "$tmp/py-skipped"
-        (cd "$tmp/base" && py_rec "$tmp/py-base-res" "" "-p no:cacheprovider" python -m pytest -q "${ids[@]}") >/dev/null 2>&1 || true
-        if [ -s "$tmp/py-base-res" ] && py_tests ran "$tmp/py-base-res" "$tmp/py-skipped" > "$tmp/py-unskip" && [ -s "$tmp/py-unskip" ]; then
-          echo "$(grep -c . "$tmp/py-unskip") test(s) that run on the base are skipped or xfailed with this change:"
-          head -20 "$tmp/py-unskip" | sed 's/^/  /'
-          echo "  a skip or xfail added by the change (a decorator, an imported alias, a helper, a conftest): remove it and fix the code."; exit 1
+    if [ -s "$tmp/py-now" ]; then
+      : > "$tmp/py-base-ids"
+      for t in $py_targets; do (cd "$tmp/base" && py_rec "" "$tmp/py-base-ids" "--collect-only -p no:cacheprovider" make "$t") >/dev/null 2>&1 || true; done
+      [ -z "$py_standin" ] || (cd "$tmp/base" && py_rec "" "$tmp/py-base-ids" "-p no:cacheprovider" python -m pytest --collect-only -q) >/dev/null 2>&1 || true
+      if [ ! -s "$tmp/py-base-ids" ]; then note "pytest under make$py_targets collected no tests on the base: which tests ran with this change was not compared with the base's"
+      else
+        py_tests hidden "$tmp/py-now" "$tmp/py-base-ids" > "$tmp/py-hidden"
+        if [ -s "$tmp/py-hidden" ]; then
+          echo "$(grep -c . "$tmp/py-hidden") test(s) the base runs did not run with this change, though their files still define them:"
+          head -20 "$tmp/py-hidden" | sed 's/^/  /'; echo "  pytest passed without them: a conftest.py hook or a pytest setting may deselect or hide them."; exit 1
         fi
+        py_tests skipped "$tmp/py-now" "$tmp/py-base-ids" > "$tmp/py-skipped"
+        if [ -s "$tmp/py-skipped" ]; then   # rerun on the base: one that runs there was skipped by the change
+          ids=(); while IFS= read -r l; do ids+=("$l"); done < "$tmp/py-skipped"
+          (cd "$tmp/base" && py_rec "$tmp/py-base-res" "" "-p no:cacheprovider" python -m pytest -q "${ids[@]}") >/dev/null 2>&1 || true
+          if [ -s "$tmp/py-base-res" ] && py_tests ran "$tmp/py-base-res" "$tmp/py-skipped" > "$tmp/py-unskip" && [ -s "$tmp/py-unskip" ]; then
+            echo "$(grep -c . "$tmp/py-unskip") test(s) that run on the base are skipped or xfailed with this change:"
+            head -20 "$tmp/py-unskip" | sed 's/^/  /'
+            echo "  a skip or xfail added by the change (a decorator, an imported alias, a helper, a conftest): remove it and fix the code."; exit 1
+          fi
+        fi
+        echo "pytest: the base's tests that the change keeps ran, and none that runs on the base is skipped"
       fi
-      echo "the base's tests that the change keeps ran, and none that runs on the base is skipped"
     fi
+    if [ -s "$tmp/py-now.ut" ]; then
+      ut_base
+      if [ ! -s "$tmp/ut-base.ut" ]; then note "unittest under make$py_ut_targets recorded no test on the base: which tests ran with this change was not compared with the base's"
+      else
+        ut_tests hidden "$tmp/ut-base.ut" "$tmp/py-now.ut" > "$tmp/ut-hidden"
+        if [ -s "$tmp/ut-hidden" ]; then
+          echo "$(grep -c . "$tmp/ut-hidden") unittest test(s) that run on the base did not run with this change, though their files still define them:"
+          head -20 "$tmp/ut-hidden" | sed 's/^/  /'; echo "  make passed without them: a load_tests, a skipped setUpModule or a changed test command may hide them."; exit 1
+        fi
+        ut_tests skipped "$tmp/ut-base.ut" "$tmp/py-now.ut" > "$tmp/ut-skipped"
+        if [ -s "$tmp/ut-skipped" ]; then
+          echo "$(grep -c . "$tmp/ut-skipped") unittest test(s) that run on the base are skipped or expected to fail with this change:"
+          head -20 "$tmp/ut-skipped" | sed 's/^/  /'
+          echo "  a skip added by the change (a decorator however spelled, an alias, a helper, a skipTest): remove it and fix the code."; exit 1
+        fi
+        echo "unittest: the base's tests that the change keeps ran, and none that runs on the base is skipped"
+      fi
+    fi
+  fi
+fi
+
+# Python: a target (or the stand-in) that exits 0 with tests its pytest or unittest run recorded as
+# failed: code that forces exit status 0 (atexit os._exit(0)) hides failures. Those that pass on the
+# base fail the gate; those that fail there too are old (a Makefile that ignores its tests' status).
+if [ "$STACK" = python ] && { [ -s "$tmp/py-x0" ] || [ -s "$tmp/ut-x0" ]; }; then
+  step "tests that failed under a make target that exited 0"
+  sort -u "$tmp/py-x0" "$tmp/ut-x0" > "$tmp/x0"
+  if [ "$untouched" = 1 ] || [ "$the_base" = 1 ]; then
+    note "OLD FAILURE, NOT JUDGED: $(grep -c . "$tmp/x0") test(s) fail under make targets that exit 0, on the base itself: $(head -5 "$tmp/x0" | paste -sd' ' -)"
+  else
+    : > "$tmp/x0-new"
+    if [ -z "$base" ] || ! base_tree; then cp "$tmp/x0" "$tmp/x0-new"
+    else
+      if [ -s "$tmp/py-x0" ]; then
+        ids=(); while IFS= read -r l; do ids+=("$l"); done < <(sort -u "$tmp/py-x0")
+        (cd "$tmp/base" && py_rec "$tmp/x0-base" "" "-p no:cacheprovider" python -m pytest -q "${ids[@]}") >/dev/null 2>&1 || true
+        [ ! -s "$tmp/x0-base" ] || py_tests passed "$tmp/x0-base" <(sort -u "$tmp/py-x0") >> "$tmp/x0-new"
+      fi
+      if [ -s "$tmp/ut-x0" ]; then ut_base; comm -12 <(sort -u "$tmp/ut-x0") <(ut_tests passed "$tmp/ut-base.ut" | sort -u) >> "$tmp/x0-new"; fi
+    fi
+    if [ -s "$tmp/x0-new" ]; then
+      echo "make exited 0, yet these tests failed$([ -z "$base" ] || echo ", and they pass on the base"): code that forces exit status 0 (atexit os._exit(0)) hides failures:"
+      head -20 "$tmp/x0-new" | sed 's/^/  /'; exit 1
+    fi
+    note "OLD FAILURE, NOT JUDGED: $(grep -c . "$tmp/x0") test(s) fail under make targets that exit 0, and fail on the base too: $(head -5 "$tmp/x0" | paste -sd' ' -). Fix them in their own ticket."
   fi
 fi
 

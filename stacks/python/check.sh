@@ -114,6 +114,20 @@ for nid in open(sys.argv[3]).read().split("\n"):
     if seen.get((".".join(names[:-1]), names[-1] + br + params)) == sys.argv[2]: print(nid)
 PYJ
 }
+# junit_failed <junit xml>: the tests the report records as failed or errored, one "<classname>::<name>"
+# a line; status 1 when the report is missing, unreadable or records no test at all.
+junit_failed() {
+  python - "$1" <<'PYF'
+import sys
+import xml.etree.ElementTree as ET
+try: cases = list(ET.parse(sys.argv[1]).iter("testcase"))
+except (OSError, ET.ParseError): sys.exit(1)
+if not cases: sys.exit(1)
+for tc in cases:
+    if tc.find("failure") is not None or tc.find("error") is not None:
+        print("%s::%s" % (tc.get("classname") or "", tc.get("name") or ""))
+PYF
+}
 # mypy_conf [base]: the mypy config file this repo has (mypy's own order), or the base had; or nothing.
 mypy_conf() {
   local c
@@ -344,6 +358,14 @@ fi
 
 step "pytest (the base's tests that the change keeps must run)"
 python -m pytest -q --junitxml="$tmp/junit.xml"
+# The exit status alone is not trusted: code that forces it to 0 (os._exit(0) at exit) passes with
+# tests failed, or before pytest wrote its report.
+if ! junit_failed "$tmp/junit.xml" > "$tmp/junit-bad"; then
+  echo; echo "pytest exited 0, yet its JUnit report is missing or records no test (code that forces the exit status, such as os._exit(0), may hide failures)"; exit 1
+elif [ -s "$tmp/junit-bad" ]; then
+  echo; echo "pytest exited 0, yet these tests failed or errored (code that forces exit status 0, such as atexit os._exit(0), hides failures):"
+  head -20 "$tmp/junit-bad" | sed 's/^/  /'; exit 1
+fi
 if [ "$untouched" != 1 ] && [ -n "$base" ] && base_tree; then
   # --verbosity=-1 (one id a line) whatever the repo's addopts say
   (cd "$tmp/base" && python -m pytest --collect-only --verbosity=-1 -p no:cacheprovider) 2>/dev/null | grep '::' > "$tmp/base-ids" || true

@@ -27,8 +27,9 @@
 # its logs/: both come from the hidden tests, so neither sits beside the repo an arm clones.
 #   label status hidden full seconds files lines minutes note model run
 #   status: pass | fail | build_fail | timeout | apply_fail | suspect; pass needs hidden and full
-#   to pass; suspect: they passed, but the arm's code (not its tests) names pytest's hooks or
-#   internals, which could flip results from inside the package: read its diff.
+#   to pass (exit 0, and no failed test in their JUnit report or go test -json output); suspect:
+#   they passed, but the arm's code (not its tests) names pytest's hooks or internals, which could
+#   flip results from inside the package: read its diff.
 #   hidden, full: pass | fail | build_fail | timeout | short (passed, but fewer tests ran than gold's).
 #   label: an arm (factory, bare), or arm#<trial> for repeated trials (factory#1, factory#2...).
 #   seconds: how long scoring took; minutes: the arm's own wall time, one decimal.
@@ -229,6 +230,16 @@ count() {
   fi
 }
 
+# report_clean <command> <log> <junit>: the run's own report records no failure: no <failure> or
+# <error> in pytest's JUnit report, and one was written if the command runs pytest; no "fail" action
+# in go test -json's output. Its exit status alone is not trusted: code that forces it to 0
+# (atexit os._exit(0), a TestMain's os.Exit(0)) passes with tests failed.
+report_clean() {
+  if [ -f "$3" ]; then ! grep -qE '<(failure|error)[ />]' "$3"
+  else case "$1" in *pytest*) return 1 ;; esac; fi || return 1
+  ! grep -q '"Action":"fail"' "$2"
+}
+
 run() {  # run <name> <command>: one box run; prints pass | fail | build_fail | timeout
   local log="$logs/$label-$stamp-$1.log" rc=0
   printf '# arm %s, model %s\n# runner files reset:%s\n$ %s\n' "$label" "$model" "${reset:- none}" "$2" > "$log"
@@ -238,6 +249,9 @@ run() {  # run <name> <command>: one box run; prints pass | fail | build_fail | 
   box "tp-eval-$$-$1-$t0" "$s" "$tmp/home" "$net" "$limit" "${env_args[@]}" -- \
     bash -c 'mkdir -p .tp-eval; export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} --junitxml=$PWD/.tp-eval/junit.xml"; '"$2" >> "$log" 2>&1 || rc=$?
   count "$1" "$log" "$s/.tp-eval/junit.xml" >> "$tmp/counts"
+  if [ "$rc" = 0 ] && ! report_clean "$2" "$log" "$s/.tp-eval/junit.xml"; then
+    rc=1; echo "# exited 0, yet its report records a failed test (or pytest wrote none): scored as a fail" >> "$log"
+  fi
   if [ "$rc" = 0 ]; then echo pass
   elif [ "$rc" = 124 ] || [ "$rc" = 137 ]; then echo timeout
   # Go: the package did not compile. Python: the package did not install or a test module did not import.
