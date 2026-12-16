@@ -55,6 +55,22 @@ doctor_tools() {
   else bad "gh is not signed in (gh auth status): a run that opens PRs stops at the start"; hint "gh auth login (or run with --no-pr)"; fi
 }
 
+# doctor_git: git 2.38 or later knows safe.bareRepository, which the runner's own git sets (a folder
+# shaped like a repository is never taken for one) and INSTALL.md asks you to set; 2.45 or later is
+# better (before it, the setting also stops git commands run inside a .git folder).
+doctor_git() {
+  local v maj min
+  v="$(git --version 2>/dev/null | awk '{ print $3 }')"
+  maj="${v%%.*}"; min="${v#*.}"; min="${min%%.*}"
+  case "$maj$min" in ''|*[!0-9]*) warn "git version unknown ($(git --version 2>/dev/null || echo 'no git'))"; return ;; esac
+  if [ "$maj" -lt 2 ] || { [ "$maj" = 2 ] && [ "$min" -lt 38 ]; }; then
+    bad "git $v is older than 2.38: safe.bareRepository does nothing, so git may take a folder the agent shaped like a repository for one"
+    hint "$(install_hint git)$([ "$(uname -s)" != Darwin ] || echo ', then open a new terminal (git --version)')"
+  elif [ "$min" -lt 45 ] && [ "$maj" = 2 ]; then
+    warn "git $v works; 2.45 or later is recommended (INSTALL.md, Your own git)"; hint "$(install_hint git)"
+  else good "git $v"; fi
+}
+
 # doctor_sandboxed: this terminal is an agent's sandbox (Codex's workspace-write, for one): the
 # runner's socket is there but refuses with "permission denied". There the keychain also reads as
 # empty and GitHub is unreachable, so the other checks would report a missing token and a stopped VM.
@@ -346,6 +362,7 @@ doctor() {
   doctor_kit
   doctor_command
   doctor_tools
+  doctor_git
   doctor_docker || up=0
   doctor_compose "$repo"
   doctor_image "$up"

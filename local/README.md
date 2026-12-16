@@ -130,7 +130,9 @@ security add-generic-password -s ticket-to-pr -a <NAME> -w   # save each key onc
 
 It runs `scripts/check-live.sh` on the PR's code with the keys named in `.ticket-to-pr/secrets`, and posts the
 result to the PR. Use test keys with a spending cap: the PR's code runs with them. Its own cache volume
-(`tp-live-cache`) keeps the agent from leaving code that later runs with keys.
+(`tp-live-cache`) keeps the agent from leaving code that later runs with keys. This box holds the keys on an open network
+(no egress lock), so it gets a copy of the repo with only the PR's history and the default branch's: never your
+other branches, stash or tags the PR does not hold.
 
 ## Plan before code
 
@@ -152,6 +154,10 @@ ticket --> plan --> waits in backlog/plans/<id>/   (your checkout, gitignored; e
 
 `--approve` builds your edited plan and any `feedback.md`; the PR says the plan was reviewed. After a build the
 folder holds the plan, your feedback and `built.md`; running the ticket again plans it afresh.
+A plan folder holds only plain `*.md` files: before it reaches your checkout or a plan PR, the runner removes
+anything else the agent left there (a `conftest.py` or `notes_test.go` that your own tests would run, dotfiles, an
+agent instruction file such as `CLAUDE.md`) and says what it removed. A repo whose own config runs code in every
+markdown file (pytest `--doctest-glob='*.md'`, `--markdown-docs`) should leave `backlog/plans` out of it.
 
 | `plan:` in the ticket | What happens |
 |---|---|

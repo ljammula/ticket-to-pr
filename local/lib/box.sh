@@ -15,6 +15,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
+# term_text: stdin as text for the terminal: an agent's summary or a gate's log loses colour and
+# cursor codes (no_ansi's pattern, redbase.sh) and every control character but newline and tab, so it
+# cannot rewrite or hide what you read there.
+term_text() { LC_ALL=C sed $'s/\x1b\\[[0-9;?]*[ -/]*[@-~]//g' | LC_ALL=C tr -d '\000-\010\013-\037\177'; }
 
 need_docker() {
   # Prefer the runner's own colima VM (colima start ticket-to-pr), which shares $HOME. After a
@@ -212,6 +216,19 @@ box() {
   return $status
 }
 
+
+# base_fetch <dest repo> <src repo> <src ref> <dest ref> <base>: <src ref>'s history, fetched over git's
+# pack protocol (a plain clone of a local repo copies all its objects: other branches, the stash,
+# commits a reset dropped, such as an old .env, and a box would read them), and the tags <base>
+# holds, which a repo that versions from git tags (setuptools-scm, git describe) needs. No other
+# tag or branch, no reflog. Fails unless <base> came along.
+base_fetch() {
+  local tags
+  git -C "$1" fetch -q --no-tags "$2" "+$3:$4" && git -C "$1" cat-file -e "$5^{commit}" 2>/dev/null || return 1
+  tags="$(git -C "$2" tag --merged "$5" 2>/dev/null)" || return 1
+  [ -z "$tags" ] || printf '%s\n' "$tags" | sed 's#.*#+refs/tags/&:refs/tags/&#' | tr '\n' '\0' \
+    | xargs -0 git -C "$1" fetch -q --no-tags "$2"
+}
 
 keychain() { security find-generic-password -s ticket-to-pr -a "$1" -w 2>/dev/null; }
 

@@ -67,8 +67,13 @@ main_live() {
   local stamp run work net=bridge proj="" status=0
   stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-live-pr$pr"; work="$run/work"
   mkdir -p "$run/home"; chmod 700 "$run"
-  git clone -q --no-hardlinks "$repo" "$work"
-  git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*"
+  # The box holds keys on the open network: its copy of the repo is the PR's history and the default
+  # branch's only (base_fetch, box.sh), never your other branches, stash or dropped commits.
+  git init -q "$work"
+  if ! { base_fetch "$work" "$repo" "refs/remotes/origin/pr/$pr" "refs/remotes/origin/pr/$pr" "$sha" &&
+         git -C "$work" fetch -q --no-tags "$repo" "+refs/remotes/origin/$default:refs/remotes/origin/$default"; }; then
+    die "could not copy PR #$pr and origin/$default from $repo"
+  fi
   git -C "$work" checkout -q --detach "$sha"
   if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/compose.yml" 2>/dev/null; then
     git -C "$repo" show "origin/$default:.ticket-to-pr/compose.yml" > "$run/compose.yml"

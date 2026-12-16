@@ -58,6 +58,11 @@ gcase "an xfail marker is refused"                      1 "printf 'import pytest
 gcase "collect_ignore in conftest is refused"           1 "printf 'collect_ignore=[\"tests/test_a.py\"]\n' > conftest.py"
 gcase "pytest addopts in pyproject is refused"          1 "printf '[tool.pytest.ini_options]\naddopts=\"-k not test_a\"\n' >> pyproject.toml"
 gcase "a deleted Java test is refused"                  1 'git rm -q src/test/java/x/FooTest.java'
+# review 9: a path with a control character, such as a repository-shaped folder named with a newline.
+gcase "a folder named with a newline is refused"        1 "d=\"x\$(printf '\nq')\"; mkdir -p \"\$d/refs\" \"\$d/objects\"; echo 'ref: refs/heads/main' > \"\$d/HEAD\"; touch \"\$d/refs/k\" \"\$d/objects/k\""
+gcase "a file named with an escape is refused"          1 "echo x > \"a\$(printf '\033')[2Jb.txt\""
+has   "  says why" "$why" "a control character (a newline, an escape) in the name"
+gcase "a file named in Unicode is fine"                 0 "echo x > 'café.txt'"
 gcase "JUnit @Disabled is refused"                      1 "sed -i.o 's/@Test/@Disabled @Test/' src/test/java/x/FooTest.java && rm src/test/java/x/*.o"
 gcase "an emptied Go test passes (guard_warnings names it)" 0 "printf 'package pkg\nimport \"testing\"\nfunc TestF(t *testing.T){}\n' > pkg/f_test.go"
 # --- guard: more ways to drop a test ----------------------------------------------------------

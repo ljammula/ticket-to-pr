@@ -3,7 +3,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local
 # It fetches the kit (or updates it), and with --local on a Mac installs what the runner needs
 # (brew: colima docker docker-compose jq gh; the colima VM "ticket-to-pr"; docker's plugin folder for
-# compose), skipping anything already there, and colima and its VM when docker already answers.
+# compose), skipping anything already there, and colima and its VM when docker already answers; with
+# Docker Desktop installed but stopped it stops and asks you to start it (TICKET_TO_PR_COLIMA=1: a VM anyway).
 # Then it runs install.sh with the same options; the repo defaults to the current folder.
 # TICKET_TO_PR_HOME moves the kit (default ~/.ticket-to-pr); TICKET_TO_PR_REF picks a branch or tag.
 set -euo pipefail
@@ -39,7 +40,13 @@ if [ "$local_only" = 1 ] && [ "$(uname -s)" = Darwin ]; then
   command -v brew >/dev/null || die "Homebrew is needed for the local runner: see https://brew.sh"
   # A docker that already answers (Docker Desktop, OrbStack, a VM of yours) is used as it is: no colima.
   docker_ok=0; tools=(colima docker docker-compose jq gh)
-  if command -v docker >/dev/null && docker info >/dev/null 2>&1; then docker_ok=1; tools=(docker-compose jq gh); fi
+  if command -v docker >/dev/null && docker info >/dev/null 2>&1; then docker_ok=1; tools=(docker-compose jq gh)
+  elif [ ! -f "$HOME/.colima/ticket-to-pr/colima.yaml" ] && [ -z "${TICKET_TO_PR_COLIMA:-}" ] &&
+       { [ -d /Applications/Docker.app ] || [ -d "$HOME/Applications/Docker.app" ] ||
+         { command -v docker >/dev/null && docker context ls -q 2>/dev/null | grep -qx desktop-linux; }; }; then
+    # Docker Desktop is there but stopped: a second docker VM would only compete with it.
+    die "Docker Desktop is installed but not running: start it (open -a Docker), then run this again. To use a colima VM instead, run it again with TICKET_TO_PR_COLIMA=1"
+  fi
   missing=()
   for t in "${tools[@]}"; do
     brew list --formula "$t" >/dev/null 2>&1 || command -v "$t" >/dev/null || missing+=("$t")
@@ -57,8 +64,11 @@ if [ "$local_only" = 1 ] && [ "$(uname -s)" = Darwin ]; then
     fi
   fi
   if [ "$docker_ok" = 1 ]; then
-    [ -f "$HOME/.colima/ticket-to-pr/colima.yaml" ] \
-      || say "docker already answers (context $(docker context show 2>/dev/null || echo default)): no colima VM made; the runner uses it"
+    if [ ! -f "$HOME/.colima/ticket-to-pr/colima.yaml" ]; then
+      say "docker already answers (context $(docker context show 2>/dev/null || echo default)): no colima VM made; the runner uses it"
+      # The egress lock (an internal network and its proxy) is tested only on colima and native Linux.
+      case "$(docker context show 2>/dev/null)" in colima*) ;; *) say "untested with this docker (Docker Desktop, OrbStack...): check the network lock with  bash $kit/tests/egress-live.sh  (its last line should start \"0 failed\")" ;; esac
+    fi
   elif [ ! -f "$HOME/.colima/ticket-to-pr/colima.yaml" ]; then
     say "creating the runner's VM (colima start ticket-to-pr), a few minutes"
     colima start ticket-to-pr --cpu 4 --memory 4 --disk 60

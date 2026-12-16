@@ -148,19 +148,6 @@ checkout_tree() {
   [ ! -f "$ex" ] || { mkdir -p "$dir/.git/info" && cp "$ex" "$dir/.git/info/exclude"; }
 }
 
-# base_fetch <dest repo> <src repo> <src ref> <dest ref> <base>: <src ref>'s history, fetched over git's
-# pack protocol (a plain clone of a local repo copies all its objects: other branches, the stash,
-# commits a reset dropped, such as an old .env, and a box would read them), and the tags <base>
-# holds, which a repo that versions from git tags (setuptools-scm, git describe) needs. No other
-# tag or branch, no reflog. Fails unless <base> came along.
-base_fetch() {
-  local tags
-  git -C "$1" fetch -q --no-tags "$2" "+$3:$4" && git -C "$1" cat-file -e "$5^{commit}" 2>/dev/null || return 1
-  tags="$(git -C "$2" tag --merged "$5" 2>/dev/null)" || return 1
-  [ -z "$tags" ] || printf '%s\n' "$tags" | sed 's#.*#+refs/tags/&:refs/tags/&#' | tr '\n' '\0' \
-    | xargs -0 git -C "$1" fetch -q --no-tags "$2"
-}
-
 # worktree_tree <repo> <scratch index>: the tree a commit of <repo>'s working tree would hold
 # (git add -A): tracked changes and new files, never what git ignores. <repo>'s index is not touched.
 worktree_tree() {
@@ -278,9 +265,10 @@ git_home() {
     say "the box left a .git in the work folder that could not be removed: $(printf '%s\n' "${left:-$w/.git}" | head -1)"
     return 1
   fi
+  # An empty or odd name (a folder named with a newline splits into other names) fails, never skips.
   while IFS= read -r d; do
-    [ -z "$d" ] || head_copy "$w" "$d" \
-      || { say "the box left a folder git takes for a repository (HEAD with refs, objects or commondir) in the work folder: $w/$d"; return 1; }
+    { [ -n "$d" ] && head_copy "$w" "$d"; } \
+      || { say "the box left a folder git takes for a repository (HEAD with refs, objects or commondir) in the work folder: $w/$(printf '%s' "${d:-(a name with a newline)}" | term_text)"; return 1; }
   done < <(repo_names "$w" | repo_shaped)
 }
 
@@ -615,6 +603,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # checkout and not committed, for you to read and edit; --approve builds it. --plan-pr puts it in a draft PR instead,
   # for a coworker: then comments revise it and the plan-approved label builds it.
   local pdir="" reviewed=0 ppr="" purl="" approved=0 built=0 pbranch="ticket/$slug-plan" risky="" seen saved
+  local PLAN_DROPPED="$run/plan-dropped"   # what plain_tree took out of the plan folder (plan.sh), for the plan PR
   saved="$repo/$PLANS/$tid"
   if [ "$open_pr" = 1 ] && [ -n "$origin" ]; then
     IFS=$'\t' read -r ppr purl approved built < <(plan_pr "$work" "$pbranch") || true
@@ -744,7 +733,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     git -C "$work" reset -q
     if [ -n "$refused" ]; then
       why="guard"; retry="$run/guard-$attempt.log"
-      say "guard refused the change (attempt $attempt):"; sed 's/^/  /' "$retry" >&2
+      say "guard refused the change (attempt $attempt):"; term_text < "$retry" | sed 's/^/  /' >&2
     else
       rm -f "$run/guard-$attempt.log"
       # The gate judges a fresh checkout of exactly that tree, never the work folder (what git ignores
@@ -807,7 +796,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     "$tid" "$agent" "$([ "$gate_ok" = 1 ] && echo "${red_v/ok/pass}" || echo "fail:$why")" "$attempt" "$first" "$mins" "${red:-n/a}" "$secs" "${glogs:-none}" > "$run/result.tsv"
   if [ "$why" = no-change ]; then
     say "NO CHANGE $tid after ${mins} min: the agent changed no file, so there is no PR.$([ -s "$run/summary.md" ] && echo " Its summary (perhaps the answer to a question):")"
-    [ ! -s "$run/summary.md" ] || sed 's/^/  /' "$run/summary.md" >&2
+    [ ! -s "$run/summary.md" ] || term_text < "$run/summary.md" | sed 's/^/  /' >&2
     say "Work kept in $run"
     return 1
   fi
@@ -842,7 +831,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local head0; head0="$(git -C "$work" rev-parse HEAD)"
   if ! git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: $title" 2>"$run/commit.log" \
      || [ "$(git -C "$work" rev-parse HEAD)" = "$head0" ]; then
-    sed 's/^/  /' "$run/commit.log" >&2
+    term_text < "$run/commit.log" | sed 's/^/  /' >&2
     say "NOT DONE $tid after ${mins} min: git commit failed, nothing pushed$([ "$(git -C "$work" config --bool commit.gpgsign 2>/dev/null)" = true ] && echo " (commit.gpgsign is on: check your signer, e.g. git commit --allow-empty -m test in any repo)"). The change is staged in $work"
     return 1
   fi
@@ -966,9 +955,10 @@ gate_only() {  # gate_only <repo>
       ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
   else status=1; echo "Go modules could not be loaded; see $run/gomod.log" > "$run/gate.log"; fi
   run_cleanup
-  tail -25 "$run/gate.log" | grep -v '^TP-NOTE: ' >&2
+  # The gate ran the repo's code: its log reaches the terminal as plain text (term_text).
+  tail -25 "$run/gate.log" | grep -v '^TP-NOTE: ' | term_text >&2
   # What the stack gate skipped or did not judge (stacks/*/check.sh), wherever it is in the log.
-  grep '^TP-NOTE: ' "$run/gate.log" >&2 || true
+  grep '^TP-NOTE: ' "$run/gate.log" | term_text >&2 || true
   local infra=""; [ "$status" = 0 ] || infra="$(gate_infra "$status" "$run" 0)"
   if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm_tree "$run/work"
   else say "GATE FAILED in the box (exit $status${infra:+; not for the code: $infra}). Log and copy kept in $run"; fi

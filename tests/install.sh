@@ -363,6 +363,7 @@ exit 0
   printf '#!/bin/sh
 [ "$1" = info ] && [ ! -e "$HOME/docker-up" ] && exit 1
 [ "$1 $2" = "context show" ] && echo desktop-linux
+[ "$1 $2" = "context ls" ] && [ -e "$HOME/desktop-ctx" ] && echo desktop-linux
 exit 0
 ' > "$fd/docker"; }
 chmod +x "$fd"/*
@@ -373,6 +374,16 @@ hasnt "  colima neither installed nor started" "$(cat "$TMP/gd1/calls")" "colima
 out="$(gget "$TMP/gd2" /bin/bash "$fd")"
 has   "get.sh, Mac, no docker answers: colima looked for (installed if missing)" "$(cat "$TMP/gd2/calls")" "brew list --formula colima"
 has   "  and the runner's VM made" "$(cat "$TMP/gd2/calls")" "colima start ticket-to-pr"
+has   "get.sh, Mac, docker answers: untested, the network lock check named" "$(gget "$TMP/gd1" /bin/bash "$fd")" "tests/egress-live.sh"
+# review 9: Docker Desktop installed but stopped: no second VM, start Desktop (or ask for colima).
+mkdir -p "$TMP/gd3/Applications/Docker.app" "$TMP/gd4"; : > "$TMP/gd4/desktop-ctx"
+for h in gd3 gd4; do
+  out="$(gget "$TMP/$h" /bin/bash "$fd")"
+  has   "get.sh, Mac, Docker Desktop stopped ($h): start it" "$out" "Docker Desktop is installed but not running: start it (open -a Docker)"
+  hasnt "  no colima installed or VM made ($h)" "$(cat "$TMP/$h/calls" 2>/dev/null)" "colima"
+done
+out="$(TICKET_TO_PR_COLIMA=1 gget "$TMP/gd3" /bin/bash "$fd")"
+has   "get.sh, Mac, Docker Desktop stopped, TICKET_TO_PR_COLIMA=1: the VM is made" "$(cat "$TMP/gd3/calls")" "colima start ticket-to-pr"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

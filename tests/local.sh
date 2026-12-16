@@ -1173,5 +1173,46 @@ check "need_tools: no gh is fine with --no-pr" "$(nocmd gh need_tools 0; echo "e
 has   "doctor: gh not signed in is a blocker for PRs" "$( (gh() { return 1; }; DOC_FAIL=0; doctor_tools; echo "fails=$DOC_FAIL") 2>&1)" "gh is not signed in (gh auth status)"
 has   "doctor: no jq is a blocker" "$(nocmd jq doctor_tools)" "jq is not installed"
 
+# --- review 9: the plan folder keeps only markdown, and agent text reaches the terminal as plain text ---
+pm="$TMP/pm"; P="$pm/.agents/artifacts/t-1"; mkdir -p "$P/sub" "$P/.claude/commands" "$P/locked"
+echo '# Outline' > "$P/05-structure-outline.md"; echo kept > "$P/Notes.MD"; echo deep > "$P/sub/deep.md"; chmod +x "$P/sub/deep.md"
+printf 'package plans\nfunc init() {}\n' > "$P/notes_test.go"; echo 'import os' > "$P/conftest.py"; echo 'test()' > "$P/sub/x.test.js"
+echo hidden > "$P/.hidden.md"; echo cmd > "$P/.claude/commands/x.md"; echo obey > "$P/CLAUDE.md"; echo obey > "$P/sub/agents.md"
+echo nl > "$P/odd$(printf '\nname').md"; ln -s "$tn/home/.ssh/id_ed25519" "$P/locked/evil.md"; chmod 000 "$P/locked"
+out="$(PLAN_DROPPED="$pm/dropped"; plain_tree "$pm" .agents/artifacts/t-1 2>&1)"; st=$?
+check "plan folder: only plain markdown stays (any case, in sub-folders)" \
+  "$st|$(cd "$P" && find . -mindepth 1 | LC_ALL=C sort | paste -sd, -)" "0|./05-structure-outline.md,./Notes.MD,./locked,./sub,./sub/deep.md"
+check "plan folder: nothing executable" "$(find "$P" -type f -perm -100 | wc -l | tr -d ' ')" 0
+has   "plan folder: says what went" "$out" "held files that are not plain markdown, removed (your tests could run them): "
+has   "  the test files among them" "$out" "notes_test.go"
+check "plan folder: the dropped list, for the plan PR" "$(LC_ALL=C sort "$pm/dropped" | paste -sd, -)" ".claude,.hidden.md,CLAUDE.md,conftest.py,notes_test.go,sub/agents.md,sub/x.test.js"
+PLAN_DROPPED="$pm/dropped" plan_parts "$pm/parts" "$pm/t.md" backlog/T-1.md T-1 /dev/null ext "" 2>/dev/null
+has   "plan PR: names what was removed, as code" "$(cat "$pm/parts/note")" 'Removed from the plan folder, as not plain markdown: `'
+# The reviewer's repro (sec9): a Go test and a conftest.py in the plan reach no checkout.
+gp="$TMP/gp"; git init -q "$gp/work"; printf 'backlog/plans/\n' > "$gp/work/.gitignore"; git -C "$gp/work" add -A; git -C "$gp/work" commit -qm init
+mkdir -p "$gp/work/.agents/artifacts/t-001"; echo '# o' > "$gp/work/.agents/artifacts/t-001/05-structure-outline.md"
+printf 'package plans\nfunc init() {}\n' > "$gp/work/.agents/artifacts/t-001/notes_test.go"; echo x > "$gp/work/.agents/artifacts/t-001/conftest.py"
+plan_only "$gp/work" HEAD .agents/artifacts/t-001 2>/dev/null; st=$?
+save_plan "$gp/work" .agents/artifacts/t-001 "$gp/nonexist" "$gp/co/backlog/plans/T-001" 2>/dev/null
+check "plan_only and save_plan: the outline only reaches your checkout" "$st|$(cd "$gp/co/backlog/plans/T-001" && find . -mindepth 1 | paste -sd, -)" "0|./05-structure-outline.md"
+# term_text: colour, cursor moves, carriage returns and other control characters go; newline and tab stay.
+check "term_text: plain text for the terminal" "$(printf 'a\033[31mred\033[0m\033]0;title\007\r\033[2Kb\tc\nd\001\n' | term_text)" "$(printf 'ared]0;titleb\tc\nd')"
+sp="$TMP/sp"; mkdir -p "$sp/saved"; printf 'Plan \033[2J\033[Hhidden\n' > "$sp/saved/summary.md"
+out="$(cd "$TMP" && plan_next "$sp/saved" "$sp" "$sp/t.md" T-1 2>&1)"
+check "plan_next: the summary is shown without its escapes" "$(printf '%s' "$out" | LC_ALL=C tr -dc '\033' | wc -c | tr -d ' ')|$(printf '%s\n' "$out" | sed -n 2p)" "0|Plan hidden"
+# git_home: a folder git takes for a repository, named with a newline, fails rather than being skipped.
+nh="$TMP/nh"; git init -q "$nh/src"; echo a > "$nh/src/a"; git -C "$nh/src" add -A; git -C "$nh/src" commit -qm base
+mkdir -p "$nh/gd"; cp -R "$nh/src/.git/." "$nh/gd/"; rm -rf "$nh/src/.git"
+x="$nh/src/x"$'\n'; mkdir -p "$x/refs" "$x/objects"; echo 'ref: refs/heads/main' > "$x/HEAD"
+git_home "$nh/src" "$nh/gd" 2>/dev/null; st=$?
+check "git_home: a repository-shaped folder whose name ends in a newline fails" "$st" 1
+# doctor: git 2.38 is the least, 2.45 recommended.
+gv() { ( eval "git() { if [ \"\$1\" = --version ]; then echo 'git version $1'; else command git \"\$@\"; fi; }"; DOC_FAIL=0; doctor_git; echo "fails=$DOC_FAIL" ) 2>&1; }
+has   "doctor: git 2.37 is a blocker" "$(gv 2.37.1)" "older than 2.38"
+has   "  with the fix" "$(gv 2.37.1)" "→ "
+has   "doctor: Apple's git 2.39 works, 2.45 recommended" "$(gv '2.39.5 (Apple Git-154)')" "git 2.39.5 works; 2.45 or later is recommended"
+check "doctor: git 2.47 is fine" "$(gv 2.47.0 | tail -1)" "fails=0"
+has   "  and says so" "$(gv 2.47.0)" "git 2.47.0"
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

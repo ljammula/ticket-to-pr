@@ -179,6 +179,20 @@ has   "live.sh: a key's value in the log: the verdict only" "$out" "The log is n
 hasnt "  and not the value" "$out" "sk-live-0123456789abcdef"
 out="$(live 'assertion failed: 2 != 3')"
 has   "live.sh: no key in the log: its end is posted" "$out" "assertion failed: 2 != 3"
+# review 9: the box with the keys gets the PR's history and the default branch's, never your other
+# branches (an old .env on one) or their objects.
+git -C "$lv" checkout -q -b private; echo 'KEY=old' > "$lv/.env"; git -C "$lv" add -f .env; git -C "$lv" commit -qm env
+secret="$(git -C "$lv" rev-parse HEAD)"; git -C "$lv" checkout -q main
+out="$( ( . "$ROOT/local/live.sh"; set +e
+    need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
+    # shellcheck disable=SC2329  # called by main_live
+    box() { echo "refs: $(git -C "$2" for-each-ref --format='%(refname)' | paste -sd' ' -)"; echo "head: $(git -C "$2" rev-parse HEAD)"
+            git -C "$2" cat-file -e "$secret" 2>/dev/null && echo "private commit: there"; return 0; }
+    gh() { while [ $# -gt 0 ]; do [ "$1" != --body-file ] || cat "$2" >&3; shift; done; }
+    TP_HOME="$(mktemp -d "$TMP/lh.XXXXXX")" LIVE_KEY=sk-live-0123456789abcdef main_live --yes "$lv" 1 3>&1 >/dev/null 2>&1 ) )"
+has   "live.sh: the box's copy holds the PR and the default branch" "$out" "refs: refs/remotes/origin/main refs/remotes/origin/pr/1"
+has   "  checked out at the PR" "$out" "head: $(git -C "$lv" rev-parse origin/pr/1)"
+hasnt "  and not your other branch's commits" "$out" "private commit: there"
 
 # --- hints follow the OS: brew and colima on a Mac only -----------------------------------------------
 # shellcheck disable=SC2329  # called by the hints

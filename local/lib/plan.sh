@@ -11,9 +11,11 @@
 # gitignored, with built.md saying where the code went.
 # Sourced by run.sh, never run.
 
-# repo_shaped and repo_names (plain_tree's check) are guard.sh's: run.sh has sourced it already.
+# repo_shaped and repo_names (plain_tree's check) are guard.sh's, term_text box.sh's: run.sh has sourced both.
 # shellcheck source=local/lib/guard.sh
 declare -F repo_shaped >/dev/null || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/guard.sh"
+# shellcheck source=local/lib/box.sh
+declare -F term_text >/dev/null || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/box.sh"   # term_text
 
 PLAN_LABEL=plan-approved
 PLAN_MARK='<!-- ticket-to-pr'   # starts the runner's own comments, so they are never read as feedback
@@ -56,19 +58,41 @@ plan_waiting() {
 # hooks or fsmonitor there on your next git command), and the folder must really be inside <work>.
 # Fails when it is not, or when a folder in it (the plan folder too) is one git may take for a
 # repository (repo_shaped: HEAD with refs, objects or commondir), which a plan never needs (it is removed).
+# Then plan_md_only keeps only markdown.
 plain_tree() {
   local d="$1/$2" real top bad
   [ -e "$d" ] || [ -L "$d" ] || return 0
   real="$(cd "$d" 2>/dev/null && pwd -P)" && top="$(cd "$1" && pwd -P)" || real=""
   case "$real" in "$top"/*) ;; *) say "the plan folder $2 leads outside the work tree"; return 1 ;; esac
+  # Pre-order (\;): a folder the agent locked (chmod 000) is opened before find goes into it.
+  find "$d" -type d -exec chmod 755 {} \;
   find "$d" ! -type f ! -type d -exec rm -f {} +
   find "$d" -mindepth 1 -iname .git -prune -exec rm -rf {} +
+  # A name with a newline would split into other names in every list below (repo_shaped's too).
+  LC_ALL=C find "$d" -mindepth 1 -name "$(printf '*[\001-\037\177]*')" -prune -exec rm -rf {} +
   [ -z "$(find "$d" -mindepth 1 \( -iname .git -o ! -type f ! -type d \) -print | head -1)" ] \
     || { say "the plan folder $2 still holds a link or a .git"; return 1; }
   bad="$(repo_names "$1" "$2" | repo_shaped)"
-  [ -n "$bad" ] || return 0
-  printf '%s\n' "$bad" | while IFS= read -r real; do rm -rf "${1:?}/$real"; done
-  say "the plan folder $2 held a folder git takes for a repository (HEAD with refs, objects or commondir): $(printf '%s\n' "$bad" | head -1)"; return 1
+  if [ -n "$bad" ]; then
+    printf '%s\n' "$bad" | while IFS= read -r real; do [ -z "$real" ] || rm -rf "${1:?}/$real"; done
+    say "the plan folder $2 held a folder git takes for a repository (HEAD with refs, objects or commondir): $(printf '%s\n' "$bad" | head -1)"; return 1
+  fi
+  plan_md_only "$d" "$2"
+}
+
+# plan_md_only <folder> <name>: a plan is markdown, and it lands in your checkout (and a plan PR),
+# where your own go test ./..., pytest or jest would run a notes_test.go, conftest.py or x.test.js
+# the agent put there. So only plain *.md files stay (any case), never a dotfile or dot-folder, nor an
+# agent's instruction file (CLAUDE.md, AGENTS.md, GEMINI.md: your own agent would obey one there),
+# none executable. What goes is named on the terminal and in $PLAN_DROPPED (run.sh: the run folder).
+plan_md_only() {
+  local gone
+  gone="$(cd "$1" && find . -mindepth 1 \( -name '.*' -o ! -type d \( ! -iname '*.md' -o -iname claude.md \
+    -o -iname agents.md -o -iname agent.md -o -iname gemini.md \) \) -prune -print -exec rm -rf {} + | cut -c3- | term_text)"
+  find "$1" -type f -exec chmod 644 {} +
+  [ -n "$gone" ] || return 0
+  say "the plan folder $2 held files that are not plain markdown, removed (your tests could run them): $(printf '%s\n' "$gone" | head -10 | paste -sd, - | sed 's/,/, /g')"
+  [ -z "${PLAN_DROPPED:-}" ] || printf '%s\n' "$gone" >> "$PLAN_DROPPED"
 }
 
 save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout
@@ -124,7 +148,7 @@ plan_next() {
     dir="${1#"$2"/}/"; me="ticket-to-pr"
     t="$3"; [ "$(find_ticket "$2" "$4" 2>/dev/null)" != "$3" ] || t="$4"
   fi
-  [ ! -s "$1/summary.md" ] || { echo; cat "$1/summary.md"; } >&2
+  [ ! -s "$1/summary.md" ] || { echo; term_text < "$1/summary.md"; } >&2
   cat >&2 <<EOF
 
 Read and edit the plan: $dir
@@ -162,7 +186,7 @@ plan_only() {
   fi
   bad="$(printf '%s\n' "$bad" | grep -v "^$3/" | grep . || true)"
   git -C "$1" reset -q
-  [ -z "$bad" ] || { say "the planning session changed files outside $3: $bad"; return 1; }
+  [ -z "$bad" ] || { say "the planning session changed files outside $3: $(printf '%s' "$bad" | term_text)"; return 1; }
   [ -n "$(find "$1/$3" -name '*structure-outline*.md' 2>/dev/null)" ] || { say "the planning session wrote no outline in $3"; return 1; }
 }
 
@@ -224,7 +248,7 @@ ensure_plan_label() {  # ensure_plan_label <work>
 }
 
 plan_parts() {  # plan_parts <parts dir> <ticket> <in_repo> <tid> <summary> <agent> <risky>: see prbody.sh
-  local d="$1" ticket="$2" in_repo="$3" tid="$4" summary="$5" agent="$6" risky="$7"
+  local d="$1" ticket="$2" in_repo="$3" tid="$4" summary="$5" agent="$6" risky="$7" f
   mkdir -p "$d"
   if [ -n "$in_repo" ]; then echo "Plan for \`$in_repo\` · agent: $agent"
   else echo "Plan for a ticket not in the repo · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi > "$d/ticket"
@@ -237,5 +261,11 @@ plan_parts() {  # plan_parts <parts dir> <ticket> <in_repo> <tid> <summary> <age
     echo "- To build it: add the \`$PLAN_LABEL\` label, then run the ticket again. The code lands on this PR."
   } > "$d/summary"
   closes "$ticket" > "$d/closes"
-  [ -z "$risky" ] || echo "Needs review because: $(echo "$risky" | paste -sd, - | sed 's/,/, /g')." > "$d/note"
+  {
+    [ -z "$risky" ] || echo "Needs review because: $(echo "$risky" | paste -sd, - | sed 's/,/, /g')."
+      # Names the agent chose: each as inline code (code_span, prbody.sh), so none is HTML or a mention.
+    [ ! -s "${PLAN_DROPPED:-}" ] || echo "Removed from the plan folder, as not plain markdown: $(head -10 "$PLAN_DROPPED" \
+      | while IFS= read -r f; do code_span "$f"; echo; done | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')."
+  } > "$d/note"
+  [ -s "$d/note" ] || rm -f "$d/note"
 }

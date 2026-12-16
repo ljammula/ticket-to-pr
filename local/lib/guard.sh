@@ -72,6 +72,11 @@ guard() {
   changed="$(git -C "$work" diff --cached --no-renames --name-only "$base")"
   [ -n "$(printf '%s\n' "$changed" | grep -v -e '^$' ${pdir:+-e "^$pdir/"} || true)" ] \
     || { say "the agent made no change${pdir:+ outside the plan}"; return 1; }
+  # A control character (a newline, an escape) in a path: every list of names here, and the host's
+  # checks after it (repo_shaped, git_home), would read it as other paths. git quotes such a path.
+  if [ "$(git -C "$work" diff --cached --no-renames --name-only -z "$base" | LC_ALL=C tr -dc '\001-\037\177' | wc -c | tr -d ' ')" != 0 ]; then
+    say "the agent added paths with a control character (a newline, an escape) in the name: $(git -C "$work" -c core.quotePath=true diff --cached --no-renames --name-only "$base" | grep '^"' | head -3 | paste -sd, -)"; return 1
+  fi
   bad="$(printf '%s\n' "$changed" | grep -E "$PROTECTED|$GIT_META" || true)"
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
   # A test file, or code in a test folder, deleted: refused unless every test it held was added to

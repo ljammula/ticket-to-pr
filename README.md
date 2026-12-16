@@ -30,11 +30,15 @@ From the repo you want to use it in:
 curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local
 ```
 
-Leave out `--local` for GitHub Actions. On a Mac it also installs colima, docker, docker-compose, jq and gh if
-missing, and creates the runner's VM (and `~/.docker/config.json`, if you have none, so docker finds Homebrew's
-compose; with one, it prints the line to add). With `--local` the kit stays in `.ticket-to-pr/kit/` (ignored
-through `.git/info/exclude`; nothing is committed, no install PR; a git worktree of the repo uses the main
-checkout's); `--commit` puts it in the repo to share, as Actions does. A run that opens PRs stops at the start
+Leave out `--local` for GitHub Actions. On a Mac it also installs docker-compose, jq and gh if missing, and
+`~/.docker/config.json` if you have none, so docker finds Homebrew's compose (with one, it prints the line to add).
+When no docker answers it installs colima and docker and creates the runner's VM (`colima start ticket-to-pr`),
+except that an installed but stopped Docker Desktop stops it: start Desktop and run it again
+(`TICKET_TO_PR_COLIMA=1` makes the VM anyway). A docker that answers (Docker Desktop, OrbStack) is used as it is,
+untested: check the network lock there with `bash ~/.ticket-to-pr/tests/egress-live.sh`. Once the runner's VM
+exists, runs use it whenever `DOCKER_HOST` is unset, even if another docker answers. With `--local` the kit
+stays in `.ticket-to-pr/kit/` (ignored through `.git/info/exclude`; nothing is committed, no install PR; a git
+worktree of the repo uses the main checkout's); `--commit` puts it in the repo to share, as Actions does. A run that opens PRs stops at the start
 unless `gh` is signed in (`gh auth login`).
 
 **On Linux** `get.sh --local` installs nothing for you: have Docker 26 or later with the compose plugin
