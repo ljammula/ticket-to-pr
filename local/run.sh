@@ -1079,7 +1079,7 @@ gate_tree() {
   [ -z "$kit" ] || { kit_copy "$kit" "$run/work"; kroot="${kit%/"$LOCAL_KIT"}"; }
   # A local kit's settings are ignored with the rest of .ticket-to-pr/: your checkout's copy, as a ticket takes it.
   for f in compose.yml allow-hosts env; do
-    [ -e "$run/work/.ticket-to-pr/$f" ] || [ ! -f "$kroot/.ticket-to-pr/$f" ] || { mkdir -p "$run/work/.ticket-to-pr"; cp "$kroot/.ticket-to-pr/$f" "$run/work/.ticket-to-pr/$f"; }
+    [ -e "$run/work/.ticket-to-pr/$f" ] || [ -L "$kroot/.ticket-to-pr/$f" ] || [ ! -f "$kroot/.ticket-to-pr/$f" ] || { mkdir -p "$run/work/.ticket-to-pr"; cp "$kroot/.ticket-to-pr/$f" "$run/work/.ticket-to-pr/$f"; }
   done
   # What the runner copied in is not a change: ignored, so with nothing changed the gate judges everything.
   mkdir -p "$run/work/.git/info"

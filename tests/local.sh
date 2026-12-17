@@ -562,8 +562,12 @@ printf '# Team rules via CLAUDE.md\n' > "$sr2/CLAUDE.md"; ln -s CLAUDE.md "$sr2/
 printf 'test:\n\ttrue\n' > "$sr2/Makefile"; touch "$sr2/go.mod"; git -C "$sr2" add -A; git -C "$sr2" commit -qm init
 "$ROOT/install.sh" --local --review none "$sr2" >/dev/null 2>&1
 k2="$(kit_dir "$sr2")"; w2="$TMP/lk-sym-work"; git clone -q "$sr2" "$w2"; b2="$(git -C "$w2" rev-parse HEAD)"
+# A local kit's settings are copied, never followed: a linked env would carry what it points at into the boxes.
+mkdir -p "$sr2/.ticket-to-pr"; echo 'GH_TOKEN=x' > "$TMP/lk-sym-host.env"; ln -s "$TMP/lk-sym-host.env" "$sr2/.ticket-to-pr/env"
 kit_in "$k2" "$sr2" "$w2" "$b2"
 check "symlinked folders: the skill is there for the agent" "$([ -f "$w2/.claude/skills/tdd/SKILL.md" ] && echo yes)" "yes"
+check "local kit settings: a linked env is not copied in" "$([ -e "$w2/.ticket-to-pr/env" ] && echo copied)" ""
+rm "$sr2/.ticket-to-pr/env"
 a2="$(cat "$w2/AGENTS.md")"
 has   "AGENTS.md symlink: the agent gets the repo's rules it points to" "$a2" "# Team rules via CLAUDE.md"
 check "AGENTS.md symlink: no stub heading in the middle" "$(grep -c '^# AGENTS.md$' "$w2/AGENTS.md")" "0"
@@ -1412,6 +1416,13 @@ check "gate-only: passes, the gate run on the would-be commit with the kit and c
   "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|gate|new||compose|A  new.py"
 rm -f "$lr/new.py"; : > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
 check "gate-only: nothing changed, so git sees no change (the kit's files are not one)" "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f6)" "0|"
+# Your checkout's settings are copied, never followed: a linked env would carry its target into the box.
+echo 'GH_TOKEN=x' > "$TMP/go-host.env"; ln -s "$TMP/go-host.env" "$lr/.ticket-to-pr/env"
+# shellcheck disable=SC2329  # called by gate_only
+box() { echo "$1|$([ -e "$2/.ticket-to-pr/env" ] && echo env)" >> "$dk/box"; }
+: > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
+check "gate-only: a linked .ticket-to-pr/env is not copied in" "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2)" "0|"
+rm "$lr/.ticket-to-pr/env"
 # Its checkout is what a ticket's clone would hold: HEAD's history and the tags in it, no other branch or tag.
 git -C "$lr" tag -a -m v gate-v1 HEAD; gside="$(git -C "$lr" commit-tree 'HEAD^{tree}' -p HEAD -m side)"
 git -C "$lr" update-ref refs/heads/side "$gside"; git -C "$lr" tag side-v1 "$gside"

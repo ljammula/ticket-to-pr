@@ -79,7 +79,7 @@ kit_in() {
   done < <(kit_list "$kit")
   [ -z "$only" ] || return 0
   for rel in "${SETTINGS[@]}"; do
-    tracked "$work" "$base" "$rel" || [ ! -f "$repo/$rel" ] || { clear_path "$work" "$rel"; cp "$repo/$rel" "$work/$rel"; add_ex "/$rel"; }
+    tracked "$work" "$base" "$rel" || [ -L "$repo/$rel" ] || [ ! -f "$repo/$rel" ] || { clear_path "$work" "$rel"; cp "$repo/$rel" "$work/$rel"; add_ex "/$rel"; }
   done
 }
 
