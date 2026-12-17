@@ -74,9 +74,11 @@ doctor` prints the same steps.
 2. From the repo: `ticket-to-pr T-001`. On Actions: **Actions > Ticket to PR > Run workflow**, or
    `gh workflow run ticket.yml -f ticket=backlog/T-001-short-name.md -f agent=claude`.
 3. Review the PR. It opens as a draft: mark it ready for review once you have read it (`gh pr ready <n>`, as the
-   `DONE` line says), so the repo's CI that holds secrets runs the agent's code only after that. A draft holds back
-   `pull_request` jobs only: a job `on: push` with no branch filter still runs on the pushed `ticket/*` branch, so
-   filter it (`branches: [main]`; [CI and drafts](local/README.md#ci-and-drafts)). `TP_PR_READY=1`
+   `DONE` line says). GitHub runs `pull_request` (and `pull_request_target`) jobs on a draft too: a draft holds back
+   only jobs that check for one (`if: github.event.pull_request.draft == false`), as the kit's workflows do. Give
+   the repo's own CI jobs that hold secrets that condition (`ticket-to-pr doctor` and `--gate-only` name workflows
+   that lack it), and a branch filter to its `on: push` jobs (`branches: [main]`): the run pushes a
+   `ticket/<slug>-<agent>-<stamp>` branch. See [CI and drafts](local/README.md#ci-and-drafts). `TP_PR_READY=1`
    opens it ready instead, for a repo whose CI holds no secrets and runs nothing on the open network.
 
 Options: `--agent claude|codex|copilot|opencode|external` (default `claude`, or `TP_AGENT`; `opencode` runs on a

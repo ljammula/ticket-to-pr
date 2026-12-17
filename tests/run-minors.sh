@@ -464,5 +464,12 @@ docker() { [ "$1 $2" != "image inspect" ] || { echo; return 1; }; }
 has   "doctor: a missing image (Docker 29) is not built" "$(TP_CA_DIR="$TMP/noca" doctor_image 2>&1)" "is not built: the next run builds it"
 unset -f docker
 
+# --- review 13: a log the box or git wrote reaches the terminal only through term_text --------------
+# shellcheck disable=SC2016  # the patterns are run.sh's text, not this shell's
+hasnt "run.sh: no log is printed raw (cat ... >&2)" "$(grep -nE 'cat "\$run/[A-Za-z.-]+\.log" >&2' "$ROOT/local/run.sh")" "log"
+# A symlinked backlog/ (ops13 sl) is the repo's own: the run start checks only the saved plan's folder.
+# shellcheck disable=SC2016
+hasnt "run.sh: the run start does not check backlog/plans" "$(grep -n 'plan_dest_ok "\$repo' "$ROOT/local/run.sh")" "OLD_PLANS"
+
 echo; echo "$fails failed"
 [ "$fails" = 0 ]

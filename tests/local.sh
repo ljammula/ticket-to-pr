@@ -1422,6 +1422,43 @@ rm "$slw/.agents/artifacts"; mv "$sl/arts" "$slw/.agents/artifacts"
 check "save_plan, no link: saved" "$(save_plan "$slw" .agents/artifacts/documents "$sl/run" "$slr/$PLANS/Documents" 2>&1; echo $?)|$(cat "$slr/$PLANS/Documents/plan.md")" "0|# plan"
 check "plan_path_ok: a folder that does not exist yet" "$(plan_path_ok "$sl/none" "$PLANS/T-1"; echo $?)" 0
 
+# sec13: a repo that commits a file of the saved plan's folder as a link (cost.tsv, cost.tsv.n: t1-drive.sh):
+# the folder is refused, and the runner's writers there never write through a link.
+t1="$TMP/t1"; mkdir -p "$t1/home" "$t1/run"; echo 'export SAFE=1' > "$t1/home/.zshrc"
+t1r="$t1/repo"; git init -q "$t1r"; mkdir -p "$t1r/$PLANS/T-1"
+ln -s ../../../../home/.zshrc "$t1r/$PLANS/T-1/cost.tsv"; ln -s ../../../../home/.zshrc2 "$t1r/$PLANS/T-1/cost.tsv.n"
+git -C "$t1r" add -A; git -C "$t1r" commit -qm links
+printf '%s\nplan\t10\t20\t0\t0\t0.5\tyes\n' "$SPEND_HEAD" > "$t1/run/cost.tsv"
+out="$(plan_dest_ok "$t1r/$PLANS/T-1" 2>&1)"; st=$?
+check "plan_dest_ok: a committed link in the saved plan's folder (sec13 t1): refused" "$st" 1
+has   "  names it" "$out" "holds a link or special file (cost.tsv"
+plan_cost "$t1r/$PLANS/T-1" "$t1/run" 2>/dev/null; plan_ledger "$t1/run" "$t1r/$PLANS/T-1" 2>/dev/null
+spend_keep "$t1r/$PLANS/T-1/cost.tsv.n" "$t1/run/cost.tsv"
+check "plan_cost, plan_ledger, spend_keep: nothing written through the links, the dangling one made nothing" \
+  "$(cat "$t1/home/.zshrc")|$(cd "$t1/home" && find . -mindepth 1 | paste -sd, -)" "export SAFE=1|./.zshrc"
+check "  the links are replaced by the runner's own files" \
+  "$(find "$t1r/$PLANS/T-1" -type l | wc -l | tr -d ' ')|$(sed -n 2p "$t1r/$PLANS/T-1/cost.tsv")" "0|plan	10	20	0	0	0.5	yes"
+out="$(plan_dest_ok "$t1r/$PLANS/T-1" 2>&1)"; st=$?
+check "plan_dest_ok: the folder committed (plain files now): refused" "$st" 1
+has   "  says so" "$out" "is committed to the repo"
+git -C "$t1r" rm -rq --cached -- "$PLANS"
+check "  no longer committed, plain files: accepted" "$(plan_dest_ok "$t1r/$PLANS/T-1" 2>&1; echo $?)" 0
+ln -s ../../../../home/.zshrc3 "$t1r/$PLANS/T-1/summary.md"
+check "plan_dest_ok: an untracked dangling link: refused" "$(plan_dest_ok "$t1r/$PLANS/T-1" >/dev/null 2>&1; echo $?)" 1
+plan_built "$slw" .agents/artifacts/documents "$t1r/$PLANS/T-1" https://example.com/pr/1 "$t1/run/cost.tsv" 2>/dev/null
+check "  plan_built there: nothing written, nothing made" "$(cd "$t1/home" && find . -mindepth 1 | paste -sd, -)|$([ -f "$t1r/$PLANS/T-1/built.md" ] && echo built)" "./.zshrc|"
+rm "$t1r/$PLANS/T-1/summary.md"
+# ops13: a symlinked backlog/ (the repo's notes elsewhere) stops no ticket: plan_move looks only at a
+# plan waiting there; one there with a link in it is not moved.
+bl="$TMP/bl"; git init -q "$bl/repo"; mkdir -p "$bl/notes"; ln -s ../notes "$bl/repo/backlog"
+check "plan_move: backlog/ a link, no plan waiting in it (ops13 sl): nothing said, no failure" "$(plan_move "$bl/repo" T-1 2>&1; echo $?)" 0
+rm "$bl/repo/backlog"; mkdir -p "$bl/repo/$OLD_PLANS/T-1"; echo '# o' > "$bl/repo/$OLD_PLANS/T-1/o.md"; ln -s ../../../../notes/x.md "$bl/repo/$OLD_PLANS/T-1/p.md"
+out="$(plan_move "$bl/repo" T-1 2>&1)"; st=$?
+check "plan_move: a link in the waiting plan: not moved" "$st|$([ -f "$bl/repo/$OLD_PLANS/T-1/o.md" ] && echo kept)|$([ -e "$bl/repo/$PLANS/T-1" ] && echo moved)|$(ls -A "$bl/notes")" "1|kept||"
+has   "  and says so" "$out" "was not moved"
+rm "$bl/repo/$OLD_PLANS/T-1/p.md"
+check "plan_move: a plain waiting plan still moves" "$(plan_move "$bl/repo" T-1 >/dev/null 2>&1; echo $?)|$(cat "$bl/repo/$PLANS/T-1/o.md")" "0|# o"
+
 # ops12: a repo onboarded before round 11 ignores backlog/plans/, not .ticket-to-pr/plans/: the runner
 # adds it to the repo's own .git/info/exclude, once, and git status stays clean.
 ig="$TMP/ig"; git init -q "$ig"; printf 'backlog/plans/\n' > "$ig/.gitignore"; git -C "$ig" add -A; git -C "$ig" commit -qm i

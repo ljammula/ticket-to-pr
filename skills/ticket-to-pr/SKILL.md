@@ -41,7 +41,7 @@ Read the last lines of the output. Reply with one line per ticket, then what the
 
 | Line starts with | Tell the user |
 |---|---|
-| `DONE` | The PR link, and that it is a draft: after reading it they mark it ready (`gh pr ready <n>` or its Ready for review button), which starts the repo's CI with its secrets; a job `on: push` with no branch filter runs on the pushed `ticket/*` branch even before that. `(ready for review)` instead when `TP_PR_READY=1`. Reviewing and merging it is theirs. |
+| `DONE` | The PR link, and that it is a draft: after reading it they mark it ready (`gh pr ready <n>` or its Ready for review button). A draft holds back only CI jobs that check for one (`github.event.pull_request.draft == false`, as the kit's workflows do): the repo's own `pull_request` jobs without that check, and `on: push` jobs with no branch filter, run the agent's code as soon as its `ticket/<slug>-<agent>-<stamp>` branch is pushed. `(ready for review)` instead when `TP_PR_READY=1`. Reviewing and merging it is theirs. |
 | `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | The plan, in the chat: see [Review a plan](#review-a-plan). |
 | `PLANNED` | A draft PR holds the plan for a coworker. Comments there revise it; the `plan-approved` label builds it on the next run. |
 | `NOT DONE` | The reason, and the run folder it names. For a failed gate, show the end of `gate.log` there. Ask whether to change the ticket and rerun, or leave it. |

@@ -72,12 +72,28 @@ plan_path_ok() {
   done
 }
 
-# plan_dest_ok <dest>: plan_path_ok for a plan's folder in a checkout, <top>/.ticket-to-pr/plans/<tid>.
+# plan_plain <top> <rel>: what the runner keeps in your checkout's <rel> (a saved plan folder) is its
+# own: no entry in it is a link or anything but a plain file or folder (the runner writes cost.tsv and
+# more there), and none is tracked by git (a committed plan folder is the repo's, not the runner's).
+plan_plain() {
+  local d="$1/$2" odd
+  [ -e "$d" ] || [ -L "$d" ] || return 0
+  odd="$(find "$d" ! -type f ! -type d -print 2>/dev/null | head -1)"
+  [ -z "$odd" ] || { say "$2 in $1 holds a link or special file ($(printf '%s\n' "${odd#"$d"/}" | term_text)): the runner writes there, so it would write through it. Remove it and run again"; return 1; }
+  [ -z "$(git -C "$1" ls-files -- "$2" 2>/dev/null | head -1)" ] \
+    || { say "$2 in $1 is committed to the repo: the runner keeps its own (uncommitted) plans there. Check out your default branch, or git rm -r --cached it, and run again"; return 1; }
+}
+
+# plan_dest_ok <dest>: plan_path_ok and plan_plain for a plan's folder in a checkout, <top>/.ticket-to-pr/plans/<tid>.
 plan_dest_ok() {
   local top="${1%/"$PLANS"/*}"
   [ "$top" != "$1" ] || top="$(dirname "$1")"
-  plan_path_ok "$top" "${1#"$top"/}"
+  plan_path_ok "$top" "${1#"$top"/}" && plan_plain "$top" "${1#"$top"/}"
 }
+
+# plan_put <src> <dest>: <src> (a file the runner made in <dest>'s folder) becomes <dest>. Whatever was
+# at <dest> goes first: > or cp onto a link writes where it points, and mv onto a link to a folder moves into it.
+plan_put() { rm -rf "$2" && mv "$1" "$2"; }
 
 # plan_ignored <repo>: a repo onboarded before plans moved to .ticket-to-pr/plans/ may not ignore it,
 # and a waiting plan would show in git status (and could be committed): add it to the repo's own
@@ -95,12 +111,13 @@ plan_ignored() {
 # zero-width space before its last character: it reads the same, but no doctest prompt is left to run
 # (Python reads a lone carriage return as a line break, so ">>>" is broken wherever it stands).
 plan_defuse() {
-  local f
+  local f t
   [ -d "$1" ] || return 0
   find "$1" -type f -iname '*.md' | while IFS= read -r f; do
     LC_ALL=C grep -qE '>>>|^[[:space:]]*\.\.\.' "$f" || continue
+    t="$(mktemp "$f.XXXXXX")" || continue
     LC_ALL=C awk -v z="$(printf '\342\200\213')" '{ gsub(/>>>/, ">>" z ">") }
-      match($0, /^[ \t]*\.\.\./) { $0 = substr($0, 1, RLENGTH - 1) z substr($0, RLENGTH) } 1' "$f" > "$f.n" && mv "$f.n" "$f"
+      match($0, /^[ \t]*\.\.\./) { $0 = substr($0, 1, RLENGTH - 1) z substr($0, RLENGTH) } 1' "$f" > "$t" && chmod 644 "$t" && plan_put "$t" "$f"
   done
 }
 
@@ -115,7 +132,10 @@ plan_waiting() {
 # plan_move <repo> <tid>: a plan waiting in the old backlog/plans/<tid> moves to .ticket-to-pr/plans/<tid>,
 # where a test runner never collects it.
 plan_move() {
-  plan_path_ok "$1" "$PLANS/$2" "$OLD_PLANS/$2" || return 1
+  # Only when there is one: a repo's own backlog/ may be a link, and that is no reason to stop.
+  [ -e "$1/$OLD_PLANS/$2" ] || [ -L "$1/$OLD_PLANS/$2" ] || return 0
+  { plan_path_ok "$1" "$PLANS/$2" "$OLD_PLANS/$2" && plan_plain "$1" "$OLD_PLANS/$2"; } \
+    || { say "the plan in $OLD_PLANS/$2 was not moved (see above)"; return 1; }
   if plan_waiting "$1" "$2" "$OLD_PLANS" && ! plan_waiting "$1" "$2"; then
     mkdir -p "$1/$PLANS" && rm -rf "${1:?}/$PLANS/$2" && mv "$1/$OLD_PLANS/$2" "$1/$PLANS/$2" &&
       plan_defuse "$1/$PLANS/$2" && say "moved the plan waiting in $OLD_PLANS/$2 to $PLANS/$2 (a test runner that reads markdown skips it there)"
@@ -186,8 +206,8 @@ save_plan() {
   plain_tree "$1" "$2" || return 1
   keep="$(mktemp -d)"; plan_cost "$4" "$3" "$keep/cost.tsv"
   rm -rf "$4"; mkdir -p "$(dirname "$4")"; cp -R "$1/$2" "$4"
-  if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$4/summary.md"; fi
-  [ ! -f "$keep/cost.tsv" ] || mv "$keep/cost.tsv" "$4/cost.tsv"; rm -rf "$keep"
+  if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$keep/summary.md" && plan_put "$keep/summary.md" "$4/summary.md"; fi
+  [ ! -f "$keep/cost.tsv" ] || plan_put "$keep/cost.tsv" "$4/cost.tsv"; rm -rf "$keep"
 }
 
 # plan_cost <saved> <run> [<out>]: the planning sessions' spend (local/lib/spend.sh): <saved>/cost.tsv's
@@ -195,18 +215,20 @@ save_plan() {
 # (default <saved>/cost.tsv). A build of the plan starts its own cost.tsv from it (spend_seed).
 plan_cost() {
   local out="${3:-$1/cost.tsv}" old=()
-  [ -f "$1/built.md" ] || [ ! -f "$1/cost.tsv" ] || { old=("$out.old"); cp "$1/cost.tsv" "$out.old"; }
+  # The earlier spend is read from a copy outside the plan folder, and a link is never read.
+  [ -f "$1/built.md" ] || [ ! -f "$1/cost.tsv" ] || [ -L "$1/cost.tsv" ] || { old=("$(mktemp)"); cp "$1/cost.tsv" "${old[0]}"; }
   mkdir -p "$(dirname "$out")"
   [ -z "$(spend_sessions ${old[@]+"${old[@]}"} "$2/cost.tsv")" ] || spend_keep "$out" ${old[@]+"${old[@]}"} "$2/cost.tsv"
-  rm -f "$out.old"
+  rm -f ${old[@]+"${old[@]}"}
 }
 
 # plan_ledger <run> <saved>: after each build session of a saved plan, the ticket's spend so far (the
 # plan's, earlier attempts' and this run's) goes back to <saved>/cost.tsv, so a rerun after NOT DONE
 # starts from all of it (spend_seed), not from the plan's alone.
 plan_ledger() {
+  local t
   [ -f "$1/cost.tsv" ] || return 0
-  mkdir -p "$2" && cp "$1/cost.tsv" "$2/cost.tsv.n" && mv "$2/cost.tsv.n" "$2/cost.tsv"
+  mkdir -p "$2" && t="$(mktemp "$2/cost.tsv.XXXXXX")" && cp "$1/cost.tsv" "$t" && chmod 644 "$t" && plan_put "$t" "$2/cost.tsv"
 }
 
 # plan_out <work> <tid> <plan dir>: move the agent's plan to .ticket-to-pr/plans/<tid> and stage it there.
@@ -231,9 +253,11 @@ plan_built() {
   { plan_dest_ok "$3" && plain_tree "$1" "$2"; } || { say "the built plan was not saved in $3"; return 0; }
   tmp="$(mktemp -d)"
   cp -R "$1/$2" "$tmp/plan"
-  for f in "$3"/feedback*.md "$3/summary.md" "${5:-}"; do [ ! -f "$f" ] || cp "$f" "$tmp/plan/"; done
+  for f in "$3"/feedback*.md "$3/summary.md" "${5:-}"; do
+    [ ! -f "$f" ] || [ -L "$f" ] || { rm -rf "$tmp/plan/${f##*/}"; cp "$f" "$tmp/plan/"; }
+  done
+  rm -rf "$tmp/plan/built.md"; printf 'Built: %s\n' "$4" > "$tmp/plan/built.md"
   rm -rf "$3"; mkdir -p "$(dirname "$3")"; mv "$tmp/plan" "$3"; rmdir "$tmp"
-  printf 'Built: %s\n' "$4" > "$3/built.md"
 }
 
 plan_note() {  # plan_note <plan pr> <reviewed>: the build PR's line about its plan
