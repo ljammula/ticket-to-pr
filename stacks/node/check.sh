@@ -6,6 +6,9 @@
 # change's to fix (an agent made to fix them rewrites code nobody asked it to touch).
 set -euo pipefail
 cd "$(dirname "$0")/.."   # point this at the package folder in a monorepo
+# A name git prints is read as a path here: quoted past ASCII (core.quotePath, git's default and the
+# runner's), it names no file, and lint and the test checks would skip it. -c beats GIT_CONFIG_*.
+git() { env git -c core.quotePath=false "$@"; }   # env, not command: bash 3.2 exits on a failed `command` its caller tests
 
 # The change's base: LINT_BASE (the runner sets HEAD: in its box the change is not committed), else
 # where HEAD left the default branch. With no base, lint judges the whole repo.
@@ -223,8 +226,9 @@ test_report() {
 # of the same name): paired one to one, the pairing printed as a "TP-NOTE: " line; if the only match is
 # skipped, it is lost. Unpaired, it is lost where a renamed copy could hide, whatever its new title: a
 # changed file with no result for its title defines it, a new test in a changed file is skipped or todo,
-# or a changed file defines a test new there that gave no result (the runner never runs it). Otherwise
-# it was deleted, which is not owed, with a TP-NOTE.
+# or a changed file defines a test new there that gave no result (the runner never runs it), unless it
+# is another runner's file the run did not collect (a Playwright or Cypress spec, node:test). Otherwise
+# it was deleted, which is not owed, with a TP-NOTE that names such files.
 tests_lost() {
   # shellcheck disable=SC2016  # JavaScript
   node -e 'const fs = require("fs"), path = require("path")
@@ -271,8 +275,17 @@ tests_lost() {
     const skipped = fresh.filter(([, n]) => n.status !== "passed" && n.status !== "failed").map(([nk]) => nk)
     const named = (f, x) => { const re = new RegExp("^" + unq(x).split(/\$\{[^}]*\}/).map(esc).join(".*") + "$")   // ${} matches any text
       return [...now.values()].some(n => n.file === f && re.test(n.title)) }
-    const unrun = js.filter(f => { const old = titles(path.join(process.argv[3], f))
-      return titles(f).some(x => !old.includes(x) && !named(f, x)) })
+    // a test file of another runner (a Playwright or Cypress spec, node:test) that gave no result: the gate
+    // never runs those, so its new tests are not unrun, but a gone test could hide there: a TP-NOTE names it
+    const fw = f => { let src = ""; try { src = fs.readFileSync(f, "utf8") } catch (e) {}
+      if (/(from|require|import)\s*\(?\s*["\x27](vitest|@jest\/globals)["\x27]/.test(src)) return null
+      const m = src.match(/(from|require|import)\s*\(?\s*["\x27](@playwright\/[\w-]+|playwright\/test|cypress|node:test)["\x27]/)
+      return m ? m[2] : /\.cy\.[cm]?[jt]sx?$/.test(f) ? "cypress" : null }
+    const unrun = [], others = []
+    for (const f of js) { const old = titles(path.join(process.argv[3], f))
+      if (!titles(f).some(x => !old.includes(x) && !named(f, x))) continue
+      const o = [...now.values()].some(n => n.file === f) ? null : fw(f)
+      if (o) others.push(f + " (" + o + ")"); else unrun.push(f) }
     for (const pass of [true, false]) for (const [k, t] of gone) {
       if (moved.has(k)) continue
       let best = null
@@ -295,7 +308,8 @@ tests_lost() {
       // unpaired, it counts as deleted only where no renamed copy of it could be hiding
       else if (gn && skipped.length) what = "is gone, no new passing test stands in for it by title or file name, and " + some(skipped, ", new with the change, is skipped (skip or todo)", ", new with the change, are skipped (skip or todo)") + ": a renamed test can hide behind a skip"
       else if (gn && unrun.length) what = "is gone, no new passing test stands in for it by title or file name, and " + some(unrun, ", which the change adds or edits, gives", ", which the change adds or edits, give") + " no test result for a test it adds: the test runner does not run it there, where a renamed test can hide"
-      else if (gn) console.log("TP-NOTE: " + k + " passes on the base and is gone with this change, and no new test stands in for it: taken as deleted")
+      else if (gn) console.log("TP-NOTE: " + k + " passes on the base and is gone with this change, and no new test stands in for it: taken as deleted"
+        + (others.length ? "; " + some(others, ", which the change adds or edits, is a test file of another runner", ", which the change adds or edits, are test files of another runner") + " that the gate does not run: read it for the test" : ""))
       else if (!n) { if (defines(t.file, t.title)) what = "did not run" }
       else if (n.status === "failed") what = "fails"
       else if (n.status !== "passed") what = "is " + n.status
