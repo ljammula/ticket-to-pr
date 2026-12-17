@@ -37,7 +37,7 @@ Copilot a token (`ghu_...`) that can use Copilot and nothing else: it cannot rea
 create anything. It is not a personal access token, and Copilot still signs in normally, so your org's
 Copilot policies apply. Takes about five minutes, once per Mac.
 
-**1. Register the app** (do not install it anywhere afterwards).
+**1. Register the app** (do not install it anywhere afterwards). The runner refuses a token from an app installed on any account or organization, and any Copilot token GitHub lets read your SSH keys: either could act on your repos from the box.
 
 | Whose app | Open | Who can |
 |---|---|---|
@@ -275,7 +275,7 @@ with anything else (an escape sequence, `<!--`, a space, `..`) is dropped and th
 
 `plan-paths`: one glob per line (`migrations/*`, `*.proto`); `*` also matches `/`.
 
-Whatever the mode, a plan whose file list names a protected path (see `local/lib/guard.sh`) is not built, and `--approve` does not build it either: the run ends `NOT DONE`, exit 1, with the plan (and its file list, `plan-files`) saved in `.ticket-to-pr/plans/<id>/`. A person makes that change.
+Whatever the mode, a plan whose file list names a protected path (see `local/lib/guard.sh`) is not built, and `--approve` does not build it either: the run ends `NOT DONE`, exit 1, with the plan (and its file list, `plan-files`) saved in `.ticket-to-pr/plans/<id>/`. A person makes that change. A plan PR is checked the same way, from the file list it carries: after `plan-approved`, before its build; before a revision is pushed; and before `--plan-pr` of a saved plan.
 
 On a plan PR, rerun the ticket (without `--plan-pr`):
 
@@ -318,7 +318,7 @@ PR): filter it with `branches-ignore: ['ticket/**']` under `workflow_run:`. With
 types, marking the PR ready runs nothing, and a required check that `if:` skipped reads as passed. A job with no
 secrets that you are happy to run on any change (a linter, a secret scan) can stay as it is; doctor still names
 one with a `run:` step, or one that checks out the change and hands it to a third-party action (anything but
-`actions/checkout`, `setup-*`, `cache`, `upload-artifact`, `download-artifact` and the kit's trufflehog). `TP_PR_READY=1` opens PRs ready, as
+`actions/checkout`, `setup-*` actions (except `setup-python` with `pip-install`), `cache`, `upload-artifact`, `download-artifact` and the kit's trufflehog). `TP_PR_READY=1` opens PRs ready, as
 before: only for a repo whose CI holds no secrets and runs nothing on the open network.
 
 A draft holds back nothing that runs on a push. The run pushes a branch (`ticket/<slug>-<agent>-<stamp>`, and
