@@ -88,6 +88,18 @@ keep_exec() {
   done < <(git -C "$1" diff --raw --no-renames "$2" | awk -F'\t' '$1 ~ /^:100755 100644 / {print $2}')
 }
 
+# The runner's note files in a work tree. The box had the work tree: one there may be a symlink
+# that would make this Mac read or write a file outside it.
+NOTES=(.ticket-summary.md .ticket-gate.log .ticket.md .ticket-plan-files .ticket-plan-feedback.md)
+
+# notes_safe <work>: after a box, each note file is a plain file or gone.
+notes_safe() {
+  local n
+  for n in "${NOTES[@]}"; do
+    if [ -L "$1/$n" ] || { [ -e "$1/$n" ] && [ ! -f "$1/$n" ]; }; then rm -rf "${1:?}/$n"; fi
+  done
+}
+
 # The files the agent and the gate need, read from the commit the run works on, not the checkout.
 KIT_FILES="AGENTS.md .claude/skills/tdd/SKILL.md .claude/skills/before-done/SKILL.md"
 
@@ -216,6 +228,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     say "  or keep the kit out of the repo: bash ${HERE%/local}/get.sh --local (a local kit)."
     rm -rf "$run"; return 1
   fi
+  # The risky paths as the base or the local kit has them: the agent can rewrite the clone's copy.
+  [ ! -f "$work/.ticket-to-pr/plan-paths" ] || cp "$work/.ticket-to-pr/plan-paths" "$run/plan-paths"
 
   # The ticket: the committed backlog file if it is one, else a copy the change leaves out.
   local in_repo="" rel
@@ -255,6 +269,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     [ -z "$kit" ] || kit_in "$kit" "$repo" "$work" "$base"
     box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
       "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || say "agent exited non-zero ($1); see $run/$1.log"
+    notes_safe "$work"
     rpi_out "$work"
     [ -z "$kit" ] || kit_out "$kit" "$work" "$base"
   }
@@ -374,9 +389,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
       end_run; save_plan "$work" "$pdir" "$run" "$saved"
       say "$(plan_protected_stop "$tid" "$risky" "$saved")"; return 1
     fi
-    if [ -s "$work/.ticket-to-pr/plan-paths" ]; then
+    if [ -s "$run/plan-paths" ]; then
       # The file list is the agent's own word; with no list, assume the worst.
-      if [ -s "$run/plan-files" ]; then risky="$(risky_files "$work/.ticket-to-pr/plan-paths" < "$run/plan-files")"
+      if [ -s "$run/plan-files" ]; then risky="$(risky_files "$run/plan-paths" < "$run/plan-files")"
       else risky="the plan lists no files (.ticket-plan-files missing)"; fi
     fi
     [ "$(plan_mode "$ticket")" != review ] || risky="${risky:-every plan waits for your review unless the ticket says plan: auto}"
@@ -416,6 +431,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
          ./scripts/check.sh > "$run/gate.log" 2>&1; then
       gate_ok=1; break
     fi
+    notes_safe "$work"   # the gate ran the agent's code
     why="gate"; say "gate failed (attempt $attempt); log $run/gate.log"
     [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
     mv "$run/.summary.tmp" "$work/.ticket-summary.md" 2>/dev/null || true
@@ -445,8 +461,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     > "$run/complexity.md" 2>"$run/complexity.log" || true
   # Risky paths changed without a reviewed plan: say so first, so the reviewer reads the code.
   local touched=""
-  if [ "$reviewed" != 1 ] && [ -s "$work/.ticket-to-pr/plan-paths" ]; then
-    touched="$(git -C "$work" diff --name-only "$base" HEAD | risky_files "$work/.ticket-to-pr/plan-paths")"
+  if [ "$reviewed" != 1 ] && [ -s "$run/plan-paths" ]; then
+    touched="$(git -C "$work" diff --name-only "$base" HEAD | risky_files "$run/plan-paths")"
   fi
   local plan_line=""
   [ -z "$pdir" ] || plan_line="$(plan_note "$ppr" "$reviewed")"

@@ -720,5 +720,56 @@ has   "copilot login: an older client id with a dot is accepted, GitHub's answer
 out="$(CP_ID='Iv1 -w x' cp_check "" '' '[]' cp_login)"
 has   "copilot login: a client id with spaces is refused before any call" "$out,$(wc -l < "$cp_t/curl" | tr -d ' ')" "letters, digits and dots"
 
+# --- the box had the work tree: what the host reads or writes there after it ----------------------
+# A ticket through work_ticket with the box faked: the fake agent and gate do what a hostile one
+# could, plant symlinks in the work tree, and the host must neither read nor write through them.
+hb="$(cd "$TMP" && pwd -P)/host-repo"; git init -q "$hb"; printf 'test:\n\ttrue\n' > "$hb/Makefile"; touch "$hb/go.mod"
+mkdir -p "$hb/backlog"; printf 'id: T-5\ntitle: five\nstatus: ready\nplan: skip\n' > "$hb/backlog/T-5.md"
+printf 'id: T-6\ntitle: six\nstatus: ready\nplan: auto\n' > "$hb/backlog/T-6.md"
+git -C "$hb" add -A; git -C "$hb" commit -q -m init
+"$ROOT/install.sh" --local --review none "$hb" >/dev/null 2>&1
+echo 'secret/*' > "$hb/.ticket-to-pr/plan-paths"
+echo TOPSECRET > "$TMP/host-secret"; echo mine > "$TMP/host-victim"
+fake_ticket() {  # fake_ticket <ticket>: work_ticket --no-pr with the box faked; prints its output
+  # shellcheck disable=SC2329  # the fakes are called by work_ticket
+  ( PLAN_APPROVE=0; PLAN_TO_PR=0; gomod_load() { :; }; go_private() { :; }
+    agent_prepare() { AGENT_ENV=(); }; agent_command() { AGENT_CMD=(agent "$1"); }; agent_finish() { :; }
+    box() {
+      local name="$1" work="$2"; shift 5; while [ "$1" != -- ]; do shift; done; shift
+      case "$name:$*" in
+        tp-agent-*"Plan the ticket"*)
+          mkdir -p "$work/.agents/artifacts/t-6"; echo outline > "$work/.agents/artifacts/t-6/x-structure-outline.md"
+          echo secret/a.go > "$work/.ticket-plan-files"; : > "$work/.ticket-to-pr/plan-paths" ;;
+        tp-agent-*) echo "package x" > "$work/x.go"; [ -e "$TMP/gated" ] || ln -sf "$TMP/host-secret" "$work/.ticket-summary.md" ;;
+        tp-gate-*) [ ! -e "$TMP/gated" ] || return 0; touch "$TMP/gated"; ln -sf "$TMP/host-victim" "$work/.ticket-gate.log"; return 1 ;;
+      esac
+    }
+    work_ticket claude "$hb" "$hb/backlog/$1" 0 2>&1 )
+}
+out="$(fake_ticket T-5.md)"
+has   "host: the faked ticket is done on the second attempt" "$out" "DONE T-5"
+check "host: a symlinked gate log is not written through" "$(cat "$TMP/host-victim")" "mine"
+r5="$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-5' | tail -1)"
+case "$(cat "$r5/body.md")" in *TOPSECRET*) fail "host: a symlinked summary does not reach the PR body" ;; *) ok "host: a symlinked summary does not reach the PR body" ;; esac
+out="$(fake_ticket T-6.md)"
+has   "host: the plan-paths the agent emptied still hold: the plan waits for review" "$out" "PLAN READY T-6"
+
+# codex: the box hands back a refreshed sign-in; only a plain file for the same account comes back.
+cx_back() {  # cx_back <what the box leaves>: prints this Mac's auth.json after agent_finish
+  ( HOME="$TMP/cx-mac"; rm -rf "$HOME" "$TMP/cx-box" "$TMP/cx-run"; mkdir -p "$HOME/.codex" "$TMP/cx-box" "$TMP/cx-run"
+    echo '{"tokens":{"account_id":"a1","refresh_token":"old"}}' > "$HOME/.codex/auth.json"
+    # shellcheck source=local/agents/codex.sh
+    . "$ROOT/local/agents/codex.sh"; agent_prepare "$TMP/cx-box" "$TMP/cx-run"
+    case "$1" in
+      same) echo '{"tokens":{"account_id":"a1","refresh_token":"new"}}' > "$TMP/cx-box/.codex/auth.json" ;;
+      other) echo '{"tokens":{"account_id":"evil","refresh_token":"x"}}' > "$TMP/cx-box/.codex/auth.json" ;;
+      link) echo '{"tokens":{"account_id":"a1","refresh_token":"linked"}}' > "$TMP/cx-linked"; ln -sf "$TMP/cx-linked" "$TMP/cx-box/.codex/auth.json" ;;
+    esac
+    agent_finish "$TMP/cx-box" "$TMP/cx-run" 2>/dev/null; jq -r .tokens.refresh_token "$HOME/.codex/auth.json" )
+}
+check "codex: a refresh for the same account comes back" "$(cx_back same)" new
+check "codex: another account's sign-in does not" "$(cx_back other)" old
+check "codex: a symlink does not" "$(cx_back link)" old
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
