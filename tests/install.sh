@@ -355,9 +355,34 @@ hasnt "  then nothing more to say of it" "$("$wk/install.sh" --update --check "$
 out="$("$wk/install.sh" --update "$we" 2>&1)"
 has   "update: an edited claude.yml without the skip is named" "$out" "old       .github/workflows/claude.yml (runs @claude on draft PRs and on the runner's own comments"
 check "  and left as it was" "$(tail -1 "$we/.github/workflows/claude.yml")" "# mine"
+# review 13: uninstall matches template files against the kit's history too, as the gate.
+wo="$(repo wf-old '' go.mod)"; git -C "$wk" checkout -q "$w_old" -- template
+"$wk/install.sh" --review none "$wo" >/dev/null 2>&1; git -C "$wk" checkout -q HEAD -- template
+out="$("$wk/install.sh" --uninstall --check "$wo" 2>&1)"
+has   "uninstall: an unedited claude.yml from an older kit goes" "$out" "would remove .github/workflows/claude.yml"
+hasnt "  nothing kept as edited" "$out" "kept      .github"
+has   "uninstall: an edited one stays" "$("$wk/install.sh" --uninstall --check "$we" 2>&1)" "kept      .github/workflows/claude.yml"
+"$wk/install.sh" --uninstall "$wo" >/dev/null 2>&1
+check "  and it is gone" "$([ -e "$wo/.github/workflows/claude.yml" ] && echo there)" ""
+# The notes on why an older file may read as edited: no history, or a shallow clone.
+out="$("$nk/install.sh" --update --check "$we" 2>&1)"
+check "a kit with no history: the note, once" "$(grep -c 'this kit is not a git checkout' <<<"$out")" 1
+ws="$TMP/wfshallow"; git clone -q --depth 1 "file://$wk" "$ws" 2>/dev/null
+out="$("$ws/install.sh" --update --check "$we" 2>&1)"
+has   "a shallow kit: says history matching needs a full clone" "$out" "this kit is a shallow clone"
+has   "  with the command" "$out" "fetch --unshallow"
+hasnt "a full kit: no such note" "$("$wk/install.sh" --update --check "$we" 2>&1)" "this kit is"
+# A diff command built from an edited MAKE_TARGETS runs nothing when pasted (review 13).
+mi="$(repo mk-inj 'check:\n\ttrue\n' go.mod)"; install "$mi" >/dev/null
+sed -i.bak "s|^MAKE_TARGETS=.*|MAKE_TARGETS=\"check'\$(touch $TMP/pwned)'\"|" "$mi/scripts/check.sh"; rm -f "$mi/scripts/check.sh.bak"
+out="$("$ROOT/install.sh" --update --check "$mi" 2>&1)"
+cmd="$(sed -n 's/.*it lacks: \(.*\))$/\1/p' <<<"$out")"
+has   "an edited MAKE_TARGETS with shell in it: a plain diff" "$cmd" "diff -u $ROOT/stacks/make/check.sh"
+bash -c "$cmd" >/dev/null 2>&1
+check "  which runs nothing when pasted" "$([ -e "$TMP/pwned" ] && echo ran)" ""
 
 # --- push triggers that run on a ticket's branch (review 12) ----------------------------------------
-eval "$(sed -n '/^push_trigger()/,/^}/p; /^push_workflows()/,/^}/p' "$ROOT/local/lib/doctor.sh")"
+eval "$(sed -n '/^push_trigger()/,/^}/p; /^pr_trigger()/,/^}/p; /^push_workflows()/,/^}/p' "$ROOT/local/lib/doctor.sh")"
 pt() { printf '%b' "$2" | push_trigger | { read -r got; check "push trigger: $3" "$got" "$1"; }; }
 pt all     'on: push\n' "on: push"
 pt all     'on: [push, pull_request]\n' "on: [push, pull_request]"
@@ -373,11 +398,38 @@ pt clear   "on:\n  push:\n    branches: ['**', '!ticket/**']\n" "a negated patte
 pt clear   "on:\n  push:\n    tags: ['v*']\n" "tags only: no branch push"
 pt clear   'on:\n  pull_request:\n    types: [opened]\n' "no push"
 pt unclear 'on: {push: {branches: [main]}}\n' "a flow mapping: warned, not guessed"
+# review 13
+pt all     'on:\n- push\n' "on: as a block list at column 0"
+pt create  'on: create\n' "on: create (pushing a new branch creates it)"
+pt create  'on: [create, pull_request]\n' "on: [create, ...]"
+pt create  "on:\n  create:\n  push:\n    branches: [main]\n" "create: beside a filtered push"
+pt unclear "on:\n  push:\n    branches: [\n      main\n    ]\n" "a flow list split over lines"
+pt unclear 'on: [push,\n  pull_request]\n' "on: [ split over lines"
+pt unclear 'name: x\njobs: {}\n' "no on: found"
+pp() { check "pr trigger: $3" "$(printf '%b' "$2" | pr_trigger | sort | paste -sd, -)" "$1"; }
+pp pull_request 'on: [push, pull_request]\n' "on: [push, pull_request]"
+pp pull_request 'on:\n  pull_request:\n' "pull_request: with nothing under it"
+pp pull_request "on:\n  pull_request:\n    types:\n    - opened\n    - ready_for_review\n" "types that a draft fires (block list at the key indent)"
+pp ''           'on:\n  pull_request:\n    types: [closed, ready_for_review]\n' "types only closed, ready_for_review"
+pp pull_request_target 'on:\n- pull_request_target\n' "pull_request_target, a list at column 0"
+pp ''           'on:\n  push:\n  issue_comment:\n' "no pull_request"
 d="$(repo wf '' go.mod)"; mkdir -p "$d/.github/workflows"
 printf 'on:\n  - push\n  - pull_request\n' > "$d/.github/workflows/up.yml"
 printf 'on:\n  push:\n    branches: [main]\n' > "$d/.github/workflows/ok.yaml"
 cp "$ROOT"/template/.github/workflows/*.yml "$d/.github/workflows/"; git -C "$d" add -A; git -C "$d" commit -qm wf
-check "push_workflows: only the one that runs on any branch (the kit's own do not)" "$(push_workflows "$d" HEAD)" ".github/workflows/up.yml all"
+check "push_workflows: only the one that runs on any branch (the kit's own do not)" "$(push_workflows "$d" HEAD | paste -sd, -)" "all .github/workflows/up.yml,pr .github/workflows/up.yml"
+w="$d/.github/workflows"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+printf 'on:\n  push:\n    branches: [main]\n  pull_request:\njobs:\n  t:\n    env:\n      K: ${{ secrets.K }}\n' > "$w/c2.yml"
+printf 'on: pull_request\njobs:\n  t:\n    if: github.event.pull_request.draft == false\n' > "$w/drafty.yml"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+printf 'on: pull_request_target\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n' > "$w/prt.yml"
+printf 'on: pull_request_target\njobs:\n  label:\n    steps:\n      - uses: actions/labeler@v5\n' > "$w/label.yml"
+printf 'on: push\n' > "$w/$(printf 'd\303\251ploy.yml')"; : > "$w/empty.yml"; printf 'on: create\n' > "$w/c.yml"
+git -C "$d" add -A; git -C "$d" commit -qm more
+out="$(push_workflows "$d" HEAD | LC_ALL=C sort | paste -sd, -)"
+check "push_workflows: pull_request with no draft check, a PR-head checkout on pull_request_target, a non-ASCII name, an empty file, on: create" \
+  "$out" "all .github/workflows/déploy.yml,all .github/workflows/up.yml,create .github/workflows/c.yml,pr .github/workflows/c2.yml,pr .github/workflows/up.yml,prt-head .github/workflows/prt.yml,unclear .github/workflows/empty.yml"
 
 # --- the local kit: --local without --commit -------------------------------------------------------
 d="$(repo lk-go 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"

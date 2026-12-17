@@ -63,6 +63,10 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and
   only `publish` holds `TICKET_BOT_TOKEN`; locally the container holds only the agent's own sign-in.
   Keep it that way.
+- The workflows in `template/.github/workflows/` run a ticket's code only on a PR that is ready for
+  review: every `pull_request` job checks `github.event.pull_request.draft == false`, and no `push`
+  trigger takes `ticket/**`. `doctor.sh`'s `push_warnings` names a repo's workflows that do otherwise
+  (`doctor`, `--gate-only`); `tests/install.sh` checks the templates pass it.
 - Keep the kit small. Before adding a feature, check whether the agent, the repo's own gate or
   GitHub already does it.
 - The review rules live in `template/AGENTS-ticket-section.md` (Code Review Rules; Copilot, Codex
