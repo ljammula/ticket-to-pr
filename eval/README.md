@@ -260,7 +260,10 @@ docker VM shares `$TP_HOME` (colima shares your home), not a `mktemp` folder suc
 
 **validate.sh's gate check** runs `--gate-only` on the untouched base. When it fails, that is the
 onboarding cost of the repo: make the edit a person would in `.ticket-to-pr/kit/scripts/check.sh`,
-note it in `onboarding.md`, rerun with `EVAL_GATE_ONLY=1`. Both results are kept.
+note it in `onboarding.md`, rerun with `EVAL_GATE_ONLY=1`. Both results are kept. A task whose base still
+fails the gate (`gate_stock` fail, with no onboarding edit that fixes it) is kept too, but the factory run's
+base gate would stop it before the agent (`BASE GATE FAILED`): run its factory arm with `--no-base-gate`
+(or `TP_BASE_GATE=off`); the run's `TP-NOTE: base gate skipped` line and the PR body's warning record it.
 
 **Limits.** It measures one thing: does the change pass tests a maintainer wrote for the same
 issue. Not code quality, not review effort, not tests the agent wrote. The ticket text is written by

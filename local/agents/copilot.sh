@@ -28,7 +28,12 @@
 agent_check() {
   : "${COPILOT_GITHUB_TOKEN:=$(keychain COPILOT_GITHUB_TOKEN || true)}"
   [ -n "$COPILOT_GITHUB_TOKEN" ] || copilot_app_token
-  [ -n "$COPILOT_GITHUB_TOKEN" ] || die "no Copilot sign-in: ticket-to-pr login --agent copilot <client id of your GitHub App>, or create a fine-grained token with only the Copilot Requests permission, then $(secret_hint COPILOT_GITHUB_TOKEN) (both: local/agents/copilot.sh)"
+  if [ -z "$COPILOT_GITHUB_TOKEN" ]; then
+    local how; how="create a fine-grained token with only the Copilot Requests permission, then $(secret_hint COPILOT_GITHUB_TOKEN)"
+    # The app sign-in keeps its tokens in the macOS keychain: offered only where there is one.
+    ! command -v security >/dev/null 2>&1 || how="ticket-to-pr login --agent copilot <client id of your GitHub App>, or $how"
+    die "no Copilot sign-in: $how (local/agents/copilot.sh)"
+  fi
   case "$COPILOT_GITHUB_TOKEN" in
     github_pat_*|ghu_*) ;;
     *) die "COPILOT_GITHUB_TOKEN must be a GitHub App user token (ghu_...) or a fine-grained token (github_pat_...) with only Copilot Requests: a classic or OAuth token can reach your repos from the box" ;;

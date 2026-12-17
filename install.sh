@@ -363,9 +363,12 @@ if [ "$update" = 1 ]; then
     # Only a file matched to no kit version may be one a shallow kit could not see.
     [ -n "$c" ] || [ -n "$noted" ] || { noted=1; hist_note; }
   done
+  # A local kit is ignored, never committed: there is nothing to review in a PR.
   if [ "$check" = 1 ]; then
-    if [ "$changed" = 1 ]; then echo; echo "Stale: run install.sh --update $target, then review and open a PR."; exit 1; fi
+    if [ "$changed" = 1 ]; then echo; echo "Stale: run install.sh --update $target$([ "$kit_mode" = local ] || echo ', then review and open a PR')."; exit 1; fi
     echo; echo "Kit files are current."
+  elif [ "$changed" = 1 ] && [ "$kit_mode" = local ]; then
+    echo; echo "Done: the local kit in .ticket-to-pr/kit/ is updated. It is never committed, so there is nothing to commit."
   elif [ "$changed" = 1 ]; then
     echo; echo "Review with git diff, then commit on a branch and open a PR."
   fi

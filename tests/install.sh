@@ -533,6 +533,11 @@ check "local kit: update --check finds it current" "$st" 0
 echo stale > "$d/.ticket-to-pr/kit/.claude/skills/tdd/SKILL.md"
 out="$("$ROOT/install.sh" --update "$d" 2>&1)"
 has   "local kit: update refreshes the kit's copy" "$out" "updated   .claude/skills/tdd/SKILL.md"
+hasnt "local kit: update asks for no commit or PR (the kit is never committed)" "$out" "open a PR"
+has   "local kit: update says there is nothing to commit" "$out" "nothing to commit"
+echo stale > "$d/.ticket-to-pr/kit/.claude/skills/tdd/SKILL.md"
+hasnt "local kit: a stale --check asks for no PR" "$("$ROOT/install.sh" --update --check "$d" 2>&1)" "open a PR"
+"$ROOT/install.sh" --update "$d" >/dev/null 2>&1
 check "local kit: update leaves git clean" "$(git -C "$d" status --porcelain)" ""
 out="$("$ROOT/install.sh" --uninstall --check "$d" 2>&1)"
 has   "local kit: uninstall --check says what goes" "$out" "would remove .ticket-to-pr/kit/"

@@ -178,7 +178,9 @@ ticket-to-pr-agent:7` and set `TP_IMAGE`.
 Run `ticket-to-pr --gate-only` until it prints `GATE PASSED`, and read its `TP-NOTE` lines in the log: they list
 what the gate did not judge (step 2 says what `--gate-only` proves). If it fails on the default branch as it is, do not
 hide it: bump a dependency with a new advisory in this PR; anything bigger becomes the first ticket, "make the
-gate pass on main".
+gate pass on main". Run that ticket with `--no-base-gate` (or `TP_BASE_GATE=off`): the base gate would otherwise
+stop every ticket on a red default branch before any agent starts (`BASE GATE FAILED`). A `TP-NOTE` line, and a
+note in the PR's warnings, say it was skipped; the ticket's own gate still has to pass. Drop the flag once it is merged.
 
 A Go test that fails here under load and passes alone (a 100 ms timeout under `-race`) is fixed, or set aside on
 the default branch in `.ticket-to-pr/flaky-tests`: one top-level test per line (or an `Example`, `Fuzz` or
@@ -244,7 +246,7 @@ Done when: `GATE PASSED` on the branch you open; no file you added holds a secre
 
 ```bash
 ticket-to-pr doctor           # is this Mac and repo ready? each problem comes with its fix
-ticket-to-pr update --check   # what is out of date?
+ticket-to-pr update --check   # what is out of date? (with the kit behind: against the new kit)
 ticket-to-pr update           # update the kit, then this repo's kit files
 ```
 
@@ -257,7 +259,7 @@ keeping its targets; `doctor` warns about it too, since tickets are judged by th
 edited gate shows as `edited    scripts/check.sh (edited, behind the kit: ...)` with a `diff` command that
 shows what the kit's current gate has: port what you want by hand; `update` never overwrites it. A committed
 gate reaches tickets once merged: `doctor` says when the default branch's differs from your checkout's. For
-`stale` or `missing`: run `update`, review the diff, open a PR (a local kit has nothing to commit). `differs` on
+`stale` or `missing`: run `update`, review the diff, open a PR (a local kit has nothing to commit: `update` is all). `differs` on
 `.golangci.yml` or `.claude/settings.json` is information: the repo tunes those; compare by hand when you want
 the kit's changes. Matching older versions needs the kit's history: a kit copied without git, or a shallow clone
 (`git -C ~/.ticket-to-pr fetch --unshallow`), may read an unedited older file as edited, and `update` and
@@ -282,6 +284,8 @@ colima delete ticket-to-pr
 rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr ~/.local/bin/ticket-to-pr   # runs, certificates, kit, command
 rm -f ~/.claude/skills/ticket-to-pr ~/.codex/skills/ticket-to-pr ~/.copilot/skills/ticket-to-pr
 security delete-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN   # once per saved key
+# Copilot through a GitHub App kept three: COPILOT_APP_CLIENT_ID, COPILOT_APP_REFRESH_TOKEN, COPILOT_APP_TOKEN
+for k in COPILOT_APP_CLIENT_ID COPILOT_APP_REFRESH_TOKEN COPILOT_APP_TOKEN; do security delete-generic-password -s ticket-to-pr -a "$k"; done
 ```
 
 When one mistake shows in two PRs, fix the system (a lint rule, a `check.sh` check, an `AGENTS.md` rule) and

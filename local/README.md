@@ -96,7 +96,9 @@ remove it: `security delete-generic-password -s ticket-to-pr -a COPILOT_GITHUB_T
   (`github.com/login/...`) run on this Mac. The box's network lock lets the agent reach only
   `api.githubcopilot.com`, `*.githubcopilot.com` and `api.github.com` (`AGENT_HOSTS` in `agents/copilot.sh`),
   the same hosts as a token: never `github.com`.
-- macOS only: the sign-in keeps its tokens in the keychain. On Linux use a fine-grained token.
+- macOS only: the sign-in keeps its tokens in the keychain (`login` refuses elsewhere). On Linux use a
+  fine-grained token with only **Copilot Requests** as `COPILOT_GITHUB_TOKEN` (steps: top of `agents/copilot.sh`);
+  `doctor` names only that way there.
 
 | You see | Do |
 |---|---|
@@ -111,8 +113,8 @@ remove it: `security delete-generic-password -s ticket-to-pr -a COPILOT_GITHUB_T
 ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, default model
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
 ticket-to-pr --gate-only                 # just the gate
-ticket-to-pr clean --older-than 14d      # remove run folders not changed for 14 days (the default; 0d: all)
-ticket-to-pr prune --days 30 [--check]   # the same for 30 days, naming each folder (--check: only list them)
+ticket-to-pr clean --older-than 14d      # remove run folders not changed for 14 days (the default; 0d: all), and Docker leftovers of ended runs
+ticket-to-pr prune --days 30 [--check]   # run folders only, older than 30 days, naming each (--check: only list them)
 ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App, not a token (above)
 ```
 
@@ -125,6 +127,7 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `--agent claude\|codex\|copilot\|opencode\|external` | Default `TP_AGENT`, else `claude`. `opencode` drives a model you serve yourself; `external`, an agent outside the box (see below). Add one: [agents/README.md](agents/README.md). |
 | `--model <name>` | Default `TP_MODEL`, else the agent's own. A name the agent does not offer fails the ticket. |
 | `--no-pr` | Stop after the commit; no push. |
+| `--no-base-gate` | Skip the base gate (below; or `TP_BASE_GATE=off`): for a ticket that makes a red default branch pass. A `TP-NOTE` line and a note in each PR's warnings say so; each ticket's own gate still runs. |
 | `TP_PR_READY=1` | Open PRs ready for review rather than as drafts (see [CI and drafts](#ci-and-drafts)). |
 | `--approve` | Build a plan you reviewed. |
 | `--plan-pr` | Put the plan in a draft PR for a coworker. |
@@ -182,7 +185,12 @@ from (origin's default branch), as `--gate-only` runs it (a fresh checkout,
 the network lock's gate list, the repo's services, the kit's gate). If it fails, no agent starts: one line says the
 gate fails on the base, not because of a ticket, names the log, and the run exits 1. That points at the base
 or the box (an image change, a dependency). A pass is remembered in `~/.cache/ticket-to-pr/base-gate/` for
-that commit, image, network lock and gate files (`scripts/`, `compose.yml`, `allow-hosts`), so the next run on the same ones skips it; a failure is not remembered.
+that commit, image, network lock (the registries, the repo's and your `allow-hosts`, `TP_UPSTREAM_PROXY`), box
+settings (`TP_BOX_MEMORY` or `.ticket-to-pr/memory`, `TP_GATE_TIMEOUT`, `TP_GATE_CACHE`, `GOPRIVATE`) and gate
+files (`scripts/`, `.golangci.*`, a local kit's included, `compose.yml`, `allow-hosts`), so the next run on the
+same ones skips it; a failure is not remembered. On a red default branch, the ticket that fixes it runs with
+`--no-base-gate` (or `TP_BASE_GATE=off`): the run prints a `TP-NOTE: base gate skipped` line and each PR's
+warnings say so.
 
 **Local or committed kit.** A local kit (default with `--local`) is the repo's ignored `.ticket-to-pr/kit/`.
 Each run copies it into its clone and commits none of it: the kit's `AGENTS.md` goes after the repo's own, and
@@ -450,6 +458,7 @@ Environment variables, all optional:
 | `TP_CA_DIR` | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
 | `TP_EGRESS` | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
 | `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
+| `TP_BASE_GATE` | `on` | `off`: skip the base gate, as `--no-base-gate` does (for a red default branch; see Base gate above) |
 | `TP_RED_ON_BASE` | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
 | `TP_AGENT_CACHE` | `run` | the agent box's cache: `run`, the run's own volume, dropped at its end; `shared`, one volume (`tp-cache`) for every run and repo: faster, but each agent then runs what earlier tickets' agents left in it (a hostile ticket could plant code there) |
 | `TP_GATE_CACHE` | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume (`tp-gate-cache`) for every run: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |

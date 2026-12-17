@@ -915,6 +915,11 @@ has   "TP_GUARD_SHOW: the named file's diff in the PR, collapsed" "$body" "<deta
 check "TP_GUARD_SHOW: in a fence its backticks cannot close, before the gate's line" \
   "$(printf '%s\n' "$body" | grep -n -e '^````diff$' -e '^Gate `scripts' | cut -d: -f2 | cut -c1-8 | paste -sd, -)" '````diff,Gate `sc'
 has   "TP_GUARD_SHOW: no HTML comment opens" "$(printf '%s\n' "$body" | grep '^+    assert')" "<! -- @$(printf '\342\200\213')team"
+# A run with the base gate skipped (--no-base-gate) says so in each PR's warnings.
+GUARD_RC="0"; GATE_RC="0"; : > "$dk/box"
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0 BASE_NOTE="base gate skipped (--no-base-gate)"; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"
+has   "base gate skipped: the PR's warnings say so" "$(sed -n '/^> \[!WARNING\]/,/^$/p' "$(lastrun)/body.md")" "> Run note: \`"
+has   "  with the reason" "$(grep '^> Run note: ' "$(lastrun)/body.md")" "base gate skipped (--no-base-gate)"
 GUARD_RC="1 1"; : > "$dk/box"
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "guard refusal twice: not done, two attempts, no gate run" "$st,$(tsv result),$(tsv attempts),$(tsv first_attempt),$(grep -c '^tp-gate' "$dk/box")" "1,fail:guard,2,guard,0"
@@ -1655,6 +1660,66 @@ rm -rf "$TP_HOME/base-gate"; : > "$bg/log"
 bg_main 0 --gate-only "$bg/repo" >/dev/null
 check "--gate-only: runs the gate once and keeps no mark" "$(bg_gates),$(bg_marks)" "1,0"
 
+# A red base with the override: the gate is not run, a TP-NOTE says so, the ticket starts.
+rm -rf "$TP_HOME/base-gate"; : > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr --no-base-gate "$bg/repo" backlog/T-1.md)"
+has   "--no-base-gate: a TP-NOTE line says the base gate was skipped" "$out" "TP-NOTE: base gate skipped"
+has   "--no-base-gate: the ticket runs on a red base" "$out" "== "
+check "--no-base-gate: the gate is not run, nothing is remembered" "$(bg_gates),$(bg_marks)" "0,0"
+: > "$bg/log"; out="$(TP_BASE_GATE=off bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"
+has   "TP_BASE_GATE=off: the same as --no-base-gate" "$out" "TP-NOTE: base gate skipped"
+check "TP_BASE_GATE=off: the gate is not run" "$(bg_gates)" 0
+out="$(TP_BASE_GATE=no bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"
+has   "TP_BASE_GATE: a value other than on or off is refused" "$out" "TP_BASE_GATE is on (the default) or off"
+: > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"
+has   "base gate fails: the line names the override" "$out" "--no-base-gate"
+# A setting the gate's verdict hangs on runs it again: not a stale pass.
+rm -rf "$TP_HOME/base-gate"; bg_main 0 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null
+# (box.sh reads TP_BOX_MEMORY, TP_GATE_TIMEOUT and TP_GATE_CACHE into these when sourced)
+for bg_set in BOX_MEMORY=2g GATE_TIMEOUT=99 GATE_CACHE_MODE=shared; do
+  : > "$bg/log"; ( declare "$bg_set"; bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null )
+  check "a changed $bg_set runs the base gate again" "$(bg_gates)" 1
+done
+: > "$bg/log"; bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null
+check "the same settings again: the pass still holds" "$(bg_gates)" 0
+echo 'example.org' > "$TP_HOME/allow-hosts"; : > "$bg/log"
+bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null; rm -f "$TP_HOME/allow-hosts"
+check "a changed \$TP_HOME/allow-hosts runs the base gate again" "$(bg_gates)" 1
+: > "$bg/log"; ( REGISTRY_HOSTS=(registry.example); bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null )
+check "a changed registry list runs the base gate again" "$(bg_gates)" 1
+mkdir -p "$bg/fakego"; printf '#!/bin/sh\n[ "$*" = "env GOPRIVATE" ] && echo example.com/private\n' > "$bg/fakego/go"; chmod +x "$bg/fakego/go"
+: > "$bg/log"
+# shellcheck disable=SC2030,SC2031  # PATH is set again inside this subshell
+( PATH="$bg/fakego:$PATH"; bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null )
+check "a changed GOPRIVATE runs the base gate again" "$(bg_gates)" 1
+# A local kit's root .golangci.* is copied into the gate's checkout: a change to it runs the gate again.
+git init -q --bare "$bg/origin2.git"; git clone -q "$bg/origin2.git" "$bg/repo2" 2>/dev/null
+echo app > "$bg/repo2/README.md"; mkdir -p "$bg/repo2/backlog"; printf 'id: T-1\ntitle: t\nstatus: draft\n' > "$bg/repo2/backlog/T-1.md"
+git -C "$bg/repo2" add -A && git -C "$bg/repo2" commit -qm init && git -C "$bg/repo2" push -q origin main
+kit_files "$bg/repo2/.ticket-to-pr/kit"; echo 'linters: {}' > "$bg/repo2/.ticket-to-pr/kit/.golangci.yml"
+bg_main 0 --agent claude --no-pr "$bg/repo2" backlog/T-1.md >/dev/null
+: > "$bg/log"; bg_main 1 --agent claude --no-pr "$bg/repo2" backlog/T-1.md >/dev/null
+check "local kit: the same .golangci.yml keeps the pass" "$(bg_gates)" 0
+echo 'linters: {enable: [unused]}' > "$bg/repo2/.ticket-to-pr/kit/.golangci.yml"
+: > "$bg/log"; bg_main 1 --agent claude --no-pr "$bg/repo2" backlog/T-1.md >/dev/null
+check "local kit: a changed .golangci.yml runs the base gate again" "$(bg_gates)" 1
+
+# --- ticket-to-pr update --check with a kit behind: the repo's files are judged against the new kit -----
+uk="$TMP/upd"; mkdir -p "$uk/kit"
+(cd "$ROOT" && git ls-files -z | xargs -0 tar -cf -) | tar -xf - -C "$uk/kit"
+git -C "$uk/kit" init -q; git -C "$uk/kit" add -A; git -C "$uk/kit" commit -qm old
+git clone -q --bare "$uk/kit" "$uk/origin.git"; git -C "$uk/kit" remote add origin "$uk/origin.git"
+git -C "$uk/kit" fetch -q origin; git -C "$uk/kit" branch -q -u origin/main
+git init -q "$uk/repo"; printf 'test:\n\ttrue\n' > "$uk/repo/Makefile"; git -C "$uk/repo" add -A; git -C "$uk/repo" commit -qm a
+"$uk/kit/install.sh" --local --review none "$uk/repo" >/dev/null 2>&1
+git clone -q "$uk/origin.git" "$uk/next"; echo '<!-- new -->' >> "$uk/next/template/.claude/skills/tdd/SKILL.md"
+git -C "$uk/next" commit -qam new && git -C "$uk/next" push -q origin HEAD:main
+out="$("$uk/kit/local/run.sh" update --check "$uk/repo" 2>&1)"; st=$?
+has   "update --check, kit behind: says so" "$out" "kit is 1 commit(s) behind"
+has   "update --check, kit behind: the repo's file is stale against the new kit" "$out" "stale     .claude/skills/tdd/SKILL.md"
+hasnt "update --check, kit behind: not called current" "$out" "Kit files are current."
+check "update --check, kit behind: exits 1" "$st" 1
+check "update --check, kit behind: the kit stays where it was" "$(git -C "$uk/kit" rev-list --count 'HEAD..@{u}')" 1
+
 # --- #85: copilot signs in with a GitHub App user token, kept and refreshed in the keychain -----------
 cp_t="$TMP/copilot"; mkdir -p "$cp_t"
 # cp_check <keychain lines NAME=value> <refresh reply> <repos reply> [fn]: fn (default agent_check)
@@ -1731,6 +1796,12 @@ $app_kc" '' '[]')"
 check "copilot: a stored fine-grained token wins, no refresh" "$out,$(grep -c access_token "$cp_t/curl")" "token=github_pat_x,0"
 out="$(cp_check "" '' '[]')"
 has   "copilot: no sign-in names both ways" "$out" "ticket-to-pr login --agent copilot <client id"
+# Without the macOS keychain (Linux), the app sign-in is not offered: it would refuse there.
+# shellcheck disable=SC2329  # called by name through cp_check
+cp_nosec() { unset -f security; local PATH=/nonexistent; agent_check; }
+out="$(cp_check "" '' '[]' cp_nosec)"
+case "$out" in *"login --agent copilot"*) fail "copilot, no keychain: the login is not offered" ;; *) ok "copilot, no keychain: the login is not offered" ;; esac
+has   "copilot, no keychain: the token way is named for this machine" "$out" "ticket-to-pr.env"
 cp_login() { agent_login "$CP_ID"; }
 out="$(CP_ID='Iv1.8a61f9b3a7aba766' cp_check "" '{"error":"device_flow_disabled"}' '[]' cp_login)"
 has   "copilot login: an older client id with a dot is accepted, GitHub's answer shown" "$out" "refused client id Iv1.8a61f9b3a7aba766 (device_flow_disabled)"

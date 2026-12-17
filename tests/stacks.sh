@@ -616,7 +616,7 @@ has_v "node: a source file with a non-ASCII name that reaches into the test runn
 if [ "${1:-}" = --live ]; then
   # shellcheck source=local/lib/box.sh
   . "$ROOT/local/lib/box.sh"
-  IMAGE="${TP_IMAGE:-ticket-to-pr-agent:5}"; BOX_CACHE=tp-stacks-test
+  BOX_CACHE=tp-stacks-test   # IMAGE: box.sh's (TP_IMAGE, else the current tag)
   ensure_cache "$BOX_CACHE" >/dev/null 2>&1 || fail "live: docker volume"
 
   gomod() { printf 'module ex.com/%s\n\ngo 1.22\n' "$1" > "$2"; }

@@ -11,18 +11,21 @@
 #   ticket-to-pr doctor                    is this Mac and this repo ready? changes nothing
 #   ticket-to-pr login --agent <name> ...  sign an agent in, for one that has no login of its own
 #                                          (copilot: local/agents/copilot.sh)
-#   ticket-to-pr prune --days N [--check] the same as clean --older-than Nd, naming each folder (--check: only list)
+#   ticket-to-pr prune --days N [--check] remove run folders older than N days, naming each (--check: only
+#                                          list); unlike clean, it leaves Docker leftovers
 #   ticket-to-pr update [--check]          update the kit, then this repo's kit files (install.sh --update)
 #   ticket-to-pr uninstall [--check]       take the kit out of this repo (install.sh --uninstall)
 #   ticket-to-pr clean [--older-than 14d]  remove run folders (logs, clones) older than that
 #   options: --agent <name> --model <model> --no-pr --rebuild
+#            --no-base-gate (or TP_BASE_GATE=off): skip the base gate below, for a red default branch
 #   defaults: TP_AGENT (else claude) and TP_MODEL, e.g. in your shell profile
 #
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
 # First, once per run: the gate on that default branch, in the box, as --gate-only runs it, before any
-# agent (a pass is remembered for the commit, image, network lock and gate files). If it fails, no
-# agent starts and the run exits 1.
+# agent (a pass is remembered for the commit, image, network lock, box settings and gate files). If it
+# fails, no agent starts and the run exits 1; --no-base-gate skips it (a ticket that fixes a red base),
+# with a TP-NOTE line here and in each PR's warnings.
 # For each ticket:
 #   1. a fresh clone of <repo-dir>'s default branch (origin's, after a fetch; that branch's history
 #      only), with the kit:
@@ -952,6 +955,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   gw="$(gate_notes "$run/gate.log")"
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
+  [ -z "${BASE_NOTE:-}" ] || warn="${warn:+$warn
+}Run note: $(code_span "$BASE_NOTE")"
   [ -z "$red" ] || red_line=" Red on base: $red."
   local net_line="" reach
   # The hosts by name, and the log by its place under TP_HOME: no path of this Mac in the PR.
@@ -1098,7 +1103,9 @@ gate_only() {  # gate_only <repo>
 # base_gate <repo>: the gate on the commit tickets start from, once per run and before any agent, as
 # gate_only runs it (box, network lock, services, the kit's gate). If the base fails its own gate, no
 # ticket's gate can pass: no agent's time is spent. A pass is kept in $TP_HOME/base-gate for that
-# commit, image, network lock and gate files (scripts/, compose.yml, allow-hosts), so the next run skips it.
+# commit, image, network lock (registries, the repo's and your allow-hosts, upstream proxy), box settings
+# (memory, gate timeout, gate cache, GOPRIVATE) and gate files (scripts/, .golangci.*, compose.yml,
+# allow-hosts), so the next run on the same ones skips it.
 base_gate() {
   local repo="$1" rb default sha ref stamp run mark id fp status=0 kit
   git_safe
@@ -1114,8 +1121,11 @@ base_gate() {
   CUR_STAMP="$stamp" CUR_RUN="$run" CUR_HOME="" CUR_PROJ="" CUR_FINISH=0
   gate_tree "$repo" "$run" "$sha" "$ref" || { rm_tree "$run"; CUR_STAMP=""; return 0; }   # work_ticket says why
   id="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" || id=none
-  # find fails on the settings a repo does not have: that is no error here (set -e, pipefail).
-  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-}"; cd "$run/work" && { find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts -type f 2>/dev/null || true; } \
+  # Everything a gate's verdict can hang on besides the commit and the image. find fails on the
+  # settings a repo does not have: that is no error here (set -e, pipefail).
+  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-} $BOX_MEMORY $GATE_TIMEOUT $GATE_CACHE_MODE $(go_private)"; egress_list /dev/null gate
+    cd "$run/work" && { find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts -type f 2>/dev/null || true
+      find . -maxdepth 1 -type f -name '.golangci.*' 2>/dev/null || true; } \
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
   mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$fp" | tr -c 'A-Za-z0-9._-' '_')"
   if [ -f "$mark" ]; then say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
@@ -1128,7 +1138,7 @@ base_gate() {
   local infra
   if [ -f "$run/gate-not-run" ]; then infra="the gate did not start: $(cat "$run/gate-not-run")"
   else gate_show "$run"; infra="$(gate_infra "$status" "$run" 0)"; fi
-  say "BASE GATE FAILED: the gate fails on ${sha:0:9} ($default) without any ticket (the base or the box, not a ticket's work${infra:+: $infra}). No agent was run. Log: $run/gate.log"
+  say "BASE GATE FAILED: the gate fails on ${sha:0:9} ($default) without any ticket (the base or the box, not a ticket's work${infra:+: $infra}). No agent was run. Log: $run/gate.log. For a ticket that makes the base pass: --no-base-gate (or TP_BASE_GATE=off)"
   return 1
 }
 
@@ -1166,8 +1176,9 @@ sub_uninstall() {
   local c=(); [ "$3" = 0 ] || c=(--check)
   exec "${HERE%/local}/install.sh" --uninstall ${c[@]+"${c[@]}"} "$1"
 }
-# sub_prune <days> <check 0|1>: ticket-to-pr prune --days N [--check]: as clean --older-than Nd
-# (old_runs: a running run's folders stay), naming each folder; --check only lists them.
+# sub_prune <days> <check 0|1>: ticket-to-pr prune --days N [--check]: the run folders of clean
+# --older-than Nd (old_runs: a running run's folders stay), naming each; --check only lists them.
+# Unlike clean, it leaves Docker leftovers alone.
 sub_prune() {
   local old r
   old="$(old_runs "$1")"
@@ -1178,7 +1189,7 @@ sub_prune() {
   done <<< "$old"
 }
 sub_update() {
-  local kit="${HERE%/local}" behind
+  local kit="${HERE%/local}" behind new=""
   if ! git -C "$kit" rev-parse --git-dir >/dev/null 2>&1; then say "kit in $kit is not a git checkout: not updated"
   elif [ -n "$(git -C "$kit" status --porcelain)" ]; then say "kit in $kit has local changes: not updated"
   elif ! git -C "$kit" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then say "kit in $kit follows no GitHub branch: not updated"
@@ -1186,14 +1197,25 @@ sub_update() {
   else
     behind="$(git -C "$kit" rev-list --count 'HEAD..@{u}' 2>/dev/null || echo 0)"
     if [ "$behind" = 0 ]; then say "kit is current ($(git -C "$kit" rev-parse --short HEAD))"
-    elif [ "$3" = 1 ]; then say "kit is $behind commit(s) behind: ticket-to-pr update takes them"
+    elif [ "$3" = 1 ]; then say "kit is $behind commit(s) behind: ticket-to-pr update takes them. This repo's kit files, against that new kit:"
+      new="$(git -C "$kit" rev-parse '@{u}')"
     else git -C "$kit" merge -q --ff-only '@{u}' && say "kit updated to $(git -C "$kit" rev-parse --short HEAD)"; fi
   fi
   if [ -z "$1" ]; then say "not in a git repo: only the kit was checked"; return 0; fi
   # A git worktree with no kit of its own uses its main checkout's local kit (repo_kit): update that.
   local c=() repo="$1" lk; [ "$3" = 0 ] || c=(--check)
   if lk="$(repo_kit "$1")" && [ "${lk%/"$LOCAL_KIT"}" != "$1" ]; then repo="${lk%/"$LOCAL_KIT"}"; say "the local kit is $repo's (a git worktree shares it)"; fi
-  exec "$kit/install.sh" --update ${c[@]+"${c[@]}"} "$repo"
+  [ -n "$new" ] || exec "$kit/install.sh" --update ${c[@]+"${c[@]}"} "$repo"
+  # --check with a kit behind: the new kit's install.sh judges the files, from a scratch clone of it
+  # (its history too: install.sh dates the gate by it), so the kit's own checkout stays as it is.
+  local top pre tmp st=0
+  top="$(git -C "$kit" rev-parse --show-toplevel)"; pre="$(git -C "$kit" rev-parse --show-prefix)"
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/tp-update.XXXXXX")"
+  if git clone -q --shared --no-checkout "$top" "$tmp/kit" 2>/dev/null &&
+     git -C "$tmp/kit" -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout -q "$new" 2>/dev/null; then
+    "$tmp/kit/${pre}install.sh" --update --check "$repo" || st=$?
+  else say "could not check out the new kit: compared with this one"; "$kit/install.sh" --update --check "$repo" || st=$?; fi
+  rm -rf "$tmp"; return "$st"
 }
 
 # need_tools <open_pr 0|1>: stop before any work when a tool the run needs is missing: jq (the
@@ -1221,6 +1243,7 @@ load_agent() {
 
 main() {
   local agent="${TP_AGENT:-claude}" open_pr=1 rebuild=0 gate=0 sub="" check=0 older=""
+  BASE_GATE="${TP_BASE_GATE:-on}"; BASE_NOTE=""
   PLAN_APPROVE=0; PLAN_TO_PR=0; PRUNE_DAYS=""
   case "${1:-}" in update|uninstall|doctor|clean|prune|login) sub="$1"; shift ;; esac
   while [ $# -gt 0 ]; do
@@ -1230,6 +1253,7 @@ main() {
       --agent) [ $# -ge 2 ] || die "--agent takes a name"; agent="$2"; shift 2 ;;
       --model) [ $# -ge 2 ] || die "--model takes a model name"; TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
+      --no-base-gate) BASE_GATE=off; shift ;;
       --rebuild) rebuild=1; shift ;;
       --approve) PLAN_APPROVE=1; shift ;;
       --plan-pr) PLAN_TO_PR=1; shift ;;
@@ -1243,6 +1267,7 @@ main() {
   [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || [ "$sub" = prune ] || die "--check goes with update, uninstall or prune"
   case "$GATE_CACHE_MODE" in run|shared) ;; *) die "TP_GATE_CACHE is run (the default) or shared, not '$GATE_CACHE_MODE'" ;; esac
   case "$AGENT_CACHE_MODE" in run|shared) ;; *) die "TP_AGENT_CACHE is run (the default) or shared, not '$AGENT_CACHE_MODE'" ;; esac
+  case "$BASE_GATE" in on|off) ;; *) die "TP_BASE_GATE is on (the default) or off, not '$BASE_GATE'" ;; esac
   if [ "$sub" = clean ]; then
     case "${older:-14d}" in [0-9]d|[1-9][0-9]d|[1-9][0-9][0-9]d) ;; *) die "--older-than takes a number of days, such as 14d (0d: every run folder)" ;; esac
     [ $# = 0 ] || die "usage: ticket-to-pr clean [--older-than 14d]"
@@ -1292,7 +1317,11 @@ main() {
   local failed=0 waiting=0 rc
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP   # an interrupted run takes down what it started (run_cleanup)
   # The gate on the base, once, before any agent (a pass is remembered): no agent's time on a red base.
-  base_gate "$repo" || exit 1
+  # Skipped on request (a ticket that makes a red base pass), said here and in each PR's warnings.
+  if [ "$BASE_GATE" = off ]; then
+    BASE_NOTE="base gate skipped (--no-base-gate or TP_BASE_GATE=off): the default branch's own gate was not run first"
+    say "TP-NOTE: $BASE_NOTE"
+  else base_gate "$repo" || exit 1; fi
   for t in "$@"; do
     rc=0; work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
     CUR_STAMP=""
