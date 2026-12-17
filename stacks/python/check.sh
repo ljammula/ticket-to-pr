@@ -6,6 +6,9 @@
 # change's to fix (an agent made to fix them rewrites code nobody asked it to touch).
 set -euo pipefail
 cd "$(dirname "$0")/.."   # point this at the package folder in a monorepo
+# A name git prints is read as a path here: quoted past ASCII (core.quotePath, git's default and the
+# runner's), it names no file, and lint and the test checks would skip it. -c beats GIT_CONFIG_*.
+git() { env git -c core.quotePath=false "$@"; }   # env, not command: bash 3.2 exits on a failed `command` its caller tests
 
 # The change's base: LINT_BASE (the runner sets HEAD: in its box the change is not committed), else
 # where HEAD left the default branch. With no base, lint judges the whole of each changed file.

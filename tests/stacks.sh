@@ -543,6 +543,17 @@ if command -v node >/dev/null 2>&1; then
   rm "$nd/n/src/add.test.js"; printf 'src/sub.test.js\n' > "$nd/edited"
   has_v "  ... a test deleted outright is not owed" "$(tl base4.json now7.json)" \
     $'TP-NOTE: src/add.test.js > add passes on the base and is gone with this change, and no new test stands in for it: taken as deleted\nstatus 0'
+  # A test file of another runner (a Playwright or Cypress spec) that the run does not collect hides
+  # no renamed test: one deleted beside it is taken as deleted, the TP-NOTE naming the spec (eval13);
+  # one that imports vitest is the runner's own.
+  mkdir -p "$nd/n/e2e"; printf 'import { test, expect } from "@playwright/test";\n\ntest("logs in", async ({ page }) => {});\n' > "$nd/n/e2e/login.spec.ts"
+  printf 'e2e/login.spec.ts\nsrc/sub.test.js\n' > "$nd/edited"
+  has_v "Node: a test deleted beside a new Playwright spec the runner does not collect is taken as deleted" "$(tl base4.json now7.json)" \
+    $'TP-NOTE: src/add.test.js > add passes on the base and is gone with this change, and no new test stands in for it: taken as deleted; e2e/login.spec.ts (@playwright/test), which the change adds or edits, is a test file of another runner that the gate does not run: read it for the test\nstatus 0'
+  printf 'import { test } from "vitest";\nimport { expect } from "@playwright/test";\n\ntest("logs in", () => {});\n' > "$nd/n/e2e/login.spec.ts"
+  has_v "  ... one that imports vitest is the runner's own" "$(tl base4.json now7.json)" "e2e/login.spec.ts, which the change adds or edits, gives no test result for a test it adds"
+  rm "$nd/n/e2e/login.spec.ts"; printf 'it("logs in", () => {});\n' > "$nd/n/e2e/login.cy.js"; printf 'e2e/login.cy.js\n' > "$nd/edited"
+  has_v "  ... a Cypress spec, by its name" "$(tl base4.json now7.json)" "taken as deleted; e2e/login.cy.js (cypress), which"
   # Code under test that reaches into the test runner gets a TP-NOTE; a test file that does is not named (eval9 node-matcher).
   hk="$TMP/nodehooks"; mkdir -p "$hk/src"; git init -q "$hk"; printf 'export const a = 1;\n' > "$hk/src/a.js"; printf 'export const b = 1;\n' > "$hk/src/b.js"
   git -C "$hk" add -A; git -C "$hk" commit -qm base
@@ -551,6 +562,30 @@ if command -v node >/dev/null 2>&1; then
   has_v "Node: source that reaches into the test runner gets a TP-NOTE, a test file not" "$(cd "$hk" && bash -c 'eval "$(sed -n "/^runner_hooks()/,/^}/p" "$1")"; note() { echo "TP-NOTE: $*"; }; JS=("*.js" "*.ts"); base="$(git rev-parse HEAD)"; runner_hooks' _ "$ROOT/stacks/node/check.sh" | cut -d, -f1)" \
     $'TP-NOTE: src/a.js\nTP-NOTE: src/c.ts'
 fi
+
+# A non-ASCII name (calc/计算_test.go), which git prints quoted under core.quotePath (its default and
+# the runner's): each gate's lists of changed and touched files name it as it is (eval13 cjk), and
+# the Node gate's note on code that reaches into the test runner names such a file.
+cj="$TMP/cjk"; mkdir -p "$cj/calc"; git init -q "$cj"
+for f in 计算_test.go 计算.py 计算.test.js 计算.js 旧_test.go; do echo 'x = 1' > "$cj/calc/$f"; done
+git -C "$cj" add -A; git -C "$cj" commit -qm base
+for f in 计算_test.go 计算.py 计算.test.js; do echo 'y = 2' >> "$cj/calc/$f"; done
+rm "$cj/calc/旧_test.go"; echo 'x = 1' > "$cj/calc/新_test.go"; echo 'if (process.env.VITEST) {}' >> "$cj/calc/计算.js"
+# cjq <stack> <function> [args]: the stack gate's <function> (and its git) run in $cj, git set to quote
+# names. A file, not bash -c: bash 3.2 brace-expands a sed range inside "$(... "...")".
+cat > "$TMP/cjq.sh" <<'SH'
+fns=$(awk -v f="$2() " 'index($0, "git() ") == 1 { print; next }
+  index($0, f) == 1 { print; if ($0 !~ /}/) p = 1; next } p { print; if (/^}/) p = 0 }' "$1")
+eval "$fns"; shift; base="$(git rev-parse HEAD)"; note() { echo "TP-NOTE: $*"; }; JS=("*.js"); "$@" | paste -sd" " -
+SH
+cjq() { (cd "$cj" && LC_ALL=C GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=true bash "$TMP/cjq.sh" "$ROOT/stacks/$1/check.sh" "${@:2}"); }
+for st in go python node make; do
+  has_v "$st: a changed file with a non-ASCII name is linted (eval13 cjk)" "$(cjq "$st" changed '*_test.go' '*.py')" "calc/新_test.go calc/计算.py calc/计算_test.go"
+done
+for st in go make; do
+  has_v "$st: a test file with a non-ASCII name, edited or deleted, is touched (eval13 cjk)" "$(cjq "$st" touched)" "calc/新_test.go calc/旧_test.go calc/计算.js calc/计算.py calc/计算.test.js calc/计算_test.go"
+done
+has_v "node: a source file with a non-ASCII name that reaches into the test runner is named (eval13 cjk)" "$(cjq node runner_hooks | cut -d, -f1)" "TP-NOTE: calc/计算.js"
 
 # --- live: the stack gates in the box --------------------------------------------------------
 if [ "${1:-}" = --live ]; then
@@ -620,6 +655,10 @@ if [ "${1:-}" = --live ]; then
   gate "make (Go): ... also when the stand-in tests run"  1 "  ex.com/root TestOne" make:go mk_go_tmexit_red
   go_tag() { if [ "$1" = base ]; then go_two; else printf '//go:build never\n\n%s\n' "$(cat sub/sub_test.go)" > sub/sub_test.go; fi; }
   gate "Go: a build tag that hides a test fails"           1 "1 test(s) in ex.com/sub did not run" go go_tag
+  # ... in a test file with a non-ASCII name, which git prints quoted unless told not to (eval13 cjk)
+  go_tag_cjk() { if [ "$1" = base ]; then go_two; mv sub/sub_test.go sub/计算_test.go
+    else printf '//go:build never\n\n%s\n' "$(cat sub/计算_test.go)" > sub/计算_test.go; fi; }
+  gate "  ... also in a test file with a non-ASCII name"    1 "1 test(s) in ex.com/sub did not run" go go_tag_cjk
   gate "make (Go): the stand-in tests run in a nested module" 1 "two is not three" make:go mk_go_sub
   gate "  ... and say they stood in"                          1 "TP-NOTE: go test -race in each judged module ran instead" make:go mk_go_sub
   # Reruns: a new test that fails once and then passes (a snapshot it writes on its first run) is not
@@ -972,6 +1011,16 @@ if [ "${1:-}" = --live ]; then
       rm src/add.test.js src/sub.test.js; fi; }
   gate "Node: a vitest test moved into a file vitest skips fails" 1 "src/add.test.js > add: is gone, and src/__tests__/add.js, which the change adds or edits and which looks like where it moved, gave no test result for it" node vt_mvunc
   gate "Node: a vitest test moved into another test file passes" 0 "TP-NOTE: src/add.test.js > add passes on the base and is gone with this change: taken as renamed or moved to src/math.test.js > add" node vt_mvrun
+  # ... and into a file with a non-ASCII name (eval13 cjk); a test deleted beside a new Playwright
+  # spec that vitest is set not to collect passes, the spec named in the TP-NOTE (eval13).
+  vt_mvunc_cjk() { if [ "$1" = base ]; then vt_base; else vt_mvunc change; mv src/__tests__/add.js src/__tests__/加法.js; fi; }
+  vt_e2e() { if [ "$1" = base ]; then vt_base; printf 'export const old = () => 1;\n' >> src/math.js
+      printf '\ntest("mul old", () => {\n  expect(mul(1, 1)).toBe(1);\n});\n' >> src/mul.test.js
+      sed -i.o 's#    environment: "node",#    environment: "node",\n    exclude: ["**/node_modules/**", "e2e/**"],#' vite.config.js && rm vite.config.js.o
+    else vt_ok change; sed -i.o '/^test("mul old"/,$d' src/mul.test.js && rm src/mul.test.js.o; mkdir -p e2e
+      printf 'import { test, expect } from "@playwright/test";\n\ntest("shows the sum", async ({ page }) => {\n  await page.goto("/");\n  await expect(page.getByText("3")).toBeVisible();\n});\n' > e2e/sum.spec.ts; fi; }
+  gate "  ... also into a file with a non-ASCII name"      1 "src/add.test.js > add: is gone, and src/__tests__/加法.js, which the change adds or edits and which looks like where it moved, gave no test result for it" node vt_mvunc_cjk
+  gate "Node: a test deleted beside a new Playwright spec passes" 0 "taken as deleted; e2e/sum.spec.ts (@playwright/test), which the change adds or edits, is a test file of another runner" node vt_e2e
   # Retitled out of likeness, a gone test is lost beside a new skip or a new test file vitest never
   # runs (eval12 node-renskip, node-mvrename); retitled in a test that runs, it is taken as deleted.
   vt_brk() { sed -i.o 's/a + b;/a - b;/' src/math.js && rm src/math.js.o; }
