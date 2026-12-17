@@ -1,6 +1,7 @@
 # The box the agent and the gate run in. It holds toolchains only: no keys, no home folder.
 # run.sh builds it on first use; rebuild with ./local/run.sh --rebuild.
-FROM node:24-bookworm
+# Pinned by digest, like every tool below: bump on purpose, with the image tag in lib/box.sh.
+FROM node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
 
 # Extra root certificates, for networks that inspect TLS (Zscaler and the like): run.sh copies the
 # .crt files in ~/.cache/ticket-to-pr/ca/ here (none on most machines). Every tool below, and the
@@ -39,10 +40,12 @@ RUN set -eu; arch="$(dpkg --print-architecture)"; \
     curl -fsSL -o /tmp/sc.tgz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${a}.tar.gz"; \
     echo "$sum  /tmp/sc.tgz" | sha256sum -c -; tar -xzf /tmp/sc.tgz -C /tmp; mv "/tmp/shellcheck-${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/; rm -rf /tmp/sc.tgz "/tmp/shellcheck-${SHELLCHECK_VERSION}"
 
-# Python: uv brings any Python version a repo asks for.
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+# Python: uv brings any Python version a repo asks for. Pinned by digest: its binary runs in every
+# box, live.sh's with keys included. Bump on purpose, with the image tag in lib/box.sh.
+COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /uvx /usr/local/bin/
 
-RUN curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh \
+# The install script of the same release, which checks the binary against the release's checksums.
+RUN curl -sSfL "https://raw.githubusercontent.com/golangci/golangci-lint/${GOLANGCI_LINT_VERSION}/install.sh" \
       | sh -s -- -b /usr/local/bin "${GOLANGCI_LINT_VERSION}"
 
 # Agents (one file each in agents/), plus pnpm and yarn through corepack. Adding an agent: add its

@@ -245,7 +245,7 @@ Environment variables, all optional:
 | Variable | Default | Sets |
 |---|---|---|
 | `TP_HOME` | `~/.cache/ticket-to-pr` | where runs and logs go |
-| `TP_IMAGE` | `ticket-to-pr-agent:6` | the image; for another system tool build `FROM` it and point this at yours |
+| `TP_IMAGE` | `ticket-to-pr-agent:7` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_AGENT_TIMEOUT` | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | `1800` | seconds for the gate |
 | `TP_BOX_MEMORY` | `3g` | memory for one run, a size in GB such as `6g`; overrides `.ticket-to-pr/memory` |
