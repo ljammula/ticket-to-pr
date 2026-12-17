@@ -6,8 +6,8 @@ name: Ticket to PR (reusable)
 #   publish  a clean checkout applies the same diff and opens the PR. It holds the token and
 #            runs no code from the change, so nothing the agent wrote can reach the token.
 # Called from a repo's .github/workflows/ticket.yml (see template/).
-# No setup action caches: agent and gate run the agent's code on the default branch's cache
-# scope, and a cache they saved would be restored by every later workflow on that branch.
+# Caches are restored, never saved: agent and gate run the agent's code on the default branch's
+# cache scope, and a cache they saved would be restored by every later workflow on that branch.
 
 on:
   workflow_call:
@@ -90,18 +90,26 @@ jobs:
           go-version: ${{ inputs.go-version }}
           check-latest: true
           cache: false
+      # Go's caches as trusted CI saved them on this branch (setup-go's paths and key), never saved here.
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: setup-go-restore-only
+          restore-keys: setup-go-Linux-x64-
       - uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ inputs.golangci-lint-version }}
           install-only: true
-          skip-cache: true
+          skip-save-cache: true
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           package-manager-cache: false
       - uses: astral-sh/setup-uv@v7  # Python repos: scripts/check.sh runs on uv
         with:
-          enable-cache: false
+          save-cache: false
       - name: The prompt, the same for every agent
         run: |
           echo "PROMPT=Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. When done, write your summary to .ticket-summary.md in the repository root: at most 8 lines, no headings, and do not restate the ticket." >> "$GITHUB_ENV"
@@ -240,14 +248,22 @@ jobs:
           go-version: ${{ inputs.go-version }}
           check-latest: true
           cache: false
+      # Go's caches as trusted CI saved them on this branch (setup-go's paths and key), never saved here.
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: setup-go-restore-only
+          restore-keys: setup-go-Linux-x64-
       - uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ inputs.golangci-lint-version }}
           install-only: true
-          skip-cache: true
+          skip-save-cache: true
       - uses: astral-sh/setup-uv@v7  # Python repos: scripts/check.sh runs on uv
         with:
-          enable-cache: false
+          save-cache: false
 
       - name: Gate (scripts/check.sh)
         shell: bash  # explicit bash adds pipefail, so tee cannot hide a failure
