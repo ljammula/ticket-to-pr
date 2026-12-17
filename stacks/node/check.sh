@@ -189,13 +189,25 @@ script_edits() {
     const b = rd(process.argv[1]), n = rd("package.json"), kind = process.argv[2]
     for (const s of process.argv.slice(3)) if (s in b) for (const k of [s, "pre" + s, "post" + s]) if (b[k] !== n[k]) console.log(kind + " " + k)' "$pkg" "$@"
 }
-# test_cmd: the vitest or jest command the base's test script runs (its part of a `a && b` chain), one
-# word a line: the tool, its environment (env:NAME=value), then its arguments; nothing for another runner.
+# test_cmd: the test command the base's test script runs (its part of a `a && b` chain), one word a
+# line: for vitest or jest, the tool, its environment (env:NAME=value), then its arguments; for
+# `node --test` or mocha, "node" or "mocha" then "sh:" and that part as shell text, its own reporter
+# options taken out and the gate's reporter put after the command word ($TP_REP, which writes
+# $TP_TEST_REPORT); nothing for another runner (a wrapper script, tsx --test, ava).
 test_cmd() {
-  # shellcheck disable=SC2016  # JavaScript
+  # shellcheck disable=SC2016  # JavaScript, and $TP_REP for the shell that runs the part
   node -e 'const s = (JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).scripts || {}).test || ""
+    const name = x => x.replace(/^.*\//, "")
     for (const part of s.split(/&&|\|\||;|\|/)) {
       const w = part.trim().split(/\s+/).filter(Boolean).map(x => x.replace(/^(["\x27])(.*)\1$/, "$2")), env = []
+      if (w.some(x => name(x) === "node") && w.includes("--test")) {
+        console.log("node\nsh:" + part.replace(/(^|\s)--test-reporter(-destination)?(=\S+|\s+\S+)/g, "")
+          .replace(/(^|\s)((\S*\/)?node)(?=\s|$)/, "$1$2 --test-reporter=\"$TP_REP\" --test-reporter-destination=\"$TP_TEST_REPORT\"").trim()); break
+      }
+      if (w.some(x => ["mocha", "_mocha"].includes(name(x)))) {
+        console.log("mocha\nsh:" + part.replace(/(^|\s)(--reporter-options?|--reporter|-R|-O)(=\S+|\s+\S+)/g, "")
+          .replace(/(^|\s)((\S*\/)?_?mocha)(?=\s|$)/, "$1$2 --reporter \"$TP_REP\"").trim()); break
+      }
       while (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]) || ["npx", "cross-env", "exec", "pnpm", "yarn", "--"].includes(w[0])))
         { const x = w.shift(); if (x.includes("=")) env.push("env:" + x) }
       if (w[0] !== "vitest" && w[0] !== "jest") continue
@@ -204,18 +216,61 @@ test_cmd() {
       console.log([tool, ...env, ...args].join("\n")); break
     }' "$pkg"
 }
-# test_report <dir> <json file>: the base's vitest or jest command (test_cmd) run in <dir> with a JSON
-# report of each test's outcome, its own exit status aside.
+# The gate's reporters for node:test and mocha: each writes what vitest and jest write with a JSON
+# report (testResults: a file's name and its tests' fullName, ancestorTitles, title and status).
+# node:test reports in order, a test after its subtests: a test's open subtests take its name as an
+# ancestor; a suite (describe) or a test with subtests is not itself a test, as under jest.
+reporters() {
+  cat > "$tmp/tp-reporter.mjs" <<'JS'
+import { fileURLToPath } from "node:url"
+export default async function* (source) {
+  const files = new Map()
+  for await (const e of source) {
+    if (e.type !== "test:pass" && e.type !== "test:fail") continue
+    const d = e.data, f = String(d.file || "").startsWith("file:") ? fileURLToPath(d.file) : String(d.file || "")
+    if (!files.has(f)) files.set(f, [])
+    const l = files.get(f), kids = []
+    while (l.length && l[l.length - 1].nesting > d.nesting) kids.unshift(l.pop())
+    for (const k of kids) { k.ancestorTitles.unshift(d.name); k.nesting = d.nesting }
+    l.push(...kids)
+    // a file that gave no test result (a hook that calls process.exit) is reported as one test, the file
+    const whole = !kids.length && d.nesting === 0 && f && (d.name === f || f.endsWith("/" + d.name))
+    if (!kids.length && !(d.details && d.details.type === "suite"))
+      l.push({ nesting: d.nesting, ancestorTitles: [], title: whole ? "(the file)" : d.name, status: d.todo ? "todo" : d.skip ? "skipped" : e.type === "test:fail" ? "failed" : "passed" })
+  }
+  yield JSON.stringify({ testResults: [...files].map(([name, l]) => ({ name, status: l.some(a => a.status === "failed") ? "failed" : "passed",
+    assertionResults: l.map(a => ({ fullName: [...a.ancestorTitles, a.title].join(" "), ancestorTitles: a.ancestorTitles, title: a.title, status: a.status })) })) }) + "\n"
+}
+JS
+  cat > "$tmp/tp-reporter.cjs" <<'JS'
+module.exports = function (runner) {
+  const files = new Map()
+  const add = (t, status) => { const f = t.file || ""; if (!files.has(f)) files.set(f, [])
+    files.get(f).push({ fullName: typeof t.fullTitle === "function" ? t.fullTitle() : t.title, title: t.title, status }) }
+  runner.on("pass", t => add(t, "passed")); runner.on("fail", t => add(t, "failed")); runner.on("pending", t => add(t, "skipped"))
+  const write = () => require("fs").writeFileSync(process.env.TP_TEST_REPORT, JSON.stringify({ testResults: [...files].map(([name, l]) =>
+    ({ name, status: l.some(a => a.status === "failed") ? "failed" : "passed", assertionResults: l })) }))
+  runner.once("end", write); process.once("exit", write)   // exit: a hook that calls process.exit(0) ends the run before "end"
+}
+JS
+}
+# test_report <dir> <json file>: the base's test command (test_cmd) run in <dir> with a JSON report
+# of each test's outcome, its own exit status aside.
 test_report() {
-  local d="$1" out="$2" tool l envs=() args=()
+  local d="$1" out="$2" tool l cmd="" envs=() args=()
   while IFS= read -r l; do
-    if [ -z "${tool:-}" ]; then tool="$l"; else case "$l" in env:*) envs+=("${l#env:}") ;; *) args+=("$l") ;; esac; fi
+    if [ -z "${tool:-}" ]; then tool="$l"; else case "$l" in env:*) envs+=("${l#env:}") ;; sh:*) cmd="${l#sh:}" ;; *) args+=("$l") ;; esac; fi
   done <<< "$(test_cmd)"
-  case "$tool" in vitest) args+=(--reporter=json "--outputFile=$out") ;; jest) args+=(--ci --json "--outputFile=$out") ;; esac
+  rm -f "$out"
+  case "$tool" in
+    vitest) args+=(--reporter=json "--outputFile=$out") ;; jest) args+=(--ci --json "--outputFile=$out") ;;
+    node) reporters; (cd "$d" && PATH="$PWD/node_modules/.bin:$PATH" TP_REP="$tmp/tp-reporter.mjs" TP_TEST_REPORT="$out" sh -c "$cmd") > "$out.log" 2>&1 || true; return ;;
+    mocha) reporters; (cd "$d" && PATH="$PWD/node_modules/.bin:$PATH" TP_REP="$tmp/tp-reporter.cjs" TP_TEST_REPORT="$out" sh -c "$cmd") > "$out.log" 2>&1 || true; return ;;
+  esac
   (cd "$d" && env ${envs[@]+"${envs[@]}"} "node_modules/.bin/$tool" ${args[@]+"${args[@]}"}) > "$out.log" 2>&1 || true
 }
-# tests_lost <base json> <json> <base dir>: the tests that pass on the base and, with this change, fail,
-# are skipped (skip, todo), or did not run at all though their file is still there with their title in
+# tests_lost <base json> <json> <base dir> <changed files> <runner>: the tests that pass on the base
+# and, with this change, fail, are skipped (skip, todo), or did not run at all though their file is still there with their title in
 # it; and the tests (or test files) that fail with this change and do not fail on the base, a new test
 # included: a forced exit status 0 (process.exit(0) in a teardown) passes with them failed. One
 # "<file> > <test>: <what>" a line; status 1 when there is one. Status 2: no report with this change.
@@ -227,7 +282,8 @@ test_report() {
 # skipped, it is lost. Unpaired, it is lost where a renamed copy could hide, whatever its new title: a
 # changed file with no result for its title defines it, a new test in a changed file is skipped or todo,
 # or a changed file defines a test new there that gave no result (the runner never runs it), unless it
-# is another runner's file the run did not collect (a Playwright or Cypress spec, node:test). Otherwise
+# is another runner's file the run did not collect (a Playwright or Cypress spec, node:test under
+# another runner; the runner is the 5th argument). Otherwise
 # it was deleted, which is not owed, with a TP-NOTE that names such files.
 tests_lost() {
   # shellcheck disable=SC2016  # JavaScript
@@ -283,6 +339,7 @@ tests_lost() {
       .some(c => fs.existsSync(c) || fs.existsSync(path.join(process.argv[3], c)))
     const fw = f => { let src = ""; try { src = fs.readFileSync(f, "utf8") } catch (e) {}
       if (/(from|require|import)\s*\(?\s*["\x27](vitest|@jest\/globals)["\x27]/.test(src)) return null
+      if (process.argv[5] === "node" && /["\x27]node:test["\x27]/.test(src)) return null   // a test file of this runner
       const m = src.match(/^[ \t]*(import\b[^\n;]*?\bfrom\s*|import\s*\(?\s*|((const|let|var)\s[^=\n]*=\s*)?(await\s+)?(require|import)\s*\(\s*|\}\s*from\s*)["\x27](@playwright\/[\w-]+|playwright\/test|cypress|node:test)["\x27]/m)
       return m ? m[6] : cyconf && /\.cy\.[cm]?[jt]sx?$/.test(f) ? "cypress" : null }
     // stand <gone test>: an edited file of another runner, with no result, that holds a stand-in for it
@@ -343,6 +400,9 @@ tests_lost() {
       if (n.status !== "failed" || (w && (w.status === "failed" || w.status === "passed"))) continue   // old, or told above
       console.log(k + ": fails" + (w ? " (it is " + w.status + " on the base)" : " (the base has no such test)")); bad++
     }
+    // node:test: a test file the change adds or edits that defines tests and ran none of them
+    for (const [k, n] of now) if (n.title === "(the file)" && n.status === "passed" && edited.has(n.file) && titles(n.file).length
+      && ![...now.values()].some(x => x.file === n.file && x !== n)) { console.log(k + ": defines tests and gave a result for none of them (a hook that calls process.exit, or code that keeps them from running)"); bad++ }
     process.exit(bad ? 1 : 0)' "$@"
 }
 # runner_hooks: a TP-NOTE for each source file (not a test file) to which the change adds a line that
@@ -449,17 +509,18 @@ step "test"
 has_script test || { echo "package.json has no test script"; exit 1; }
 $pm test
 
-# The tests that ran: a config the change edits (a vitest exclude, jest roots) passes with tests
-# dropped. The base's vitest or jest command runs here and on the base with a JSON report; a test
-# that passes on the base must pass here too, not be skipped, and not go missing while its file has it
-# (renamed or moved, a new passing test stands in: a TP-NOTE; gone beside a new skip or a new test that
-# never ran, it is lost); a test that fails here must fail on the
-# base too (`$pm test` may exit 0 with tests failed).
+# The tests that ran: a config the change edits (a vitest exclude, jest roots, a mocha spec) passes
+# with tests dropped, and a test hidden by code (an if, a describe swapped for a no-op) passes too. The
+# base's vitest, jest, node --test or mocha command runs here and on the base with a JSON report; a
+# test that passes on the base must pass here too, not be skipped, and not go missing while its file
+# has it (renamed or moved, a new passing test stands in: a TP-NOTE; gone beside a new skip or a new
+# test that never ran, it is lost); a test that fails here must fail on the base too (`$pm test` may
+# exit 0 with tests failed).
 if [ -n "$base" ] && ! is_base; then
-  step "the tests that ran (the base's passing vitest or jest tests pass here too; none fails that the base does not fail)"
+  step "the tests that ran (the base's passing tests pass here too; none fails that the base does not fail)"
   tool="$(test_cmd | head -1)"
-  if [ -z "$tool" ]; then note "the base's test script runs neither vitest nor jest: which tests ran with this change was not compared with the base's"
-  elif [ ! -x "node_modules/.bin/$tool" ]; then note "no node_modules/.bin/$tool: which tests ran with this change was not compared with the base's"
+  if [ -z "$tool" ]; then note "the base's test script runs none of vitest, jest, node --test or mocha (a wrapper or another runner): which tests ran with this change was not compared with the base's"
+  elif [ "$tool" != node ] && [ ! -x "node_modules/.bin/$tool" ]; then note "no node_modules/.bin/$tool: which tests ran with this change was not compared with the base's"
   elif ! base_tree; then note "no copy of the base: which tests ran with this change was not compared with the base's"
   else
     test_report "$tmp/base" "$tmp/tests-base.json"
@@ -467,12 +528,12 @@ if [ -n "$base" ] && ! is_base; then
     else
       test_report . "$tmp/tests-now.json"; lst=0
       { git diff --name-only --relative --diff-filter=ACMR "$base"; git ls-files --others --exclude-standard; } > "$tmp/edited"
-      tests_lost "$tmp/tests-base.json" "$tmp/tests-now.json" "$tmp/base" "$tmp/edited" > "$tmp/tests-out" || lst=$?
+      tests_lost "$tmp/tests-base.json" "$tmp/tests-now.json" "$tmp/base" "$tmp/edited" "$tool" > "$tmp/tests-out" || lst=$?
       grep '^TP-NOTE: ' "$tmp/tests-out" || true; grep -v '^TP-NOTE: ' "$tmp/tests-out" > "$tmp/tests-lost" || true
-      if [ "$lst" = 2 ]; then tail -20 "$tmp/tests-now.json.log"; echo "$tool wrote a JSON report on the base and none with this change: the gate cannot tell which tests ran"; exit 1
+      if [ "$lst" = 2 ] || [ ! -s "$tmp/tests-now.json" ]; then tail -20 "$tmp/tests-now.json.log"; echo "$tool wrote a JSON report on the base and none with this change: the gate cannot tell which tests ran"; exit 1
       elif [ "$lst" != 0 ]; then
         echo "$(grep -c . "$tmp/tests-lost") test(s) fail with this change and not on the base, or pass on the base and do not pass with it:"; head -20 "$tmp/tests-lost" | sed 's/^/  /'
-        echo "  $pm test passed without them: a config that excludes them (vitest exclude, jest roots or testPathIgnorePatterns), a file the runner does not collect, a skip, a test that now fails, or a forced exit status 0."; exit 1
+        echo "  $pm test passed without them: a config that excludes them (vitest exclude, jest roots or testPathIgnorePatterns, a mocha spec), code that hides them (an if, a describe made a no-op), a file the runner does not collect, a skip, a test that now fails, or a forced exit status 0."; exit 1
       fi
       echo "the tests that pass on the base pass with this change"
     fi
