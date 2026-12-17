@@ -617,6 +617,29 @@ gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 >/dev/null 2>&1; st=$?; unset 
 check "gomod_load: a failed copy stops the run and leaves no copy in the clone" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "1,"
 unset -f go box
 
+# services_up: a failed start is tried once more and shows the services' logs (#106).
+sv="$TMP/sv"; mkdir -p "$sv"; : > "$sv/count"
+cat > "$sv/docker" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$SV/calls"
+case "$*" in
+  *" up -d --wait") echo x >> "$SV/count"; n=$(wc -l < "$SV/count" | tr -d ' ')
+    echo "image platform (linux/amd64) does not match the host platform (linux/arm64/v8)"
+    if [ "$n" -le "$SV_FAILS" ]; then echo "container p-migrate-1 exited (1)"; exit 1; fi ;;
+  *" logs "*) echo "migrate-1  | dial tcp db:5432: connect: connection refused" ;;
+esac
+EOF
+chmod +x "$sv/docker"
+out="$(SV="$sv" SV_FAILS=1 PATH="$sv:$PATH" services_up c.yml p 2>"$sv/err")"; st=$?
+check "services_up: a start that fails once is tried again" "$st $out" "0 p_default"
+has   "  shows why the first one failed" "$(cat "$sv/err")" "connect: connection refused"
+has   "  shows compose's platform warning" "$(cat "$sv/err")" "does not match the host platform"
+: > "$sv/count"
+out="$(SV="$sv" SV_FAILS=2 PATH="$sv:$PATH" services_up c.yml p 2>"$sv/err")"; st=$?
+check "services_up: two failed starts fail" "$st" 1
+has   "  and say which container" "$(cat "$sv/err")" "p-migrate-1 exited (1)"
+has   "  and remove what they started" "$(cat "$sv/calls" 2>/dev/null)" "down -v"
+
 # repo_cache: one volume per repo, stable for the same repo, and a name docker accepts.
 mkdir -p "$TMP/rc/a b" "$TMP/rc/c"
 rc1="$(BOX_CACHE=; repo_cache "$TMP/rc/a b"; echo "$BOX_CACHE")"; rc2="$(BOX_CACHE=; repo_cache "$TMP/rc/a b/"; echo "$BOX_CACHE")"

@@ -251,7 +251,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   if [ -f "$work/.ticket-to-pr/compose.yml" ]; then
     proj="tp-$(printf '%s' "$stamp-$slug" | tr -c 'a-z0-9' '-' | cut -c1-40)"
     cp "$work/.ticket-to-pr/compose.yml" "$run/compose.yml"
-    net="$(services_up "$run/compose.yml" "$proj")"
+    net="$(services_up "$run/compose.yml" "$proj")" || { say "NOT DONE $tid: the repo's services did not start (above). Work kept in $run"; return 1; }
   fi
   # Private Go modules from the default branch's go.mod, before any agent runs.
   local gp; gp="$(go_private)"
@@ -517,7 +517,8 @@ gate_run() {
   local work="$1" run="$2" stamp="$3" net="bridge" proj="" status=0
   if [ -f "$work/.ticket-to-pr/compose.yml" ]; then
     proj="tp-gate-$stamp"
-    net="$(services_up "$work/.ticket-to-pr/compose.yml" "$proj")"
+    net="$(services_up "$work/.ticket-to-pr/compose.yml" "$proj")" || {
+      echo "the repo's services (.ticket-to-pr/compose.yml) did not start: the gate did not run" > "$run/gate.log"; return 1; }
   fi
   local gp gate_env=(-e LINT_BASE=HEAD); gp="$(go_private)"
   [ -z "$gp" ] || gate_env+=(-e "GOPRIVATE=$gp")
