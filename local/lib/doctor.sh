@@ -189,6 +189,19 @@ doctor_agent() {
   fi
 }
 
+# lint_targets <repo>: the Makefile's targets whose name says they lint, as "a, b".
+lint_targets() {
+  local mk
+  for mk in GNUmakefile makefile Makefile; do [ -f "$1/$mk" ] && break; done
+  [ -f "$1/$mk" ] || return 0
+  sed -nE 's/^([A-Za-z0-9_.-]*(lint|vet|staticcheck|golangci)[A-Za-z0-9_.-]*):.*/\1/p' "$1/$mk" | sort -u | paste -sd, - | sed 's/,/, /g'
+}
+
+# lint_scripts <repo>: the repo's lint scripts (*lint*.sh at the top or in scripts/), as "a, b".
+lint_scripts() {
+  { find "$1" "$1/scripts" -maxdepth 1 -name '*lint*.sh' 2>/dev/null || true; } | sed "s#^$1/##" | sort -u | paste -sd, - | sed 's/,/, /g'
+}
+
 # doctor_repo <repo>: the kit for this repo (local, or committed on the default branch) and its gate.
 doctor_repo() {
   local repo="$1" out default base missing gt kit gate_src=""
@@ -251,6 +264,7 @@ doctor_repo() {
      && ! git -C "$repo" show "${gate_src#git:}:scripts/check.sh" 2>/dev/null | cmp -s - "$repo/scripts/check.sh"; then
     warn "scripts/check.sh on $default differs from this checkout's: tickets get $default's"; hint "commit this checkout's gate on a branch, open a PR, merge it"
   fi
+  doctor_services "$repo" "$kit"
   # The gate tickets get: does it lint?
   case "$gate_src" in
     '') return 0 ;;
@@ -263,7 +277,10 @@ doctor_repo() {
   if [ -n "$gt" ]; then
     case " $gt " in
       *" check "*|*" lint "*) good "gate runs make $gt" ;;
-      *) warn "gate runs make $gt: nothing in it lints"; hint "add the repo's lint target to MAKE_TARGETS in $([ -n "$kit" ] && echo "$LOCAL_KIT/")scripts/check.sh" ;;
+      *) local lt ls; lt="$(lint_targets "$repo")"; ls="$(lint_scripts "$repo")"; [ -n "$lt" ] || lt="the repo's lint target"
+         warn "gate runs make $gt: nothing in it lints"
+         hint "add $lt to MAKE_TARGETS in $([ -n "$kit" ] && echo "$LOCAL_KIT/")scripts/check.sh"
+         [ -z "$ls" ] || hint "the repo has $ls: a Makefile target that runs it can go there too" ;;
     esac
   else
     good "gate: scripts/check.sh"
@@ -632,8 +649,8 @@ secret_hint() {
 # leftovers: what runs that ended without cleaning up left in Docker, "container|network|volume
 # <name>" per line: anything named for a run's stamp (tp-[kind-]YYYYMMDD-HHMMSS-... or _...): egress
 # proxies, boxes, compose services and their volumes and networks (live.sh's too), internal networks
-# (each takes a /16 of Docker's address pools), per-run caches. The shared caches (tp-cache,
-# tp-gate-cache) are kept. While another run is going (run.sh, live.sh or the eval's scripts), only
+# (each takes a /16 of Docker's address pools), per-run caches. The shared caches (one per repo,
+# tp-cache-<repo>-<hash> and tp-gate-cache-<repo>-<hash>; live.sh's too) are kept. While another run is going (run.sh, live.sh or the eval's scripts), only
 # what is stamped before the oldest of them started: anything newer may be its own.
 LEFTOVER_RE='^tp-([a-z]+-){0,2}[0-9]{8}-[0-9]{6}[-_]'
 leftovers() {
@@ -698,6 +715,35 @@ doctor_leftovers() {
   if [ -z "$l" ]; then good "no leftovers of earlier runs in Docker"; return 0; fi
   warn "left in Docker by runs that ended without cleaning up: $(printf '%s\n' "$l" | grep -c '^container tp-egress-') egress proxies, $(printf '%s\n' "$l" | grep -c '^container ') containers in all, $(printf '%s\n' "$l" | grep -c '^network ') networks (each a /16 of Docker's address pools: new runs fail when they run out), $(printf '%s\n' "$l" | grep -c '^volume ') volumes"
   hint "ticket-to-pr clean (or by hand: docker rm -f \$(docker ps -aq -f name=tp-egress-); docker network prune)"
+}
+
+# doctor_services <repo> <local kit or empty>: the box's services and environment, and where runs
+# read them from: the default branch, else (a local kit) this checkout's copy. --gate-only reads the
+# working tree.
+doctor_services() {
+  local repo="$1" kit="$2" base f rc have=""
+  base="$(base_branch "$repo")"; ! git -C "$repo" remote get-url origin >/dev/null 2>&1 || base="origin/$base"
+  for f in compose.yml env; do
+    if git -C "$repo" cat-file -e "$base:.ticket-to-pr/$f" 2>/dev/null; then
+      good ".ticket-to-pr/$f: runs read it from $base"; [ "$f" != compose.yml ] || have=1
+      if [ -f "$repo/.ticket-to-pr/$f" ] && ! git -C "$repo" show "$base:.ticket-to-pr/$f" | cmp -s - "$repo/.ticket-to-pr/$f"; then
+        warn ".ticket-to-pr/$f here differs from $base: runs ignore your edits until they are merged"
+        hint "try them first: ticket-to-pr --gate-only reads the working tree"
+      fi
+    elif [ -f "$repo/.ticket-to-pr/$f" ] && [ -n "$kit" ]; then
+      good ".ticket-to-pr/$f: runs read this checkout's copy"; [ "$f" != compose.yml ] || have=1
+    elif [ -f "$repo/.ticket-to-pr/$f" ]; then
+      warn ".ticket-to-pr/$f is not on $base: runs ignore it until it is merged"
+      hint "try it first: ticket-to-pr --gate-only reads the working tree"
+    fi
+  done
+  [ -z "$have" ] || return 0
+  for rc in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+    [ -f "$repo/$rc" ] || continue
+    warn "$rc is here but the box has no .ticket-to-pr/compose.yml: if the tests need its services, they fail in the box"
+    hint "ticket-to-pr --gate-only tells: if it fails, copy the services the tests need into .ticket-to-pr/compose.yml (no secrets, no ports; reached by service name)"
+    return 0
+  done
 }
 
 # doctor <repo or empty> <agent>: every check, then a verdict. Exit 1 when something blocks a run.

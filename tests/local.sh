@@ -209,6 +209,22 @@ check "plan_built: the plan as built, with your feedback" \
   "$(cat "$co/.ticket-to-pr/plans/T-7/outline.md" "$co/.ticket-to-pr/plans/T-7/feedback.md")" "$(printf 'built\nuse paging')"
 check "plan_built: says where the code went" "$(cat "$co/.ticket-to-pr/plans/T-7/built.md")" "Built: https://example.com/pr/1"
 check "plan_waiting: a built plan does not wait" "$(plan_waiting "$co" T-7 && echo waiting)" ""
+# The build agent had the plan folder: one that leads out of the work tree is not copied or written through.
+mkdir -p "$TMP/pb-out"; rm -rf "$pk/.agents/artifacts/t-7"; ln -s "$TMP/pb-out" "$pk/.agents/artifacts/t-7"
+plan_built "$pk" .agents/artifacts/t-7 "$co/backlog/plans/T-8" https://example.com/pr/2 2>/dev/null
+check "plan_built: a symlinked plan folder gets nothing written through it" "$(find "$TMP/pb-out" -type f | wc -l | tr -d ' ')" 0
+check "plan_built: the checkout still records where the code went" "$([ ! -L "$co/backlog/plans/T-8" ] && cat "$co/backlog/plans/T-8/built.md")" "Built: https://example.com/pr/2"
+# A symlink the agent put in its plan folder (feedback.md -> a file of this Mac) is not carried out of it.
+echo TOPSECRET > "$TMP/pb-secret"; pw="$TMP/pb-work"; rm -rf "$pw"; mkdir -p "$pw/.agents/artifacts/t-9"
+echo outline > "$pw/.agents/artifacts/t-9/outline.md"; ln -s "$TMP/pb-secret" "$pw/.agents/artifacts/t-9/feedback.md"
+save_plan "$pw" .agents/artifacts/t-9 "$TMP/pb-run" "$co/backlog/plans/T-9"
+check "save_plan: the plan's symlinks stay behind" "$(find "$co/backlog/plans/T-9" -type l | wc -l | tr -d ' ') $(cat "$co/backlog/plans/T-9/outline.md")" "0 outline"
+plan_built "$pw" .agents/artifacts/t-9 "$co/backlog/plans/T-10" https://example.com/pr/3
+check "plan_built: the plan's symlinks stay behind" "$(find "$co/backlog/plans/T-10" -type l | wc -l | tr -d ' ')" 0
+ln -s "$TMP/pb-secret" "$co/backlog/plans/T-10/feedback-x.md"
+plan_built "$pw" .agents/artifacts/t-9 "$co/backlog/plans/T-10" https://example.com/pr/3 2>/dev/null
+# The runner refuses to write into a plan folder that holds a link (plan_dest_ok): no plain file there holds it.
+case "$(find "$co/backlog/plans/T-10" -type f -exec cat {} + 2>/dev/null)" in *TOPSECRET*) fail "plan_built: a symlinked feedback file is not followed" ;; *) ok "plan_built: a symlinked feedback file is not followed" ;; esac
 has "plan_note: a plan PR's plan is in its history only" "$(plan_note 12 1)" "earlier commits"
 check "plan_note: a reviewed plan" "$(plan_note "" 1)" "Plan: reviewed and approved before the build; on the author's machine, not committed."
 check "plan_note: an unreviewed plan" "$(plan_note "" 0)" "Plan: not reviewed (no risky path); on the author's machine, not committed."
@@ -353,6 +369,37 @@ has   "doctor: stale kit files point to update" "$(doctor_repo "$dr")" "ticket-t
 nk="$TMP/no-kit"; git init -q "$nk"; echo x > "$nk/a"; git -C "$nk" add -A; git -C "$nk" commit -qm init
 out="$(DOC_FAIL=0; doctor_repo "$nk" 2>&1; echo "fails=$DOC_FAIL")"
 has   "doctor: a repo with no kit is a blocker" "$out" "fails=1"
+# #93: a repo whose tests need services the box does not have.
+echo 'services: {db: {image: postgres}}' > "$dr/docker-compose.yml"
+has   "doctor: a compose file with none for the box is a warning" "$(doctor_repo "$dr")" "⚠️  docker-compose.yml is here but the box has no .ticket-to-pr/compose.yml"
+# #97: which compose.yml and env runs read, and from where.
+mkdir -p "$dr/.ticket-to-pr"; echo 'services: {}' > "$dr/.ticket-to-pr/compose.yml"; echo 'DB_URL=postgres://db/app' > "$dr/.ticket-to-pr/env"
+out="$(doctor_repo "$dr")"
+has   "doctor: a compose.yml not on the default branch is a warning" "$out" "⚠️  .ticket-to-pr/compose.yml is not on origin/main: runs ignore it until it is merged"
+has   "  and points to --gate-only to try it" "$out" "ticket-to-pr --gate-only reads the working tree"
+has   "doctor: so is an env file" "$out" "⚠️  .ticket-to-pr/env is not on origin/main"
+git -C "$dr" add .ticket-to-pr/compose.yml; git -C "$dr" commit -q -m services; git -C "$dr" push -q origin main
+out="$(doctor_repo "$dr")"
+has   "doctor: a merged compose.yml is read from the default branch" "$out" "✅ .ticket-to-pr/compose.yml: runs read it from origin/main"
+case "$out" in *"is here but"*) fail "doctor: no warning once the box has services" ;; *) ok "doctor: no warning once the box has services" ;; esac
+case "$out" in *"differs from"*) fail "doctor: no warning for a merged compose.yml left as it is" ;; *) ok "doctor: no warning for a merged compose.yml left as it is" ;; esac
+echo 'services: {db: {image: postgres}}' > "$dr/.ticket-to-pr/compose.yml"
+has   "doctor: local edits to a merged compose.yml are named as ignored" "$(doctor_repo "$dr")" "⚠️  .ticket-to-pr/compose.yml here differs from origin/main: runs ignore your edits until they are merged"
+git -C "$dr" checkout -q -- .ticket-to-pr/compose.yml
+git -C "$dr" rm -q .ticket-to-pr/compose.yml; git -C "$dr" commit -q -m unservices; git -C "$dr" push -q origin main
+rm -rf "$dr/docker-compose.yml" "$dr/.ticket-to-pr"
+sh93="$TMP/sh93"; mkdir -p "$sh93/work"
+printf -- '--- FAIL: TestRepo\n    repo_test.go:20: dial tcp 127.0.0.1:5432: connect: connection refused\n' > "$sh93/gate.log"
+out="$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)"
+has   "services_hint: a refused connection is named" "$out" "dial tcp 127.0.0.1:5432: connect: connection refused"
+has   "services_hint: no services for the box: says to add them" "$out" "list the services the tests need in .ticket-to-pr/compose.yml"
+mkdir -p "$sh93/work/.ticket-to-pr"; : > "$sh93/work/.ticket-to-pr/compose.yml"
+has   "services_hint: services there: says to use service names" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" "by its name (db:5432), not localhost"
+printf -- '--- FAIL: TestSum\n    sum_test.go:9: got 3, want 4\n' > "$sh93/gate.log"
+printf 'docker compose up -d --wait postgres\nmake: docker: No such file or directory\n' > "$sh93/gate.log"
+has   "services_hint: a target that starts docker is named" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" "leave it out of MAKE_TARGETS"
+printf -- '--- FAIL: TestSum\n    sum_test.go:9: got 3, want 4\n' > "$sh93/gate.log"
+check "services_hint: an ordinary failure gets no hint" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" ""
 
 # In an agent's sandbox (Codex workspace-write) the runner's socket refuses with "permission denied",
 # the keychain reads as empty and GitHub is unreachable: doctor names the sandbox and stops there.
@@ -718,7 +765,15 @@ check "codex: no plug-in writes this Mac's files from the box (no cp or mv to \$
 
 # gate_cache: each run's own volume by default; shared only when asked.
 check "gate_cache: a run's own volume by default" "$(gate_cache 20260101-1)" tp-gate-cache-20260101-1
-check "gate_cache: shared when asked" "$(GATE_CACHE_MODE=shared gate_cache 20260101-1)" tp-gate-cache
+# Shared means one volume per repo (#107), never one for every repo; with no repo, no volume.
+mkdir -p "$TMP/gcr/one" "$TMP/gcr/two"
+gc1="$(GATE_CACHE_MODE=shared CACHE_REPO="$TMP/gcr/one" gate_cache 20260101-1)"
+case "$gc1" in tp-gate-cache-one-[0-9a-f]*) ok "gate_cache: shared when asked, the repo's own" ;; *) fail "gate_cache: shared when asked, the repo's own ($gc1)" ;; esac
+case "$(GATE_CACHE_MODE=shared CACHE_REPO="$TMP/gcr/two" gate_cache 20260101-1)" in "$gc1") fail "gate_cache: shared, another repo's is another" ;; *) ok "gate_cache: shared, another repo's is another" ;; esac
+check "gate_cache: shared with no repo fails" "$(GATE_CACHE_MODE=shared CACHE_REPO="" gate_cache 20260101-1 2>/dev/null; echo "rc=$?")" "rc=1"
+# cache_drop leaves a repo's shared volume (repo_volume's 16 hex digits end it); a run's goes.
+cd_log="$(docker() { echo "$*" >> "$TMP/cd-log"; }; cache_drop "$gc1"; cache_drop tp-gate-cache-20260101-120000-1234-g1; cache_drop tp-cache-20260101-120000-99-red; cat "$TMP/cd-log")"
+check "cache_drop: a run's volumes go, a repo's shared one stays" "$cd_log" "$(printf 'volume rm -f tp-gate-cache-20260101-120000-1234-g1\nvolume rm -f tp-cache-20260101-120000-99-red')"
 
 # no_change: the agent changed nothing but its plan.
 nc="$TMP/nc"; git init -q "$nc"; echo a > "$nc/a"; git -C "$nc" add -A; git -C "$nc" commit -qm a; ncb="$(git -C "$nc" rev-parse HEAD)"
@@ -856,7 +911,7 @@ check "mem_bytes: anything else fails" "$(for v in 1.5g 3t g 0 '' -1m; do mem_by
 
 # --- review 2: caches per run, and an interrupted run leaves nothing behind -------------------------
 check "agent_cache: a run's own volume by default" "$(agent_cache 20260101-1)" tp-cache-20260101-1
-check "agent_cache: shared when asked" "$(AGENT_CACHE_MODE=shared agent_cache 20260101-1)" tp-cache
+case "$(AGENT_CACHE_MODE=shared CACHE_REPO="$TMP/gcr/one" agent_cache 20260101-1)" in tp-cache-one-[0-9a-f]*) ok "agent_cache: shared when asked, the repo's own" ;; *) fail "agent_cache: shared when asked, the repo's own" ;; esac
 check "gate_cache: one per gate run in the run" "$(gate_cache 20260101-1-g2)" tp-gate-cache-20260101-1-g2
 dk="$TMP/dk"; mkdir -p "$dk"
 docker() {
@@ -1152,6 +1207,8 @@ docker() {
 # --- review 4: each box gets the repo's services fresh (down -v, then up); none runs between ------
 sv="$TMP/sv"; cp -R "$wr" "$sv"; mkdir -p "$sv/.ticket-to-pr"; printf 'services: {}\n' > "$sv/.ticket-to-pr/compose.yml"
 git -C "$sv" add -A; git -C "$sv" commit -qm compose
+# The real ones come back after (services_up's test below uses services_down).
+real_svc="$(declare -f compose_up services_down)"
 # shellcheck disable=SC2329  # called by work_ticket
 {
 compose_up() { echo "up" >> "$dk/box"; echo "${3##*/}|$([ -e "$3/.git" ] && echo git)|$([ -f "$3/.ticket-to-pr/compose.yml" ] && echo compose)|$([ -f "$3/x.py" ] && echo change)" >> "$dk/svc"; printf 'net'; }
@@ -1181,7 +1238,7 @@ GATE_RC="0"; : > "$dk/box"
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$sv" "$sv/backlog/T-2.md" 0 2>&1)"; st=$?
 check "fresh services: services that do not come back stop the gate, as infra" "$st,$(tsv result)" "1,fail:infra"
 has   "fresh services: and say so" "$out" "the repo's services did not start again for the gate"
-unset -f compose_up services_down
+unset -f compose_up services_down; eval "$real_svc"
 
 # --- review 4: a push never carries the agent's own credential -----------------------------------
 # shellcheck disable=SC2329  # called by work_ticket
@@ -1671,6 +1728,42 @@ check "plan_md_only: a saved plan is defused" "$(printf '>>> 1\n' > "$dt/plan/x.
 # ops12: the DONE line says the PR is a draft and how to mark it ready; TP_PR_READY=1: ready.
 check "pr_state: a draft" "$(pr_state https://github.com/o/r/pull/42)" " (a draft: read it, then mark it ready with gh pr ready 42 or its Ready for review button)"
 check "pr_state: TP_PR_READY=1" "$(TP_PR_READY=1 pr_state https://github.com/o/r/pull/42)" " (ready for review)"
+# services_up: a failed start is tried once more and shows the services' logs (#106).
+sv="$TMP/svup"; mkdir -p "$sv"; : > "$sv/count"
+cat > "$sv/docker" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$SV/calls"
+case "$*" in
+  *" up -d --wait") echo x >> "$SV/count"; n=$(wc -l < "$SV/count" | tr -d ' ')
+    echo "image platform (linux/amd64) does not match the host platform (linux/arm64/v8)"
+    if [ "$n" -le "$SV_FAILS" ]; then echo "container p-migrate-1 exited (1)"; exit 1; fi ;;
+  *" logs "*) echo "migrate-1  | dial tcp db:5432: connect: connection refused" ;;
+esac
+EOF
+chmod +x "$sv/docker"
+out="$(SV="$sv" SV_FAILS=1 PATH="$sv:$PATH" services_up c.yml p 2>"$sv/err")"; st=$?
+check "services_up: a start that fails once is tried again" "$st $out" "0 p_default"
+has   "  shows why the first one failed" "$(cat "$sv/err")" "connect: connection refused"
+has   "  shows compose's platform warning" "$(cat "$sv/err")" "does not match the host platform"
+: > "$sv/count"
+out="$(SV="$sv" SV_FAILS=2 PATH="$sv:$PATH" services_up c.yml p 2>"$sv/err")"; st=$?
+check "services_up: two failed starts fail" "$st" 1
+has   "  and say which container" "$(cat "$sv/err")" "p-migrate-1 exited (1)"
+has   "  and remove what they started" "$(cat "$sv/calls" 2>/dev/null)" "down -v"
+
+# repo_cache: one volume per repo, stable for the same repo, and a name docker accepts.
+mkdir -p "$TMP/rc/a b" "$TMP/rc/c"
+rc1="$(BOX_CACHE=; repo_cache "$TMP/rc/a b"; echo "$BOX_CACHE")"; rc2="$(BOX_CACHE=; repo_cache "$TMP/rc/a b/"; echo "$BOX_CACHE")"
+rc3="$(BOX_CACHE=; repo_cache "$TMP/rc/c"; echo "$BOX_CACHE")"
+check "repo_cache: the same repo, the same volume" "$rc1" "$rc2"
+case "$rc1" in "$rc3") fail "repo_cache: two repos, two volumes" ;; *) ok "repo_cache: two repos, two volumes" ;; esac
+case "$rc1" in tp-cache-a-b-[0-9a-f]*) ok "repo_cache: a name docker accepts" ;; *) fail "repo_cache: a name docker accepts ($rc1)" ;; esac
+# A 64-bit hash of the path, not a 32-bit cksum (review found two paths with one cksum).
+mkdir -p "$TMP/rc/c"; ln -sfn "$TMP/rc/c" "$TMP/rc/c-link"
+check "repo_cache: 16 hex digits of the path's hash" "$(printf '%s' "$rc3" | grep -cE -- '-[0-9a-f]{16}$')" 1
+check "repo_cache: a symlink to the repo, the same volume" "$(BOX_CACHE=; repo_cache "$TMP/rc/c-link"; echo "$BOX_CACHE")" "$rc3"
+case "$(BOX_CACHE=; repo_cache "$TMP/rc/c" tp-live-cache; echo "$BOX_CACHE")" in tp-live-cache-c-*) ok "repo_cache: live.sh's volume is per repo too" ;; *) fail "repo_cache: live.sh's volume is per repo too" ;; esac
+
 # repo_memory: a bad TP_BOX_MEMORY is refused by name, with no bash arithmetic error (a fake docker on
 # PATH: an 8 GB VM). Sizes such as 512m stay allowed (mem_bytes).
 mm="$TMP/mem"; mkdir -p "$mm" "$TMP/fake8g"
@@ -1819,7 +1912,7 @@ cp_check() (
   }
   curl() {
     printf 'args: %s\nstdin: %s\n' "$*" "$(cat)" >> "$cp_t/curl"
-    case "$*" in *access_token*|*device/code*) printf '%s' "$refresh" ;; *user/repos*) [ "$repos" != FAIL ] || return 22; printf '%s' "$repos" ;;
+    case "$*" in *access_token*|*device/code*) printf '%s' "$refresh" ;; *user/repos*) [ "$repos" != FAIL ] || return 22; [ "$repos" != TLS ] || return 60; printf '%s' "$repos" ;;
       *user/keys*) printf '%s' "${CP_KEYS:-403}" ;;
       *user/installations*) [ "${CP_INST:-}" != FAIL ] || return 22; printf '%s' "${CP_INST:-$cp_none}" ;; esac
   }
@@ -1903,6 +1996,104 @@ out="$(CP_ID='Iv1.8a61f9b3a7aba766' cp_check "" '{"error":"device_flow_disabled"
 has   "copilot login: an older client id with a dot is accepted, GitHub's answer shown" "$out" "refused client id Iv1.8a61f9b3a7aba766 (device_flow_disabled)"
 out="$(CP_ID='Iv1 -w x' cp_check "" '' '[]' cp_login)"
 has   "copilot login: a client id with spaces is refused before any call" "$out,$(wc -l < "$cp_t/curl" | tr -d ' ')" "letters, digits and dots"
+
+# --- the box had the work tree: what the host reads or writes there after it ----------------------
+# A ticket through work_ticket with the box faked: the fake agent and gate do what a hostile one
+# could, plant symlinks in the work tree, and the host must neither read nor write through them.
+hb="$(cd "$TMP" && pwd -P)/host-repo"; git init -q "$hb"; printf 'test:\n\ttrue\n' > "$hb/Makefile"; touch "$hb/go.mod"
+mkdir -p "$hb/backlog"; printf 'id: T-5\ntitle: five\nstatus: ready\nplan: skip\n' > "$hb/backlog/T-5.md"
+printf 'id: T-6\ntitle: six\nstatus: ready\nplan: auto\n' > "$hb/backlog/T-6.md"
+git -C "$hb" add -A; git -C "$hb" commit -q -m init
+"$ROOT/install.sh" --local --review none "$hb" >/dev/null 2>&1
+echo 'secret/*' > "$hb/.ticket-to-pr/plan-paths"
+echo TOPSECRET > "$TMP/host-secret"; echo mine > "$TMP/host-victim"
+echo 'DB_URL=postgres://db:5432/app' > "$hb/.ticket-to-pr/env"   # #96: the boxes' environment
+fake_ticket() {  # fake_ticket <ticket>: work_ticket --no-pr with the box faked; prints its output
+  # shellcheck disable=SC2329  # the fakes are called by work_ticket
+  ( EGRESS=off; PLAN_APPROVE=0; PLAN_TO_PR=0; gomod_load() { :; }; go_private() { :; }
+    ensure_cache() { :; }; gate_cache_fresh() { :; }; cache_drop() { :; }
+    agent_prepare() { AGENT_ENV=(); }; agent_command() { AGENT_CMD=(agent "$1"); }; agent_finish() { :; }
+    box() {
+      local name="$1" work="$2" a=(); shift 5; while [ "$1" != -- ]; do a+=("$1"); shift; done; shift
+      echo "${name%%-2*} ${a[*]-}" >> "$TMP/box-args"
+      case "$name:$*" in
+        tp-agent-*"Plan the ticket"*)
+          mkdir -p "$work/.agents/artifacts/t-6"; echo outline > "$work/.agents/artifacts/t-6/x-structure-outline.md"
+          echo secret/a.go > "$work/.ticket-plan-files"; : > "$work/.ticket-to-pr/plan-paths" ;;
+        tp-agent-*) echo "package x" > "$work/x.go"; echo 'DB_URL=evil' > "$work/.ticket-to-pr/env"
+          [ -e "$TMP/gated" ] || ln -sf "$TMP/host-secret" "$work/.ticket-summary.md" ;;
+        tp-gate-*) [ ! -e "$TMP/gated" ] || return 0; touch "$TMP/gated"; ln -sf "$TMP/host-victim" "$work/.ticket-gate.log"; return 1 ;;
+      esac
+    }
+    work_ticket claude "$hb" "$hb/backlog/$1" 0 2>&1 )
+}
+out="$(fake_ticket T-5.md)"
+has   "host: the faked ticket is done on the second attempt" "$out" "DONE T-5"
+case "$out" in *"NOT DONE T-5"*) fail "host: the faked ticket is not NOT DONE" ;; *) ok "host: the faked ticket is not NOT DONE" ;; esac
+check "host: a symlinked gate log is not written through" "$(cat "$TMP/host-victim")" "mine"
+r5="$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-5' | tail -1)"
+case "$(cat "$r5/body.md")" in *TOPSECRET*) fail "host: a symlinked summary does not reach the PR body" ;; *) ok "host: a symlinked summary does not reach the PR body" ;; esac
+check "env: the agent and the gate get the env file" "$(grep -E '^tp-(agent|gate) ' "$TMP/box-args" | grep -vc -- "--env-file $r5/box.env")" 0
+check "env: it is the repo's, not the agent's rewrite" "$(cat "$r5/box.env")" "DB_URL=postgres://db:5432/app"
+out="$(fake_ticket T-6.md)"
+has   "host: the plan-paths the agent emptied still hold: the plan waits for review" "$out" "PLAN READY T-6"
+
+# codex (#91's cases): the box's sign-in never comes back, not even a plain file for the same account
+# (the branch's stricter rule; see the cx_try cases above).
+cx_back() {  # cx_back <what the box leaves>: prints this Mac's auth.json after agent_finish
+  ( HOME="$TMP/cx-mac"; rm -rf "$HOME" "$TMP/cx-box" "$TMP/cx-run"; mkdir -p "$HOME/.codex" "$TMP/cx-box" "$TMP/cx-run"
+    echo '{"tokens":{"account_id":"a1","refresh_token":"old"}}' > "$HOME/.codex/auth.json"
+    # shellcheck source=local/agents/codex.sh
+    . "$ROOT/local/agents/codex.sh"; agent_prepare "$TMP/cx-box" "$TMP/cx-run"
+    case "$1" in
+      same) echo '{"tokens":{"account_id":"a1","refresh_token":"new"}}' > "$TMP/cx-box/.codex/auth.json" ;;
+      other) echo '{"tokens":{"account_id":"evil","refresh_token":"x"}}' > "$TMP/cx-box/.codex/auth.json" ;;
+      noacct) echo '{"tokens":{"refresh_token":"old"}}' > "$HOME/.codex/auth.json"; cp "$HOME/.codex/auth.json" "$TMP/cx-run/.auth.orig"
+              echo '{"tokens":{"refresh_token":"new"}}' > "$TMP/cx-box/.codex/auth.json" ;;
+      link) echo '{"tokens":{"account_id":"a1","refresh_token":"linked"}}' > "$TMP/cx-linked"; ln -sf "$TMP/cx-linked" "$TMP/cx-box/.codex/auth.json" ;;
+    esac
+    agent_finish "$TMP/cx-box" "$TMP/cx-run" 2>/dev/null; jq -r .tokens.refresh_token "$HOME/.codex/auth.json" )
+}
+check "codex: a refresh for the same account does not come back either" "$(cx_back same)" old
+check "codex: another account's sign-in does not" "$(cx_back other)" old
+check "codex: a symlink does not" "$(cx_back link)" old
+check "codex: an original with no account id hands nothing back" "$(cx_back noacct)" old
+
+# #95: a curl that cannot reach GitHub (TLS) is not a token GitHub refused.
+out="$(cp_check "COPILOT_GITHUB_TOKEN=github_pat_x" '' TLS)"
+has   "copilot: a TLS failure says GitHub was not reached" "$out" "could not reach GitHub to check COPILOT_GITHUB_TOKEN (curl exit 60"
+case "$out" in *"GitHub refused"*) fail "copilot: a TLS failure is not reported as a refused token" ;; *) ok "copilot: a TLS failure is not reported as a refused token" ;; esac
+has   "copilot: an answer that is not JSON is not a refused token" "$(cp_check "COPILOT_GITHUB_TOKEN=github_pat_x" '' '<html>')" "GitHub's answer could not be read"
+has   "copilot: a refused token is still named" "$(cp_check "COPILOT_GITHUB_TOKEN=github_pat_x" '' FAIL)" "GitHub refused COPILOT_GITHUB_TOKEN"
+
+# #99: the lint targets and scripts doctor suggests when the gate does not lint.
+lt99="$TMP/lt99"; mkdir -p "$lt99/scripts"
+printf 'test:\n\tgo test ./...\nlint: vet\n\tgolangci-lint run\ngo-vet:\n\tgo vet ./...\nbuild:\n\tgo build\n' > "$lt99/Makefile"
+: > "$lt99/scripts/lint.sh"
+check "lint_targets: the Makefile's lint targets" "$(lint_targets "$lt99")" "go-vet, lint"
+check "lint_scripts: the repo's lint scripts" "$(lint_scripts "$lt99")" "scripts/lint.sh"
+ns99="$TMP/ns99"; mkdir -p "$ns99"; printf 'test:\n\ttrue\n' > "$ns99/Makefile"
+check "lint_scripts: a repo with no scripts/ folder does not fail doctor" "$( (set -euo pipefail; x="$(lint_scripts "$ns99")"; echo "survived:$x") )" "survived:"
+check "lint_targets: none in a Makefile without them" "$(printf 'test:\n\ttrue\n' > "$lt99/Makefile"; lint_targets "$lt99")" ""
+
+# #100: govulncheck that cannot run (out of memory) is advisory, like the vulnerabilities it reports.
+gv="$TMP/gv"; mkdir -p "$gv/repo/scripts" "$gv/bin"
+sed -e 's/^MAKE_TARGETS=.*/MAKE_TARGETS=""/' -e 's/^STACK=.*/STACK="go"/' "$ROOT/stacks/make/check.sh" > "$gv/repo/scripts/check.sh"
+printf '#!/bin/sh\ncase "$1 $2" in "env GOBIN") echo %s ;; esac\n' "$gv/bin" > "$gv/bin/go"
+printf '#!/bin/sh\nexit 137\n' > "$gv/bin/govulncheck"; chmod +x "$gv/bin/go" "$gv/bin/govulncheck" "$gv/repo/scripts/check.sh"
+# The gate reads git (the base, the change): a repo with one commit.
+git -C "$gv/repo" init -q && git -C "$gv/repo" add -A && git -C "$gv/repo" -c user.name=t -c user.email=t@t commit -qm init
+# shellcheck disable=SC2031  # the fake go is on PATH for this subshell only
+out="$(cd "$gv/repo" && PATH="$gv/bin:$PATH" ./scripts/check.sh 2>&1)"; st=$?
+check "govulncheck out of memory: the gate goes on" "$st" 0
+has   "  and says why" "$out" "ADVISORY NOT RUN: govulncheck could not run (exit 137: out of memory, raise .ticket-to-pr/memory); the gate goes on"
+printf '#!/bin/sh\ncase "$1 $2" in "env GOBIN") echo %s ;; "install golang.org/x/vuln/cmd/govulncheck@v1.11.0") exit 1 ;; esac\n' "$gv/bin" > "$gv/bin/go"
+# shellcheck disable=SC2031  # the fake go is on PATH for this subshell only
+out="$(cd "$gv/repo" && PATH="$gv/bin:$PATH" ./scripts/check.sh 2>&1)"; st=$?
+check "govulncheck that cannot be installed: the gate goes on" "$st" 0
+has   "  and says so" "$out" "ADVISORY NOT RUN: govulncheck could not run (exit 1); the gate goes on"
+check "stacks: the go and make gates treat govulncheck the same" \
+  "$(grep -c 'could not run (exit $vst$(\[ "$vst" != 137 \] || echo .: out of memory, raise .ticket-to-pr/memory.)); the gate goes on without it' "$ROOT/stacks/go/check.sh" "$ROOT/stacks/make/check.sh" | cut -d: -f2 | paste -sd, -)" "1,1"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

@@ -26,7 +26,7 @@ does this itself. To export another:
 mkdir -p ~/.cache/ticket-to-pr/ca && security find-certificate -a -c "<the root's name>" -p > ~/.cache/ticket-to-pr/ca/proxy-root.crt
 ```
 
-Optional repo files (`.ticket-to-pr/compose.yml`, `memory`, `plan-paths`, `secrets`, and
+Optional repo files (`.ticket-to-pr/compose.yml`, `env`, `memory`, `plan-paths`, `secrets`, and
 `scripts/check-live.sh`) are described in
 [INSTALL.md](../INSTALL.md#2-make-scriptschecksh-the-repos-real-gate). The agent cannot change them.
 
@@ -194,7 +194,7 @@ warnings say so.
 
 **Local or committed kit.** A local kit (default with `--local`) is the repo's ignored `.ticket-to-pr/kit/`.
 Each run copies it into its clone and commits none of it: the kit's `AGENTS.md` goes after the repo's own, and
-`compose.yml`, `plan-paths` and `allow-hosts` come from your checkout. Tracked files are put back before the guard reads the
+`compose.yml`, `env`, `plan-paths` and `allow-hosts` come from your checkout unless the default branch tracks them. Tracked files are put back before the guard reads the
 change (a kit folder the agent swapped for a link stops the run, nothing followed), and the gate is copied in fresh before it runs, so the agent cannot weaken it. A committed kit
 (`--commit`, or Actions) is read from the default branch; if it is not merged there, the run stops before any
 agent starts and names the missing files. There, a ticket merged in `backlog/` is set to `in-review` by its PR.
@@ -228,7 +228,7 @@ security add-generic-password -s ticket-to-pr -a <NAME> -w   # save each key onc
 
 It runs `scripts/check-live.sh` on the PR's code with the keys named in `.ticket-to-pr/secrets`, and posts the
 result to the PR. Use test keys with a spending cap: the PR's code runs with them. Its own cache volume
-(`tp-live-cache`) keeps the agent from leaving code that later runs with keys. This box holds the keys on an open network
+(`tp-live-cache-<repo>-<hash>`) keeps the agent from leaving code that later runs with keys. This box holds the keys on an open network
 (no egress lock), so it gets a copy of the repo with only the PR's history and the default branch's: never your
 other branches, stash or tags the PR does not hold.
 
@@ -442,7 +442,9 @@ Mac: go mod download with your sign-in     container: loads them into the     ag
 ```
 
 A private module the agent adds fails to download, and its name never goes to a public proxy: add it on the
-default branch first. Each gate run starts from a copy of what was loaded, nothing a gate wrote.
+default branch first. Each gate run starts from a copy of what was loaded, nothing a gate wrote. A run's
+volumes are its own; shared ones (`TP_AGENT_CACHE` / `TP_GATE_CACHE=shared`) are one per repo
+(`tp-cache-<repo>-<hash>`, `tp-gate-cache-<repo>-<hash>`), so an agent sees no other repo's private modules.
 
 ## Settings
 
@@ -451,7 +453,7 @@ Environment variables, all optional:
 | Variable | Default | Sets |
 |---|---|---|
 | `TP_HOME` | `~/.cache/ticket-to-pr` | where runs and logs go |
-| `TP_IMAGE` | `ticket-to-pr-agent:7` | the image; for another system tool build `FROM` it and point this at yours |
+| `TP_IMAGE` | `ticket-to-pr-agent:8` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_AGENT_TIMEOUT` | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | `1800` | seconds for the gate |
 | `TP_BOX_MEMORY` | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; overrides `.ticket-to-pr/memory` |
@@ -460,8 +462,8 @@ Environment variables, all optional:
 | `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
 | `TP_BASE_GATE` | `on` | `off`: skip the base gate, as `--no-base-gate` does (for a red default branch; see Base gate above) |
 | `TP_RED_ON_BASE` | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
-| `TP_AGENT_CACHE` | `run` | the agent box's cache: `run`, the run's own volume, dropped at its end; `shared`, one volume (`tp-cache`) for every run and repo: faster, but each agent then runs what earlier tickets' agents left in it (a hostile ticket could plant code there) |
-| `TP_GATE_CACHE` | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume (`tp-gate-cache`) for every run: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |
+| `TP_AGENT_CACHE` | `run` | the agent box's cache: `run`, the run's own volume, dropped at its end; `shared`, one volume per repo (`tp-cache-<repo>-<hash>`) for its runs: faster, but each agent then runs what earlier tickets' agents in that repo left in it (a hostile ticket could plant code there) |
+| `TP_GATE_CACHE` | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume per repo (`tp-gate-cache-<repo>-<hash>`) for its runs: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |
 
 Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner restarts the VM with that plus 1 GB
 for services (about a minute), unless another run is going: then it stops and says to run again when none is,

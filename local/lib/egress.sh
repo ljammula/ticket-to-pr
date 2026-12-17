@@ -98,7 +98,7 @@ egress_up() {
 # print the network the boxes join (compose_check first: a refusal starts nothing). Published ports are
 # dropped (boxes reach services by name). With <network> (egress_up's), every service is attached to it
 # alone from the start, so none ever has a route out. Non-zero on a refusal or when a service does not
-# come up: the run must stop.
+# come up after two tries (services_try): the run must stop.
 compose_up() {
   local file="$1" proj="$2" repo="$3" net="${4:-}" cfg locked st
   cfg="$(compose_check "$file" "$proj" "$repo")" || return 1
@@ -109,8 +109,11 @@ compose_up() {
     .services |= with_entries(.key as $k | .value |= (del(.ports)
       | if $net == "" or .network_mode == "none" then . else .networks = {tp_lock: {aliases: [$k]}} end))
     | if $net == "" then . else .networks = {tp_lock: {name: $net, external: true}} end' > "$locked" \
-    && compose_env docker compose --progress quiet -p "$proj" -f "$locked" up -d --wait >&2
-  st=$?; rm -f "$locked"
+    && services_try compose_env docker compose --progress quiet -p "$proj" -f "$locked"
+  st=$?
+  # Two failed starts (services_try): what they started goes, as services_up's does.
+  [ "$st" = 0 ] || compose_env docker compose -p "$proj" -f "$locked" down -v >/dev/null 2>&1 || true
+  rm -f "$locked"
   [ "$st" = 0 ] || { say "the repo's services did not come up (docker compose up, exit $st)"; return 1; }
   printf '%s' "${net:-${proj}_default}"
 }

@@ -80,7 +80,7 @@ set -euo pipefail
 BOX_CACHE=""   # each box's cache is named where it runs: a ticket's agent its own (agent_cache), the gate its own
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stopped the first attempt]
-  local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root: at most 8 lines, no headings, and do not restate the ticket."
+  local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names, and the repo's own instruction files where they exist: CLAUDE.md, .github/copilot-instructions.md, and README.md for build, test and dev setup. Where they differ on code conventions, the repo's own files win; the rules in this prompt still hold. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root: at most 8 lines, no headings, and do not restate the ticket."
   case "${2:-}" in
     gate) p="$p The gate (./scripts/check.sh) failed after your first attempt. The end of its log is in .ticket-gate.log. Fix the cause, run ./scripts/check.sh until it passes, and update .ticket-summary.md." ;;
     guard) p="$p The runner's guard refused your first attempt before the gate ran; its reasons are in .ticket-gate.log. Change your work so that none of them holds (never by skipping, deleting or weakening tests, or by editing protected paths), run ./scripts/check.sh until it passes, and update .ticket-summary.md." ;;
@@ -110,6 +110,18 @@ keep_exec() {
     { box_path_ok "$1" "$(dirname "$f")" && [ -f "$1/$f" ] && [ ! -L "$1/$f" ]; } || continue
     chmod +x "$1/$f" && say "kept the executable bit on $f"
   done < <(git -C "$1" -c core.quotePath=false diff --raw --no-renames "$2" | awk -F'\t' '$1 ~ /^:100755 100644 / {print $2}')
+}
+
+# The runner's note files in a work tree. The box had the work tree: one there may be a symlink
+# that would make this Mac read or write a file outside it.
+NOTES=(.ticket-summary.md .ticket-gate.log .ticket.md .ticket-plan-files .ticket-plan-feedback.md)
+
+# notes_safe <work>: after a box, each note file is a plain file or gone.
+notes_safe() {
+  local n
+  for n in "${NOTES[@]}"; do
+    if [ -L "$1/$n" ] || { [ -e "$1/$n" ] && [ ! -f "$1/$n" ]; }; then rm -rf "${1:?}/$n"; fi
+  done
 }
 
 # The files the agent and the gate need, read from the commit the run works on, not the checkout.
@@ -507,11 +519,13 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     say "  or keep the kit out of the repo: bash ${HERE%/local}/get.sh --local (a local kit)."
     rm -rf "$run"; return 1
   fi
-
   # plan-paths as the default branch (or a local kit's checkout) has it, kept before any agent runs:
   # the agent can edit the clone's copy (a local kit's is excluded, so the guard never sees it).
   local pp="$work/.ticket-to-pr/plan-paths"
   [ -L "$pp" ] || [ ! -s "$pp" ] || cp "$pp" "$run/plan-paths"
+  # The boxes' environment (service URLs, no secrets), the same way; a link is never followed.
+  pp="$work/.ticket-to-pr/env"
+  [ -L "$pp" ] || [ ! -f "$pp" ] || cp "$pp" "$run/box.env"
 
   # The ticket: the committed backlog file if it is one, else a copy the change leaves out.
   local in_repo="" rel
@@ -605,6 +619,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     say "NOT DONE $tid: $what holds the agent's own credential (${hit#*$'\t'}; not shown): nothing pushed, no PR. Revoke that credential now (the agent's box held it, and whatever it wrote may hold it too), then sign the agent in again. Work kept in $run"
     return 0
   }
+  [ ! -f "$run/box.env" ] || { env_args+=(--env-file "$run/box.env"); gate_env+=(--env-file "$run/box.env"); }
 
   # session <log name> <prompt>: one agent run in the box (rpi copied in when there is a plan).
   # Fails, the run ended and said why, when the services did not come back or the agent replaced a
@@ -618,6 +633,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     local ast=0
     BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
       "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || { ast=$?; say "agent exited non-zero ($1); see $run/$1.log"; }
+    notes_safe "$work"   # a note file the box left as a link is never read or written through
     # cost.tsv: what the session cost (local/lib/spend.sh); SPEND_RUNS: the run folders, for main's total.
     spend_step "$run" "$1" "$home" "$ast"
     [ -z "${ledger:-}" ] || plan_ledger "$run" "$ledger"   # a saved plan's build: the ticket's spend so far
@@ -876,6 +892,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
       if [ -n "$infra" ]; then why="infra"; say "gate failed (attempt $attempt), not for the change: $infra; log $run/gate-$attempt.log"; break; fi
       why="gate"; retry="$run/gate-$attempt.log"; say "gate failed (attempt $attempt); log $run/gate-$attempt.log"
     fi
+    notes_safe "$work"   # the box ran the agent's code: a note file left as a link goes before any write
     [ "$attempt" = 1 ] || break
     first="$why"   # which layer stopped the first attempt (result.tsv)
     [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
@@ -1026,6 +1043,20 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   echo "$url"
 }
 
+# services_hint <gate log> <work>: when a failed gate's log reads like tests that could not reach a
+# service (a database, cache or broker), what to do about it; nothing otherwise.
+services_hint() {
+  local hit
+  hit="$(grep -m1 -iE 'connection refused|dial tcp|no such host|i/o timeout|could not translate host name|name or service not known|ECONNREFUSED|docker: (no such file or directory|not found|command not found)' "$1" 2>/dev/null)" || return 0
+  say "The log reads like the gate needed a service the box does not have: $(printf '%s' "$hit" | cut -c1-160)"
+  case "$hit" in *docker:*) say "  The box has no docker: a make target that starts containers cannot run there; leave it out of MAKE_TARGETS." ;; esac
+  if [ -f "$2/.ticket-to-pr/compose.yml" ]; then
+    say "  .ticket-to-pr/compose.yml is there: the box reaches each service by its name (db:5432), not localhost."
+  else
+    say "  The box has none: list the services the tests need in .ticket-to-pr/compose.yml (no secrets; INSTALL.md, \"needs a database or broker\"), then ticket-to-pr --gate-only."
+  fi
+}
+
 # gate_tree <repo> <run> <base> <ref> [<tree>]: <run>/work, the checkout a gate judges: <tree> (default:
 # <base>'s own) on <base>, whose history comes as a ticket's clone gets it (base_fetch of <ref>: that
 # history and the tags in it, no other branch or stash), plus <tree>'s own new objects from <repo>
@@ -1044,12 +1075,12 @@ gate_tree() {
   kit="$(repo_kit "$repo")" || true
   [ -z "$kit" ] || { kit_copy "$kit" "$run/work"; kroot="${kit%/"$LOCAL_KIT"}"; }
   # A local kit's settings are ignored with the rest of .ticket-to-pr/: your checkout's copy, as a ticket takes it.
-  for f in compose.yml allow-hosts; do
+  for f in compose.yml allow-hosts env; do
     [ -e "$run/work/.ticket-to-pr/$f" ] || [ ! -f "$kroot/.ticket-to-pr/$f" ] || { mkdir -p "$run/work/.ticket-to-pr"; cp "$kroot/.ticket-to-pr/$f" "$run/work/.ticket-to-pr/$f"; }
   done
   # What the runner copied in is not a change: ignored, so with nothing changed the gate judges everything.
   mkdir -p "$run/work/.git/info"
-  { [ -z "$kit" ] || kit_list "$kit"; printf '%s\n' .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts; } | while IFS= read -r f; do
+  { [ -z "$kit" ] || kit_list "$kit"; printf '%s\n' .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts .ticket-to-pr/env; } | while IFS= read -r f; do
     [ ! -e "$run/work/$f" ] || git -C "$run/work" cat-file -e "$base:$f" 2>/dev/null || echo "/$f"
   done >> "$run/work/.git/info/exclude"
 }
@@ -1077,6 +1108,8 @@ gate_run() {
   local gp gate_env=(-e LINT_BASE=HEAD); gp="$(go_private)"
   [ -z "$gp" ] || gate_env+=(-e "GOPRIVATE=$gp")
   gate_env+=(${EGRESS_ENV[@]+"${EGRESS_ENV[@]}"})
+  # The repo's box environment (.ticket-to-pr/env, gate_tree's), never through a link.
+  [ -L "$run/work/.ticket-to-pr/env" ] || [ ! -f "$run/work/.ticket-to-pr/env" ] || gate_env+=(--env-file "$run/work/.ticket-to-pr/env")
   ensure_cache "$GATE_CACHE" >/dev/null 2>&1 || { run_cleanup; echo "could not make the cache volume" > "$run/gate-not-run"; return 125; }
   if BOX_CACHE="$GATE_CACHE" gomod_load "$run/work" "$run" "$net" "tp-gomod-$stamp"; then
     BOX_CACHE="$GATE_CACHE" box "tp-gate-$stamp" "$run/work" "$run/home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
@@ -1115,7 +1148,7 @@ gate_only() {  # gate_only <repo>
   gate_show "$run"
   local infra=""; [ "$status" = 0 ] || infra="$(gate_infra "$status" "$run" 0)"
   if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm_tree "$run/work"
-  else say "GATE FAILED in the box (exit $status${infra:+; not for the code: $infra}). Log and copy kept in $run"; fi
+  else say "GATE FAILED in the box (exit $status${infra:+; not for the code: $infra}). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
   return "$status"
 }
 
@@ -1124,7 +1157,7 @@ gate_only() {  # gate_only <repo>
 # ticket's gate can pass: no agent's time is spent. A pass is kept in $TP_HOME/base-gate for that
 # commit, image, network lock (registries, the repo's and your allow-hosts, upstream proxy), box settings
 # (memory, gate timeout, gate cache, GOPRIVATE) and gate files (scripts/, .golangci.*, compose.yml,
-# allow-hosts), so the next run on the same ones skips it.
+# allow-hosts, env), so the next run on the same ones skips it.
 base_gate() {
   local repo="$1" rb default sha ref stamp run mark id fp status=0 kit
   git_safe
@@ -1143,7 +1176,7 @@ base_gate() {
   # Everything a gate's verdict can hang on besides the commit and the image. find fails on the
   # settings a repo does not have: that is no error here (set -e, pipefail).
   fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-} $BOX_MEMORY $GATE_TIMEOUT $GATE_CACHE_MODE $(go_private)"; egress_list /dev/null gate
-    cd "$run/work" && { find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts -type f 2>/dev/null || true
+    cd "$run/work" && { find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts .ticket-to-pr/env -type f 2>/dev/null || true
       find . -maxdepth 1 -type f -name '.golangci.*' 2>/dev/null || true; } \
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
   mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$fp" | tr -c 'A-Za-z0-9._-' '_')"
@@ -1158,6 +1191,7 @@ base_gate() {
   if [ -f "$run/gate-not-run" ]; then infra="the gate did not start: $(cat "$run/gate-not-run")"
   else gate_show "$run"; infra="$(gate_infra "$status" "$run" 0)"; fi
   say "BASE GATE FAILED: the gate fails on ${sha:0:9} ($default) without any ticket (the base or the box, not a ticket's work${infra:+: $infra}). No agent was run. Log: $run/gate.log. For a ticket that makes the base pass: --no-base-gate (or TP_BASE_GATE=off)"
+  services_hint "$run/gate.log" "$run/work"
   return 1
 }
 
@@ -1316,7 +1350,7 @@ main() {
   if [ "$gate" = 1 ]; then
     [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [<repo-dir>]"
     [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
-    need_tools 0; need_docker; repo_memory "$repo"; ensure_image "$rebuild"
+    need_tools 0; need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
     exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP; gate_only "$repo"; return
   fi
   [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
@@ -1332,7 +1366,7 @@ main() {
   for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
   set -- "${tickets[@]}"
   agent_check
-  need_docker; repo_memory "$repo"; ensure_image "$rebuild"
+  need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
   local failed=0 waiting=0 rc
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP   # an interrupted run takes down what it started (run_cleanup)
   # The gate on the base, once, before any agent (a pass is remembered): no agent's time on a red base.

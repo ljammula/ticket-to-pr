@@ -191,7 +191,9 @@ plain_tree() {
   local d="$1/$2" real top bad
   [ -e "$d" ] || [ -L "$d" ] || return 0
   real="$(cd "$d" 2>/dev/null && pwd -P)" && top="$(cd "$1" && pwd -P)" || real=""
-  case "$real" in "$top"/*) ;; *) say "the plan folder $2 leads outside the work tree"; return 1 ;; esac
+  # Exactly <work>/<plan dir>: a link on the way (the folder or one above it) could lead elsewhere,
+  # even inside the work tree, where the removals below would act on the repo's own files.
+  [ -n "$real" ] && [ "$real" = "$top/${2%/}" ] || { say "the plan folder $2 leads outside the work tree"; return 1; }
   # Pre-order (\;): a folder the agent locked (chmod 000) is opened before find goes into it.
   find "$d" -type d -exec chmod 755 {} \;
   find "$d" ! -type f ! -type d -exec rm -f {} +
@@ -278,9 +280,13 @@ plan_keep() { git -C "$1" rm -rq --cached --ignore-unmatch -- "$3" "$PLANS/$2" >
 # where the code went, so the plan no longer counts as waiting; cost.tsv: the ticket's spend.
 plan_built() {
   local tmp f
-  { plan_dest_ok "$3" && plain_tree "$1" "$2"; } || { say "the built plan was not saved in $3"; return 0; }
+  plan_dest_ok "$3" || { say "the built plan was not saved in $3"; return 0; }
   tmp="$(mktemp -d)"
-  cp -R "$1/$2" "$tmp/plan"
+  # A plan folder plain_tree refuses (it leads out of the work tree, or holds a repository) is not
+  # kept, but the checkout still records where the code went, so the plan no longer waits.
+  if plain_tree "$1" "$2"; then
+    if [ -d "$1/$2" ]; then cp -R "$1/$2" "$tmp/plan"; else mkdir "$tmp/plan"; fi
+  else say "the plan folder $2 was not kept (above); $3 records the build only"; mkdir "$tmp/plan"; fi
   for f in "$3"/feedback*.md "$3/summary.md" "${5:-}"; do
     [ ! -f "$f" ] || [ -L "$f" ] || { rm -rf "$tmp/plan/${f##*/}"; cp "$f" "$tmp/plan/"; }
   done
@@ -326,7 +332,7 @@ rpi_out() { rm -rf "$1/.ticket-rpi"; }
 UNATTENDED="You run unattended: nobody will answer questions. Where a step says to ask the user, interview them or wait for approval, write the question in the document (under Design Questions where the template has them) with its options and your recommendation, go on with your recommendation, and keep going to the end."
 
 plan_prompt() {  # plan_prompt <ticket> <plan dir>
-  printf '%s' "Plan the ticket in $1; write no code. Read .ticket-rpi/SKILL.md: \$SKILLBASE is .ticket-rpi and the task directory is $2. Follow AGENTS.md. You own this codebase and will maintain it: prefer designs that reuse, extend or remove existing code over adding new code, and say in the design discussion what you reuse. If the ticket has a \"How we'll know it worked\" section, the outline ends with how that is checked. Run these rpi steps in order, each to the end: create-research-questions, create-research, create-design-discussion, create-structure-outline. $UNATTENDED Change no file outside $2. You have no API keys or secrets here, by design. Last, write .ticket-plan-files in the repository root: one repository path per line for every file the outline creates or changes. Write .ticket-summary.md in the repository root: at most 8 lines, the approach and each open design question with your recommendation."
+  printf '%s' "Plan the ticket in $1; write no code. Read .ticket-rpi/SKILL.md: \$SKILLBASE is .ticket-rpi and the task directory is $2. Follow AGENTS.md and the repo's own instruction files where they exist (CLAUDE.md, .github/copilot-instructions.md, README.md); the rules in this prompt still hold. You own this codebase and will maintain it: prefer designs that reuse, extend or remove existing code over adding new code, and say in the design discussion what you reuse. If the ticket has a \"How we'll know it worked\" section, the outline ends with how that is checked. Run these rpi steps in order, each to the end: create-research-questions, create-research, create-design-discussion, create-structure-outline. $UNATTENDED Change no file outside $2. You have no API keys or secrets here, by design. Last, write .ticket-plan-files in the repository root: one repository path per line for every file the outline creates or changes. Write .ticket-summary.md in the repository root: at most 8 lines, the approach and each open design question with your recommendation."
 }
 
 revise_prompt() {  # revise_prompt <ticket> <plan dir>

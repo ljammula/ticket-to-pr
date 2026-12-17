@@ -7,7 +7,7 @@
 # <dir> a live factory run's work folder ($TP_HOME/runs/<stamp>-<id>/work): the command gets what
 #   an in-box agent gets: that run's locked network (its egress proxy and allowlist, every host
 #   logged in the run's egress/ folder) and that run's own agent cache (tp-cache-<stamp>, never the
-#   shared tp-cache: run.sh removes it when the run ends). Nothing reaches the gate's cache.
+#   shared one: run.sh removes it when the run ends). Nothing reaches the gate's cache.
 # any other <dir> (the bare arm): an open network (EVAL_ARM_NET, default bridge, through EVAL_PROXY
 #   as score.sh takes it) and its own cache (tp-eval-arm-cache), shared with neither the
 #   factory's agents nor its gate.

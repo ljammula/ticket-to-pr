@@ -9,11 +9,10 @@ LOCAL_KIT=.ticket-to-pr/kit
 # kit lists them in the clone's .git/info/exclude.
 SCRATCH=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out .ticket-to-pr/plans/ backlog/plans/ .ticket-prompt.md .ticket-done)
 # The repo's runner settings: committed with a committed kit, else this checkout's copy.
-SETTINGS=(.ticket-to-pr/compose.yml .ticket-to-pr/plan-paths .ticket-to-pr/allow-hosts)
+SETTINGS=(.ticket-to-pr/compose.yml .ticket-to-pr/plan-paths .ticket-to-pr/allow-hosts .ticket-to-pr/env)
 # The kit files a gate needs (the rest, AGENTS.md, skills, the ticket template, the standards, are
 # for the agent): a repo-wide check such as prettier would judge them as the change's files.
 GATE_KIT='^(scripts/|\.golangci\.)'
-
 
 kit_dir() { [ -d "$1/$LOCAL_KIT" ] && printf '%s' "$1/$LOCAL_KIT"; }  # kit_dir <repo>: the local kit, or nothing
 

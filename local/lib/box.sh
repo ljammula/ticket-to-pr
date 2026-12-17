@@ -4,8 +4,8 @@
 # shellcheck disable=SC2034  # settings are read by the scripts that source this file
 
 TP_HOME="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
-IMAGE="${TP_IMAGE:-ticket-to-pr-agent:7}"   # bump when the Dockerfile changes
-BOX_CACHE="${BOX_CACHE:-tp-cache}"          # live.sh uses its own: agents must not plant code it runs
+IMAGE="${TP_IMAGE:-ticket-to-pr-agent:8}"   # bump when the Dockerfile changes
+BOX_CACHE="${BOX_CACHE:-}"                  # per repo (repo_cache) for live.sh: agents must not plant code it runs
 AGENT_CACHE_MODE="${TP_AGENT_CACHE:-run}"   # a ticket's agent box (agent_cache): its own unless shared
 GATE_CACHE_MODE="${TP_GATE_CACHE:-run}"     # the gate's (gate_cache): never mounted in an agent's box
 AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
@@ -46,6 +46,18 @@ need_docker() {
 # TP_BOX_MEMORY is set; then make sure the runner's VM has that plus 1 GB for the repo's services.
 # The VM only grows (colima restarts it, about a minute); shrink it by hand:
 #   colima stop ticket-to-pr && colima start ticket-to-pr --memory 4
+# repo_volume <dir> <prefix>: the repo's own volume name, <prefix>-<name>-<16 hex digits of git's hash
+# of its real path>, so no two repos share one (an agent would see the other's private modules).
+repo_volume() {
+  local top; top="$(cd "$1" && pwd -P)" || return 1
+  printf '%s-%s-%s' "$2" "$(printf '%s' "${top##*/}" | tr -c 'a-zA-Z0-9_.-' '-' | cut -c1-30)" "$(printf '%s' "$top" | git hash-object --stdin | cut -c1-16)"
+}
+# repo_cache <dir> [prefix]: BOX_CACHE, when unset, becomes the repo's own tool-cache volume (live.sh).
+repo_cache() {
+  [ -z "$BOX_CACHE" ] || return 0
+  BOX_CACHE="$(repo_volume "$1" "${2:-tp-cache}")"
+}
+
 repo_memory() {
   local f="$1/.ticket-to-pr/memory" want
   # TP_BOX_MEMORY is checked by mem_bytes below (sizes such as 512m too); the repo's file takes whole GB.
@@ -143,16 +155,26 @@ ensure_cache() {
 # agent_cache <stamp>: the agent box's cache volume for a run. By default the run's own, dropped at
 # its end (cache_drop): an agent runs the ticket's code, and a hostile ticket could otherwise plant
 # code (a package, a build cache entry) that a later ticket's agent, in another repo, runs.
-# TP_AGENT_CACHE=shared keeps one volume, tp-cache, across runs: faster, but each agent trusts
-# what earlier tickets' agents left in it.
-agent_cache() { if [ "$AGENT_CACHE_MODE" = shared ]; then printf 'tp-cache'; else printf 'tp-cache-%s' "$1"; fi; }
+# TP_AGENT_CACHE=shared keeps one volume per repo (repo_volume of CACHE_REPO, which run.sh sets),
+# tp-cache-<repo>-<hash>, across runs: faster, but each agent trusts what earlier tickets' agents in
+# that repo left in it. Never one volume for every repo: an agent would see another's private modules.
+CACHE_REPO="${CACHE_REPO:-}"
+agent_cache() {
+  if [ "$AGENT_CACHE_MODE" != shared ]; then printf 'tp-cache-%s' "$1"; return 0; fi
+  [ -n "$CACHE_REPO" ] || { say "error: no repo for the shared cache (CACHE_REPO)"; return 1; }
+  repo_volume "$CACHE_REPO" tp-cache
+}
 
 # gate_cache <stamp>: the gate's cache volume for a run, or, given <stamp>-<suffix>, for one gate run
 # in it. By default fresh, and dropped at its end (cache_drop): the gate runs the change's tests,
 # which could otherwise plant code (a module source, a build cache entry) that the next gate, its
-# red-on-base run or a later ticket's gate trusts. TP_GATE_CACHE=shared keeps one volume,
-# tp-gate-cache, across runs: faster, but each gate trusts earlier tickets' tests.
-gate_cache() { if [ "$GATE_CACHE_MODE" = shared ]; then printf 'tp-gate-cache'; else printf 'tp-gate-cache-%s' "$1"; fi; }
+# red-on-base run or a later ticket's gate trusts. TP_GATE_CACHE=shared keeps one volume per repo,
+# tp-gate-cache-<repo>-<hash>, across runs: faster, but each gate trusts earlier tickets' tests.
+gate_cache() {
+  if [ "$GATE_CACHE_MODE" != shared ]; then printf 'tp-gate-cache-%s' "$1"; return 0; fi
+  [ -n "$CACHE_REPO" ] || { say "error: no repo for the shared cache (CACHE_REPO)"; return 1; }
+  repo_volume "$CACHE_REPO" tp-gate-cache
+}
 
 # gate_cache_fresh <seed> <volume>: a new volume holding what <seed> holds (the private Go modules
 # loaded before any agent ran, nothing a gate wrote). Nothing to do when they are one (shared).
@@ -164,8 +186,11 @@ gate_cache_fresh() {
       sh -c 'cp -a /seed/. /cache/ && chown "$0" /cache' "$(id -u):$(id -g)"
 }
 
-# cache_drop <volume>: remove a run's own cache volume; a shared one (no stamp in its name) stays.
-cache_drop() { case "$1" in tp-cache-*|tp-gate-cache-*) docker volume rm -f "$1" >/dev/null 2>&1 || true ;; esac; }
+# cache_drop <volume>: remove a run's own cache volume; a shared one stays (a repo's: repo_volume's
+# 16 hex digits end its name, which a run's stamp, digits and -g<n> or -red, never does).
+cache_drop() {
+  case "$1" in *-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) return 0 ;; tp-cache-*|tp-gate-cache-*) docker volume rm -f "$1" >/dev/null 2>&1 || true ;; esac
+}
 
 # box <name> <workdir> <home> <network> <timeout> [docker args...] -- <command...>
 # A container that sees only <workdir> at /work and <home>. The clone's own git directory is masked by
@@ -242,8 +267,26 @@ keychain() { security find-generic-password -s ticket-to-pr -a "$1" -w 2>/dev/nu
 
 # services_up <compose file> <project>: start the repo's services (no keys) and print the network
 # the boxes join. services_down <compose file> <project> removes them and their volumes.
+# A failed start is tried once more (a slow first start, an emulated image, a migration racing its
+# database), and shows the services' last log lines; compose's platform warnings are always shown.
 services_up() {
-  docker compose -p "$2" -f "$1" up -d --wait >/dev/null
+  services_try docker compose -p "$2" -f "$1" || { services_down "$1" "$2"; return 1; }
   printf '%s_default' "$2"
+}
+# services_try <compose command...>: <command> up -d --wait, tried twice; after a failed try, compose's
+# last lines and the services' last log lines on stderr; its platform warnings always. Non-zero when
+# both fail (the caller removes what they started). compose_up (egress.sh) starts the locked file so.
+services_try() {
+  local out try
+  for try in 1 2; do
+    if out="$("$@" up -d --wait 2>&1)"; then
+      printf '%s\n' "$out" | grep -i 'platform' >&2 || true
+      return 0
+    fi
+    say "the repo's services did not start (attempt $try of 2):"
+    printf '%s\n' "$out" | tail -n 20 >&2
+    "$@" logs --no-color --tail 20 >&2 2>&1 || true
+  done
+  return 1
 }
 services_down() { docker compose -p "$2" -f "$1" down -v >/dev/null 2>&1 || true; }

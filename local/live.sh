@@ -8,9 +8,6 @@
 # the keychain: security add-generic-password -s ticket-to-pr -a <NAME> -w
 # The command is the repo's scripts/check-live.sh. Use test keys with a spending cap.
 set -euo pipefail
-# Its own tool cache: the agent's box shares tp-cache, so an agent could leave a binary or a built
-# package there that would then run here, with keys, without being in the reviewed diff.
-BOX_CACHE=tp-live-cache
 # shellcheck source=local/lib/box.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"
 # shellcheck source=local/lib/egress.sh
@@ -66,10 +63,16 @@ main_live() {
     v="${!n}"; [ "${#v}" -lt 12 ] || { SECRETS+=("$v"); SECRET_FROM+=("$n"); }   # as secrets_add (run.sh)
   done
 
-  need_docker; repo_memory "$repo"; ensure_image 0
+  # Its own tool cache: the agent's box shares the repo's cache, so an agent could leave a binary or a built
+  # package there that would then run here, with keys, without being in the reviewed diff.
+  need_docker; repo_memory "$repo"; repo_cache "$repo" tp-live-cache; ensure_image 0
   local stamp run work net=bridge proj="" status=0
   stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-live-pr$pr"; work="$run/work"
   mkdir -p "$run/home"; chmod 700 "$run"
+  # The box's settings (.ticket-to-pr/env, no secrets), as runs read them: from the default branch.
+  if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/env" 2>/dev/null; then
+    git -C "$repo" show "origin/$default:.ticket-to-pr/env" > "$run/box.env"; env_args+=(--env-file "$run/box.env")
+  fi
   # The box holds keys on the open network: its copy of the repo is the PR's history and the default
   # branch's only (base_fetch, box.sh), never your other branches, stash or dropped commits.
   git init -q "$work"
