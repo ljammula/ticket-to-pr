@@ -1,7 +1,7 @@
 name: Claude fix on request (reusable)
 
 # Comment "@claude <what to fix>" on a PR and Claude pushes a fix to that PR's branch.
-# No setup action caches: this runs on the default branch's cache scope (see ticket.yml).
+# Caches are restored, never saved: this runs on the default branch's cache scope (see ticket.yml).
 on:
   workflow_call:
     inputs:
@@ -31,11 +31,19 @@ jobs:
           go-version: ${{ inputs.go-version }}
           check-latest: true
           cache: false
+      # Go's caches as trusted CI saved them on this branch (setup-go's paths and key), never saved here.
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            /home/runner/go/pkg/mod
+            /home/runner/.cache/go-build
+          key: setup-go-restore-only
+          restore-keys: setup-go-Linux-x64-
       - uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ inputs.golangci-lint-version }}
           install-only: true
-          skip-cache: true
+          skip-save-cache: true
       - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
