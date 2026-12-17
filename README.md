@@ -61,7 +61,7 @@ coding agent:
 |---|---|
 | Claude | `claude setup-token`, then `security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w` |
 | Codex | `codex login` |
-| Copilot | A fine-grained token with only **Copilot Requests**, saved as `COPILOT_GITHUB_TOKEN` the same way. Steps: top of [`local/agents/copilot.sh`](local/agents/copilot.sh). |
+| Copilot | Where personal access tokens are not allowed: a GitHub App with no permissions, then `ticket-to-pr login --agent copilot <its client id>` (steps: [Copilot through a GitHub App](local/README.md#copilot-through-a-github-app)). Otherwise a fine-grained token with only **Copilot Requests**, saved as `COPILOT_GITHUB_TOKEN` the same way (steps: top of [`local/agents/copilot.sh`](local/agents/copilot.sh)). |
 
 On Linux, instead of `security`: put `export CLAUDE_CODE_OAUTH_TOKEN=<token>` (or `COPILOT_GITHUB_TOKEN`) in
 `~/.config/ticket-to-pr.env` with an editor, `chmod 600` it, and source it from `~/.bashrc`. `ticket-to-pr

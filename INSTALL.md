@@ -40,7 +40,7 @@ Leave out `--local` for Actions. Options: `--stack go|python|node` (if detected 
 `--make "<targets>"|none` (the gate runs these make targets, then the stack's audit; `none` keeps the kit's own gate);
 `--review ...` (step 5; a terminal asks, an agent gets the default); `--docs <dir>` (where the standards go;
 default: where they are, else `doc/` if the repo has it and no `docs/`, else `docs/`); `--hook` (a pre-push hook
-running the gate); `--commit` (with `--local`: put the kit in the repo).
+running the gate, in the box when the runner is installed; `git push --no-verify` skips it); `--commit` (with `--local`: put the kit in the repo).
 
 It never overwrites a file that exists. It:
 
@@ -171,7 +171,7 @@ fi
 ```
 
 The container has `psql` and the Postgres client tools; for other system tools build an image `FROM
-ticket-to-pr-agent:6` and set `TP_IMAGE`.
+ticket-to-pr-agent:7` and set `TP_IMAGE`.
 
 ## 3. Prove the gate passes
 
@@ -223,7 +223,7 @@ their own terminal with `gh secret set NAME -R <owner>/<repo>`:
 | `CLAUDE_CODE_OAUTH_TOKEN` | always | from `claude setup-token` |
 | `TICKET_BOT_TOKEN` | always | a token that can push and open PRs on this repo |
 | `CODEX_AUTH_JSON` or `OPENAI_API_KEY` | Codex | `gh secret set CODEX_AUTH_JSON -R <owner>/<repo> < ~/.codex/auth.json`; again after `codex login` refreshes |
-| `COPILOT_GITHUB_TOKEN` | Copilot | fine-grained, only **Copilot Requests**, repository access "Public repositories" (steps: top of `local/agents/copilot.sh`) |
+| `COPILOT_GITHUB_TOKEN` | Copilot | fine-grained, only **Copilot Requests**, repository access "Public repositories" (steps: top of `local/agents/copilot.sh`). The GitHub App sign-in is for the local runner only: its tokens last 8 hours |
 
 Require the checks `gate` and `secret-scan` in branch protection (step 7).
 
@@ -277,7 +277,7 @@ committed: review the diff, open a PR.
 **Uninstall from the Mac**, when no repo uses it (the brew tools stay):
 
 ```bash
-docker rmi ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm tp-cache tp-gate-cache tp-live-cache; ticket-to-pr clean; docker volume ls -q --filter name=tp-gate-cache- --filter name=tp-cache- | xargs -r docker volume rm
+docker rmi ticket-to-pr-agent:7 ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm tp-cache tp-gate-cache tp-live-cache; ticket-to-pr clean; docker volume ls -q --filter name=tp-gate-cache- --filter name=tp-cache- | xargs -r docker volume rm
 colima delete ticket-to-pr
 rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr ~/.local/bin/ticket-to-pr   # runs, certificates, kit, command
 rm -f ~/.claude/skills/ticket-to-pr ~/.codex/skills/ticket-to-pr ~/.copilot/skills/ticket-to-pr

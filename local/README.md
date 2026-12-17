@@ -30,6 +30,81 @@ Optional repo files (`.ticket-to-pr/compose.yml`, `memory`, `plan-paths`, `secre
 `scripts/check-live.sh`) are described in
 [INSTALL.md](../INSTALL.md#2-make-scriptschecksh-the-repos-real-gate). The agent cannot change them.
 
+## Copilot through a GitHub App
+
+Use this when your org does not allow personal access tokens. A GitHub App with no permissions gives
+Copilot a token (`ghu_...`) that can use Copilot and nothing else: it cannot read private code, push or
+create anything. It is not a personal access token, and Copilot still signs in normally, so your org's
+Copilot policies apply. Takes about five minutes, once per Mac.
+
+**1. Register the app** (do not install it anywhere afterwards).
+
+| Whose app | Open | Who can |
+|---|---|---|
+| Your org's (recommended for work) | `https://github.com/organizations/<org>/settings/apps/new` | an org owner, or an App manager they name |
+| Your own | <https://github.com/settings/apps/new> | you |
+
+Fill in only these; leave everything else as it is:
+
+| Field | Value |
+|---|---|
+| GitHub App name | anything unique, e.g. `<org>-ticket-to-pr-copilot` |
+| Homepage URL | `https://github.com` |
+| Callback URL | empty |
+| Expire user authorization tokens | on (the default) |
+| Enable Device Flow | **on** |
+| Webhook → Active | **off** |
+| Repository, Organization and Account permissions | all **No access** (the default) |
+| Where can this GitHub App be installed? | Only on this account |
+
+Click **Create GitHub App**. On the page that opens, copy the **Client ID** (it starts with `Iv`). The
+Client ID is not a secret; you need no client secret and no private key.
+
+**2. Sign in**, in your own terminal (never from an agent):
+
+```bash
+ticket-to-pr login --agent copilot <client id>
+```
+
+It prints a code: open <https://github.com/login/device>, enter it and approve. It ends with
+`signed in`. The client id, an 8-hour token and a refresh token go into the keychain (service
+`ticket-to-pr`).
+
+**3. Check it**, from a repo with the kit:
+
+```bash
+ticket-to-pr doctor --agent copilot   # ✅ agent copilot is signed in
+ticket-to-pr --agent copilot T-001
+```
+
+A stored fine-grained token (`COPILOT_GITHUB_TOKEN` in the keychain) wins over the app. To use the app,
+remove it: `security delete-generic-password -s ticket-to-pr -a COPILOT_GITHUB_TOKEN`.
+
+**After that**
+
+- Nothing to renew: each ticket renews the token from the refresh token when needed. Sign in again
+  only after 6 months unused, or when a run says `ticket-to-pr login --agent copilot ...`.
+- Run one batch at a time: a renewal retires the old token, so a second batch running in parallel can
+  cut off the first one's ticket.
+- To revoke: delete the app (its settings → Advanced → Delete GitHub App), which ends every token it
+  issued, or remove your authorization at <https://github.com/settings/apps/authorizations>.
+- For your security team: a GitHub App user token from an app with no permissions, no installation
+  and an 8-hour expiry; the runner refuses it if it can see any private repo.
+- Local runner only. On Actions use a fine-grained token ([INSTALL.md](../INSTALL.md)).
+- What enters the box: only the 8-hour token, as `COPILOT_GITHUB_TOKEN`, as with a fine-grained token.
+  The refresh token and client id stay in the keychain; the renewal and the device flow
+  (`github.com/login/...`) run on this Mac. The box's network lock lets the agent reach only
+  `api.githubcopilot.com`, `*.githubcopilot.com` and `api.github.com` (`AGENT_HOSTS` in `agents/copilot.sh`),
+  the same hosts as a token: never `github.com`.
+- macOS only: the sign-in keeps its tokens in the keychain. On Linux use a fine-grained token.
+
+| You see | Do |
+|---|---|
+| `GitHub refused client id ... (device_flow_disabled)` | Turn on **Enable Device Flow** in the app's settings |
+| `GitHub sent no refresh token` | Turn on **Expire user authorization tokens**, then sign in again |
+| `can see private repos` | The app has permissions or an installation: set all permissions to No access and uninstall it |
+| `GitHub did not refresh the Copilot sign-in (bad_refresh_token)` | Sign in again (step 2) |
+
 ## Run tickets
 
 ```bash
@@ -37,11 +112,13 @@ ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, 
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
 ticket-to-pr --gate-only                 # just the gate
 ticket-to-pr clean --older-than 14d      # remove run folders not changed for 14 days (the default; 0d: all)
+ticket-to-pr prune --days 30 [--check]   # the same for 30 days, naming each folder (--check: only list them)
+ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App, not a token (above)
 ```
 
 A ticket is its id or its file: markdown with `status: ready`. A run needs `jq`, and `gh` (signed in) unless
 `--no-pr`: it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo
-and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
+and changes nothing, except renewing a Copilot app sign-in that has expired. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
 
 | Option | What it does |
 |---|---|
@@ -52,7 +129,9 @@ and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get
 | `--approve` | Build a plan you reviewed. |
 | `--plan-pr` | Put the plan in a draft PR for a coworker. |
 | `--rebuild` | Rebuild the container image, after a kit update. |
-| `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. |
+| `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
+| `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
+| `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. Separate from the base gate below. |
 
 A run works on the default branch as origin has it, not your checkout; its logs and clone stay in
 `~/.cache/ticket-to-pr/runs/`. The clone holds that branch's history and the tags in it (for a repo that versions
@@ -97,6 +176,13 @@ as it is the same way. The services from `compose.yml` start fresh (`down -v`, t
 them, the agent's, each gate attempt's and red on base's, so no database state an earlier box left can pass a
 gate; none runs between boxes. Their files (a bind such as `../db:/seed`) come from a fresh copy of the default
 branch's tree, never the agent's folder.
+
+**Base gate.** Before the first ticket, the runner runs the gate in the box on the commit tickets start
+from (origin's default branch), as `--gate-only` runs it (a fresh checkout,
+the network lock's gate list, the repo's services, the kit's gate). If it fails, no agent starts: one line says the
+gate fails on the base, not because of a ticket, names the log, and the run exits 1. That points at the base
+or the box (an image change, a dependency). A pass is remembered in `~/.cache/ticket-to-pr/base-gate/` for
+that commit, image, network lock and gate files (`scripts/`, `compose.yml`, `allow-hosts`), so the next run on the same ones skips it; a failure is not remembered.
 
 **Local or committed kit.** A local kit (default with `--local`) is the repo's ignored `.ticket-to-pr/kit/`.
 Each run copies it into its clone and commits none of it: the kit's `AGENTS.md` goes after the repo's own, and
@@ -180,6 +266,8 @@ with anything else (an escape sequence, `<!--`, a space, `..`) is dropped and th
 | `skip` | No plan; built straight away. |
 
 `plan-paths`: one glob per line (`migrations/*`, `*.proto`); `*` also matches `/`.
+
+Whatever the mode, a plan whose file list names a protected path (see `local/lib/guard.sh`) is not built, and `--approve` does not build it either: the run ends `NOT DONE`, exit 1, with the plan (and its file list, `plan-files`) saved in `.ticket-to-pr/plans/<id>/`. A person makes that change.
 
 On a plan PR, rerun the ticket (without `--plan-pr`):
 
@@ -355,7 +443,7 @@ Environment variables, all optional:
 | Variable | Default | Sets |
 |---|---|---|
 | `TP_HOME` | `~/.cache/ticket-to-pr` | where runs and logs go |
-| `TP_IMAGE` | `ticket-to-pr-agent:6` | the image; for another system tool build `FROM` it and point this at yours |
+| `TP_IMAGE` | `ticket-to-pr-agent:7` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_AGENT_TIMEOUT` | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | `1800` | seconds for the gate |
 | `TP_BOX_MEMORY` | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; overrides `.ticket-to-pr/memory` |

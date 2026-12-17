@@ -9,6 +9,9 @@
 #                                          (what a commit of the working tree would hold, never
 #                                          ignored files such as .env; compose services up); for installs
 #   ticket-to-pr doctor                    is this Mac and this repo ready? changes nothing
+#   ticket-to-pr login --agent <name> ...  sign an agent in, for one that has no login of its own
+#                                          (copilot: local/agents/copilot.sh)
+#   ticket-to-pr prune --days N [--check] the same as clean --older-than Nd, naming each folder (--check: only list)
 #   ticket-to-pr update [--check]          update the kit, then this repo's kit files (install.sh --update)
 #   ticket-to-pr uninstall [--check]       take the kit out of this repo (install.sh --uninstall)
 #   ticket-to-pr clean [--older-than 14d]  remove run folders (logs, clones) older than that
@@ -17,6 +20,9 @@
 #
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
+# First, once per run: the gate on that default branch, in the box, as --gate-only runs it, before any
+# agent (a pass is remembered for the commit, image, network lock and gate files). If it fails, no
+# agent starts and the run exits 1.
 # For each ticket:
 #   1. a fresh clone of <repo-dir>'s default branch (origin's, after a fetch; that branch's history
 #      only), with the kit:
@@ -27,7 +33,8 @@
 #      (uncommitted, gitignored) and the run stops: edit it there, then --approve builds it, or notes in its feedback.md and a plain
 #      rerun revise it. --plan-pr opens a draft PR with it instead; then PR comments revise it and
 #      the plan-approved label builds it. A ticket that says "plan: auto" is built straight away,
-#      unless its plan touches a path in .ticket-to-pr/plan-paths. The code PR never
+#      unless its plan touches a path in .ticket-to-pr/plan-paths. A plan that changes a protected
+#      path (guard.sh) ends the run NOT DONE, before any build: a person makes that change. The code PR never
 #      carries a plan: it stays in .ticket-to-pr/plans/<ticket id>/, gitignored, marked built.
 #   3. the agent works it in a container that sees only that clone: no keys, no home folder,
 #      no host environment, no docker socket, and not the clone's git directory, kept outside it
@@ -86,6 +93,19 @@ closes() { grep -Eio '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' "$1" | so
 outcome() { awk '/^## /{on = ($0 ~ /^## How we.ll know it worked/); next} on' "$1" | sed '/./,$!d'; }
 
 field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
+
+# keep_exec <work> <base>: an agent's editor can rewrite a file through a temp file and drop its
+# executable bit (seen in the box: run.sh came back 0600). Put back the bit on files that had it, only
+# on a plain file reached through no link (the box wrote the tree; chmod follows a link). The guard
+# still refuses a bit it could not put back, and the Actions gate refuses any.
+keep_exec() {
+  local f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    { box_path_ok "$1" "$(dirname "$f")" && [ -f "$1/$f" ] && [ ! -L "$1/$f" ]; } || continue
+    chmod +x "$1/$f" && say "kept the executable bit on $f"
+  done < <(git -C "$1" -c core.quotePath=false diff --raw --no-renames "$2" | awk -F'\t' '$1 ~ /^:100755 100644 / {print $2}')
+}
 
 # The files the agent and the gate need, read from the commit the run works on, not the checkout.
 KIT_FILES="AGENTS.md .claude/skills/tdd/SKILL.md .claude/skills/before-done/SKILL.md"
@@ -406,6 +426,23 @@ find_ticket() {
   esac
 }
 
+# resolve_base <repo>: "<default branch> <sha>" of the commit tickets start from (origin's default
+# branch after a fetch, else the checked-out branch); on failure the reason, and status 1.
+resolve_base() {
+  local default sha
+  if git -C "$1" remote get-url origin >/dev/null 2>&1; then
+    # A stale origin/<default> would base the work on old code, and the push fails later anyway.
+    git -C "$1" fetch -q origin || { echo "could not fetch origin: check the network and git -C $1 fetch origin"; return 1; }
+    default="$(base_branch "$1")"
+    sha="$(git -C "$1" rev-parse -q --verify "origin/$default^{commit}")" \
+      || { echo "origin has no branch $default: push it first$(git -C "$1" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 || echo ", or name origin's default branch: git remote set-head origin <branch>")"; return 1; }
+  else
+    default="$(base_branch "$1")"
+    sha="$(git -C "$1" rev-parse -q --verify "$default^{commit}")" || { echo "no branch $default"; return 1; }
+  fi
+  echo "$default $sha"
+}
+
 work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when a plan is left waiting
   local agent="$1" repo="$2" ticket="$3" open_pr="$4"
   local agent_label="$agent${TP_MODEL:+ · model: $TP_MODEL}"
@@ -424,19 +461,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local t0; t0=$(date +%s)
 
   # 1. fresh clone at the default branch
-  local origin default
+  local origin default rb
   origin="$(git -C "$repo" remote get-url origin 2>/dev/null || true)"
-  if [ -n "$origin" ]; then
-    # A stale origin/<default> would base the work on old code, and the push fails later anyway.
-    git -C "$repo" fetch -q origin || { say "NOT DONE $ticket: could not fetch origin: check the network and git -C $repo fetch origin"; rm -rf "$run"; return 1; }
-    default="$(base_branch "$repo")"
-    base="$(git -C "$repo" rev-parse -q --verify "origin/$default^{commit}")" \
-      || { say "NOT DONE $ticket: origin has no branch $default: push it first$(git -C "$repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 || echo ", or name origin's default branch: git remote set-head origin <branch>")"; rm -rf "$run"; return 1; }
-  else
-    default="$(base_branch "$repo")"
-    base="$(git -C "$repo" rev-parse -q --verify "$default^{commit}")" \
-      || { say "NOT DONE $ticket: no branch $default"; rm -rf "$run"; return 1; }
-  fi
+  rb="$(resolve_base "$repo")" || { say "NOT DONE $ticket: $rb"; rm -rf "$run"; return 1; }
+  default="${rb% *}"; base="${rb#* }"
   # The clone's git directory stays out of the work folder, which the agent and the repo's services
   # (a bind of ..) can write: only the gitfile git_home writes is there (the box gets a scratch copy).
   # It holds the base branch's history only, and the tags in it (base_fetch).
@@ -485,10 +513,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   rel="${ticket#"$(cd "$repo" && pwd)"/}"
   if [ "$rel" != "$ticket" ] && git -C "$work" cat-file -e "$base:$rel" 2>/dev/null; then
     in_repo="$rel"
-    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$work/$rel" || { say "$rel is not status: ready"; return 1; }
+    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$work/$rel" || { say "$rel is not status: ready"; rm -rf "$run"; return 1; }
   else
     # Not committed (a local kit's backlog is excluded): the same rule, on your file.
-    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$ticket" || { say "$rel is not status: ready"; return 1; }
+    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$ticket" || { say "$rel is not status: ready"; rm_tree "$run"; return 1; }
     cp "$ticket" "$work/.ticket.md"; rel=".ticket.md"
   fi
   tid="$(field id "$ticket" | tr -cd '[:alnum:]-')"; tid="${tid:-$(basename "$ticket" .md | tr -cd '[:alnum:]-')}"; tid="${tid:-ticket}"
@@ -699,9 +727,11 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     fi
   elif plan_waiting "$repo" "$tid"; then
     pdir="$(plan_dir "$tid")"
-    mkdir -p "$work/$(dirname "$pdir")"; rm -rf "${work:?}/$pdir"; cp -R "$saved" "$work/$pdir"; rm -f "$work/$pdir/cost.tsv"
+    mkdir -p "$work/$(dirname "$pdir")"; rm -rf "${work:?}/$pdir"; cp -R "$saved" "$work/$pdir"; rm -f "$work/$pdir/cost.tsv" "$work/$pdir/plan-files"
     if [ "$PLAN_APPROVE" = 1 ]; then
       [ ! -s "$saved/feedback.md" ] || cp "$saved/feedback.md" "$work/.ticket-plan-feedback.md"
+      risky="$(plan_protected "$saved/plan-files")"
+      if [ -n "$risky" ]; then end_run; say "$(plan_protected_stop "$tid" "$risky" "$saved")"; return 1; fi
       spend_seed "$saved/cost.tsv" "$run"; ledger="$saved"   # what planning (and earlier builds) cost, so the ticket's spend covers it
       reviewed=1; say "building the plan you approved in $saved"
     elif [ "$PLAN_TO_PR" = 1 ]; then
@@ -732,6 +762,13 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
     if ! plan_only "$work" "$base" "$pdir"; then end_run; say "NOT DONE $tid: planning failed. Work kept in $run"; return 1; fi
     [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
+    # A plan that changes a path the guard protects is never built: a person makes that change.
+    risky="$(plan_protected "$run/plan-files")"
+    if [ -n "$risky" ]; then
+      end_run
+      save_plan "$work" "$pdir" "$run" "$saved" || { say "NOT DONE $tid: the plan was not saved (see above). Work kept in $run"; return 1; }
+      say "$(plan_protected_stop "$tid" "$risky" "$saved")"; return 1
+    fi
     if [ -s "$run/plan-paths" ]; then
       # The file list is the agent's own word; with no list, or a line that is no plain path, assume the worst.
       local odd=0; [ ! -s "$run/plan-files" ] || odd="$(plan_files "$run/plan-files" "$run/plan-files.ok")"
@@ -770,6 +807,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
     [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
     why=""; TP_GUARD_SHOW="$run/guard-show-$attempt"; : > "$TP_GUARD_SHOW"
+    # An editor that rewrites a file through a temp file drops its executable bit: put it back first.
+    keep_exec "$work" "$base"
     # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
     if no_change "$work" "$base" "$pdir"; then why="no-change"; break; fi
     # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
@@ -963,32 +1002,22 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   echo "$url"
 }
 
-# Run the gate on a repo's working tree exactly as a ticket's gate runs: in a box with no keys, on a
-# fresh checkout of what a commit of the working tree would hold (never what git ignores, such as a
-# .env or a .venv), with the services from .ticket-to-pr/compose.yml. Used when installing the kit.
-gate_only() {  # gate_only <repo>
-  local repo="$1" stamp run net="bridge" proj="" status=0 GATE_CACHE base tree pw l
-  git_safe
-  # A workflow a push to a ticket's branch runs (doctor.sh): warned here too, as installing runs this.
-  pw="$(push_warnings "$repo" | term_text)"
-  [ -z "$pw" ] || { while IFS= read -r l; do say "warning: $l"; done <<<"$pw"; say "  fix: $PUSH_FIX"; }
-  stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"; run="$TP_HOME/runs/$stamp-gate-only"
-  GATE_CACHE="$(gate_cache "$stamp")"
-  mkdir -p "$run/home"
-  CUR_STAMP="$stamp" CUR_RUN="$run" CUR_HOME="" CUR_PROJ="" CUR_FINISH=0
-  base="$(git -C "$repo" rev-parse -q --verify 'HEAD^{commit}')" || { say "GATE NOT RUN: $repo has no commit yet"; return 1; }
-  # The gate's checkout comes from what a ticket's clone holds (base_fetch: HEAD's history and the
-  # tags in it, no other branch or stash) plus the working tree's own new objects, so a gate that
-  # needs a tag, or that a stray branch would satisfy, fails here as it would for a ticket.
-  local src="$run/src" ex
+# gate_tree <repo> <run> <base> <ref> [<tree>]: <run>/work, the checkout a gate judges: <tree> (default:
+# <base>'s own) on <base>, whose history comes as a ticket's clone gets it (base_fetch of <ref>: that
+# history and the tags in it, no other branch or stash), plus <tree>'s own new objects from <repo>
+# (a working tree's). Then the kit's gate files and the repo's runner settings (a local kit's: this
+# checkout's copy, as a ticket takes it), ignored, so with nothing changed the gate judges everything.
+gate_tree() {
+  local repo="$1" run="$2" base="$3" ref="$4" tree="${5:-}" src="$2/src" ex kit f kroot="$1"
+  [ -n "$tree" ] || tree="$(git -C "$repo" rev-parse -q --verify "$base^{tree}")" || return 1
   ex="$(git -C "$repo" rev-parse --git-path info/exclude)"; case "$ex" in /*) ;; *) ex="$repo/$ex" ;; esac
-  { tree="$(worktree_tree "$repo" "$run/index")" && git init -q "$src" &&
-    base_fetch "$src" "$repo" HEAD refs/tp/base "$base" && git -C "$src" update-ref --no-deref HEAD "$base" &&
+  { git init -q "$src" &&
+    base_fetch "$src" "$repo" "$ref" refs/tp/base "$base" && git -C "$src" update-ref --no-deref HEAD "$base" &&
     git -C "$repo" rev-list --objects "$tree" --not "$base" | git -C "$repo" pack-objects -q --stdout | git -C "$src" unpack-objects -q &&
     { [ ! -f "$ex" ] || cp "$ex" "$src/.git/info/exclude"; } && checkout_tree "$src" "$base" "$tree" "$run/work"; } \
-    || { rm_tree "$src"; say "GATE NOT RUN: could not copy the working tree of $repo"; return 1; }
+    || { rm_tree "$src"; return 1; }
   rm_tree "$src"
-  local kit f kroot="$repo"; kit="$(repo_kit "$repo")" || true
+  kit="$(repo_kit "$repo")" || true
   [ -z "$kit" ] || { kit_copy "$kit" "$run/work"; kroot="${kit%/"$LOCAL_KIT"}"; }
   # A local kit's settings are ignored with the rest of .ticket-to-pr/: your checkout's copy, as a ticket takes it.
   for f in compose.yml allow-hosts; do
@@ -999,44 +1028,114 @@ gate_only() {  # gate_only <repo>
   { [ -z "$kit" ] || kit_list "$kit"; printf '%s\n' .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts; } | while IFS= read -r f; do
     [ ! -e "$run/work/$f" ] || git -C "$run/work" cat-file -e "$base:$f" 2>/dev/null || echo "/$f"
   done >> "$run/work/.git/info/exclude"
-  # The same network as a ticket's gate (local/lib/egress.sh): the gate phase's allowlist, through
-  # TP_UPSTREAM_PROXY when set. Proving the gate on another network proves less.
+}
+
+# gate_run <run> <stamp>: scripts/check.sh in the box on <run>/work exactly as a ticket's gate runs:
+# no keys, the gate phase's allowlist (local/lib/egress.sh, through TP_UPSTREAM_PROXY when set; proving
+# the gate on another network proves less), the services from .ticket-to-pr/compose.yml, the private Go
+# modules, a cache volume of its own. The log is <run>/gate.log; returns the gate's status. When the
+# gate could not start, <run>/gate-not-run says why and the status is 125.
+gate_run() {
+  local run="$1" stamp="$2" net="bridge" proj="" status=0 GATE_CACHE
+  GATE_CACHE="$(gate_cache "$stamp")"; rm -f "$run/gate-not-run"
   local EGRESS_ENV=()
   if [ "$EGRESS" = on ]; then
     [ ! -f "$run/work/.ticket-to-pr/allow-hosts" ] || repo_hosts "$run/work/.ticket-to-pr/allow-hosts" > "$run/allow-hosts"
-    net="$(egress_up "$run" "$stamp")" || { run_cleanup; say "GATE NOT RUN: no egress proxy"; return 1; }
+    net="$(egress_up "$run" "$stamp")" || { run_cleanup; echo "no egress proxy" > "$run/gate-not-run"; return 125; }
     egress_allow "$run" gate; egress_env
   fi
   if [ -f "$run/work/.ticket-to-pr/compose.yml" ]; then
     proj="tp-gate-$stamp"; CUR_PROJ="$proj" CUR_COMPOSE="$run/work/.ticket-to-pr/compose.yml"
     local cnet; [ "$EGRESS" != on ] || cnet="$net"
     net="$(compose_up "$CUR_COMPOSE" "$proj" "$run/work" "${cnet:-}")" \
-      || { run_cleanup; say "GATE NOT RUN: the services in .ticket-to-pr/compose.yml were refused or did not start (see above)"; return 1; }
+      || { run_cleanup; echo "the services in .ticket-to-pr/compose.yml were refused or did not start (see above)" > "$run/gate-not-run"; return 125; }
   fi
   local gp gate_env=(-e LINT_BASE=HEAD); gp="$(go_private)"
   [ -z "$gp" ] || gate_env+=(-e "GOPRIVATE=$gp")
   gate_env+=(${EGRESS_ENV[@]+"${EGRESS_ENV[@]}"})
-  ensure_cache "$GATE_CACHE" >/dev/null 2>&1 || { run_cleanup; say "GATE NOT RUN: could not make the cache volume"; return 1; }
+  ensure_cache "$GATE_CACHE" >/dev/null 2>&1 || { run_cleanup; echo "could not make the cache volume" > "$run/gate-not-run"; return 125; }
   if BOX_CACHE="$GATE_CACHE" gomod_load "$run/work" "$run" "$net" "tp-gomod-$stamp"; then
     BOX_CACHE="$GATE_CACHE" box "tp-gate-$stamp" "$run/work" "$run/home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
       ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
   else status=1; echo "Go modules could not be loaded; see $run/gomod.log" > "$run/gate.log"; fi
   run_cleanup
-  # The gate ran the repo's code: its log reaches the terminal as plain text (term_text).
-  tail -25 "$run/gate.log" | grep -v '^TP-NOTE: ' | term_text >&2
-  # What the stack gate skipped or did not judge (stacks/*/check.sh), wherever it is in the log.
-  grep '^TP-NOTE: ' "$run/gate.log" | term_text >&2 || true
+  return "$status"
+}
+
+# gate_show <run>: the end of the gate's log, and what the stack gate skipped or did not judge
+# (stacks/*/check.sh, TP-NOTE lines, wherever they are). The gate ran the repo's code: plain text only.
+gate_show() {
+  tail -25 "$1/gate.log" | grep -v '^TP-NOTE: ' | term_text >&2
+  grep '^TP-NOTE: ' "$1/gate.log" | term_text >&2 || true
+}
+
+# Run the gate on a repo's working tree exactly as a ticket's gate runs: in a box with no keys, on a
+# fresh checkout of what a commit of the working tree would hold (never what git ignores, such as a
+# .env or a .venv), with the services from .ticket-to-pr/compose.yml. Used when installing the kit.
+gate_only() {  # gate_only <repo>
+  local repo="$1" stamp run status=0 base tree pw l
+  git_safe
+  # A workflow a push to a ticket's branch runs (doctor.sh): warned here too, as installing runs this.
+  pw="$(push_warnings "$repo" | term_text)"
+  [ -z "$pw" ] || { while IFS= read -r l; do say "warning: $l"; done <<<"$pw"; say "  fix: $PUSH_FIX"; }
+  stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"; run="$TP_HOME/runs/$stamp-gate-only"
+  mkdir -p "$run/home"
+  CUR_STAMP="$stamp" CUR_RUN="$run" CUR_HOME="" CUR_PROJ="" CUR_FINISH=0
+  base="$(git -C "$repo" rev-parse -q --verify 'HEAD^{commit}')" || { say "GATE NOT RUN: $repo has no commit yet"; return 1; }
+  # The working tree's own new objects come with it: a gate that needs a tag, or that a stray branch
+  # would satisfy, fails here as it would for a ticket.
+  { tree="$(worktree_tree "$repo" "$run/index")" && gate_tree "$repo" "$run" "$base" HEAD "$tree"; } \
+    || { say "GATE NOT RUN: could not copy the working tree of $repo"; return 1; }
+  gate_run "$run" "$stamp" || status=$?
+  [ ! -f "$run/gate-not-run" ] || { say "GATE NOT RUN: $(cat "$run/gate-not-run")"; return 1; }
+  gate_show "$run"
   local infra=""; [ "$status" = 0 ] || infra="$(gate_infra "$status" "$run" 0)"
   if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm_tree "$run/work"
   else say "GATE FAILED in the box (exit $status${infra:+; not for the code: $infra}). Log and copy kept in $run"; fi
   return "$status"
 }
 
-# sub_clean <days>: remove the run folders under $TP_HOME/runs not changed for <days> days (0: all).
-# While another run is going, a folder stamped after it started stays: it may be that run's.
-sub_clean() {
-  local d n=0 age=() since keep=""
-  [ -d "$TP_HOME/runs" ] || { say "no run folders in $TP_HOME/runs"; return 0; }
+# base_gate <repo>: the gate on the commit tickets start from, once per run and before any agent, as
+# gate_only runs it (box, network lock, services, the kit's gate). If the base fails its own gate, no
+# ticket's gate can pass: no agent's time is spent. A pass is kept in $TP_HOME/base-gate for that
+# commit, image, network lock and gate files (scripts/, compose.yml, allow-hosts), so the next run skips it.
+base_gate() {
+  local repo="$1" rb default sha ref stamp run mark id fp status=0 kit
+  git_safe
+  rb="$(resolve_base "$repo" 2>/dev/null)" || return 0   # work_ticket says why
+  default="${rb% *}"; sha="${rb#* }"
+  if git -C "$repo" remote get-url origin >/dev/null 2>&1; then ref="refs/remotes/origin/$default"; else ref="refs/heads/$default"; fi
+  kit="$(repo_kit "$repo")" || true
+  if [ -n "$kit" ]; then [ -z "$(kit_missing "$kit")" ] || return 0   # work_ticket says what is missing
+  elif [ -n "$(git -C "$repo" ls-tree "$sha" -- scripts/check.sh 2>/dev/null)" ]; then :
+  else return 0; fi
+  stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"; mkdir -p "$TP_HOME/runs"
+  run="$TP_HOME/runs/$stamp-base-gate"; mkdir -p "$run/home"; chmod 700 "$run"
+  CUR_STAMP="$stamp" CUR_RUN="$run" CUR_HOME="" CUR_PROJ="" CUR_FINISH=0
+  gate_tree "$repo" "$run" "$sha" "$ref" || { rm_tree "$run"; CUR_STAMP=""; return 0; }   # work_ticket says why
+  id="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
+  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-}"; cd "$run/work" && find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts -type f 2>/dev/null \
+    | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
+  mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$fp" | tr -c 'A-Za-z0-9._-' '_')"
+  if [ -f "$mark" ]; then say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
+  say "base gate: running the gate on ${sha:0:9} ($default) before any ticket"
+  gate_run "$run" "$stamp" || status=$?
+  CUR_STAMP=""
+  if [ "$status" = 0 ]; then
+    mkdir -p "$TP_HOME/base-gate"; touch "$mark"; rm_tree "$run"; return 0
+  fi
+  local infra
+  if [ -f "$run/gate-not-run" ]; then infra="the gate did not start: $(cat "$run/gate-not-run")"
+  else gate_show "$run"; infra="$(gate_infra "$status" "$run" 0)"; fi
+  say "BASE GATE FAILED: the gate fails on ${sha:0:9} ($default) without any ticket (the base or the box, not a ticket's work${infra:+: $infra}). No agent was run. Log: $run/gate.log"
+  return 1
+}
+
+# old_runs <days>: the run folders under $TP_HOME/runs not changed for <days> days (0: all), one a
+# line. While another run is going, a folder stamped after it started is left out: it may be that run's.
+old_runs() {
+  local d age=() since keep=""
+  [ -d "$TP_HOME/runs" ] || return 0
   [ "$1" = 0 ] || age=(-mtime +"$(( $1 - 1 ))")
   since="$(others_since)"
   [ -z "$since" ] || keep="$(stamp_at $(( $(date +%s) - since - 2 )))" || keep=00000000-000000   # unknown: every stamped folder stays
@@ -1044,8 +1143,16 @@ sub_clean() {
     if [ -n "$keep" ]; then case "$(basename "$d")" in
       [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*) [ "$(basename "$d" | cut -c1-15)" \< "$keep" ] || continue ;;
     esac; fi
-    rm_tree "$d" && n=$((n + 1))
-  done < <(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 -type d ${age[@]+"${age[@]}"})
+    printf '%s\n' "$d"
+  done < <(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 -type d ${age[@]+"${age[@]}"} | LC_ALL=C sort)
+}
+
+# sub_clean <days>: remove the run folders under $TP_HOME/runs not changed for <days> days (0: all),
+# then what ended runs left in Docker.
+sub_clean() {
+  local d n=0
+  [ -d "$TP_HOME/runs" ] || { say "no run folders in $TP_HOME/runs"; return 0; }
+  while IFS= read -r d; do rm_tree "$d" && n=$((n + 1)); done < <(old_runs "$1")
   say "removed $n run folder(s) not changed for $1 days from $TP_HOME/runs"
   # Containers, internal networks and volumes that ended runs left behind (local/lib/doctor.sh).
   clean_leftovers || true
@@ -1057,6 +1164,17 @@ sub_uninstall() {
   [ -n "$1" ] || die "not in a git repo: cd into the repo to uninstall from, or name it"
   local c=(); [ "$3" = 0 ] || c=(--check)
   exec "${HERE%/local}/install.sh" --uninstall ${c[@]+"${c[@]}"} "$1"
+}
+# sub_prune <days> <check 0|1>: ticket-to-pr prune --days N [--check]: as clean --older-than Nd
+# (old_runs: a running run's folders stay), naming each folder; --check only lists them.
+sub_prune() {
+  local old r
+  old="$(old_runs "$1")"
+  [ -n "$old" ] || { say "nothing to remove: no run folder is older than $1 days"; return 0; }
+  while IFS= read -r r; do
+    if [ "$2" = 1 ]; then say "would remove $r"
+    else rm_tree "$r"; say "removed $r"; fi
+  done <<< "$old"
 }
 sub_update() {
   local kit="${HERE%/local}" behind
@@ -1102,13 +1220,14 @@ load_agent() {
 
 main() {
   local agent="${TP_AGENT:-claude}" open_pr=1 rebuild=0 gate=0 sub="" check=0 older=""
-  PLAN_APPROVE=0; PLAN_TO_PR=0
-  case "${1:-}" in update|uninstall|doctor|clean) sub="$1"; shift ;; esac
+  PLAN_APPROVE=0; PLAN_TO_PR=0; PRUNE_DAYS=""
+  case "${1:-}" in update|uninstall|doctor|clean|prune|login) sub="$1"; shift ;; esac
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1; shift ;;
-      --agent) agent="$2"; shift 2 ;;
-      --model) TP_MODEL="$2"; shift 2 ;;
+      --days) [ $# -ge 2 ] || die "--days takes a number"; PRUNE_DAYS="$2"; shift 2 ;;
+      --agent) [ $# -ge 2 ] || die "--agent takes a name"; agent="$2"; shift 2 ;;
+      --model) [ $# -ge 2 ] || die "--model takes a model name"; TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
       --rebuild) rebuild=1; shift ;;
       --approve) PLAN_APPROVE=1; shift ;;
@@ -1120,7 +1239,7 @@ main() {
       *) break ;;
     esac
   done
-  [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || die "--check goes with update or uninstall"
+  [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || [ "$sub" = prune ] || die "--check goes with update, uninstall or prune"
   case "$GATE_CACHE_MODE" in run|shared) ;; *) die "TP_GATE_CACHE is run (the default) or shared, not '$GATE_CACHE_MODE'" ;; esac
   case "$AGENT_CACHE_MODE" in run|shared) ;; *) die "TP_AGENT_CACHE is run (the default) or shared, not '$AGENT_CACHE_MODE'" ;; esac
   if [ "$sub" = clean ]; then
@@ -1129,6 +1248,17 @@ main() {
     older="${older:-14d}"; sub_clean "${older%d}"; return
   fi
   [ -z "$older" ] || die "--older-than goes with clean"
+  [ -z "$PRUNE_DAYS" ] || [ "$sub" = prune ] || die "--days goes with prune"
+  if [ "$sub" = prune ]; then
+    case "$PRUNE_DAYS" in ''|*[!0-9]*|0*) die "usage: ticket-to-pr prune --days N [--check]   (N a whole number of days, 1 or more)" ;; esac
+    [ $# = 0 ] || die "usage: ticket-to-pr prune --days N [--check]"
+    sub_prune "$PRUNE_DAYS" "$check"; return
+  fi
+  if [ "$sub" = login ]; then
+    load_agent "$agent"
+    declare -F agent_login >/dev/null || die "agent $agent signs in with its own tool: see local/agents/$agent.sh"
+    agent_login "$@"; return
+  fi
   local repo
   if [ -n "$sub" ]; then
     if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift; else repo="$(repo_here 2>/dev/null)" || repo=""; fi
@@ -1160,6 +1290,8 @@ main() {
   need_docker; repo_memory "$repo"; ensure_image "$rebuild"
   local failed=0 waiting=0 rc
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP   # an interrupted run takes down what it started (run_cleanup)
+  # The gate on the base, once, before any agent (a pass is remembered): no agent's time on a red base.
+  base_gate "$repo" || exit 1
   for t in "$@"; do
     rc=0; work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
     CUR_STAMP=""

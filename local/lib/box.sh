@@ -4,7 +4,7 @@
 # shellcheck disable=SC2034  # settings are read by the scripts that source this file
 
 TP_HOME="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
-IMAGE="${TP_IMAGE:-ticket-to-pr-agent:6}"   # bump when the Dockerfile changes
+IMAGE="${TP_IMAGE:-ticket-to-pr-agent:7}"   # bump when the Dockerfile changes
 BOX_CACHE="${BOX_CACHE:-tp-cache}"          # live.sh uses its own: agents must not plant code it runs
 AGENT_CACHE_MODE="${TP_AGENT_CACHE:-run}"   # a ticket's agent box (agent_cache): its own unless shared
 GATE_CACHE_MODE="${TP_GATE_CACHE:-run}"     # the gate's (gate_cache): never mounted in an agent's box
@@ -48,6 +48,7 @@ need_docker() {
 #   colima stop ticket-to-pr && colima start ticket-to-pr --memory 4
 repo_memory() {
   local f="$1/.ticket-to-pr/memory" want
+  # TP_BOX_MEMORY is checked by mem_bytes below (sizes such as 512m too); the repo's file takes whole GB.
   if [ -z "${TP_BOX_MEMORY:-}" ] && [ -f "$f" ]; then
     want="$(tr -d ' \n' < "$f" | tr '[:upper:]' '[:lower:]')"
     case "$want" in [1-9]g|[1-9][0-9]g) BOX_MEMORY="$want" ;; *) die "$f must hold a size in GB such as 6g, not '$want'" ;; esac

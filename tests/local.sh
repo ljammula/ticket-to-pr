@@ -62,6 +62,7 @@ check "base_missing: installed base lacks nothing" "$(base_missing "$TMP/repo" H
 out="$(work_ticket claude "$TMP/repo" "$TMP/repo/backlog/T-1.md" 0 2>&1)"
 has   "work_ticket: installed base passes the preflight" "$out" "is not status: ready"
 case "$out" in *"lacks the kit"*) fail "work_ticket: installed base reports no missing files" ;; *) ok "work_ticket: installed base reports no missing files" ;; esac
+check "work_ticket: a ticket that is not ready leaves no run folder" "$(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 0
 
 # --- #24: PR bodies keep the repo's pull request template --------------------------------------
 tr_repo="$TMP/tmpl"; git init -q "$tr_repo"; echo x > "$tr_repo/x"; git -C "$tr_repo" add -A; git -C "$tr_repo" commit -qm x
@@ -243,6 +244,19 @@ for c in ":review" "review:review" "auto:auto" "AUTO # build now:auto" "skip:ski
   if [ -n "$v" ]; then printf -- '---\nid: T-1\nplan: %s\n---\n' "$v" > "$pm"; else printf -- '---\nid: T-1\n---\n' > "$pm"; fi
   check "plan_mode: ${v:-no plan field} is $want" "$(plan_mode "$pm")" "$want"
 done
+printf '.github/workflows/ticket.yml\nlocal/run.sh\nscripts/check.sh\n' > "$TMP/pf-bad"
+printf 'local/run.sh\ntests/local.sh\n' > "$TMP/pf-ok"
+pbad="$(plan_protected "$TMP/pf-bad")"
+check "plan_protected: names the protected files only" "$pbad" $'.github/workflows/ticket.yml\nscripts/check.sh'
+check "plan_protected: a plan with none gives nothing" "$(plan_protected "$TMP/pf-ok")" ""
+check "plan_protected: no list gives nothing" "$(plan_protected "$TMP/none")" ""
+printf 'ok.go\n.gitattributes\n%s\n' $'\033[2Jscripts/x' > "$TMP/pf-odd"
+check "plan_protected: GIT_META too, and only plain paths are named" "$(plan_protected "$TMP/pf-odd")" ".gitattributes"
+check "plan_protected_stop: the NOT DONE line" "$(plan_protected_stop T-9 "$pbad" /d)" \
+  "NOT DONE T-9: the plan changes protected paths (.github/workflows/ticket.yml, scripts/check.sh): a person makes this change; the plan is in /d"
+mkdir -p "$TMP/pw/.agents/artifacts/t-9" "$TMP/pr"; echo plan > "$TMP/pw/.agents/artifacts/t-9/plan.md"; cp "$TMP/pf-bad" "$TMP/pr/plan-files"
+save_plan "$TMP/pw" .agents/artifacts/t-9 "$TMP/pr" "$TMP/saved9"
+check "save_plan keeps the file list, so --approve can check it" "$(plan_protected "$TMP/saved9/plan-files")" "$pbad"
 check "plan_mode: the ticket template waits for review" "$(plan_mode "$ROOT/template/backlog/TEMPLATE.md")" review
 
 # --- extra root certificates for the box (TLS-inspecting networks such as Zscaler) -------------------
@@ -270,6 +284,8 @@ build_context "$TMP/ctx2" "$TMP/nope"
 check "build_context: no certificates, an empty ca/ for the Dockerfile's COPY" "$([ -d "$TMP/ctx2/ca" ] && find "$TMP/ctx2/ca" -type f | wc -l | tr -d ' ')" 0
 # review 10: the image builds C extensions (a package with no wheel for the platform): headers and a compiler.
 has   "Dockerfile: python3-dev and build-essential" "$(grep -A2 'apt-get install' "$ROOT/local/Dockerfile")" "python3-dev build-essential"
+build_context "$TMP/ctx3" "$TMP/nope"
+has "Dockerfile: installs a pinned shellcheck release, so an agent can run what Lint runs" "$(cat "$TMP/ctx3/Dockerfile")" "ARG SHELLCHECK_VERSION=v0."
 
 # --- the short command: repo from the current folder, tickets by id, TP_AGENT ----------------------
 sr="$(cd "$TMP" && pwd -P)/short"; git init -q "$sr"; mkdir -p "$sr/backlog" "$sr/scripts" "$sr/sub"
@@ -357,8 +373,14 @@ check "dispatch: doctor in the repo, TP_AGENT" "$(TP_AGENT=copilot stub_sub "$dr
 check "dispatch: doctor outside a repo still runs" "$(stub_sub "$TMP" doctor)" "doctor||claude"
 check "dispatch: update --check" "$(stub_sub "$dr" update --check)" "update|$dr|1"
 check "dispatch: uninstall, repo named" "$(stub_sub "$TMP" uninstall "$dr")" "uninstall|$dr|0"
-has   "dispatch: --check alone is refused" "$(stub_sub "$dr" --check T-001)" "--check goes with update or uninstall"
+has   "dispatch: --check alone is refused" "$(stub_sub "$dr" --check T-001)" "--check goes with update, uninstall or prune"
 has   "dispatch: doctor takes no ticket" "$(stub_sub "$dr" doctor T-001)" "usage: ticket-to-pr doctor"
+for flag in "--agent|a name" "--model|a model name"; do
+  out="$(stub_sub "$dr" "${flag%%|*}")"; st=$?
+  has   "dispatch: ${flag%%|*} with no value is named" "$out" "error: ${flag%%|*} takes ${flag#*|}"
+  check "dispatch: ${flag%%|*} with no value exits 1" "$st" 1
+  case "$out" in *unbound*) fail "dispatch: ${flag%%|*} with no value is not an unbound variable" ;; *) ok "dispatch: ${flag%%|*} with no value is not an unbound variable" ;; esac
+done
 
 # A plan left waiting is counted apart from a done ticket, and its next steps are the short command.
 cr="$(cd "$TMP" && pwd -P)/count-repo"; git init -q "$cr"; mkdir -p "$cr/scripts" "$cr/backlog"
@@ -397,6 +419,24 @@ out="$(cd "$dr" && "$ROOT/local/run.sh" uninstall --check 2>&1)"
 has   "uninstall --check through the command" "$out" "would remove scripts/check.sh"
 out="$(cd "$dr" && "$ROOT/local/run.sh" update --check 2>&1)"
 has   "update --check through the command reports the stale file" "$out" "stale     backlog/TEMPLATE.md"
+# prune: old run folders go, new ones stay.
+pr="$TMP/prune-home"; mkdir -p "$pr/runs/old-a/work" "$pr/runs/new-b"
+touch "$pr/runs/old-a/work/ro"; chmod 444 "$pr/runs/old-a/work/ro"; chmod 555 "$pr/runs/old-a/work"
+touch -t 202001010000 "$pr/runs/old-a"
+out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune --days 7 --check 2>&1)"
+has   "prune --check lists the old run" "$out" "old-a"
+check "prune --check removes nothing" "$(find "$pr/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 2
+for bad in "" "--days abc" "--days 0"; do
+  # shellcheck disable=SC2086
+  out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune $bad 2>&1)"; rc=$?
+  has   "prune '$bad' is a usage error" "$out" "usage: ticket-to-pr prune --days N"
+  check "prune '$bad' fails and removes nothing" "$rc $(find "$pr/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" "1 2"
+done
+out="$(TP_HOME="$pr" "$ROOT/local/run.sh" prune --days 7 2>&1)"
+has   "prune says what it removed" "$out" "old-a"
+check "prune removes the old run, keeps the new" "$(ls "$pr/runs")" "new-b"
+out="$(TP_HOME="$TMP/no-such-home" "$ROOT/local/run.sh" prune --days 7 2>&1)"
+has   "prune with no runs folder" "$out" "nothing to remove"
 
 # --- the local kit in a run: kit_in, kit_out, and what a run commits ---------------------------
 lr="$(cd "$TMP" && pwd -P)/lk-repo"; git init -q "$lr"
@@ -494,11 +534,52 @@ printf 'package x\n\nimport "testing"\n\nfunc TestY(t *testing.T) { t.Skip("late
 out="$( (guard "$gw" "$gb" .agents/artifacts/t-1) 2>&1 )"; st=$?
 check "guard: a real t.Skip in a test is still refused" "$st" 1
 has   "guard: and says why" "$out" "skipped or focused test"
+# More skip forms: Go benchmarks, testify suites, JS table tests. pytest.skip( is a runtime skip: allowed.
+guard_line() { # <file> <line>: the guard's status for one added line
+  git -C "$gw" reset -q; git -C "$gw" checkout -q -- . ; git -C "$gw" clean -fdq -e .agents
+  printf '%s\n' "$2" > "$gw/$1"; (guard "$gw" "$gb" .agents/artifacts/t-1) >/dev/null 2>&1; echo $?
+}
+for c in 'x_test.go|b.Skip("x")' 'x_test.go|s.T().Skip("x")' 'x.test.js|it.skip.each([1])("a", () => {})' 'x.test.js|test.skip.each([1])("a", () => {})'; do
+  check "guard: ${c#*|} is refused" "$(guard_line "${c%%|*}" "${c#*|}")" 1
+done
+# The branch's guard refuses an unconditional pytest.skip( (it skips the rest of the test or module).
+check "guard: an unconditional pytest.skip( is refused" "$(guard_line x_test.py 'pytest.skip("x")')" 1
+for f in notes.md notes.txt notes.rst; do
+  check "guard: b.Skip quoted in $f is ignored" "$(guard_line "$f" 'no b.Skip, no it.skip.each([1])')" 0
+done
+check "ticket.yml's gate runs local/lib/guard.sh, not a copy of its patterns" \
+  "$(grep -c 'ticket-to-pr/${KIT_REF}/local/lib/guard.sh' "$ROOT/.github/workflows/ticket.yml") $(grep -cE 'SKIP_ADDED|PROTECTED:' "$ROOT/.github/workflows/ticket.yml")" "1 0"
+
+# --- a lost executable bit is named by the guard, not found later as "Permission denied" -----------
+gx="$TMP/guardmode"; git init -q "$gx"; git -C "$gx" config core.fileMode true
+printf '#!/bin/sh\n' > "$gx/run.sh"; cp "$gx/run.sh" "$gx/other.sh"; chmod 755 "$gx/run.sh" "$gx/other.sh"
+git -C "$gx" add -A; git -C "$gx" commit -q --message base; gxb="$(git -C "$gx" rev-parse HEAD)"
+chmod 644 "$gx/run.sh"; echo 'echo hi' >> "$gx/run.sh"
+out="$( (guard "$gx" "$gxb") 2>&1 )"; st=$?
+check "guard: 100755 to 100644 is refused" "$st" 1
+has   "guard: and names the file" "$out" "dropped the executable bit: run.sh"
+git -C "$gx" reset -q
+out="$(keep_exec "$gx" "$gxb" 2>&1)"
+has   "keep_exec: names the file it fixed" "$out" "kept the executable bit on run.sh"
+check "keep_exec: run.sh is executable again" "$([ -x "$gx/run.sh" ] && echo yes)" yes
+check "keep_exec: then the guard passes" "$( (guard "$gx" "$gxb") >/dev/null 2>&1; echo $?)" 0
+# A file the box put behind a link is not chmod-ed through it (chmod follows a link): the guard refuses.
+git -C "$gx" reset -q; mkdir -p "$gx/d"; printf '#!/bin/sh\n' > "$gx/d/x.sh"; chmod 755 "$gx/d/x.sh"; git -C "$gx" add -A; git -C "$gx" commit -qm d
+gxd="$(git -C "$gx" rev-parse HEAD)"; mkdir -p "$TMP/gxout"; printf 'x\n' > "$TMP/gxout/x.sh"; chmod 644 "$TMP/gxout/x.sh"
+rm -rf "$gx/d"; ln -s "$TMP/gxout" "$gx/d"
+keep_exec "$gx" "$gxd" >/dev/null 2>&1
+check "keep_exec: nothing is chmod-ed through a link" "$([ -x "$TMP/gxout/x.sh" ] && echo through)" ""
+rm -f "$gx/d"; git -C "$gx" checkout -q -- . ; git -C "$gx" reset -q --hard "$gxb"
+git -C "$gx" reset -q; git -C "$gx" checkout -q -- .
+printf '#!/bin/sh\n' > "$gx/new.sh"; chmod 755 "$gx/new.sh"; echo 'echo hi' >> "$gx/other.sh"
+out="$( (guard "$gx" "$gxb") 2>&1 )"; st=$?
+check "guard: a new executable and an unchanged one pass" "$st" 0
 
 # --- private Go modules: fetched on this Mac, loaded into the box's cache (no credential in the box) ----
 gm="$TMP/gm"; mkdir -p "$gm/work" "$gm/cache/cache/download/example.com/priv/@v" "$gm/run"
 printf 'module example.com/app\n' > "$gm/work/go.mod"
 for x in info mod zip; do echo "$x" > "$gm/cache/cache/download/example.com/priv/@v/v1.0.0.$x"; done
+mkdir -p "$gm/cache/cache/download/github.com/!old/dep/@v"; echo mod > "$gm/cache/cache/download/github.com/!old/dep/@v/v0.9.0.mod"
 GP=""; GO_FAIL=0
 go() {
   case "$*" in
@@ -509,6 +590,9 @@ go() {
       if [ "$GO_FAIL" = 1 ]; then printf '{"Path":"example.com/priv","Version":"v1.0.0","Error":"terminal prompts disabled"}\n'; return 1; fi
       printf '{"Path":"example.com/priv","Version":"v1.0.0","Info":"%s","GoMod":"%s","Zip":"%s"}\n' "$d/v1.0.0.info" "$d/v1.0.0.mod" "$d/v1.0.0.zip"
       printf '{"Path":"example.com/other","Version":"v2.0.0","GoMod":"/etc/hosts"}\n' ;;
+    # #88: an older version in the graph (its go.mod is in the cache), one this Mac never read, and go itself
+    "mod graph") printf '%s\n' 'example.com/app example.com/priv@v1.0.0' 'example.com/priv@v1.0.0 github.com/Old/dep@v0.9.0' \
+      'example.com/priv@v1.0.0 example.com/unread@v0.1.0' 'example.com/app go@1.22' ;;
   esac
 }
 box() { echo "box $*" >> "$gm/box.log"; find "$2/$GOMOD_DIR" -type f | sed "s#^$2/##" | sort > "$gm/seen"; }
@@ -516,8 +600,8 @@ gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 2>/dev/null; st=$?
 check "gomod_load: no GOPRIVATE, no box" "$st,$([ -f "$gm/box.log" ] && echo box)" "0,"
 GP='example.com/*'
 gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 2>/dev/null; st=$?
-check "gomod_load: the box sees the module's files in the proxy layout, nothing from outside the cache" "$(paste -sd, - < "$gm/seen")" \
-  ".ticket-gomod/example.com/priv/@v/v1.0.0.info,.ticket-gomod/example.com/priv/@v/v1.0.0.mod,.ticket-gomod/example.com/priv/@v/v1.0.0.zip"
+check "gomod_load: the box sees the module's files and the graph's older go.mod files in the proxy layout, nothing from outside the cache" \
+  "$(paste -sd, - < "$gm/seen")" ".ticket-gomod/example.com/priv/@v/v1.0.0.info,.ticket-gomod/example.com/priv/@v/v1.0.0.mod,.ticket-gomod/example.com/priv/@v/v1.0.0.zip,.ticket-gomod/github.com/!old/dep/@v/v0.9.0.mod"
 check "gomod_load: the box reads only the copied files, with GOPRIVATE kept off the sum database" "$(cat "$gm/box.log")" \
   "box tp-gomod-1 $gm/work $gm/run/gomod-home bridge 600 -e GOPROXY=file:///work/.ticket-gomod -e GONOSUMDB=example.com/* -e GOTOOLCHAIN=local -- go mod download"
 check "gomod_load: the copy is gone before the agent runs" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "0,"
@@ -526,7 +610,7 @@ out="$(gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 2>&1)"; st=$?
 check "gomod_load: a failed download stops the run" "$st" 1
 has   "gomod_load: and names the module" "$out" "example.com/priv@v1.0.0: terminal prompts disabled"
 mkdir -p "$gm/work/.ticket-gomod/x"; GO_FAIL=0
-# shellcheck disable=SC2032  # a stub for this one call, not for find
+# shellcheck disable=SC2032,SC2329  # a stub for this one call, not for find
 cp() { return 1; }
 gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 >/dev/null 2>&1; st=$?; unset -f cp
 check "gomod_load: a failed copy stops the run and leaves no copy in the clone" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "1,"
@@ -1360,7 +1444,7 @@ case "$out" in *"or set DOCKER_HOST"*) fail "  not 'set DOCKER_HOST'" ;; *) ok "
 # main's end-of-run line: the spend over every run folder this invocation's sessions used.
 # shellcheck disable=SC2329  # called by main
 out="$( ( need_tools() { :; }; load_agent() { :; }; find_ticket() { echo "$2"; }; agent_check() { :; }; need_docker() { :; }
-  repo_memory() { :; }; ensure_image() { :; }
+  repo_memory() { :; }; ensure_image() { :; }; base_gate() { :; }
   work_ticket() { local r="$TP_HOME/runs/sum-$RANDOM"; mkdir -p "$r"; printf '%s\n' "$CLAUDE_OUT" > "$r/agent-1.log"
     ( . "$ROOT/local/agents/claude.sh"; spend_step "$r" agent-1 ); SPEND_RUNS="${SPEND_RUNS:-}$r"$'\n'; }
   main --no-pr "$sw" a b ) 2>&1)"
@@ -1498,5 +1582,159 @@ check "plan_md_only: a saved plan is defused" "$(printf '>>> 1\n' > "$dt/plan/x.
 # ops12: the DONE line says the PR is a draft and how to mark it ready; TP_PR_READY=1: ready.
 check "pr_state: a draft" "$(pr_state https://github.com/o/r/pull/42)" " (a draft: read it, then mark it ready with gh pr ready 42 or its Ready for review button)"
 check "pr_state: TP_PR_READY=1" "$(TP_PR_READY=1 pr_state https://github.com/o/r/pull/42)" " (ready for review)"
+# repo_memory: a bad TP_BOX_MEMORY is refused by name, with no bash arithmetic error (a fake docker on
+# PATH: an 8 GB VM). Sizes such as 512m stay allowed (mem_bytes).
+mm="$TMP/mem"; mkdir -p "$mm" "$TMP/fake8g"
+printf '#!/bin/sh\necho %s\n' $((8 * 1073741824)) > "$TMP/fake8g/docker"; chmod +x "$TMP/fake8g/docker"
+# shellcheck disable=SC2030  # the fake docker is on PATH for this subshell only
+out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=99999999999999999999g; BOX_MEMORY=99999999999999999999g; repo_memory "$mm" 2>&1 )"; st=$?
+has   "repo_memory: TP_BOX_MEMORY=99999999999999999999g is refused by name" "$out" "TP_BOX_MEMORY must be a size such as 3g or 512m"
+case "$out" in *"too great"*) fail "repo_memory: no bash arithmetic error" ;; *) ok "repo_memory: no bash arithmetic error" ;; esac
+check "repo_memory: and stops" "$st" 1
+# shellcheck disable=SC2031  # PATH is set again inside this subshell
+out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=6g; BOX_MEMORY=6g; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
+check "repo_memory: TP_BOX_MEMORY=6g is accepted" "$out" "ok 6g"
+# shellcheck disable=SC2031  # PATH is set again inside this subshell
+out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=512m; BOX_MEMORY=512m; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
+check "repo_memory: TP_BOX_MEMORY=512m is accepted (a size below a GB)" "$out" "ok 512m"
+# --- T-110: the gate on the base, before the first agent (main, with a fake docker on PATH) -------
+# shellcheck source=/dev/null  # not followed: the other tests would then trip on its variables
+. "$ROOT/local/lib/box.sh"   # an earlier test unset the real box
+bg="$TMP/bg"; mkdir -p "$bg/bin" "$bg/ca"
+git init -q --bare "$bg/origin.git"; git clone -q "$bg/origin.git" "$bg/repo" 2>/dev/null
+echo app > "$bg/repo/README.md"; kit_files "$bg/repo"
+git -C "$bg/repo" add -A && git -C "$bg/repo" commit -qm init && git -C "$bg/repo" push -q origin main
+cat > "$bg/bin/docker" <<'EOS'
+#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+case "$*" in
+  "info --format"*) echo 8589934592 ;;
+  "image inspect -f {{.Id}}"*) echo "${FAKE_ID:-sha256:one}" ;;
+  "image inspect"*) echo none ;;
+  *check.sh*) exit "${GATE_EXIT:-0}" ;;
+esac
+EOS
+chmod +x "$bg/bin/docker"
+# bg_main <gate exit> [main args]: the real main, a ticket that is not ready, a fake docker
+# shellcheck disable=SC2030,SC2031  # the fake docker is on PATH in these subshells only
+bg_main() {
+  local gate="$1"; shift
+  # The network lock is off here: its proxy needs a real docker (tests/egress-live.sh runs it).
+  ( PATH="$bg/bin:$PATH"; export FAKE_LOG="$bg/log" GATE_EXIT="$gate" TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x; EGRESS=off
+    main "$@" 2>&1 )
+}
+bg_gates() { grep -c 'check.sh' "$bg/log" 2>/dev/null || true; }
+bg_marks() { find "$TP_HOME/base-gate" -type f 2>/dev/null | wc -l | tr -d ' '; }
+
+: > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"; st=$?
+check "base gate fails: the run exits 1" "$st" 1
+has   "base gate fails: one line says so, not a ticket" "$out" "BASE GATE FAILED"
+has   "base gate fails: and names the log" "$out" "gate.log"
+case "$out" in *"== "*) fail "base gate fails: no ticket starts" ;; *) ok "base gate fails: no ticket starts" ;; esac
+check "base gate fails: the gate ran once" "$(bg_gates)" 1
+check "base gate fails: nothing is remembered" "$(bg_marks)" 0
+
+: > "$bg/log"; out="$(bg_main 0 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"
+has   "base gate passes: the ticket runs" "$out" "== "
+check "base gate passes: the gate ran once" "$(bg_gates)" 1
+check "base gate passes: the pass is remembered" "$(bg_marks)" 1
+
+: > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"
+has   "remembered pass: says it skipped" "$out" "base gate: passed on"
+has   "remembered pass: the ticket runs" "$out" "== "
+check "remembered pass: the gate is not run again" "$(bg_gates)" 0
+
+: > "$bg/log"; out="$(FAKE_ID=sha256:two bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"
+check "a different image runs the gate again" "$(bg_gates)" 1
+echo more >> "$bg/repo/README.md"; git -C "$bg/repo" commit -qam more && git -C "$bg/repo" push -q origin main
+: > "$bg/log"; bg_main 0 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null
+check "a new commit runs the gate again" "$(bg_gates)" 1
+
+rm -rf "$TP_HOME/base-gate"; : > "$bg/log"
+bg_main 0 --gate-only "$bg/repo" >/dev/null
+check "--gate-only: runs the gate once and keeps no mark" "$(bg_gates),$(bg_marks)" "1,0"
+
+# --- #85: copilot signs in with a GitHub App user token, kept and refreshed in the keychain -----------
+cp_t="$TMP/copilot"; mkdir -p "$cp_t"
+# cp_check <keychain lines NAME=value> <refresh reply> <repos reply> [fn]: fn (default agent_check)
+# with a fake keychain and GitHub; prints the token it settled on. The fake curl logs its arguments
+# and stdin; the fake security stores what -i is told to add, unless CP_LOCKED is set.
+# shellcheck disable=SC2329  # the fakes are called by the sourced agent file
+cp_check() (
+  printf '%s\n' "$1" > "$cp_t/kc"; : > "$cp_t/curl"
+  local refresh="$2" repos="$3" fn="${4:-agent_check}"
+  keychain() { sed -n "s/^$1=//p" "$cp_t/kc" | tail -1 | grep .; }
+  security() {
+    local line; line="$(cat)"
+    [ -n "${CP_LOCKED:-}" ] || printf '%s\n' "$line" | sed -n 's/.* -a \([A-Z_]*\) -w \(.*\)$/\1=\2/p' >> "$cp_t/kc"
+  }
+  curl() {
+    printf 'args: %s\nstdin: %s\n' "$*" "$(cat)" >> "$cp_t/curl"
+    case "$*" in *access_token*|*device/code*) printf '%s' "$refresh" ;; *user/repos*) [ "$repos" != FAIL ] || return 22; printf '%s' "$repos" ;; esac
+  }
+  unset COPILOT_GITHUB_TOKEN
+  # shellcheck source=local/agents/copilot.sh
+  . "$ROOT/local/agents/copilot.sh"
+  "$fn" && echo "token=$COPILOT_GITHUB_TOKEN"
+) 2>&1
+app_kc="COPILOT_APP_CLIENT_ID=Iv1
+COPILOT_APP_REFRESH_TOKEN=ghr_old"
+fresh='{"access_token":"ghu_new","refresh_token":"ghr_new","expires_in":28800}'
+out="$(cp_check "$app_kc" "$fresh" '[]')"
+check "copilot app: a run uses the refreshed token" "$out" "token=ghu_new"
+has   "copilot app: the new refresh token is kept" "$(cat "$cp_t/kc")" "COPILOT_APP_REFRESH_TOKEN=ghr_new"
+has   "copilot app: the new token is kept with its expiry" "$(cat "$cp_t/kc")" ":ghu_new"
+has   "copilot app: the old refresh token goes on stdin" "$(grep '^stdin:' "$cp_t/curl")" "refresh_token=ghr_old"
+check "copilot app: no token in curl's arguments" "$(grep '^args:' "$cp_t/curl" | grep -c -e ghr_ -e ghu_)" 0
+out="$(cp_check "$app_kc
+COPILOT_APP_TOKEN=$(( $(date +%s) + 5 * 3600 )):ghu_kept" "$fresh" '[]')"
+check "copilot app: a token with 4 hours left is reused, not refreshed (a refresh would cut off a run using it)" \
+  "$out,$(grep -c access_token "$cp_t/curl")" "token=ghu_kept,0"
+out="$(cp_check "$app_kc
+COPILOT_APP_TOKEN=$(( $(date +%s) + 3 * 3600 )):ghu_kept" "$fresh" '[]')"
+check "copilot app: a token near its expiry is refreshed" "$out" "token=ghu_new"
+out="$(TP_CHECK_ONLY=1 cp_check "$app_kc
+COPILOT_APP_TOKEN=$(( $(date +%s) + 3600 )):ghu_kept" "$fresh" '[]')"
+check "copilot app: doctor reuses a token that has not expired, so it cuts off no run" \
+  "$out,$(grep -c access_token "$cp_t/curl")" "token=ghu_kept,0"
+out="$(TP_CHECK_ONLY=1 cp_check "$app_kc
+COPILOT_APP_TOKEN=$(( $(date +%s) - 60 )):ghu_kept" "$fresh" '[]')"
+check "copilot app: doctor renews an expired one" "$out" "token=ghu_new"
+check "  and leaves no lock behind" "$(ls -d "$TP_HOME/copilot-token.lock" 2>/dev/null)" ""
+cp_two_tickets() {
+  agent_check || return 1
+  printf 'COPILOT_APP_TOKEN=%s:ghu_kept\n' "$(( $(date +%s) + 3600 ))" >> "$cp_t/kc"
+  agent_prepare "$TMP" "$TMP"
+}
+out="$(cp_check "$app_kc
+COPILOT_APP_TOKEN=$(( $(date +%s) + 5 * 3600 )):ghu_kept" "$fresh" '[]' cp_two_tickets)"
+check "copilot app: a later ticket in the batch renews a token that could not last it" "$out" "token=ghu_new"
+out="$(cp_check "$app_kc
+COPILOT_APP_TOKEN=$(( $(date +%s) + 5 * 3600 )):ghu_kept" "$fresh" FAIL)"
+has   "copilot app: a revoked kept token asks to sign in again, not for a new token" "$out" "sign in again: ticket-to-pr login --agent copilot"
+out="$(cp_check "$app_kc" '{"error":"bad_refresh_token"}' '[]')"
+has   "copilot app: a refused refresh names GitHub's reason and the login" "$out" "(bad_refresh_token): ticket-to-pr login --agent copilot Iv1"
+check "  and keeps nothing" "$(grep -c -e ghr_new -e ghu_ "$cp_t/kc")" 0
+check "  and leaves no lock for the next run to wait on" "$(ls -d "$TP_HOME/copilot-token.lock" 2>/dev/null)" ""
+out="$(cp_check "$app_kc" '{"access_token":"ghu_new","refresh_token":"ghr_x\ndelete-keychain"}' '[]')"
+has   "copilot app: a refresh token of the wrong shape is not written to the keychain" "$out" "ticket-to-pr login --agent copilot Iv1"
+check "  (nothing written)" "$(grep -c delete-keychain "$cp_t/kc")" 0
+out="$(CP_LOCKED=1 cp_check "$app_kc" "$fresh" '[]')"
+has   "copilot app: a keychain write that did not stick stops the run" "$out" "could not save the new Copilot refresh token"
+out="$(cp_check "$app_kc" "$fresh" '[{"name":"secret"}]')"
+has   "copilot app: an app that sees private repos is refused" "$out" "can see private repos"
+out="$(cp_check "COPILOT_GITHUB_TOKEN=gho_x" '' '[]')"
+has   "copilot: an OAuth token (gh, copilot login) is still refused" "$out" "must be a GitHub App user token"
+out="$(cp_check "COPILOT_GITHUB_TOKEN=github_pat_x
+$app_kc" '' '[]')"
+check "copilot: a stored fine-grained token wins, no refresh" "$out,$(grep -c access_token "$cp_t/curl")" "token=github_pat_x,0"
+out="$(cp_check "" '' '[]')"
+has   "copilot: no sign-in names both ways" "$out" "ticket-to-pr login --agent copilot <client id"
+cp_login() { agent_login "$CP_ID"; }
+out="$(CP_ID='Iv1.8a61f9b3a7aba766' cp_check "" '{"error":"device_flow_disabled"}' '[]' cp_login)"
+has   "copilot login: an older client id with a dot is accepted, GitHub's answer shown" "$out" "refused client id Iv1.8a61f9b3a7aba766 (device_flow_disabled)"
+out="$(CP_ID='Iv1 -w x' cp_check "" '' '[]' cp_login)"
+has   "copilot login: a client id with spaces is refused before any call" "$out,$(wc -l < "$cp_t/curl" | tr -d ' ')" "letters, digits and dots"
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

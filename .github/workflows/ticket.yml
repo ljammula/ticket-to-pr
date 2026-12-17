@@ -216,6 +216,7 @@ jobs:
 
       - name: Apply the change and guard it
         # The local runner's guard (local/lib/guard.sh), from this kit at kit-ref: one set of rules.
+        shell: bash
         env:
           KIT_REF: ${{ inputs.kit-ref }}
           BASE_SHA: ${{ needs.agent.outputs.base_sha }}

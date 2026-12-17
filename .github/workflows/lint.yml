@@ -19,7 +19,16 @@ jobs:
           bash <(curl -sSf https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
           ./actionlint -color .github/workflows/*.yml template/.github/workflows/*.yml
       - name: shellcheck and syntax of the scripts
+        env:
+          # The box's version (local/Dockerfile), so the gate and Lint agree: versions disagree on SC2030/SC2317.
+          SHELLCHECK_VERSION: v0.12.0
+          SHELLCHECK_SHA256: 11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e
         run: |
+          curl -fsSL -o "$RUNNER_TEMP/sc.tgz" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
+          echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/sc.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/sc.tgz" -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}:$PATH"
+          shellcheck --version
           bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
           shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
       - name: runner tests

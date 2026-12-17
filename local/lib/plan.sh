@@ -154,6 +154,22 @@ plan_files() {
     { odd++ } END { close(out); print odd + 0 }' "$1"
 }
 
+# plan_protected <files list>: the files in the plan's list that the guard refuses outright (guard.sh's
+# PROTECTED and GIT_META), from its plain paths only (plan_files: the names reach your terminal).
+plan_protected() {
+  local ok
+  [ -s "$1" ] || return 0
+  ok="$(mktemp)"; plan_files "$1" "$ok" >/dev/null
+  grep -E "$PROTECTED|$GIT_META" "$ok" || true
+  rm -f "$ok"
+}
+
+# plan_protected_stop <tid> <protected files> <dir>: the line that ends a run whose plan needs a person.
+plan_protected_stop() {
+  printf 'NOT DONE %s: the plan changes protected paths (%s): a person makes this change; the plan is in %s' \
+    "$1" "$(printf '%s\n' "$2" | paste -sd, - | sed 's/,/, /g')" "$3"
+}
+
 # plain_tree <work> <plan dir>: the agent wrote the plan folder, so before the host copies, reads or
 # writes into it: only plain files and folders stay (a link could aim a later copy or cat at
 # ~/.ssh), no .git in any case (a planted repo or gitfile copied into your checkout would run its
@@ -199,7 +215,8 @@ plan_md_only() {
 }
 
 # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout, with what planning
-# has cost so far (plan_cost).
+# has cost so far (plan_cost) and its file list (plan-files, its plain paths only), which --approve
+# checks for protected paths (plan_protected).
 save_plan() {
   local keep
   plan_dest_ok "$4" || return 1
@@ -207,6 +224,7 @@ save_plan() {
   keep="$(mktemp -d)"; plan_cost "$4" "$3" "$keep/cost.tsv"
   rm -rf "$4"; mkdir -p "$(dirname "$4")"; cp -R "$1/$2" "$4"
   if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$keep/summary.md" && plan_put "$keep/summary.md" "$4/summary.md"; fi
+  if [ -s "$3/plan-files" ]; then plan_files "$3/plan-files" "$keep/plan-files" >/dev/null && plan_put "$keep/plan-files" "$4/plan-files"; fi
   [ ! -f "$keep/cost.tsv" ] || plan_put "$keep/cost.tsv" "$4/cost.tsv"; rm -rf "$keep"
 }
 

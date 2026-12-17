@@ -182,7 +182,7 @@ doctor_image() {
 # doctor_agent <name>: the agent's sign-in, as a run checks it.
 doctor_agent() {
   local msg
-  if msg="$( (load_agent "$1" && agent_check) 2>&1 )"; then
+  if msg="$( (export TP_CHECK_ONLY=1; load_agent "$1" && agent_check) 2>&1 )"; then
     good "agent $1 is signed in${TP_MODEL:+ (model $TP_MODEL)}$([ -n "${TP_AGENT:-}" ] && echo ", from TP_AGENT")"
   else
     bad "agent $1 is not ready: ${msg#error: }"

@@ -7,7 +7,7 @@ you have before you read further.
 
 Follow [`INSTALL.md`](INSTALL.md) step by step; it is written for you. Open a PR on the target
 repo and do not merge it. Never handle tokens: signing in (`claude setup-token`, `codex login`,
-`gh secret set`, `security add-generic-password`) is the person's job, in their own terminal.
+`ticket-to-pr login`, `gh secret set`, `security add-generic-password`) is the person's job, in their own terminal.
 
 ## Job 2: change the kit itself
 
@@ -25,8 +25,9 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `local/lib/box.sh`, `guard.sh`, `kit.sh`, `prbody.sh`, `doctor.sh` | The container and its settings; what a change may not do; the local kit (the repo's ignored `.ticket-to-pr/kit/`, copied into each clone, kept out of the commit); PR bodies poured into the repo's PR template; `ticket-to-pr doctor` | `run.sh` |
 | `local/lib/plan.sh` | Planning: when a ticket gets a plan, where it waits (`.ticket-to-pr/plans/<id>/`, with its spend), the agent's file list kept to plain paths, the coworker's draft PR | `run.sh` |
 | `local/lib/gomod.sh` | Private Go modules: the Mac downloads what the default branch's `go.mod` needs and the container loads it into its cache; no credential enters the container | `run.sh` |
+| `local/lib/complexity.py` | Complexity of the Go and Python files a change touched, before and after, for the PR body | `run.sh`, `ticket.yml` |
 | `local/agents/<name>.sh` | One file per agent; the contract is in [`local/agents/README.md`](local/agents/README.md) | `run.sh --agent` |
-| `local/Dockerfile` | The container image; changing it needs `run.sh --rebuild` on every Mac | `run.sh` |
+| `local/Dockerfile` | The container image. A change bumps the tag in `local/lib/box.sh` (every Mac then builds it on its next run); before merge, run `ticket-to-pr --gate-only` with the new image in each repo that uses the runner and list the results in the PR | `run.sh` |
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions, of install.sh's gate choice and of the Actions guard step | `lint.yml`, you |
 | `tests/gates.sh` | The guard's refusals and warnings and red on base, on throwaway repos (`--live`: red on base in the container) | `lint.yml`, you |
 | `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `lint.yml`, you |
@@ -41,12 +42,14 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
   tag moves, so nothing moves `v2` without the proof below.
 - There is one guard: `local/lib/guard.sh`. The local runner sources it; the gate job of
   `.github/workflows/ticket.yml` fetches it at `kit-ref` and runs the same `guard` and
-  `guard_warnings`, and `tests/install.sh` runs that step on refusal cases. It refuses protected
-  paths, `.gitattributes`, `.gitmodules`, symlinks and gitlinks, and folders git takes for a bare
+  `guard_warnings`, and `tests/install.sh` runs that step on refusal cases; a change to it reaches
+  Actions when `v2` moves. It refuses protected
+  paths, `.gitattributes`, `.gitmodules`, symlinks and gitlinks, a dropped executable bit (`100755` to
+  `100644`; the local runner puts the bit back first, `keep_exec`), and folders git takes for a bare
   repository (`HEAD`, `refs`, `objects` in any case, no `.git`); a test file or code in a test folder
   deleted, or a Go, Python or JS test taken out of a file it keeps (unless moved to another changed
   test file by name, or renamed: 80% of its body in a new test); unconditional skips and focused
-  tests (also by a module alias: `@ut.skip`); runner settings and pytest hooks or plugins that drop or
+  tests (also by a module alias: `@ut.skip`; Go's `b.Skip` and a suite's `T().Skip`, JS's `.skip.each`); runner settings and pytest hooks or plugins that drop or
   relabel tests, and the Vitest or Jest settings that choose test files (`include`, `exclude`, `roots`,
   `testMatch`... in a vite, vitest or jest config or package.json); `importorskip`
   outside a new test file; build constraints on existing Go tests; an existing test made to return

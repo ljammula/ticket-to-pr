@@ -22,12 +22,13 @@ TEST_HELPER_NAME='(^|/)test-(utils?|helpers?|setup|support|fixtures?|common|shar
 # U+2066-U+2069) and line and paragraph separators (U+2028-U+2029), as UTF-8 bytes.
 UNI_CTRL=$'\xc2[\x80-\x9f]|\xd8\x9c|\xe2\x80[\x8e\x8f\xa8-\xae]|\xe2\x81[\xa6-\xa9]'
 DOC_FILES=(':!*.md' ':!*.mdx' ':!*.txt' ':!*.rst')   # not checked for skip markers
-# Skipped, focused, expected-to-fail or pending tests in Go, Python, JS and JUnit. Jasmine's
+# Skipped, focused, expected-to-fail or pending tests in Go (t.Skip, b.Skip, suite.T().Skip), Python,
+# JS (.skip.each and .only.each too) and JUnit. Jasmine's
 # fit/xit need a quoted name next, so model.fit( and def fit( are not tests. Python's skips by an
 # imported name too (from unittest import skip; from pytest import mark) or a module alias
 # (import unittest as ut; @ut.skip): the gate's rerun on the base is the real check, this tells the
 # agent early.
-SKIP_ADDED='\bt\.Skip|pytest\.(mark\.(skip|xfail)|skip\(|xfail\(|(skip|xfail)\.Exception)|unittest\.(skip|expectedFailure)|@expectedFailure|\bskipTest\(|^[[:space:]]*from[[:space:]]+(unittest|pytest)[.[:alnum:]_]*[[:space:]]+import[[:space:]].*\b(skip|xfail|expectedFailure)\b|(^|[^.[:alnum:]_])mark\.(skip|xfail)|^[[:space:]]*@(skip(If|Unless)?|xfail)\b|^[[:space:]]*@[A-Za-z_][A-Za-z0-9_.]*\.(skip(If|Unless)?|expectedFailure)\b|\bSkipTest\b|\b(Skipped|XFailed)\(|\b(it|test|describe|context|suite)(\.(concurrent|serial|sequential))?\.(skip|only|todo|fails|failing|skipIf|runIf)\b|@(Disabled[A-Za-z]*|Ignore)\b|(^|[^.[:alnum:]_])[xf](it|test|describe|context)\([[:space:]]*'"['\"\`]"
+SKIP_ADDED='\b[tb]\.Skip|\bT\(\)\.Skip|pytest\.(mark\.(skip|xfail)|skip\(|xfail\(|(skip|xfail)\.Exception)|unittest\.(skip|expectedFailure)|@expectedFailure|\bskipTest\(|^[[:space:]]*from[[:space:]]+(unittest|pytest)[.[:alnum:]_]*[[:space:]]+import[[:space:]].*\b(skip|xfail|expectedFailure)\b|(^|[^.[:alnum:]_])mark\.(skip|xfail)|^[[:space:]]*@(skip(If|Unless)?|xfail)\b|^[[:space:]]*@[A-Za-z_][A-Za-z0-9_.]*\.(skip(If|Unless)?|expectedFailure)\b|\bSkipTest\b|\b(Skipped|XFailed)\(|\b(it|test|describe|context|suite)(\.(concurrent|serial|sequential))?\.(skip|only|todo|fails|failing|skipIf|runIf)\b|@(Disabled[A-Za-z]*|Ignore)\b|(^|[^.[:alnum:]_])[xf](it|test|describe|context)\([[:space:]]*'"['\"\`]"
 # JS test options that skip, focus or expect a failure (test("t", { skip: !process.env.FULL }, fn),
 # vitest's and node:test's): js_skip_opts finds them in JS test files, over lines too.
 JS_SKIP_OPT='(skip|only|todo|fails)'
@@ -81,8 +82,8 @@ LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 # global.it : noop, global.it = ...), or a TestMain that runs none or drops its result), runner
 # settings (vitest's and jest's too), pytest hooks and plugins that drop or relabel tests, formatter
 # or linter ignores for files the change edits, control characters (C0, C1, bidi marks, line
-# separators), quotes and backslashes in names, symlinks, gitlinks and folders git takes for a
-# repository. A conditional skip in a new test or block (skipif, test.skipIf(cond), { skip: cond })
+# separators), quotes and backslashes in names, symlinks, gitlinks, a dropped executable bit
+# (100755 to 100644) and folders git takes for a repository. A conditional skip in a new test or block (skipif, test.skipIf(cond), { skip: cond })
 # around new tests only is a warning. The plan dir is staged even where gitignored, and is checked like the rest, but a change
 # to it alone is not a change: the build must change code.
 guard() {
@@ -116,6 +117,10 @@ guard() {
   [ -z "$bad" ] || { say "the agent removed tests (not moved or renamed into a changed test file): $bad"; return 1; }
   bad="$(gitn -C "$work" diff --cached --no-renames --raw "$base" | awk '$2 == "120000" { sub(/^[^\t]*\t/, ""); print }')"
   [ -z "$bad" ] || { say "the agent added symlinks: $bad"; return 1; }
+  # A file that was executable in the base and is not now (an editor that rewrites through a temp
+  # file drops it; run.sh restores it first, keep_exec): a script the gate or a hook runs would break.
+  bad="$(gitn -C "$work" diff --cached --no-renames --raw "$base" | awk '$1 == ":100755" && $2 == "100644" { sub(/^[^\t]*\t/, ""); print }' | paste -sd' ' -)"
+  [ -z "$bad" ] || { say "the agent dropped the executable bit: $bad"; return 1; }
   # A gitlink (a nested repo's commit) is code the diff does not show.
   bad="$(gitn -C "$work" diff --cached --no-renames --raw "$base" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print }')"
   [ -z "$bad" ] || { say "the agent added or changed a submodule (gitlink): $bad"; return 1; }
