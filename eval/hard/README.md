@@ -1,0 +1,28 @@
+# Hard set (Dec 17)
+
+Five real merged commits from public repos, each a coordinated change across several source files,
+picked by the fixed rule in `selection.md` before any arm ran. Each `tasks/<id>.json` holds the
+repo, the commit, its parent and a ticket written by hand from the commit's diff (behaviour and the
+public names the commit's tests call; no code, no test names). The commit's own tests are the hidden
+tests: neither arm sees them.
+
+| id | repo | stack | gold source files |
+|---|---|---|---|
+| kong-d6ade55d | alecthomas/kong | Go | 5 |
+| validator-b599053e | go-playground/validator | Go | 6 |
+| click-7a81527c | pallets/click | Python | 4 |
+| starlette-38f8999a | encode/starlette | Python | 4 |
+| h3-ce221eac | unjs/h3 | Node | 2 (3 counting a benchmark file) |
+
+Run it with any model, same model in both arms:
+
+```bash
+export TP_HOME=~/.cache/ticket-to-pr TP_MODEL=sonnet
+eval/hard/run.sh prepare                    # clones, prepare.sh, validate.sh (once)
+for n in 1 2 3; do for id in $(cd eval/hard/tasks && ls | sed 's/.json$//'); do
+  eval/hard/run.sh factory "$id" "$n"; eval/hard/run.sh bare "$id" "$n"; done; done
+eval/hard/run.sh compare
+```
+
+The Dec 17 run (Opus, agents driven from a cloud sandbox with `--agent external`) and its numbers
+are in the design Doc.

@@ -1,0 +1,28 @@
+{
+  "repo": "https://github.com/unjs/h3",
+  "commit": "ce221eac342d83b63cc7e731f4aac569b9154751",
+  "base": "b5265033a121286baab97951fac0ed6deeb6e880",
+  "subject": "perf(validate): avoid unnecessary awaits for synchronous validation (#1732)",
+  "files": [
+    "src/handler.ts",
+    "src/utils/internal/validate.ts",
+    "test/bench/validation.ts",
+    "test/handler.test.ts",
+    "test/unit/validation.test.ts"
+  ],
+  "test_files": [
+    "test/handler.test.ts",
+    "test/unit/validation.test.ts"
+  ],
+  "lines": 381,
+  "source_dirs": [
+    "src",
+    "src/utils/internal",
+    "test/bench"
+  ],
+  "cross": "yes",
+  "id": "h3-ce221eac",
+  "type": "feature",
+  "title": "Validation should not add async hops when the schema or validator is synchronous",
+  "ticket": "## Problem\nEvery validated request currently goes through several `await`s, even when the Standard Schema or validator function returns its result synchronously (the common case with zod and valibot). This costs time on every request handled by `defineValidatedHandler`. It also means that a synchronous validation failure is only reported (and a custom `onError` only called) after a microtask, rather than during the call. Synchronous validation should run inline, and only genuinely asynchronous results should be awaited.\n\n## What we want\nValidation scheduling for `getValidatedQuery` (and the other validation helpers built on the same logic) and for `defineValidatedHandler`:\n\n- When a Standard Schema's `validate` or a validator function returns a plain (non-promise) result, the validation and any `onError` callback run synchronously during the call. Public helpers keep their signatures: `getValidatedQuery(event, schema, { onError })` still returns a Promise, which rejects with the validation error. `onError` has already been called once by the time the call returns.\n  - This applies to schema issues and to a validator function that returns `false`.\n- When the schema or validator returns a Promise, or any thenable (an object with a callable `then`), the result is awaited before failure is reported or the handler runs. For example, with `getValidatedQuery(event, async () => false, { onError })`, `onError` is not called until the result settles, and then exactly once. A result whose `then` property exists but is not a function (for example `{ value: {}, then: undefined }`) counts as synchronous.\n- A thenable's `then` property is read exactly once (it may be a getter).\n- Asynchronous schema output still works: an async zod transform yields the transformed value (`getValidatedQuery` with `z.string().transform(async (id) => Number(id))` on `?id=42` resolves to `{ id: 42 }`). A schema result whose `value` is itself a Promise is awaited and then applied: for a query schema, `event.url.searchParams` reflects the resolved value before the handler runs.\n- `defineValidatedHandler({ validate, handler })`:\n  - With synchronous header and query schemas, calling the returned handler runs validation and calls the user handler before the call returns. The return value is still a Promise that resolves to the handler's result.\n  - With no `validate` option, the handler is returned as-is, so a sync handler still returns its value directly (not a Promise).\n  - A synchronous failure calls `onError` during the call, and the returned Promise rejects with the resulting error (for example, `onError` returning `{ status: 422 }` gives a rejection matching `{ status: 422 }`).\n  - If a schema returns a thenable, the user handler is not called until it settles.\n  - Order is headers first, then body (still validated lazily when the body is read), then query. If header validation fails, including asynchronous failure, the query schema is never run and the header error is the one reported: status 400, with `data.issues` holding the header issue (for example `path: [\"x-token\"]`, `message: \"Token too short\"`).\n  - Validated header and query values are still written back to the request headers and URL search params, and repeated query keys are still passed to the validator as arrays.\n\n## How we'll know it worked\n- A handler with sync `headers` and `query` zod schemas calls the user handler synchronously, and returns a Promise that resolves to the handler's value. A handler with no `validate` returns its plain value.\n- A schema result `{ value: {}, then: undefined }` is treated as sync, and the handler runs inline.\n- A schema that returns a thenable delays the handler until it settles. Afterwards the handler has been called exactly once.\n- A schema returning `{ value: Promise.resolve({ id: \"updated\" }) }` makes `event.url.searchParams.get(\"id\")` return `\"updated\"` inside the handler.\n- With a sync failing query schema and `onError: () => ({ status: 422 })`, `onError` has been called once before the returned Promise is awaited, and the Promise rejects with `{ status: 422 }`. This holds for both `defineValidatedHandler` and `getValidatedQuery`, and also for a validator function returning `false`.\n- An async validator returning `false` does not call `onError` before it settles, then calls it once.\n- A validator returning an object with a `then` getter reads that getter once and rejects with status 400 when it resolves to `false`.\n- With async header and query refinements, valid input returns 200 and the query check runs. An invalid header returns 400 with the header issue, and the query check is never called.\n"
+}
