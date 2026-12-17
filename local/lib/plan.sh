@@ -55,8 +55,12 @@ plan_protected_stop() {
     "$1" "$(printf '%s\n' "$2" | paste -sd, - | sed 's/,/, /g')" "$3"
 }
 
+# drop_links <dir>: the symlinks in a copy of the agent's plan folder go: read later on this Mac,
+# one would lead to a file outside the plan.
+drop_links() { find "$1" -type l -exec rm -f {} +; }
+
 save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout
-  rm -rf "$4"; mkdir -p "$(dirname "$4")"; cp -R "$1/$2" "$4"
+  rm -rf "$4"; mkdir -p "$(dirname "$4")"; cp -R "$1/$2" "$4"; drop_links "$4"
   if [ -s "$3/plan-files" ]; then cp "$3/plan-files" "$4/plan-files"; fi
   if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$4/summary.md"; fi
 }
@@ -65,7 +69,7 @@ save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, int
 plan_out() {
   [ -d "$1/$3" ] || return 0
   git -C "$1" rm -rq --cached --ignore-unmatch -- "$3" >/dev/null
-  rm -rf "${1:?}/$PLANS/$2"; mkdir -p "$1/$PLANS"; mv "$1/$3" "$1/$PLANS/$2"
+  rm -rf "${1:?}/$PLANS/$2"; mkdir -p "$1/$PLANS"; mv "$1/$3" "$1/$PLANS/$2"; drop_links "$1/$PLANS/$2"
   git -C "$1" add -f -- "$PLANS/$2"   # -f: backlog/plans is gitignored for waiting plans
 }
 
@@ -78,8 +82,10 @@ plan_keep() { git -C "$1" rm -rq --cached --ignore-unmatch -- "$3" "$PLANS/$2" >
 # where the code went, so the plan no longer counts as waiting.
 plan_built() {
   local tmp f; tmp="$(mktemp -d)"
-  cp -R "$1/$2" "$tmp/plan"
-  for f in "$3"/feedback*.md "$3/summary.md"; do [ ! -f "$f" ] || cp "$f" "$tmp/plan/"; done
+  # The build agent had the plan folder: take it only while no symlink leads it out of the work tree.
+  if [ "$(cd "$1/$2" 2>/dev/null && pwd -P)" = "$(cd "$1" && pwd -P)/$2" ]; then cp -R "$1/$2" "$tmp/plan"; drop_links "$tmp/plan"
+  else say "the plan folder $2 leads out of the work tree: not kept"; mkdir "$tmp/plan"; fi
+  for f in "$3"/feedback*.md "$3/summary.md"; do [ ! -f "$f" ] || [ -L "$f" ] || cp "$f" "$tmp/plan/"; done
   rm -rf "$3"; mkdir -p "$(dirname "$3")"; mv "$tmp/plan" "$3"; rmdir "$tmp"
   printf 'Built: %s\n' "$4" > "$3/built.md"
 }

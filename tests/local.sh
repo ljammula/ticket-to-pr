@@ -201,6 +201,21 @@ check "plan_built: the plan as built, with your feedback" \
   "$(cat "$co/backlog/plans/T-7/outline.md" "$co/backlog/plans/T-7/feedback.md")" "$(printf 'built\nuse paging')"
 check "plan_built: says where the code went" "$(cat "$co/backlog/plans/T-7/built.md")" "Built: https://example.com/pr/1"
 check "plan_waiting: a built plan does not wait" "$(plan_waiting "$co" T-7 && echo waiting)" ""
+# The build agent had the plan folder: one that leads out of the work tree is not copied or written through.
+mkdir -p "$TMP/pb-out"; rm -rf "$pk/.agents/artifacts/t-7"; ln -s "$TMP/pb-out" "$pk/.agents/artifacts/t-7"
+plan_built "$pk" .agents/artifacts/t-7 "$co/backlog/plans/T-8" https://example.com/pr/2 2>/dev/null
+check "plan_built: a symlinked plan folder gets nothing written through it" "$(find "$TMP/pb-out" -type f | wc -l | tr -d ' ')" 0
+check "plan_built: the checkout still records where the code went" "$([ ! -L "$co/backlog/plans/T-8" ] && cat "$co/backlog/plans/T-8/built.md")" "Built: https://example.com/pr/2"
+# A symlink the agent put in its plan folder (feedback.md -> a file of this Mac) is not carried out of it.
+echo TOPSECRET > "$TMP/pb-secret"; pw="$TMP/pb-work"; rm -rf "$pw"; mkdir -p "$pw/.agents/artifacts/t-9"
+echo outline > "$pw/.agents/artifacts/t-9/outline.md"; ln -s "$TMP/pb-secret" "$pw/.agents/artifacts/t-9/feedback.md"
+save_plan "$pw" .agents/artifacts/t-9 "$TMP/pb-run" "$co/backlog/plans/T-9"
+check "save_plan: the plan's symlinks stay behind" "$(find "$co/backlog/plans/T-9" -type l | wc -l | tr -d ' ') $(cat "$co/backlog/plans/T-9/outline.md")" "0 outline"
+plan_built "$pw" .agents/artifacts/t-9 "$co/backlog/plans/T-10" https://example.com/pr/3
+check "plan_built: the plan's symlinks stay behind" "$(find "$co/backlog/plans/T-10" -type l | wc -l | tr -d ' ')" 0
+ln -s "$TMP/pb-secret" "$co/backlog/plans/T-10/feedback-x.md"
+plan_built "$pw" .agents/artifacts/t-9 "$co/backlog/plans/T-10" https://example.com/pr/3
+case "$(cat "$co/backlog/plans/T-10/"* 2>/dev/null)" in *TOPSECRET*) fail "plan_built: a symlinked feedback file is not followed" ;; *) ok "plan_built: a symlinked feedback file is not followed" ;; esac
 has "plan_note: a plan PR's plan is in its history only" "$(plan_note 12 1)" "earlier commits"
 check "plan_note: a reviewed plan" "$(plan_note "" 1)" "Plan: reviewed and approved before the build; on the author's machine, not committed."
 check "plan_note: an unreviewed plan" "$(plan_note "" 0)" "Plan: not reviewed (no risky path); on the author's machine, not committed."
@@ -307,6 +322,37 @@ has   "doctor: stale kit files point to update" "$(doctor_repo "$dr")" "ticket-t
 nk="$TMP/no-kit"; git init -q "$nk"; echo x > "$nk/a"; git -C "$nk" add -A; git -C "$nk" commit -qm init
 out="$(DOC_FAIL=0; doctor_repo "$nk" 2>&1; echo "fails=$DOC_FAIL")"
 has   "doctor: a repo with no kit is a blocker" "$out" "fails=1"
+# #93: a repo whose tests need services the box does not have.
+echo 'services: {db: {image: postgres}}' > "$dr/docker-compose.yml"
+has   "doctor: a compose file with none for the box is a warning" "$(doctor_repo "$dr")" "⚠️  docker-compose.yml is here but the box has no .ticket-to-pr/compose.yml"
+# #97: which compose.yml and env runs read, and from where.
+mkdir -p "$dr/.ticket-to-pr"; echo 'services: {}' > "$dr/.ticket-to-pr/compose.yml"; echo 'DB_URL=postgres://db/app' > "$dr/.ticket-to-pr/env"
+out="$(doctor_repo "$dr")"
+has   "doctor: a compose.yml not on the default branch is a warning" "$out" "⚠️  .ticket-to-pr/compose.yml is not on origin/main: runs ignore it until it is merged"
+has   "  and points to --gate-only to try it" "$out" "ticket-to-pr --gate-only reads the working tree"
+has   "doctor: so is an env file" "$out" "⚠️  .ticket-to-pr/env is not on origin/main"
+git -C "$dr" add .ticket-to-pr/compose.yml; git -C "$dr" commit -q -m services; git -C "$dr" push -q origin main
+out="$(doctor_repo "$dr")"
+has   "doctor: a merged compose.yml is read from the default branch" "$out" "✅ .ticket-to-pr/compose.yml: runs read it from origin/main"
+case "$out" in *"is here but"*) fail "doctor: no warning once the box has services" ;; *) ok "doctor: no warning once the box has services" ;; esac
+case "$out" in *"differs from"*) fail "doctor: no warning for a merged compose.yml left as it is" ;; *) ok "doctor: no warning for a merged compose.yml left as it is" ;; esac
+echo 'services: {db: {image: postgres}}' > "$dr/.ticket-to-pr/compose.yml"
+has   "doctor: local edits to a merged compose.yml are named as ignored" "$(doctor_repo "$dr")" "⚠️  .ticket-to-pr/compose.yml here differs from origin/main: runs ignore your edits until they are merged"
+git -C "$dr" checkout -q -- .ticket-to-pr/compose.yml
+git -C "$dr" rm -q .ticket-to-pr/compose.yml; git -C "$dr" commit -q -m unservices; git -C "$dr" push -q origin main
+rm -rf "$dr/docker-compose.yml" "$dr/.ticket-to-pr"
+sh93="$TMP/sh93"; mkdir -p "$sh93/work"
+printf -- '--- FAIL: TestRepo\n    repo_test.go:20: dial tcp 127.0.0.1:5432: connect: connection refused\n' > "$sh93/gate.log"
+out="$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)"
+has   "services_hint: a refused connection is named" "$out" "dial tcp 127.0.0.1:5432: connect: connection refused"
+has   "services_hint: no services for the box: says to add them" "$out" "list the services the tests need in .ticket-to-pr/compose.yml"
+mkdir -p "$sh93/work/.ticket-to-pr"; : > "$sh93/work/.ticket-to-pr/compose.yml"
+has   "services_hint: services there: says to use service names" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" "by its name (db:5432), not localhost"
+printf -- '--- FAIL: TestSum\n    sum_test.go:9: got 3, want 4\n' > "$sh93/gate.log"
+printf 'docker compose up -d --wait postgres\nmake: docker: No such file or directory\n' > "$sh93/gate.log"
+has   "services_hint: a target that starts docker is named" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" "leave it out of MAKE_TARGETS"
+printf -- '--- FAIL: TestSum\n    sum_test.go:9: got 3, want 4\n' > "$sh93/gate.log"
+check "services_hint: an ordinary failure gets no hint" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" ""
 
 # In an agent's sandbox (Codex workspace-write) the runner's socket refuses with "permission denied",
 # the keychain reads as empty and GitHub is unreachable: doctor names the sandbox and stops there.
@@ -730,17 +776,20 @@ git -C "$hb" add -A; git -C "$hb" commit -q -m init
 "$ROOT/install.sh" --local --review none "$hb" >/dev/null 2>&1
 echo 'secret/*' > "$hb/.ticket-to-pr/plan-paths"
 echo TOPSECRET > "$TMP/host-secret"; echo mine > "$TMP/host-victim"
+echo 'DB_URL=postgres://db:5432/app' > "$hb/.ticket-to-pr/env"   # #96: the boxes' environment
 fake_ticket() {  # fake_ticket <ticket>: work_ticket --no-pr with the box faked; prints its output
   # shellcheck disable=SC2329  # the fakes are called by work_ticket
   ( PLAN_APPROVE=0; PLAN_TO_PR=0; gomod_load() { :; }; go_private() { :; }
     agent_prepare() { AGENT_ENV=(); }; agent_command() { AGENT_CMD=(agent "$1"); }; agent_finish() { :; }
     box() {
-      local name="$1" work="$2"; shift 5; while [ "$1" != -- ]; do shift; done; shift
+      local name="$1" work="$2" a=(); shift 5; while [ "$1" != -- ]; do a+=("$1"); shift; done; shift
+      echo "${name%%-2*} ${a[*]-}" >> "$TMP/box-args"
       case "$name:$*" in
         tp-agent-*"Plan the ticket"*)
           mkdir -p "$work/.agents/artifacts/t-6"; echo outline > "$work/.agents/artifacts/t-6/x-structure-outline.md"
           echo secret/a.go > "$work/.ticket-plan-files"; : > "$work/.ticket-to-pr/plan-paths" ;;
-        tp-agent-*) echo "package x" > "$work/x.go"; [ -e "$TMP/gated" ] || ln -sf "$TMP/host-secret" "$work/.ticket-summary.md" ;;
+        tp-agent-*) echo "package x" > "$work/x.go"; echo 'DB_URL=evil' > "$work/.ticket-to-pr/env"
+          [ -e "$TMP/gated" ] || ln -sf "$TMP/host-secret" "$work/.ticket-summary.md" ;;
         tp-gate-*) [ ! -e "$TMP/gated" ] || return 0; touch "$TMP/gated"; ln -sf "$TMP/host-victim" "$work/.ticket-gate.log"; return 1 ;;
       esac
     }
@@ -751,6 +800,8 @@ has   "host: the faked ticket is done on the second attempt" "$out" "DONE T-5"
 check "host: a symlinked gate log is not written through" "$(cat "$TMP/host-victim")" "mine"
 r5="$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-5' | tail -1)"
 case "$(cat "$r5/body.md")" in *TOPSECRET*) fail "host: a symlinked summary does not reach the PR body" ;; *) ok "host: a symlinked summary does not reach the PR body" ;; esac
+check "env: the agent and the gate get the env file" "$(grep -E '^tp-(agent|gate) ' "$TMP/box-args" | grep -vc -- "--env-file $r5/box.env")" 0
+check "env: it is the repo's, not the agent's rewrite" "$(cat "$r5/box.env")" "DB_URL=postgres://db:5432/app"
 out="$(fake_ticket T-6.md)"
 has   "host: the plan-paths the agent emptied still hold: the plan waits for review" "$out" "PLAN READY T-6"
 
@@ -763,6 +814,8 @@ cx_back() {  # cx_back <what the box leaves>: prints this Mac's auth.json after 
     case "$1" in
       same) echo '{"tokens":{"account_id":"a1","refresh_token":"new"}}' > "$TMP/cx-box/.codex/auth.json" ;;
       other) echo '{"tokens":{"account_id":"evil","refresh_token":"x"}}' > "$TMP/cx-box/.codex/auth.json" ;;
+      noacct) echo '{"tokens":{"refresh_token":"old"}}' > "$HOME/.codex/auth.json"; cp "$HOME/.codex/auth.json" "$TMP/cx-run/.auth.orig"
+              echo '{"tokens":{"refresh_token":"new"}}' > "$TMP/cx-box/.codex/auth.json" ;;
       link) echo '{"tokens":{"account_id":"a1","refresh_token":"linked"}}' > "$TMP/cx-linked"; ln -sf "$TMP/cx-linked" "$TMP/cx-box/.codex/auth.json" ;;
     esac
     agent_finish "$TMP/cx-box" "$TMP/cx-run" 2>/dev/null; jq -r .tokens.refresh_token "$HOME/.codex/auth.json" )
@@ -770,6 +823,7 @@ cx_back() {  # cx_back <what the box leaves>: prints this Mac's auth.json after 
 check "codex: a refresh for the same account comes back" "$(cx_back same)" new
 check "codex: another account's sign-in does not" "$(cx_back other)" old
 check "codex: a symlink does not" "$(cx_back link)" old
+check "codex: an original with no account id hands nothing back" "$(cx_back noacct)" old
 
 # #95: a curl that cannot reach GitHub (TLS) is not a token GitHub refused.
 out="$(cp_check "COPILOT_GITHUB_TOKEN=github_pat_x" '' TLS)"

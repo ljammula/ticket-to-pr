@@ -57,10 +57,16 @@ gate per stack:
 | has a Makefile | `check.sh` already runs `check` (or `lint`) and `test`, else `verify` or `ci`, then the stack's audit; the install prints them. If they are not the full lint and unit tests, edit `MAKE_TARGETS` or rerun with `--make "<targets>"`. A target that starts containers (`docker compose up`) cannot run in the container: give it services or leave it out. |
 | has a full check elsewhere (a CI job) | Replace the body of `check.sh` with the same commands, then add the stack's audit (`govulncheck`, `pip-audit`, `npm audit`). Do not weaken or duplicate the repo's checks. |
 | has no check | Keep the kit's `check.sh`; point its `cd` at the code. Go: set `COVERAGE_MIN` to today's coverage. |
-| needs a database or broker | Add `.ticket-to-pr/compose.yml` with the services, no secrets. The container reaches each by service name (`db:5432`), not `localhost`. |
+| needs a database or broker | Add `.ticket-to-pr/compose.yml` with the services, no secrets. The container reaches each by service name (`db:5432`), not `localhost`. `ticket-to-pr doctor` warns when the repo has a compose file and the box none; a failed gate whose log shows refused connections says so. |
+| reads service URLs or other settings from the environment | Put them in `.ticket-to-pr/env`, one `NAME=value` per line (docker's `--env-file`), no secrets: the agent and the gate get them. |
 | needs real keys | Keep them out of `check.sh`. Put them in `scripts/check-live.sh` and the key names in `.ticket-to-pr/secrets`; they run only through [`live.sh`](local/README.md#tests-that-need-keys) after a person reviews the PR. |
 | is big | If step 3 fails with exit 137 (out of memory), put the memory in `.ticket-to-pr/memory`, such as `6g`. |
 | has risky paths (schema, migrations, protos, money, auth) | List them in `.ticket-to-pr/plan-paths`, one glob per line: a `plan: auto` ticket touching them waits for review. |
+
+Where runs read `compose.yml` and `env` from: the default branch with a committed kit (an unmerged file
+has no effect); with a local kit, your checkout's copy unless the default branch tracks the file. `ticket-to-pr
+--gate-only` reads your working tree, so try a new file with it before you merge it. `ticket-to-pr doctor`
+says which file it found and where runs read it from.
 
 With services, use their names when they resolve, and the repo's own setup elsewhere:
 
@@ -73,7 +79,7 @@ fi
 ```
 
 The container has `psql` and the Postgres client tools; for other system tools build an image `FROM
-ticket-to-pr-agent:6` and set `TP_IMAGE`.
+ticket-to-pr-agent:7` and set `TP_IMAGE`.
 
 ## 3. Prove the gate passes
 
@@ -158,7 +164,7 @@ committed: review the diff, open a PR.
 **Uninstall from the Mac**, when no repo uses it (the brew tools stay):
 
 ```bash
-docker rmi ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm tp-cache tp-live-cache
+docker rmi ticket-to-pr-agent:7 ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm tp-cache tp-live-cache
 colima delete ticket-to-pr
 rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr ~/.local/bin/ticket-to-pr   # runs, certificates, kit, command
 rm -f ~/.claude/skills/ticket-to-pr ~/.codex/skills/ticket-to-pr ~/.copilot/skills/ticket-to-pr
