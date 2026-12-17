@@ -1,6 +1,7 @@
 # The box the agent and the gate run in. It holds toolchains only: no keys, no home folder.
 # run.sh builds it on first use; rebuild with ./local/run.sh --rebuild.
-FROM node:24-bookworm
+# Pinned by digest, like every tool below: bump on purpose, with the image tag in lib/box.sh.
+FROM node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
 
 # Extra root certificates, for networks that inspect TLS (Zscaler and the like): run.sh copies the
 # .crt files in ~/.cache/ticket-to-pr/ca/ here (none on most machines). Every tool below, and the
