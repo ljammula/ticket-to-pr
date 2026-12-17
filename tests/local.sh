@@ -201,6 +201,21 @@ check "plan_built: the plan as built, with your feedback" \
   "$(cat "$co/backlog/plans/T-7/outline.md" "$co/backlog/plans/T-7/feedback.md")" "$(printf 'built\nuse paging')"
 check "plan_built: says where the code went" "$(cat "$co/backlog/plans/T-7/built.md")" "Built: https://example.com/pr/1"
 check "plan_waiting: a built plan does not wait" "$(plan_waiting "$co" T-7 && echo waiting)" ""
+# The build agent had the plan folder: one that leads out of the work tree is not copied or written through.
+mkdir -p "$TMP/pb-out"; rm -rf "$pk/.agents/artifacts/t-7"; ln -s "$TMP/pb-out" "$pk/.agents/artifacts/t-7"
+plan_built "$pk" .agents/artifacts/t-7 "$co/backlog/plans/T-8" https://example.com/pr/2 2>/dev/null
+check "plan_built: a symlinked plan folder gets nothing written through it" "$(find "$TMP/pb-out" -type f | wc -l | tr -d ' ')" 0
+check "plan_built: the checkout still records where the code went" "$([ ! -L "$co/backlog/plans/T-8" ] && cat "$co/backlog/plans/T-8/built.md")" "Built: https://example.com/pr/2"
+# A symlink the agent put in its plan folder (feedback.md -> a file of this Mac) is not carried out of it.
+echo TOPSECRET > "$TMP/pb-secret"; pw="$TMP/pb-work"; rm -rf "$pw"; mkdir -p "$pw/.agents/artifacts/t-9"
+echo outline > "$pw/.agents/artifacts/t-9/outline.md"; ln -s "$TMP/pb-secret" "$pw/.agents/artifacts/t-9/feedback.md"
+save_plan "$pw" .agents/artifacts/t-9 "$TMP/pb-run" "$co/backlog/plans/T-9"
+check "save_plan: the plan's symlinks stay behind" "$(find "$co/backlog/plans/T-9" -type l | wc -l | tr -d ' ') $(cat "$co/backlog/plans/T-9/outline.md")" "0 outline"
+plan_built "$pw" .agents/artifacts/t-9 "$co/backlog/plans/T-10" https://example.com/pr/3
+check "plan_built: the plan's symlinks stay behind" "$(find "$co/backlog/plans/T-10" -type l | wc -l | tr -d ' ')" 0
+ln -s "$TMP/pb-secret" "$co/backlog/plans/T-10/feedback-x.md"
+plan_built "$pw" .agents/artifacts/t-9 "$co/backlog/plans/T-10" https://example.com/pr/3
+case "$(cat "$co/backlog/plans/T-10/"* 2>/dev/null)" in *TOPSECRET*) fail "plan_built: a symlinked feedback file is not followed" ;; *) ok "plan_built: a symlinked feedback file is not followed" ;; esac
 has "plan_note: a plan PR's plan is in its history only" "$(plan_note 12 1)" "earlier commits"
 check "plan_note: a reviewed plan" "$(plan_note "" 1)" "Plan: reviewed and approved before the build; on the author's machine, not committed."
 check "plan_note: an unreviewed plan" "$(plan_note "" 0)" "Plan: not reviewed (no risky path); on the author's machine, not committed."
@@ -799,6 +814,8 @@ cx_back() {  # cx_back <what the box leaves>: prints this Mac's auth.json after 
     case "$1" in
       same) echo '{"tokens":{"account_id":"a1","refresh_token":"new"}}' > "$TMP/cx-box/.codex/auth.json" ;;
       other) echo '{"tokens":{"account_id":"evil","refresh_token":"x"}}' > "$TMP/cx-box/.codex/auth.json" ;;
+      noacct) echo '{"tokens":{"refresh_token":"old"}}' > "$HOME/.codex/auth.json"; cp "$HOME/.codex/auth.json" "$TMP/cx-run/.auth.orig"
+              echo '{"tokens":{"refresh_token":"new"}}' > "$TMP/cx-box/.codex/auth.json" ;;
       link) echo '{"tokens":{"account_id":"a1","refresh_token":"linked"}}' > "$TMP/cx-linked"; ln -sf "$TMP/cx-linked" "$TMP/cx-box/.codex/auth.json" ;;
     esac
     agent_finish "$TMP/cx-box" "$TMP/cx-run" 2>/dev/null; jq -r .tokens.refresh_token "$HOME/.codex/auth.json" )
@@ -806,6 +823,7 @@ cx_back() {  # cx_back <what the box leaves>: prints this Mac's auth.json after 
 check "codex: a refresh for the same account comes back" "$(cx_back same)" new
 check "codex: another account's sign-in does not" "$(cx_back other)" old
 check "codex: a symlink does not" "$(cx_back link)" old
+check "codex: an original with no account id hands nothing back" "$(cx_back noacct)" old
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
