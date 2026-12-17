@@ -62,6 +62,9 @@ main_live() {
   local stamp run work net=bridge proj="" status=0
   stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-live-pr$pr"; work="$run/work"
   mkdir -p "$run/home"; chmod 700 "$run"
+  if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/env" 2>/dev/null; then
+    git -C "$repo" show "origin/$default:.ticket-to-pr/env" > "$run/box.env"; env_args+=(--env-file "$run/box.env")
+  fi
   git clone -q --no-hardlinks "$repo" "$work"
   git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*"
   git -C "$work" checkout -q --detach "$sha"

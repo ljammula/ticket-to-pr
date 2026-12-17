@@ -120,6 +120,7 @@ doctor_repo() {
     warn "kit files are out of date: $(printf '%s\n' "$out" | grep -E '^(missing|stale) ' | awk '{ f = ($2 == ".gitignore" || $2 == "exclude") ? "ignore lines" : $2; if (!seen[f]++) print f }' | paste -sd, - | sed 's/,/, /g')"
     hint "ticket-to-pr update$([ -n "$kit" ] || echo ', then commit on a branch and open a PR')"
   else good "kit files are current"; fi
+  doctor_services "$repo" "$kit"
   # The gate tickets get: does it lint?
   case "$gate_src" in
     '') return 0 ;;
@@ -135,6 +136,35 @@ doctor_repo() {
   else
     good "gate: scripts/check.sh"
   fi
+}
+
+# doctor_services <repo> <local kit or empty>: the box's services and environment, and where runs
+# read them from: the default branch, else (a local kit) this checkout's copy. --gate-only reads the
+# working tree.
+doctor_services() {
+  local repo="$1" kit="$2" base f rc have=""
+  base="$(base_branch "$repo")"; ! git -C "$repo" remote get-url origin >/dev/null 2>&1 || base="origin/$base"
+  for f in compose.yml env; do
+    if git -C "$repo" cat-file -e "$base:.ticket-to-pr/$f" 2>/dev/null; then
+      good ".ticket-to-pr/$f: runs read it from $base"; [ "$f" != compose.yml ] || have=1
+      if [ -f "$repo/.ticket-to-pr/$f" ] && ! git -C "$repo" show "$base:.ticket-to-pr/$f" | cmp -s - "$repo/.ticket-to-pr/$f"; then
+        warn ".ticket-to-pr/$f here differs from $base: runs ignore your edits until they are merged"
+        hint "try them first: ticket-to-pr --gate-only reads the working tree"
+      fi
+    elif [ -f "$repo/.ticket-to-pr/$f" ] && [ -n "$kit" ]; then
+      good ".ticket-to-pr/$f: runs read this checkout's copy"; [ "$f" != compose.yml ] || have=1
+    elif [ -f "$repo/.ticket-to-pr/$f" ]; then
+      warn ".ticket-to-pr/$f is not on $base: runs ignore it until it is merged"
+      hint "try it first: ticket-to-pr --gate-only reads the working tree"
+    fi
+  done
+  [ -z "$have" ] || return 0
+  for rc in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+    [ -f "$repo/$rc" ] || continue
+    warn "$rc is here but the box has no .ticket-to-pr/compose.yml: if the tests need its services, they fail in the box"
+    hint "ticket-to-pr --gate-only tells: if it fails, copy the services the tests need into .ticket-to-pr/compose.yml (no secrets, no ports; reached by service name)"
+    return 0
+  done
 }
 
 # doctor <repo or empty> <agent>: every check, then a verdict. Exit 1 when something blocks a run.

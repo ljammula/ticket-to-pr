@@ -230,6 +230,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   fi
   # The risky paths as the base or the local kit has them: the agent can rewrite the clone's copy.
   [ ! -f "$work/.ticket-to-pr/plan-paths" ] || cp "$work/.ticket-to-pr/plan-paths" "$run/plan-paths"
+  # The boxes' environment (service URLs, no secrets), the same way.
+  [ ! -f "$work/.ticket-to-pr/env" ] || cp "$work/.ticket-to-pr/env" "$run/box.env"
 
   # The ticket: the committed backlog file if it is one, else a copy the change leaves out.
   local in_repo="" rel
@@ -261,6 +263,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   agent_prepare "$home" "$run"
   for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$n"); done
   [ -z "$gp" ] || { env_args+=(-e "GOPRIVATE=$gp"); gate_env+=(-e "GOPRIVATE=$gp"); }
+  [ ! -f "$run/box.env" ] || { env_args+=(--env-file "$run/box.env"); gate_env+=(--env-file "$run/box.env"); }
 
   # session <log name> <prompt>: one agent run in the box (rpi copied in when there is a plan).
   session() {
@@ -494,6 +497,20 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   echo "$url"
 }
 
+# services_hint <gate log> <work>: when a failed gate's log reads like tests that could not reach a
+# service (a database, cache or broker), what to do about it; nothing otherwise.
+services_hint() {
+  local hit
+  hit="$(grep -m1 -iE 'connection refused|dial tcp|no such host|i/o timeout|could not translate host name|name or service not known|ECONNREFUSED|docker: (no such file or directory|not found|command not found)' "$1" 2>/dev/null)" || return 0
+  say "The log reads like the gate needed a service the box does not have: $(printf '%s' "$hit" | cut -c1-160)"
+  case "$hit" in *docker:*) say "  The box has no docker: a make target that starts containers cannot run there; leave it out of MAKE_TARGETS." ;; esac
+  if [ -f "$2/.ticket-to-pr/compose.yml" ]; then
+    say "  .ticket-to-pr/compose.yml is there: the box reaches each service by its name (db:5432), not localhost."
+  else
+    say "  The box has none: list the services the tests need in .ticket-to-pr/compose.yml (no secrets; INSTALL.md, \"needs a database or broker\"), then ticket-to-pr --gate-only."
+  fi
+}
+
 # gate_run <work> <run> <stamp>: scripts/check.sh in the box on <work>, with the repo's services and
 # private Go modules; the log is <run>/gate.log. Returns the gate's status.
 gate_run() {
@@ -504,6 +521,7 @@ gate_run() {
   fi
   local gp gate_env=(-e LINT_BASE=HEAD); gp="$(go_private)"
   [ -z "$gp" ] || gate_env+=(-e "GOPRIVATE=$gp")
+  [ ! -f "$work/.ticket-to-pr/env" ] || gate_env+=(--env-file "$work/.ticket-to-pr/env")
   if gomod_load "$work" "$run" "$net" "tp-gomod-$stamp"; then
     box "tp-gate-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
       ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
@@ -530,7 +548,7 @@ gate_only() {  # gate_only <repo>
   gate_run "$run/work" "$run" "$stamp" || status=$?
   tail -25 "$run/gate.log" >&2
   if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm -rf "$run/work"
-  else say "GATE FAILED in the box (exit $status). Log and copy kept in $run"; fi
+  else say "GATE FAILED in the box (exit $status). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
   return "$status"
 }
 
@@ -562,6 +580,7 @@ base_gate() {
     mkdir -p "$TP_HOME/base-gate"; touch "$mark"; rm -rf "$run"; return 0
   fi
   say "BASE GATE FAILED: the gate fails on ${sha:0:9} without any ticket (the base or the box, not a ticket's work). No agent was run. Log: $run/gate.log"
+  services_hint "$run/gate.log" "$work"
   return 1
 }
 
