@@ -5,11 +5,10 @@
 # Sign-in, one of two. Either can spend Copilot requests and nothing else: it cannot read or push
 # code. A classic or OAuth token (ghp_, gho_, as gh and copilot login make) can reach your repos,
 # so it is refused.
-# 1. A GitHub App user token (ghu_), where personal access tokens are not allowed. Register an app
-#    once (github.com/settings/apps/new, or your org's): any name, Homepage URL https://github.com,
-#    no callback URL, Webhook off, "Enable Device Flow" on, no repository, organization or account
-#    permissions; do not install it. Then, in your own terminal, with the app's Client ID:
+# 1. A GitHub App user token (ghu_), where personal access tokens are not allowed: an app with no
+#    permissions and Device Flow on, not installed anywhere, then in your own terminal
 #      ticket-to-pr login --agent copilot <client id>
+#    Step by step: local/README.md, "Copilot through a GitHub App".
 #    This keeps the client id, an 8-hour token and a refresh token in the keychain. Each ticket
 #    reuses the token while it can last the ticket, else trades the refresh token for a new pair;
 #    a refresh retires the old token, so run one batch at a time with this sign-in (a second
