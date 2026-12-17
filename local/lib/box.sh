@@ -5,7 +5,7 @@
 
 TP_HOME="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
 IMAGE="${TP_IMAGE:-ticket-to-pr-agent:7}"   # bump when the Dockerfile changes
-BOX_CACHE="${BOX_CACHE:-tp-cache}"          # live.sh uses its own: agents must not plant code it runs
+BOX_CACHE="${BOX_CACHE:-}"                  # per repo (repo_cache); live.sh uses its own: agents must not plant code it runs
 AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
 GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
 BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; a repo may ask for more in .ticket-to-pr/memory
@@ -34,6 +34,13 @@ need_docker() {
 # TP_BOX_MEMORY is set; then make sure the runner's VM has that plus 1 GB for the repo's services.
 # The VM only grows (colima restarts it, about a minute); shrink it by hand:
 #   colima stop ticket-to-pr && colima start ticket-to-pr --memory 4
+# repo_cache <dir>: one tool-cache volume per repo, so an agent sees no other repo's private modules.
+repo_cache() {
+  [ -z "$BOX_CACHE" ] || return 0
+  local top; top="$(cd "$1" && pwd -P)"
+  BOX_CACHE="tp-cache-$(printf '%s' "${top##*/}" | tr -c 'a-zA-Z0-9_.-' '-' | cut -c1-30)-$(printf '%s' "$top" | cksum | cut -d' ' -f1)"
+}
+
 repo_memory() {
   local f="$1/.ticket-to-pr/memory" want
   if [ -n "${TP_BOX_MEMORY:-}" ]; then

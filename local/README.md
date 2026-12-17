@@ -232,11 +232,12 @@ its root:
 
 ```text
 Mac: go mod download with your sign-in     container: loads them into the     agent and gate run
-(what the default branch's go.mod needs) -> shared module cache (tp-cache) -> with GOPRIVATE set
+(what the default branch's go.mod needs) -> the repo's module cache        -> with GOPRIVATE set
 ```
 
 A private module the agent adds fails to download, and its name never goes to a public proxy: add it on the
-default branch first. Every repo's runs on this Mac share the cache volume.
+default branch first. Each repo has its own cache volume (`tp-cache-<repo>-<number>`), so an agent sees no
+other repo's private modules.
 
 ## Settings
 

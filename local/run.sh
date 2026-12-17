@@ -674,7 +674,7 @@ main() {
   if [ "$gate" = 1 ]; then
     [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [<repo-dir>]"
     [ -x "$repo/scripts/check.sh" ] || [ -n "$(kit_dir "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
-    need_docker; repo_memory "$repo"; ensure_image "$rebuild"; gate_only "$repo"; return
+    need_docker; repo_memory "$repo"; repo_cache "$repo"; ensure_image "$rebuild"; gate_only "$repo"; return
   fi
   [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
@@ -688,7 +688,7 @@ main() {
   for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
   set -- "${tickets[@]}"
   agent_check
-  need_docker; repo_memory "$repo"; ensure_image "$rebuild"
+  need_docker; repo_memory "$repo"; repo_cache "$repo"; ensure_image "$rebuild"
   base_gate "$repo" || exit 1
   local failed=0 waiting=0 rc
   for t in "$@"; do

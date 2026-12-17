@@ -8,7 +8,7 @@
 # the keychain: security add-generic-password -s ticket-to-pr -a <NAME> -w
 # The command is the repo's scripts/check-live.sh. Use test keys with a spending cap.
 set -euo pipefail
-# Its own tool cache: the agent's box shares tp-cache, so an agent could leave a binary or a built
+# Its own tool cache: the agent's box shares the repo's cache, so an agent could leave a binary or a built
 # package there that would then run here, with keys, without being in the reviewed diff.
 BOX_CACHE=tp-live-cache
 # shellcheck source=local/lib/box.sh
