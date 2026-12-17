@@ -143,18 +143,31 @@ for each touch and log it when it ends, one command per touch:
 `plan` (reading or fixing the plan), `steer` (answering or redirecting the agent mid-run), `review`
 (reading the PR), `fix` (changing its code yourself); e.g. `eval/touch.sh factory lo-795f6b97 review 12`.
 The arm is one word (`factory`, `bare`, `interactive`...; a trial label `factory#2` counts for
-`factory`), the task an eval task's id or a PR (`<owner/repo>#<n>`); minutes a positive number.
-When it is settled, `eval/touch.sh <arm> <task> merged yes|no` (the latest row counts). On a real
-PR a dev can instead comment one line per touch, `t review 12` (or `t fix 5 the null case`), in the
-PR's conversation or a review's summary; `eval/touch.sh --from-gh <owner/repo> <PR> [arm]` (arm
-default `factory`) reads them with `gh api`, from owners, members and collaborators only, adds each
-once (by comment id, so rerun it freely) and records the PR's merged state from GitHub. Rows go to
+`factory`, as its own attempt), the task an eval task's id or a PR (`<owner/repo>#<n>`, or its
+`https://github.com/...` URL, logged as `<owner/repo>#<n>` so both name one PR); minutes a positive
+number; control characters and bidi marks are dropped from what is logged. When it is settled,
+`eval/touch.sh <arm> <task> merged yes|no` (per attempt: the latest row of that label and task
+counts, so `factory#1` merged and `factory#2` not is one merged PR, and three merged trials are
+three). On a real PR a dev can instead comment one line per touch, `t review 12` (or `t fix 5 the
+null case`), in the PR's conversation or a review's summary; `eval/touch.sh --from-gh <owner/repo>
+<PR> [arm]` (arm default `factory`) reads them with `gh api`, from owners, members and collaborators
+only, never a bot account, never a comment that starts with the runner's marker `<!-- ticket-to-pr`
+(run.sh's plan comments and live.sh's test logs, which your own gh posts as you) and never a line
+inside a code fence. Rerun it freely, for any arm: it makes that arm's rows for the PR match the
+comments as they are now (an edited comment's rows are replaced, a deleted one's dropped). Once the
+PR is closed it records GitHub's merged state (an open PR gets no merged row). Rows go to
 `$EVAL_TOUCHES`, default `$TP_HOME/touches.tsv` (time, arm, task, type, minutes, note; one log for
 eval tasks and real tickets). `compare.py` prints, after the spend, each arm's minutes by type, its
-merged PRs and the minutes per merged PR (all its touches, on tickets that never merged too), or
-"not recorded"; with task folders it counts only those tasks, with `--runs` alone or `--touches
-<log>` alone every ticket in the log. A ticket that never merged raises the number; one with no
-merged row is counted in the minutes and named. It is compared between arms, never a pass bar.
+tickets, attempts and merged PRs, and two figures per merged PR: the **mean**, all the arm's touches
+(on attempts that never merged too) over its merged PRs, which a failed attempt raises; and the
+**median** of each merged PR's own touches, the per-PR figure without the failed attempts (the
+owner's earlier target was this median). "Not recorded" when the log has none; with task folders it
+counts only those tasks, with `--runs` alone or `--touches <log>` alone every ticket in the log. An
+attempt with no merged row is counted in the minutes and named. It is compared between arms, never
+a pass bar. **Phase 2.5's bare-plus-CI arm** pushes a branch through the repo's CI and never merges:
+log its touches with arm `bare` and the ticket's id (or the branch) as the task, and record
+`merged yes` once the reviewer says they would merge the branch as it stands (after any hand fix,
+logged as a `fix` touch, as on a factory PR), `merged no` when they would not.
 
 **Non-inferiority.** `compare.py` prints the difference in pass rate (factory − bare) on the
 majority outcome with Newcombe's 95% interval for paired proportions (method 10), and the

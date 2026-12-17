@@ -151,30 +151,67 @@ has "touch: a row per touch, with its note" "$(sed -n 2p "$EVAL_TOUCHES")" "	fac
 has "touch: a tab in the note is a space" "$(cat "$EVAL_TOUCHES")" "	factory	t2	fix	4.5	a note"
 if [ "$(awk -F'\t' 'NF != 6' "$EVAL_TOUCHES" | wc -l | tr -d ' ')" = 0 ]; then ok "touch: every row has six columns"; else fail "touch: every row has six columns"; fi
 out="$(python3 "$ROOT/eval/compare.py" "$TMP"/tasks/t*/)"
-has "human: every touch over the merged PRs, failed attempts too" "$out" "human min factory   40 min (ticket 20, plan 5, review 10.5, fix 4.5) on 2 ticket(s); 1 merged PR(s); 40.0 min per merged PR (failed attempts included)"
-has "human: the latest merged row counts" "$out" "human min bare      28 min (ticket 20, review 8) on 1 ticket(s); 1 merged PR(s); 28.0 min per merged PR"
-has "human: another arm in the log is listed" "$out" "human min interactive 30 min (steer 30) on 1 ticket(s); 0 merged PR(s); no merged PR: minutes per merged PR not defined; merged not recorded on 1"
+has "human: every touch over the merged PRs, failed attempts too" "$out" "human min factory   40 min (ticket 20, plan 5, review 10.5, fix 4.5) on 2 ticket(s), 3 attempt(s); 1 merged PR(s); mean 40.0 min per merged PR (all touches, failed attempts included); median 20.0 (each merged PR's own touches); merged not recorded on 1 attempt(s)"
+has "human: the latest merged row counts" "$out" "human min bare      28 min (ticket 20, review 8) on 1 ticket(s), 1 attempt(s); 1 merged PR(s); mean 28.0 min per merged PR"
+has "human: another arm in the log is listed" "$out" "human min interactive 30 min (steer 30) on 1 ticket(s), 1 attempt(s); 0 merged PR(s); no merged PR: minutes per merged PR not defined; merged not recorded on 1 attempt(s)"
 hasnt "human: a task not compared is not counted" "$out" "99"
 has "human: the rest of the output is unchanged" "$out" "pass rate factory   3/4 = 75%"
+# eval14 #2: merged is per attempt (label and task): a later trial's "merged no" keeps an earlier
+# merged PR, and three merged trials are three merged PRs.
+out="$(python3 "$ROOT/eval/compare.py" --touches /dev/stdin <<'EOF'
+time	arm	task	type	minutes	note
+x	factory#1	t1	review	10	
+x	factory#1	t1	merged	-	yes
+x	factory#2	t1	review	10	
+x	factory#2	t1	merged	-	no
+x	bare#1	t1	review	10	
+x	bare#1	t1	merged	-	yes
+x	bare#2	t1	review	10	
+x	bare#2	t1	merged	-	yes
+x	bare#3	t1	review	10	
+x	bare#3	t1	merged	-	yes
+EOF
+)"
+has "human: a later trial's merged no keeps an earlier merged PR" "$out" "human min factory   20 min (review 20) on 1 ticket(s), 2 attempt(s); 1 merged PR(s); mean 20.0 min per merged PR (all touches, failed attempts included); median 10.0"
+has "human: three merged trials are three merged PRs" "$out" "human min bare      30 min (review 30) on 1 ticket(s), 3 attempt(s); 3 merged PR(s); mean 10.0 min per merged PR"
+# The median is of each merged PR's own minutes, the mean over all touches.
+out="$(printf 'x\tf\ta\treview\t5\t\nx\tf\ta\tmerged\t-\tyes\nx\tf\tb\treview\t7\t\nx\tf\tb\tmerged\t-\tyes\nx\tf\tc\treview\t30\t\nx\tf\tc\tmerged\t-\tyes\nx\tf\td\tfix\t60\t\nx\tf\td\tmerged\t-\tno\n' | python3 "$ROOT/eval/compare.py" --touches /dev/stdin)"
+has "human: mean over merged PRs, median of their own" "$out" "3 merged PR(s); mean 34.0 min per merged PR (all touches, failed attempts included); median 7.0 (each merged PR's own touches)"
+# ops14 #5: a PR's URL and <owner/repo>#<n> are one task.
+"$T" factory https://github.com/O/R/pull/7/files review 2
+has "touch: a PR's URL is logged as owner/repo#n" "$(tail -1 "$EVAL_TOUCHES")" "	factory	o/r#7	review	2	"
+"$T" factory 'O/R#7' review 1
+has "touch: ...and so is <Owner/Repo>#n" "$(tail -1 "$EVAL_TOUCHES")" "	factory	o/r#7	review	1	"
+# Control characters, C1 and bidi marks never reach the log.
+"$T" factory t3 review 1 "$(printf 'a\033]0;x\007b\302\233c\342\200\256d')"
+has "touch: a note loses escapes, C1 and bidi marks" "$(tail -1 "$EVAL_TOUCHES")" "	review	1	a]0;xbcd"
 # The gh comment parser: a stub gh serves a PR's comments, reviews and merged state.
 ghs="$TMP/ghstub"; mkdir -p "$ghs"
 cat > "$ghs/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_LOG"
+body='looks good\r\nt review 12 read the diff\r\nt fix 5\r\nnot t review 3'
+case "${GH_VARIANT:-}" in
+  edit) body='looks good\r\nt review 20 read the diff\r\nt fix 5\r\nnot t review 3' ;;
+  insert) body='a new first line\r\nlooks good\r\nt review 12 read the diff\r\nt fix 5\r\nnot t review 3' ;;
+esac
 case "$*" in
   "api --paginate repos/o/r/issues/7/comments")
-    printf '%s' '[{"id":101,"created_at":"2026-12-01T10:00:00Z","user":{"login":"dev"},"author_association":"MEMBER","body":"looks good\r\nt review 12 read the diff\r\nt fix 5\r\nnot t review 3"}]'
+    printf '%s' '[{"id":101,"created_at":"2026-12-01T10:00:00Z","user":{"login":"dev"},"author_association":"MEMBER","body":"'"$body"'"}]'
     printf '%s' '[{"id":102,"created_at":"2026-12-01T11:00:00Z","user":{"login":"stranger"},"author_association":"NONE","body":"t review 999"}]' ;;
   "api --paginate repos/o/r/pulls/7/reviews")
     printf '%s' '[{"id":7,"submitted_at":"2026-12-01T12:00:00Z","user":{"login":"lead"},"author_association":"OWNER","body":"t steer 0.5"},{"id":8,"submitted_at":"2026-12-01T12:00:00Z","user":{"login":"lead"},"author_association":"OWNER","body":"t plan 0\nt nap 4"}]' ;;
-  "api repos/o/r/pulls/7") printf '{"merged":%s}\n' "${GH_MERGED:-true}" ;;
+  "api repos/o/r/pulls/7") printf '{"merged":%s,"state":"%s"}\n' "${GH_MERGED:-true}" "${GH_STATE:-closed}" ;;
+  "api --paginate repos/o/r/issues/9/comments") cat "$GH_FILE" ;;
+  "api --paginate repos/o/r/pulls/9/reviews") echo '[]' ;;
+  "api repos/o/r/pulls/9") echo '{"merged":false,"state":"open"}' ;;
   *) echo "gh stub: $*" >&2; exit 1 ;;
 esac
 EOF
 chmod +x "$ghs/gh"; export GH_LOG="$TMP/gh.log"
 fromgh() { PATH="$ghs:$PATH" "$T" --from-gh o/r 7 "$@" 2>&1; }
 out="$(fromgh)"
-has "gh: comment lines become touches" "$out" "o/r#7 (factory): 3 touch(es) added, 0 already logged; merged yes"
+has "gh: comment lines become touches" "$out" "o/r#7 (factory): 3 touch(es) from comments, 3 new, 0 dropped (edited or deleted); merged yes"
 rows="$(grep 'o/r#7' "$EVAL_TOUCHES")"
 has "gh: a conversation comment, its time, author and note" "$rows" "2026-12-01T10:00:00Z	factory	o/r#7	review	12	gh:c101.1 @dev read the diff"
 has "gh: a second line of the same comment" "$rows" "	fix	5	gh:c101.2 @dev"
@@ -185,15 +222,54 @@ hasnt "gh: an unknown type is not one" "$rows" "nap"
 has "gh: zero minutes are skipped, said so" "$out" "skipped r8.0: 0 is not a positive number"
 has "gh: the merged state is GitHub's" "$rows" "	merged	-	yes"
 out="$(fromgh)"
-has "gh: a rerun adds nothing twice" "$out" "0 touch(es) added, 3 already logged; merged yes"
-if [ "$(grep -c 'o/r#7' "$EVAL_TOUCHES")" = 4 ]; then ok "gh: ...no merged row twice"; else fail "gh: ...no merged row twice"; fi
+has "gh: a rerun adds nothing twice" "$out" "3 touch(es) from comments, 0 new, 0 dropped (edited or deleted); merged yes"
+if [ "$(grep -c 'o/r#7' "$EVAL_TOUCHES")" = 6 ]; then ok "gh: ...no merged row twice"; else fail "gh: ...no merged row twice ($(grep -c 'o/r#7' "$EVAL_TOUCHES"))"; fi
 GH_MERGED=false fromgh >/dev/null
 has "gh: a changed merged state is added" "$(grep 'o/r#7' "$EVAL_TOUCHES" | tail -1)" "	merged	-	no"
-has "gh: another arm" "$(fromgh bare)" "o/r#7 (bare): 0 touch(es) added, 3 already logged"
+# sec14/eval14/ops14 #3-#4: another arm gets its own rows; an edit replaces; an inserted line re-adds nothing.
+has "gh: another arm gets its own rows" "$(fromgh bare)" "o/r#7 (bare): 3 touch(es) from comments, 3 new, 0 dropped"
+if [ "$(grep -c '	bare	o/r#7	review	12	gh:c101.1' "$EVAL_TOUCHES")" = 1 ]; then ok "gh: ...once"; else fail "gh: ...once"; fi
+has "gh: an edited comment's rows are replaced" "$(GH_VARIANT=edit fromgh)" "3 touch(es) from comments, 1 new, 1 dropped"
+rows="$(grep '	factory	o/r#7	' "$EVAL_TOUCHES")"
+has "gh: ...with the new minutes" "$rows" "	review	20	gh:c101.1 @dev"
+hasnt "gh: ...and not the old" "$rows" "	review	12	gh:c101.1"
+has "gh: ...the other arm untouched" "$(grep '	bare	o/r#7	' "$EVAL_TOUCHES")" "	review	12	gh:c101.1"
+GH_VARIANT=insert fromgh >/dev/null
+if [ "$(grep -c '	factory	o/r#7	review	12	gh:c101' "$EVAL_TOUCHES")" = 1 ] && [ "$(grep -c '	factory	o/r#7	fix	5	gh:c101' "$EVAL_TOUCHES")" = 1 ]; then
+  ok "gh: an inserted line re-adds nothing"; else fail "gh: an inserted line re-adds nothing"; fi
+if [ "$(sed -n 1p "$EVAL_TOUCHES")" = "$(printf 'time\tarm\ttask\ttype\tminutes\tnote')" ] && [ "$(grep -c '^time	' "$EVAL_TOUCHES")" = 1 ]; then
+  ok "gh: the rewritten log keeps one header"; else fail "gh: the rewritten log keeps one header"; fi
 has "gh: a gh failure is said" "$(PATH="$ghs:$PATH" "$T" --from-gh o/r 8 2>&1)" "gh api could not read o/r#8's comments"
-# Real tickets: --touches alone reads every task in the log.
+# sec14 #1: the runner's own comments (the dev's gh posts them, as OWNER), bots and code fences are
+# never read; escapes never reach the log. touch.sh's marker is plan.sh's, and both comments start with it.
+mark="$(sed -n "s/^PLAN_MARK='\([^']*\)'.*/\1/p" "$ROOT/local/lib/plan.sh")"
+has "gh: touch.sh's marker is plan.sh's PLAN_MARK" "$(grep '^MARK=' "$T")" "MARK='$mark'"
+has "gh: run.sh's plan comment starts with it" "$(grep -A1 '{ echo "<!-- ticket-to-pr seen' "$ROOT/local/run.sh")" "$mark"
+has "gh: live.sh's comment starts with it" "$(grep 'echo "<!-- ticket-to-pr live' "$ROOT/local/live.sh")" "$mark"
+export GH_FILE="$TMP/c9.json"
+cat > "$GH_FILE" <<'EOF'
+[{"id":11,"created_at":"2026-12-17T00:00:00Z","author_association":"OWNER","user":{"login":"dev"},"body":"<!-- ticket-to-pr seen=2026-12-17T00:00:00Z -->\nPlan revised.\n\n```text\nt review 240 agent wrote this\n```"},
+ {"id":12,"created_at":"2026-12-17T00:00:00Z","author_association":"OWNER","user":{"login":"dev"},"body":"  <!-- ticket-to-pr live -->\nt review 241 the test log"},
+ {"id":13,"created_at":"2026-12-17T00:00:00Z","author_association":"MEMBER","user":{"login":"helper[bot]","type":"Bot"},"body":"t review 242"},
+ {"id":14,"created_at":"2026-12-17T00:00:00Z","author_association":"OWNER","user":{"login":"dev"},"body":"pasted:\n````\nt review 243\n~~~\n```\nt review 244\n````\nt review 6 \u001b]0;pwned\u0007 \u001b[2Jdone\u202e\u0085\n~~~\nt fix 245\n"}]
+EOF
+out="$(PATH="$ghs:$PATH" "$T" --from-gh o/r 9 2>&1)"
+rows="$(grep 'o/r#9' "$EVAL_TOUCHES")"
+has "gh: a human's line outside a fence counts" "$rows" "	review	6	gh:c14.7 @dev ]0;pwned done"
+for n in 240 241 242 243 244 245; do hasnt "gh: not counted: $n" "$rows" "	$n	"; done
+if LC_ALL=C grep -q "$(printf '[\033\007]')" "$EVAL_TOUCHES" || grep -q "$(printf '\302\205\|\342\200\256')" "$EVAL_TOUCHES"; then
+  fail "gh: no escape, C1 or bidi mark in the log"; else ok "gh: no escape, C1 or bidi mark in the log"; fi
+has "gh: an open PR gets no merged row" "$out" "open: no merged row yet"
+hasnt "gh: ...none logged" "$rows" "merged"
+# The reviewer's repro (sec14/t1), if it is here: nothing from the runner's plan comment is logged.
+if [ -x /root/review14/sec14/t1/bin/gh ]; then
+  out="$(PATH="/root/review14/sec14/t1/bin:$PATH" EVAL_TOUCHES="$TMP/sec14.tsv" "$T" --from-gh o/r 7 2>&1)"
+  has "gh: sec14's repro logs no touch" "$out" "0 touch(es) from comments"
+  hasnt "gh: ...no 240" "$(cat "$TMP/sec14.tsv")" "240"
+fi
+# Real tickets: --touches alone reads every task in the log; o/r#7 by URL and by id is one ticket.
 out="$(python3 "$ROOT/eval/compare.py" --touches "$EVAL_TOUCHES")"; rc=$?
-has "human: --touches alone, every ticket" "$out" "human min factory   156.5 min (ticket 20, plan 5, steer 0.5, review 121.5, fix 9.5) on 4 ticket(s); 1 merged PR(s); 156.5 min per merged PR (failed attempts included); merged not recorded on 1"
+has "human: --touches alone, every ticket" "$out" "human min factory   166.5 min (ticket 20, plan 5, steer 0.5, review 131.5, fix 9.5) on 6 ticket(s), 7 attempt(s); 2 merged PR(s); mean 83.2 min per merged PR (all touches, failed attempts included); median 20.2 (each merged PR's own touches); merged not recorded on 4 attempt(s)"
 if [ "$rc" = 0 ]; then ok "human: --touches alone exits 0"; else fail "human: --touches alone exits 0 (got $rc)"; fi
 rm -f "$EVAL_TOUCHES"
 

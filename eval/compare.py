@@ -19,8 +19,9 @@ ran. It also says, per arm, how many trials passed the hidden tests and how many
 pass needs both), and how many of those passed only after score.sh's rerun (flaky, quarantined), and
 each arm's model spend where its agent reported it (score.sh's usd and tok_* columns: dollars in total
 and per ticket, tokens per ticket; per task in the table; "not recorded" where no trial has it), and each
-arm's human minutes per merged PR from eval/touch.sh's log (--touches; every touch, on tickets that
-never merged too, over the merged PRs; tracked, not a pass bar). With --margin M (fixed before the run: pre-register it; 0.10 or 10%, never a bare 10) it says
+arm's human minutes per merged PR from eval/touch.sh's log (--touches; tracked, not a pass bar): the
+mean (every touch, on attempts that never merged too, over the merged PRs) and the median of each
+merged PR's own touches. With --margin M (fixed before the run: pre-register it; 0.10 or 10%, never a bare 10) it says
 whether a is non-inferior to b: the lower end of Newcombe's interval is above -M.
 
 --plan (with --margin, no tasks) prints how many tasks a tie needs before that lower end can clear
@@ -46,6 +47,7 @@ import glob
 import math
 import os
 import random
+import re
 import statistics
 import sys
 
@@ -200,10 +202,22 @@ def touches_path(o):
     return o.touches or os.environ.get("EVAL_TOUCHES") or os.path.join(home, "touches.tsv")
 
 
+PR_URL = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)(?:[/?#].*)?$")
+PR_ID = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)$")
+
+
+def pr_id(task):
+    """touch.sh's pr_id: a PR's URL or <owner/repo>#<n> as owner/repo#n in lower case, else as it is."""
+    m = PR_URL.match(task) or PR_ID.match(task)
+    return f"{m.group(1).lower()}#{m.group(2)}" if m else task
+
+
 def read_touches(path, tasks=None):
-    """{arm: {"min": {type: minutes}, "merged": {task: bool}, "tasks": set}} from eval/touch.sh's log
-    (time, arm, task, type, minutes, note). A trial label (factory#2) counts for its arm; the latest
-    merged row of a task wins. tasks: only these tasks (None: every task, for real tickets)."""
+    """{arm: {"min": {type: minutes}, "own": {attempt: minutes}, "merged": {attempt: bool},
+    "attempts": set}} from eval/touch.sh's log (time, arm, task, type, minutes, note). An attempt is
+    (label, task): a trial label (factory#2) counts for its arm, as its own attempt, so each merged
+    trial is a merged PR and a later trial's "merged no" does not undo an earlier one. The latest
+    merged row of an attempt wins. tasks: only these tasks (None: every task, for real tickets)."""
     out = {}
     if not os.path.exists(path):
         return out
@@ -212,20 +226,22 @@ def read_touches(path, tasks=None):
             p = line.rstrip("\n").split("\t")
             if len(p) < 5 or p[:2] == ["time", "arm"]:
                 continue
-            arm, task, kind = p[1].split("#", 1)[0], p[2], p[3]
+            arm, task, kind = p[1].split("#", 1)[0], pr_id(p[2]), p[3]
             if tasks is not None and task not in tasks:
                 continue
-            a = out.setdefault(arm, {"min": {}, "merged": {}, "tasks": set()})
+            a = out.setdefault(arm, {"min": {}, "own": {}, "merged": {}, "attempts": set()})
+            at = (p[1], task)
             if kind == "merged":
                 w = (p[5] if len(p) > 5 else "").split()[:1]
                 if w and w[0] in ("yes", "no"):
-                    a["merged"][task] = w[0] == "yes"
-                    a["tasks"].add(task)
+                    a["merged"][at] = w[0] == "yes"
+                    a["attempts"].add(at)
             elif kind in TOUCH_TYPES:
                 m = num(p[4])
                 if m is not None and m > 0 and math.isfinite(m):
                     a["min"][kind] = a["min"].get(kind, 0.0) + m
-                    a["tasks"].add(task)
+                    a["own"][at] = a["own"].get(at, 0.0) + m
+                    a["attempts"].add(at)
     return out
 
 
@@ -234,18 +250,24 @@ def mins(x):
 
 
 def human_summary(a):
-    """An arm's human minutes: by type, merged PRs, and minutes per merged PR, every touch counted
-    (those on tickets that never merged too); "not recorded" when the log has none."""
+    """An arm's human minutes: by type, merged PRs, and per merged PR two ways: the mean (every
+    touch, on attempts that never merged too, over the merged PRs) and the median of each merged
+    PR's own touches; "not recorded" when the log has none."""
     if not a or not a["min"]:
         return "not recorded"
     total = sum(a["min"].values())
     by = ", ".join(f"{k} {mins(a['min'][k])}" for k in TOUCH_TYPES if k in a["min"])
-    merged = sum(a["merged"].values())
-    unknown = len(a["tasks"] - set(a["merged"]))
-    out = f"{mins(total)} min ({by}) on {len(a['tasks'])} ticket(s); {merged} merged PR(s)"
-    out += (f"; {total / merged:.1f} min per merged PR (failed attempts included)" if merged
-            else "; no merged PR: minutes per merged PR not defined")
-    return out + (f"; merged not recorded on {unknown}" if unknown else "")
+    merged = [at for at, yes in a["merged"].items() if yes]
+    unknown = len(a["attempts"] - set(a["merged"]))
+    tickets = len({t for _, t in a["attempts"]})
+    out = f"{mins(total)} min ({by}) on {tickets} ticket(s), {len(a['attempts'])} attempt(s); {len(merged)} merged PR(s)"
+    if merged:
+        own = statistics.median(a["own"].get(at, 0.0) for at in merged)
+        out += (f"; mean {total / len(merged):.1f} min per merged PR (all touches, failed attempts included)"
+                f"; median {own:.1f} (each merged PR's own touches)")
+    else:
+        out += "; no merged PR: minutes per merged PR not defined"
+    return out + (f"; merged not recorded on {unknown} attempt(s)" if unknown else "")
 
 
 def print_human(o, tasks=None):
