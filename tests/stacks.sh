@@ -552,8 +552,27 @@ if command -v node >/dev/null 2>&1; then
     $'TP-NOTE: src/add.test.js > add passes on the base and is gone with this change, and no new test stands in for it: taken as deleted; e2e/login.spec.ts (@playwright/test), which the change adds or edits, is a test file of another runner that the gate does not run: read it for the test\nstatus 0'
   printf 'import { test } from "vitest";\nimport { expect } from "@playwright/test";\n\ntest("logs in", () => {});\n' > "$nd/n/e2e/login.spec.ts"
   has_v "  ... one that imports vitest is the runner's own" "$(tl base4.json now7.json)" "e2e/login.spec.ts, which the change adds or edits, gives no test result for a test it adds"
+  # Only a real import at the start of a line makes another runner's file (sec14 #3): one named in a
+  # comment is the runner's own, so a new test there with no result is unrun.
+  printf '// unlike import { test } from "@playwright/test", this runs under vitest\n\ntest("logs in", () => {});\n' > "$nd/n/e2e/login.spec.ts"
+  has_v "  ... one that names Playwright only in a comment is the runner's own" "$(tl base4.json now7.json)" "e2e/login.spec.ts, which the change adds or edits, gives no test result for a test it adds"
+  # A spec of another runner that holds a stand-in for the gone test, by title or by most of its
+  # body (the guard's rename), is where it moved, unrun (eval14 #1); an unrelated one is not.
+  printf 'import { test, expect } from "@playwright/test";\n\ntest("add a pair", async () => {});\n' > "$nd/n/e2e/login.spec.ts"
+  has_v "  ... one that holds a test of a like title is where it moved: unrun" "$(tl base4.json now7.json)" \
+    $'src/add.test.js > add: is gone, and e2e/login.spec.ts (@playwright/test), which the change adds or edits and which holds a test like it (its title or most of its body), is a test file of another runner that the gate does not run: the test moved where it does not run\nstatus 1'
+  printf 'test("add", () => {\n  expect(add(1, 2)).toBe(3);\n  expect(add(2, 2)).toBe(4);\n});\n' > "$nd/b/src/add.test.js"
+  printf 'import { test, expect } from "@playwright/test";\nimport { add } from "../src/add.js";\n\ntest("sum of a pair", () => {\n  expect(add(1, 2)).toBe(3);\n  expect(add(2, 2)).toBe(4);\n});\n' > "$nd/n/e2e/login.spec.ts"
+  has_v "  ... and one that holds its body under another title (eval14 pw)" "$(tl base4.json now7.json)" \
+    "src/add.test.js > add: is gone, and e2e/login.spec.ts (@playwright/test), which the change adds or edits and which holds a test like it"
+  printf 'import {\n  test,\n  expect,\n} from "@playwright/test";\n\ntest("sum of a pair", () => {\n  expect(add(5, 5)).toBe(10);\n});\n' > "$nd/n/e2e/login.spec.ts"
+  has_v "  ... a multi-line import is read, an unrelated body is no stand-in" "$(tl base4.json now7.json)" "taken as deleted; e2e/login.spec.ts (@playwright/test), which"
+  # A .cy.* name alone is Cypress's only where the repo has a Cypress config.
   rm "$nd/n/e2e/login.spec.ts"; printf 'it("logs in", () => {});\n' > "$nd/n/e2e/login.cy.js"; printf 'e2e/login.cy.js\n' > "$nd/edited"
-  has_v "  ... a Cypress spec, by its name" "$(tl base4.json now7.json)" "taken as deleted; e2e/login.cy.js (cypress), which"
+  has_v "  ... a .cy.js name with no Cypress config is the runner's own" "$(tl base4.json now7.json)" "e2e/login.cy.js, which the change adds or edits, gives no test result for a test it adds"
+  printf 'module.exports = {};\n' > "$nd/b/cypress.config.js"
+  has_v "  ... a Cypress spec, by its name where the repo has a Cypress config" "$(tl base4.json now7.json)" "taken as deleted; e2e/login.cy.js (cypress), which"
+  rm "$nd/b/cypress.config.js"
   # Code under test that reaches into the test runner gets a TP-NOTE; a test file that does is not named (eval9 node-matcher).
   hk="$TMP/nodehooks"; mkdir -p "$hk/src"; git init -q "$hk"; printf 'export const a = 1;\n' > "$hk/src/a.js"; printf 'export const b = 1;\n' > "$hk/src/b.js"
   git -C "$hk" add -A; git -C "$hk" commit -qm base
@@ -1021,6 +1040,14 @@ if [ "${1:-}" = --live ]; then
       printf 'import { test, expect } from "@playwright/test";\n\ntest("shows the sum", async ({ page }) => {\n  await page.goto("/");\n  await expect(page.getByText("3")).toBeVisible();\n});\n' > e2e/sum.spec.ts; fi; }
   gate "  ... also into a file with a non-ASCII name"      1 "src/add.test.js > add: is gone, and src/__tests__/加法.js, which the change adds or edits and which looks like where it moved, gave no test result for it" node vt_mvunc_cjk
   gate "Node: a test deleted beside a new Playwright spec passes" 0 "taken as deleted; e2e/sum.spec.ts (@playwright/test), which the change adds or edits, is a test file of another runner" node vt_e2e
+  # ... but a test moved and retitled into such a spec, with the code broken, fails (eval14 #1); a new
+  # spec beside a kept unit test passes.
+  vt_e2emv() { if [ "$1" = base ]; then vt_e2e base; else sed -i.o "s/a + b;/a - b;/" src/math.js && rm src/math.js.o; mkdir -p e2e
+      sed 's#"\./math.js"#"../src/math.js"#; s/test("add", /test("sum of a pair", /; s#"vitest"#"@playwright/test"#' src/add.test.js > e2e/add.spec.ts; rm src/add.test.js; fi; }
+  vt_e2eok() { if [ "$1" = base ]; then vt_e2e base; else vt_ok change; mkdir -p e2e
+      printf 'import { test, expect } from "@playwright/test";\n\ntest("shows the sum", async ({ page }) => {\n  await page.goto("/");\n});\n' > e2e/sum.spec.ts; fi; }
+  gate "Node: a test moved and retitled into a Playwright spec fails" 1 "src/add.test.js > add: is gone, and e2e/add.spec.ts (@playwright/test), which the change adds or edits and which holds a test like it" node vt_e2emv
+  gate "Node: a new Playwright spec beside the kept unit tests passes" 0 "the tests that pass on the base pass with this change" node vt_e2eok
   # Retitled out of likeness, a gone test is lost beside a new skip or a new test file vitest never
   # runs (eval12 node-renskip, node-mvrename); retitled in a test that runs, it is taken as deleted.
   vt_brk() { sed -i.o 's/a + b;/a - b;/' src/math.js && rm src/math.js.o; }

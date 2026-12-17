@@ -50,9 +50,10 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
   relabel tests, and the Vitest or Jest settings that choose test files (`include`, `exclude`, `roots`,
   `testMatch`... in a vite, vitest or jest config or package.json); `importorskip`
   outside a new test file; build constraints on existing Go tests; an existing test made to return
-  first; a TestMain that no longer runs the tests or exits 0 after `m.Run()`; a formatter or linter
+  first; an existing JS test put under a new condition (`if`, `else`, `switch`, `?`, `&&`, a
+  `describe.skipIf`/`runIf` or a `{ skip }` option around it) or given a `ctx.skip()`/`this.skip()`/`t.skip()`; a TestMain that no longer runs the tests or exits 0 after `m.Run()`; a formatter or linter
   ignore added for a file the change edits. `guard_warnings` names the rest for the PR:
-  conditional skips in new tests, moved, renamed or changed test lines, TestMain, conftest and other
+  conditional skips in new tests or blocks, moved, renamed or changed test lines, TestMain, conftest and other
   test setup, test helpers, changed expected output (golden, snapshot, test data), formatter and
   linter settings (`.prettierignore`, `[tool.ruff]` and the like), lockfiles, dev-tool files that run
   commands on a reviewer's machine, coding-agent settings and instructions (`.mcp.json`, a nested
