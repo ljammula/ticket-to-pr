@@ -471,5 +471,43 @@ hasnt "run.sh: no log is printed raw (cat ... >&2)" "$(grep -nE 'cat "\$run/[A-Z
 # shellcheck disable=SC2016
 hasnt "run.sh: the run start does not check backlog/plans" "$(grep -n 'plan_dest_ok "\$repo' "$ROOT/local/run.sh")" "OLD_PLANS"
 
+# --- review 13: doctor names draft-blind pull_request workflows, update's notes, odd MAKE_TARGETS ------
+dw="$TMP/dw"; git init -q "$dw"; mkdir -p "$dw/.github/workflows"; touch "$dw/go.mod"
+# ops13's c2: push to main only, pull_request with secrets in env and no draft check.
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+printf 'on:\n  push:\n    branches: [main]\n  pull_request:\njobs:\n  test:\n    env:\n      API_KEY: ${{ secrets.API_KEY }}\n    steps:\n      - run: make test\n' > "$dw/.github/workflows/ci.yml"
+git -C "$dw" add -A; git -C "$dw" commit -qm wf
+out="$(doctor_workflows "$dw" 2>&1)"
+has   "doctor: a pull_request workflow with no draft check is named" "$out" "ci.yml runs on pull_request and no job checks for drafts"
+hasnt "  not called clear" "$out" "no workflow runs"
+has   "  the fix names the draft check" "$out" "if: github.event.pull_request.draft == false"
+has   "push_warnings names it too (as --gate-only prints it)" "$(push_warnings "$dw")" "ci.yml runs on pull_request"
+sed -i.bak 's/^  test:$/  test:\n    if: github.event.pull_request.draft == false/' "$dw/.github/workflows/ci.yml"; rm -f "$dw/.github/workflows/ci.yml.bak"
+git -C "$dw" commit -qam draft
+has   "doctor: with the draft check, clear" "$(doctor_workflows "$dw" 2>&1)" "no workflow runs a ticket's code before a person reads it"
+# A name that would rewrite the terminal reaches it plain.
+printf 'on: push\n' > "$dw/.github/workflows/$(printf 'x\033[2Jy').yml"; git -C "$dw" add -A; git -C "$dw" commit -qm esc
+check "doctor: a workflow name with an escape: shown without it" "$(doctor_workflows "$dw" 2>&1 | grep -c "$(printf '\033')")" 0
+# update's notes reach doctor: an edited old claude.yml, and a kit with no git history.
+printf 'check:\n\ttrue\n' > "$dw/Makefile"; "$ROOT/install.sh" --local --commit --review none "$dw" >/dev/null 2>&1
+grep -v "ticket-to-pr'" "$ROOT/template/.github/workflows/claude.yml" > "$dw/.github/workflows/claude.yml"
+git -C "$dw" add -A; git -C "$dw" commit -qm kit
+out="$(DOC_FAIL=0; doctor_repo "$dw" 2>&1)"
+has   "doctor: update's old line is shown" "$out" ".github/workflows/claude.yml (runs @claude on draft PRs"
+nk="$TMP/nokit"; mkdir -p "$nk/local"; cp -R "$ROOT/install.sh" "$ROOT/template" "$ROOT/stacks" "$nk/"
+out="$(HERE="$nk/local"; DOC_FAIL=0; doctor_repo "$dw" 2>&1)"
+has   "doctor: a kit that is not a git checkout says so" "$out" "this kit is not a git checkout"
+sk="$TMP/skit"; cp -R "$nk" "$sk"; git -C "$sk" init -q; git -C "$sk" add -A; git -C "$sk" commit -qm a
+git -C "$sk" commit -q --allow-empty -m b; git clone -q --depth 1 "file://$sk" "$TMP/skit2" 2>/dev/null
+out="$(HERE="$TMP/skit2/local"; DOC_FAIL=0; doctor_repo "$dw" 2>&1)"
+has   "doctor: a shallow kit says history matching needs a full clone" "$out" "fetch --unshallow"
+# A MAKE_TARGETS with shell or escapes in it: named, never echoed.
+sed -i.bak "s|^MAKE_TARGETS=.*|MAKE_TARGETS=\"check'\$(touch $TMP/pwned)'$(printf '\033')[2J\"|" "$dw/scripts/check.sh"; rm -f "$dw/scripts/check.sh.bak"
+git -C "$dw" commit -qam mk
+out="$(DOC_FAIL=0; doctor_repo "$dw" 2>&1)"
+has   "doctor: an odd MAKE_TARGETS is named" "$out" "MAKE_TARGETS holds characters other than target names"
+hasnt "  never echoed" "$out" "touch $TMP/pwned"
+check "  no escape reaches the terminal" "$(grep -c "$(printf '\033')" <<<"$out")" 0
+
 echo; echo "$fails failed"
 [ "$fails" = 0 ]

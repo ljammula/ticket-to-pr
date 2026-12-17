@@ -59,8 +59,9 @@ It never overwrites a file that exists. It:
   with, so uninstall keeps one whose `MAKE_TARGETS` you edited. Installing again over an unedited gate from an
   older kit brings it up to date (as `update` does); anything else that exists is kept.
 
-The runner (and the Actions path) opens its PRs as drafts, for a person to mark ready after reading the change:
-make the repo's CI jobs that hold secrets or run the change's code on the open network skip drafts
+The runner (and the Actions path) opens its PRs as drafts, for a person to mark ready after reading the change.
+A draft holds back only the jobs that check for drafts: GitHub runs any other `pull_request` job on it. Make
+the repo's CI jobs that hold secrets or run the change's code on the open network skip drafts
 (`if: github.event.pull_request.draft == false`, with `ready_for_review` among the `pull_request` types; see
 [local/README.md](local/README.md#ci-and-drafts)). The kit's `ci.yml` gate and `claude-review.yml` already do, and
 its `claude.yml` (`@claude` fixes, which can push with the repo's secrets) runs on neither a draft nor a comment
@@ -69,12 +70,15 @@ names an older `claude.yml` that still does, and replaces it where you never edi
 `TP_PR_READY=1` (on Actions, the repo variable `TP_PR_READY`) opens them ready instead: only for a repo whose CI
 holds no secrets and runs nothing on the open network.
 
-A draft holds back only `pull_request` jobs. A workflow with `on: push` (or `on: [push, pull_request]`) and no
+A draft holds back nothing that runs on a push. A workflow with `on: push` (or `on: [push, pull_request]`) and no
 branch filter runs as soon as the runner pushes a ticket's `ticket/...` branch, before any PR, with the repo's
-secrets: give each such trigger `branches: [main]` (or `branches-ignore: ['ticket/**']`). `ticket-to-pr doctor`
-lists the workflows on the default branch whose push trigger lets `ticket/**` through, and those it cannot read
-for sure (a flow mapping such as `on: {push: ...}`): check those by hand. `--gate-only` (step 3) warns of them too.
-The kit's own workflows already filter their push triggers.
+secrets: give each such trigger `branches: [main]` (or `branches-ignore: ['ticket/**']`); `on: create` runs then
+too. `ticket-to-pr doctor` lists the workflows on the default branch whose push trigger lets `ticket/**` through,
+those on `pull_request` that never mention `pull_request.draft` (and `pull_request_target` ones that check out the
+PR's head), and those it cannot read for sure (a flow mapping such as `on: {push: ...}`): check those by hand.
+Its reading is loose (one draft check anywhere in a file passes the file), so read each job that holds secrets.
+`--gate-only` (step 3) warns of them too. The kit's own workflows already filter their push triggers and check
+for drafts.
 
 ## 2. Make `scripts/check.sh` the repo's real gate
 
@@ -233,14 +237,17 @@ shows what the kit's current gate has: port what you want by hand; `update` neve
 gate reaches tickets once merged: `doctor` says when the default branch's differs from your checkout's. For
 `stale` or `missing`: run `update`, review the diff, open a PR (a local kit has nothing to commit). `differs` on
 `.golangci.yml` or `.claude/settings.json` is information: the repo tunes those; compare by hand when you want
-the kit's changes.
+the kit's changes. Matching older versions needs the kit's history: a kit copied without git, or a shallow clone
+(`git -C ~/.ticket-to-pr fetch --unshallow`), may read an unedited older file as edited, and `update` and
+`doctor` say so.
 
 On Actions, workflows update through the `@v2` tag. A repo on `@v1` changes `@v1` to `@v2` in
 `.github/workflows/ticket.yml` and copies the `agent` and `model` inputs from [the
 template](template/.github/workflows/ticket.yml).
 
 **Uninstall from a repo:** `ticket-to-pr uninstall --check`, then `ticket-to-pr uninstall` (or
-`~/.ticket-to-pr/install.sh --uninstall [--check] <repo>`). It removes the unedited files the kit added, its
+`~/.ticket-to-pr/install.sh --uninstall [--check] <repo>`). It removes the unedited files the kit added (as this
+kit version or an older one in its history wrote them), its
 `AGENTS.md` block (and the file if only the stub is left), a one-line `CLAUDE.md`, its `.gitignore` lines and
 pre-push hook. Edited files stay and are listed, as do tickets, plans and `.ticket-to-pr/` settings. Nothing is
 committed: review the diff, open a PR.

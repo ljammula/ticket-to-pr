@@ -229,12 +229,27 @@ gate_state() {
 }
 
 # gate_diff <check.sh>: after gate_state, one command that shows how it differs from the kit's gate.
+# Pasted into a shell: paths go through %q, and targets only when they are what install.sh writes.
 gate_diff() {
+  local t gs
+  t="$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$1" | head -1)"; gs="$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$1" | head -1)"
   case "$G_KIND" in
-    make) printf "sed -e 's|@TARGETS@|%s|' -e 's|@STACK@|%s|' %s | diff -u %s -" \
-            "$(sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' "$1" | head -1)" "$(sed -n 's/^STACK="\([^"]*\)".*/\1/p' "$1" | head -1)" "$here/stacks/make/check.sh" "$1" ;;
-    go|python|node) printf 'diff -u %s %s' "$1" "$here/stacks/$G_KIND/check.sh" ;;
+    make) case "$t$gs" in
+            *[!A-Za-z0-9_./\ -]*) printf 'diff -u %q %q' "$here/stacks/make/check.sh" "$1" ;;
+            *) printf "sed -e 's|@TARGETS@|%s|' -e 's|@STACK@|%s|' %q | diff -u %q -" "$t" "$gs" "$here/stacks/make/check.sh" "$1" ;;
+          esac ;;
+    go|python|node) printf 'diff -u %q %q' "$1" "$here/stacks/$G_KIND/check.sh" ;;
   esac
+}
+
+# hist_note: why an unedited file from an older kit may not be recognised (it is matched against the
+# kit's git history), or nothing when the kit has its whole history.
+hist_note() {
+  if ! git -C "$here" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "          (this kit is not a git checkout: an unedited file from an older kit is not recognised; get the kit with git clone)"
+  elif [ "$(git -C "$here" rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+    printf '          (this kit is a shallow clone: an unedited file from an older kit may not be recognised; matching needs its history: git -C %q fetch --unshallow)\n' "$here"
+  fi
 }
 
 # make_files <repo> <makefile>: it and the files it includes (include, -include, sinclude), a few
@@ -303,6 +318,7 @@ if [ "$update" = 1 ]; then
   else
     echo "differs   AGENTS.md (no ticket-to-pr block markers; update its ticket section by hand)"
   fi
+  noted=""     # hist_note said once
   st="$stack"   # detect_stack exits on a mixed repo: then no stack to compare an edited gate with
   [ -n "$st" ] || st="$(detect_stack 2>/dev/null)" || st=""
   # The gate: one install.sh wrote and nobody edited (a past version of the kit's, a make gate with
@@ -316,7 +332,7 @@ if [ "$update" = 1 ]; then
     *) if [ -n "$G_CUR" ]; then
          echo "edited    scripts/check.sh (edited, behind the kit: update leaves it; see what the kit's gate has that it lacks: $(gate_diff "$(cd "$dest/scripts" && pwd)/check.sh"))"
        else echo "edited    scripts/check.sh (not a kit gate: update leaves it)"; fi
-       git -C "$here" rev-parse --git-dir >/dev/null 2>&1 || echo "          (this kit is not a git checkout: an unedited gate from an older kit is not recognised)" ;;
+       noted=1; hist_note ;;
   esac
   # Other files each repo tunes: compare with the template, and only report.
   for rel in .golangci.yml .claude/settings.json; do
@@ -341,7 +357,8 @@ if [ "$update" = 1 ]; then
       echo "old       $rel (no model input; copy the agent options and model from template/$rel by hand)"
     elif [ "$rel" = .github/workflows/claude.yml ] && ! grep -qF "'<!-- ticket-to-pr'" "$w"; then
       echo "old       $rel (runs @claude on draft PRs and on the runner's own comments, with the repo's secrets; copy its ready job from template/$rel by hand)"
-    fi
+    else continue; fi
+    [ -n "$noted" ] || { noted=1; hist_note; }
   done
   if [ "$check" = 1 ]; then
     if [ "$changed" = 1 ]; then echo; echo "Stale: run install.sh --update $target, then review and open a PR."; exit 1; fi
@@ -397,8 +414,24 @@ if [ "$uninstall" = 1 ]; then
     done
     echo "kept      $rel (not the kit's copy: yours, or edited since install; remove it by hand if you want)"; kept=1
   }
+  # kit_was <rel>: the kit's copies of a template file, from every version in the kit's history (an
+  # unedited install from an older kit goes too), in $gen/was/, rendered for --docs as tpl is.
+  kit_was() {
+    local rel="$1" trel="$1" c b n=0
+    case "$rel" in "$docs"/*) trel="docs/${rel#"$docs"/}" ;; esac
+    rm -rf "$gen/was"; mkdir -p "$gen/was"
+    while read -r c b; do
+      [ -n "$b" ] || continue
+      n=$((n + 1)); git -C "$here" cat-file blob "$b" > "$gen/was/$n"
+      [ "$docs" = docs ] || sed -i.bak -e "s#docs/engineering-standards\.md#$docs/engineering-standards.md#g" -e "s#docs/design-guide#$docs/design-guide#g" "$gen/was/$n"
+      echo "$gen/was/$n"
+    done < <(gate_versions "template/$trel")
+  }
   # The template's files (workflow stubs, skills, standards, backlog template, settings, lint config).
-  while read -r rel; do drop "$rel" "$tpl/$rel"; done < <(cd "$tpl" && find . -type f ! -name AGENTS-ticket-section.md | sed 's#^\./##' | sort)
+  while read -r rel; do
+    was=(); while IFS= read -r w; do was+=("$w"); done < <(kit_was "$rel")
+    drop "$rel" "$tpl/$rel" ${was[@]+"${was[@]}"}
+  done < <(cd "$tpl" && find . -type f ! -name AGENTS-ticket-section.md | sed 's#^\./##' | sort)
   # The gate: a stack's, or a make gate as install.sh wrote it, of this kit version or an older one.
   if [ -f "$dest/scripts/check.sh" ]; then
     gate_state "$dest/scripts/check.sh" ""

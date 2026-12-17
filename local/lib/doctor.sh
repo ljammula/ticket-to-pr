@@ -227,7 +227,7 @@ doctor_repo() {
     fi
   fi
   # The kit's files against this kit version (update works on them).
-  out="$("${HERE%/local}/install.sh" --update --check "$repo" 2>&1)" || true   # exits 1 when stale
+  out="$("${HERE%/local}/install.sh" --update --check "$repo" 2>&1 | term_text)" || true   # exits 1 when stale
   if printf '%s\n' "$out" | grep -qE '^(missing|stale) '; then
     warn "kit files are out of date: $(printf '%s\n' "$out" | grep -E '^(missing|stale) ' | awk '{ f = ($2 == ".gitignore" || $2 == "exclude") ? "ignore lines" : $2; if (!seen[f]++) print f }' | paste -sd, - | sed 's/,/, /g')"
     # An unedited gate from an older kit: tickets are judged by it until update replaces it.
@@ -238,8 +238,12 @@ doctor_repo() {
   else good "kit files are current"; fi
   # An edited gate: update leaves it, so it misses the kit's later gate fixes.
   printf '%s\n' "$out" | sed -n 's/^edited    scripts\/check\.sh (\(.*\))$/\1/p' | while IFS= read -r l; do
-    warn "scripts/check.sh is ${l%%: update leaves it*}: update leaves it"; [ "${l#*: see what}" = "$l" ] || hint "see what${l#*: see what}"
+    warn "scripts/check.sh is ${l%%: update leaves it*}: update leaves it"; [ "${l#*; see what}" = "$l" ] || hint "see what${l#*; see what}"
   done
+  # Workflows an older kit wrote and you edited, which lack what the kit's now have.
+  printf '%s\n' "$out" | sed -n 's/^old       //p' | while IFS= read -r l; do warn "$l"; done
+  # Why an unedited file from an older kit may read as edited: update cannot see the kit's history.
+  printf '%s\n' "$out" | sed -n 's/^ *(\(this kit is .*\))$/\1/p' | head -1 | while IFS= read -r l; do warn "$l"; done
   # A committed gate reaches tickets once merged: the default branch's is the one they get.
   if [ "${gate_src#git:}" != "$gate_src" ] && [ -f "$repo/scripts/check.sh" ] \
      && ! git -C "$repo" show "${gate_src#git:}:scripts/check.sh" 2>/dev/null | cmp -s - "$repo/scripts/check.sh"; then
@@ -251,7 +255,9 @@ doctor_repo() {
     git:*) gt="$(git -C "$repo" show "${gate_src#git:}:scripts/check.sh" 2>/dev/null)" ;;
     *) gt="$(cat "$gate_src")" ;;
   esac
-  gt="$(printf '%s\n' "$gt" | sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p')"
+  gt="$(printf '%s\n' "$gt" | sed -n 's/^MAKE_TARGETS="\(.*\)"$/\1/p' | head -1)"
+  case "$gt" in *[!A-Za-z0-9_./\ -]*)   # not what install.sh writes (gate_state): not echoed
+    warn "the gate's MAKE_TARGETS holds characters other than target names: read it in scripts/check.sh"; return 0 ;; esac
   if [ -n "$gt" ]; then
     case " $gt " in
       *" check "*|*" lint "*) good "gate runs make $gt" ;;
@@ -263,8 +269,10 @@ doctor_repo() {
 }
 
 # push_trigger: reads one workflow file on stdin and prints "all" when a push to a ticket's branch
-# (ticket/...) runs it, "unclear" when this simple line reading cannot tell, else "clear". Branch
-# filter patterns as GitHub reads them: ** anything, * no slash, ? one character, ! negates.
+# (ticket/...) runs it, "create" when only on: create does (the push creates the branch), "unclear"
+# when this simple line reading cannot tell (no on: found, a flow list or mapping split over lines),
+# else "clear". Branch filter patterns as GitHub reads them: ** anything, * no slash, ? one
+# character, ! negates.
 push_trigger() {
   awk '
     BEGIN { q = sprintf("%c", 39) }
@@ -277,21 +285,24 @@ push_trigger() {
     }
     function add(key, v,   i, n, parts) {
       v = trim(v); if (v == "") return
+      if (v ~ /^\[/ && v !~ /\]$/) { unclear = 1; return }   # a flow list split over lines
       if (v ~ /^\[/) { gsub(/^\[|\]$/, "", v); n = split(v, parts, ","); for (i = 1; i <= n; i++) if (unq(parts[i]) != "") pat[key, ++np[key]] = unq(parts[i]); return }
       pat[key, ++np[key]] = unq(v)
     }
     { line = $0; sub(/\r$/, "", line)
       if (line ~ /^[ \t]*#/ || line ~ /^[ \t]*$/) next
       sub(/[ \t]+#.*$/, "", line) }
+    inon && evi <= 0 && line ~ /^-[ \t]/ { k = unq(substr(line, 3)); if (k == "push") haspush = 2; if (k == "create") create = 1; next }   # on: as a list at column 0
     # The top-level on: key.
     ind(line) == 0 {
       inon = 0; inpush = 0
       if (line ~ ("^(\"on\"|" q "on" q "|on|true)[ \t]*:")) {
         found = 1; v = line; sub(/^[^:]*:/, "", v); v = trim(v)
         if (v == "") { inon = 1; evi = -1; next }
-        if (v ~ /^\[/) { gsub(/[\[\]"]/, " ", v); gsub(q, " ", v); state = ((" " v " ") ~ /[ ,]push[ ,]/) ? "all" : "clear"; next }
-        if (v ~ /^\{/) { state = (v ~ /push/) ? "unclear" : "clear"; next }
-        state = (unq(v) == "push") ? "all" : "clear"; next
+        if (v ~ /^[\[{]/ && v !~ /[\]}]$/) { state = "unclear"; next }   # split over lines
+        if (v ~ /^\[/) { gsub(/[\[\]"]/, " ", v); gsub(q, " ", v); v = " " v " "; state = (v ~ /[ ,]push[ ,]/) ? "all" : (v ~ /[ ,]create[ ,]/) ? "create" : "clear"; next }
+        if (v ~ /^\{/) { state = (v ~ /push|create/) ? "unclear" : "clear"; next }
+        state = (unq(v) == "push") ? "all" : (unq(v) == "create") ? "create" : "clear"; next
       }
       next
     }
@@ -300,8 +311,9 @@ push_trigger() {
       if (evi < 0) evi = i
       if (i == evi) {   # an event
         inpush = 0
-        if (t ~ /^- /) { if (unq(substr(t, 3)) == "push") haspush = 2; next }   # on: as a list
+        if (t ~ /^- /) { k = unq(substr(t, 3)); if (k == "push") haspush = 2; if (k == "create") create = 1; next }   # on: as a list
         k = t; sub(/[ \t]*:.*$/, "", k)
+        if (unq(k) == "create" && t ~ /:/) create = 1   # create takes no filter: any new branch
         if (unq(k) == "push" && t ~ /:/) {
           v = t; sub(/^[^:]*:/, "", v); v = trim(v); haspush = 1
           if (v == "") { inpush = 1; pki = -1; cur = "" }
@@ -321,33 +333,90 @@ push_trigger() {
     }
     END {
       if (state != "") { print state; exit }
-      if (!found) { print "clear"; exit }
-      if (!haspush) { print "clear"; exit }
+      if (!found) { print "unclear"; exit }   # GitHub needs on:, so one this reading missed
+      if (!haspush) { print (create ? "create" : "clear"); exit }
       if (unclear) { print "unclear"; exit }
       if (haspush == 2) { print "all"; exit }   # push: with nothing under it, or on: as a list naming push
       if (has["branches"]) {
         inc = 0; for (k = 1; k <= np["branches"]; k++) { p = pat["branches", k]; if (p ~ /^!/) { if (hits(substr(p, 2))) inc = 0 } else if (hits(p)) inc = 1 }
-        print (inc ? "all" : "clear"); exit
+        print (inc ? "all" : create ? "create" : "clear"); exit
       }
       if (has["branches-ignore"]) {
         ex = 0; for (k = 1; k <= np["branches-ignore"]; k++) if (hits(pat["branches-ignore", k])) ex = 1
-        print (ex ? "clear" : "all"); exit
+        print (!ex ? "all" : create ? "create" : "clear"); exit
       }
-      if (has["tags"] || has["tags-ignore"]) { print "clear"; exit }   # tags only: no branch push runs it
+      if (has["tags"] || has["tags-ignore"]) { print (create ? "create" : "clear"); exit }   # tags only: no branch push runs it
       print "all"
     }
   '
 }
 
-# push_workflows <repo> <rev>: the workflows at <rev> that a push to a ticket's branch runs, "<path>
-# all", or "<path> unclear" where the trigger is written in a way this simple reading does not follow.
-# A draft PR holds back only pull_request jobs: on: push with no branches/branches-ignore filter that
-# leaves out ticket/** runs the agent's code with the repo's secrets as soon as the branch is pushed.
+# pr_trigger: reads one workflow file on stdin and prints pull_request and pull_request_target, one a
+# line, for each of them that a draft PR's events run: each unless its types: are only closed or
+# ready_for_review (a person marks a draft ready). A flow mapping is read as running on drafts.
+pr_trigger() {
+  awk '
+    BEGIN { q = sprintf("%c", 39) }
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function unq(s) { s = trim(s); if (s ~ /^".*"$/ || s ~ ("^" q ".*" q "$")) s = substr(s, 2, length(s) - 2); return s }
+    function ev(e) { return e == "pull_request" || e == "pull_request_target" }
+    function words(v, e,   n, i, w) { gsub(/[\[\]{}:,"]/, " ", v); gsub(q, " ", v); n = split(v, w, " "); for (i = 1; i <= n; i++) if (e == "") { if (ev(w[i])) on[w[i]] = 1 } else typ[e, w[i]] = 1 }
+    { line = $0; sub(/\r$/, "", line)
+      if (line ~ /^[ \t]*#/ || line ~ /^[ \t]*$/) next
+      sub(/[ \t]+#.*$/, "", line) }
+    inon && evi <= 0 && line ~ /^-[ \t]/ { e = unq(substr(line, 3)); if (ev(e)) on[e] = 1; next }   # on: as a list at column 0
+    ind(line) == 0 {
+      inon = 0; cur = ""
+      if (line ~ ("^(\"on\"|" q "on" q "|on|true)[ \t]*:")) { v = line; sub(/^[^:]*:/, "", v); v = trim(v); if (v == "") { inon = 1; evi = -1 } else words(v, "") }
+      next
+    }
+    inon {
+      i = ind(line); t = trim(line)
+      if (evi < 0) evi = i
+      if (i == evi) {
+        cur = ""
+        if (t ~ /^- /) { if (ev(unq(substr(t, 3)))) on[unq(substr(t, 3))] = 1; next }
+        k = t; sub(/[ \t]*:.*$/, "", k); k = unq(k)
+        if (ev(k)) { on[k] = 1; v = t; sub(/^[^:]*:/, "", v); if (trim(v) == "") { cur = k; ki = -1 } }
+        next
+      }
+      if (cur == "") next
+      if (ki < 0) ki = i
+      if (intypes && t ~ /^- /) { words(substr(t, 3), cur); next }   # a block list, at the key indent or deeper
+      if (i == ki) { intypes = (t ~ /^types[ \t]*:/); if (intypes) { v = t; sub(/^[^:]*:/, "", v); hast[cur] = 1; words(v, cur) } }
+    }
+    END {
+      for (e in on) {
+        if (hast[e]) { other = 0; for (k in typ) { split(k, kk, SUBSEP); if (kk[1] == e && kk[2] != "closed" && kk[2] != "ready_for_review") other = 1 }; if (!other) continue }
+        print e
+      }
+    }
+  '
+}
+
+# push_workflows <repo> <rev>: the workflows at <rev> that run a ticket's code before a person has read
+# it, "<how> <path>" a line: how is all (a push to any branch runs it), create (on: create), unclear
+# (a trigger this simple reading does not follow, or an empty or unreadable file), pr (on:
+# pull_request with no draft check anywhere in the file), prt-head (on: pull_request_target, no draft
+# check, and it checks out the PR's head). The draft check is read loosely: the file mentions
+# pull_request.draft or draft == false, as the kit's own workflows do.
 push_workflows() {
-  local f how
-  git -C "$1" ls-tree --name-only "$2" -- .github/workflows/ 2>/dev/null | grep -E '\.ya?ml$' | while IFS= read -r f; do
-    how="$(git -C "$1" show "$2:$f" 2>/dev/null | push_trigger)" || how=unclear
-    case "$how" in all|unclear) echo "$f $how" ;; esac
+  local f how body e
+  # -z: a name with non-ASCII or odd characters comes as it is, not quoted (then unreadable).
+  git -C "$1" ls-tree -z --name-only "$2" -- .github/workflows/ 2>/dev/null | while IFS= read -r -d '' f; do
+    case "$f" in *.yml|*.yaml) ;; *) continue ;; esac
+    body="$(git -C "$1" show "$2:$f" 2>/dev/null)" || body=""
+    f="${f//$'\n'/?}"   # one line each
+    if [ -z "$body" ]; then echo "unclear $f"; continue; fi
+    how="$(printf '%s\n' "$body" | push_trigger)" || how=unclear
+    case "$how" in all|create|unclear) echo "$how $f" ;; esac
+    ! grep -qE 'pull_request\.draft|draft[[:space:]]*==[[:space:]]*false' <<<"$body" || continue
+    for e in $(printf '%s\n' "$body" | pr_trigger); do
+      if [ "$e" = pull_request ]; then echo "pr $f"
+      # pull_request_target runs the default branch's workflow: the change's code only once checked out.
+      elif grep -qE 'pull_request\.head\.(sha|ref)|github\.head_ref|refs/pull/|gh pr checkout' <<<"$body"; then echo "prt-head $f"; fi
+    done
   done
 }
 
@@ -356,20 +425,25 @@ push_warnings() {
   local rev f how
   rev="origin/$(base_branch "$1" 2>/dev/null)"
   git -C "$1" rev-parse -q --verify "$rev^{commit}" >/dev/null 2>&1 || rev=HEAD
-  push_workflows "$1" "$rev" | while read -r f how; do
-    if [ "$how" = all ]; then echo "$f runs on a push to any branch: a ticket's branch runs it, with the repo's secrets, before anyone reads the change (a draft PR holds back only pull_request jobs)"
-    else echo "$f: cannot tell which branches its push trigger takes: check that it leaves out ticket/**"; fi
+  push_workflows "$1" "$rev" | while read -r how f; do
+    case "$how" in
+      all) echo "$f runs on a push to any branch: a ticket's branch runs it, with the repo's secrets, before anyone reads the change (a draft PR holds back only jobs that check for drafts)" ;;
+      create) echo "$f runs on: create, so pushing a ticket's new branch runs it, with the repo's secrets, before anyone reads the change: drop create, or have its jobs check if: github.ref_type == 'tag'" ;;
+      pr) echo "$f runs on pull_request and no job checks for drafts: a ticket's draft PR runs it, with the repo's secrets, before anyone reads the change (a draft holds back only jobs that check for drafts)" ;;
+      prt-head) echo "$f runs on pull_request_target and checks out the PR's head with no draft check: the agent's code runs with the repo's secrets and a token that can write as soon as the draft PR opens" ;;
+      *) echo "$f: cannot tell which branches its push trigger takes, or the file reads as empty: check that it leaves out ticket/** and checks for drafts" ;;
+    esac
   done
 }
 
 # The fix for what push_warnings names, said once after its lines (doctor, --gate-only).
-PUSH_FIX="under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); see INSTALL.md, step 1 (drafts)"
+PUSH_FIX="under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); in a pull_request or pull_request_target workflow, give each job if: github.event.pull_request.draft == false; see INSTALL.md, step 1 (drafts)"
 
 # doctor_workflows <repo>: push_warnings, with the fix.
 doctor_workflows() {
   local l n=0
-  while IFS= read -r l; do warn "$l"; n=$((n + 1)); done < <(push_warnings "$1")
-  if [ "$n" = 0 ]; then good "no workflow runs on a push to a ticket's branch"
+  while IFS= read -r l; do warn "$l"; n=$((n + 1)); done < <(push_warnings "$1" | term_text)
+  if [ "$n" = 0 ]; then good "no workflow runs a ticket's code before a person reads it (on a push to its branch, or on its draft PR)"
   else hint "$PUSH_FIX"; fi
 }
 
