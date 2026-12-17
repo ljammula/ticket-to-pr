@@ -147,6 +147,10 @@ doctor_services() {
   for f in compose.yml env; do
     if git -C "$repo" cat-file -e "$base:.ticket-to-pr/$f" 2>/dev/null; then
       good ".ticket-to-pr/$f: runs read it from $base"; [ "$f" != compose.yml ] || have=1
+      if [ -f "$repo/.ticket-to-pr/$f" ] && ! git -C "$repo" show "$base:.ticket-to-pr/$f" | cmp -s - "$repo/.ticket-to-pr/$f"; then
+        warn ".ticket-to-pr/$f here differs from $base: runs ignore your edits until they are merged"
+        hint "try them first: ticket-to-pr --gate-only reads the working tree"
+      fi
     elif [ -f "$repo/.ticket-to-pr/$f" ] && [ -n "$kit" ]; then
       good ".ticket-to-pr/$f: runs read this checkout's copy"; [ "$f" != compose.yml ] || have=1
     elif [ -f "$repo/.ticket-to-pr/$f" ]; then

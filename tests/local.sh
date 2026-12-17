@@ -320,6 +320,10 @@ git -C "$dr" add .ticket-to-pr/compose.yml; git -C "$dr" commit -q -m services; 
 out="$(doctor_repo "$dr")"
 has   "doctor: a merged compose.yml is read from the default branch" "$out" "✅ .ticket-to-pr/compose.yml: runs read it from origin/main"
 case "$out" in *"is here but"*) fail "doctor: no warning once the box has services" ;; *) ok "doctor: no warning once the box has services" ;; esac
+case "$out" in *"differs from"*) fail "doctor: no warning for a merged compose.yml left as it is" ;; *) ok "doctor: no warning for a merged compose.yml left as it is" ;; esac
+echo 'services: {db: {image: postgres}}' > "$dr/.ticket-to-pr/compose.yml"
+has   "doctor: local edits to a merged compose.yml are named as ignored" "$(doctor_repo "$dr")" "⚠️  .ticket-to-pr/compose.yml here differs from origin/main: runs ignore your edits until they are merged"
+git -C "$dr" checkout -q -- .ticket-to-pr/compose.yml
 git -C "$dr" rm -q .ticket-to-pr/compose.yml; git -C "$dr" commit -q -m unservices; git -C "$dr" push -q origin main
 rm -rf "$dr/docker-compose.yml" "$dr/.ticket-to-pr"
 sh93="$TMP/sh93"; mkdir -p "$sh93/work"
