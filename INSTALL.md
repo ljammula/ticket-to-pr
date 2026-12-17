@@ -114,7 +114,7 @@ their own terminal with `gh secret set NAME -R <owner>/<repo>`:
 | `CLAUDE_CODE_OAUTH_TOKEN` | always | from `claude setup-token` |
 | `TICKET_BOT_TOKEN` | always | a token that can push and open PRs on this repo |
 | `CODEX_AUTH_JSON` or `OPENAI_API_KEY` | Codex | `gh secret set CODEX_AUTH_JSON -R <owner>/<repo> < ~/.codex/auth.json`; again after `codex login` refreshes |
-| `COPILOT_GITHUB_TOKEN` | Copilot | fine-grained, only **Copilot Requests**, repository access "Public repositories" (steps: top of `local/agents/copilot.sh`) |
+| `COPILOT_GITHUB_TOKEN` | Copilot | fine-grained, only **Copilot Requests**, repository access "Public repositories" (steps: top of `local/agents/copilot.sh`). The GitHub App sign-in is for the local runner only: its tokens last 8 hours |
 
 Require the checks `gate` and `secret-scan` in branch protection (step 7).
 

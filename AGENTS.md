@@ -7,7 +7,7 @@ you have before you read further.
 
 Follow [`INSTALL.md`](INSTALL.md) step by step; it is written for you. Open a PR on the target
 repo and do not merge it. Never handle tokens: signing in (`claude setup-token`, `codex login`,
-`gh secret set`, `security add-generic-password`) is the person's job, in their own terminal.
+`ticket-to-pr login`, `gh secret set`, `security add-generic-password`) is the person's job, in their own terminal.
 
 ## Job 2: change the kit itself
 

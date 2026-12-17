@@ -33,10 +33,11 @@ ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, 
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
 ticket-to-pr --gate-only                 # just the gate
 ticket-to-pr prune --days 30 [--check]   # remove run folders older than 30 days
+ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App, not a token (agents/copilot.sh)
 ```
 
 A ticket is its id or its file: markdown with `status: ready`. `ticket-to-pr doctor` checks the Mac and the repo
-and changes nothing. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
+and changes nothing, except renewing a Copilot app sign-in that has expired. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
 
 | Option | What it does |
 |---|---|

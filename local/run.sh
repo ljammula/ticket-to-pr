@@ -8,6 +8,8 @@
 #   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (working tree as it is, compose services up); for installs
 #   ticket-to-pr doctor                    is this Mac and this repo ready? changes nothing
+#   ticket-to-pr login --agent <name> ...  sign an agent in, for one that has no login of its own
+#                                          (copilot: local/agents/copilot.sh)
 #   ticket-to-pr prune --days N [--check] remove run folders older than N days (--check: only list)
 #   ticket-to-pr update [--check]          update the kit, then this repo's kit files (install.sh --update)
 #   ticket-to-pr uninstall [--check]       take the kit out of this repo (install.sh --uninstall)
@@ -596,7 +598,7 @@ load_agent() {
 main() {
   local agent="${TP_AGENT:-claude}" open_pr=1 rebuild=0 gate=0 sub="" check=0
   PLAN_APPROVE=0; PLAN_TO_PR=0; PRUNE_DAYS=""
-  case "${1:-}" in update|uninstall|doctor|prune) sub="$1"; shift ;; esac
+  case "${1:-}" in update|uninstall|doctor|prune|login) sub="$1"; shift ;; esac
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1; shift ;;
@@ -619,6 +621,11 @@ main() {
     case "$PRUNE_DAYS" in ''|*[!0-9]*|0*) die "usage: ticket-to-pr prune --days N [--check]   (N a whole number of days, 1 or more)" ;; esac
     [ $# = 0 ] || die "usage: ticket-to-pr prune --days N [--check]"
     sub_prune "" "$agent" "$check"; return
+  fi
+  if [ "$sub" = login ]; then
+    load_agent "$agent"
+    declare -F agent_login >/dev/null || die "agent $agent signs in with its own tool: see local/agents/$agent.sh"
+    agent_login "$@"; return
   fi
   local repo
   if [ -n "$sub" ]; then
