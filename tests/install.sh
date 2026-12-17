@@ -382,8 +382,8 @@ bash -c "$cmd" >/dev/null 2>&1
 check "  which runs nothing when pasted" "$([ -e "$TMP/pwned" ] && echo ran)" ""
 
 # --- push triggers that run on a ticket's branch (review 12) ----------------------------------------
-eval "$(sed -n '/^push_trigger()/,/^}/p; /^pr_trigger()/,/^}/p; /^push_workflows()/,/^}/p' "$ROOT/local/lib/doctor.sh")"
-pt() { printf '%b' "$2" | push_trigger | { read -r got; check "push trigger: $3" "$got" "$1"; }; }
+eval "$(sed -n '/^push_trigger()/,/^}/p; /^pr_trigger()/,/^}/p; /^WF_HEAD_RE=/p; /^job_holds()/,/^}/p; /^push_workflows()/,/^}/p' "$ROOT/local/lib/doctor.sh")"
+pt() { printf '%b' "$2" | push_trigger "${4:-push}" | { read -r got; check "push trigger: $3" "$got" "$1"; }; }
 pt all     'on: push\n' "on: push"
 pt all     'on: [push, pull_request]\n' "on: [push, pull_request]"
 pt all     'on:\n  - push\n  - pull_request\n' "on: as a block list"
@@ -409,15 +409,40 @@ pt unclear 'name: x\njobs: {}\n' "no on: found"
 pp() { check "pr trigger: $3" "$(printf '%b' "$2" | pr_trigger | sort | paste -sd, -)" "$1"; }
 pp pull_request 'on: [push, pull_request]\n' "on: [push, pull_request]"
 pp pull_request 'on:\n  pull_request:\n' "pull_request: with nothing under it"
-pp pull_request "on:\n  pull_request:\n    types:\n    - opened\n    - ready_for_review\n" "types that a draft fires (block list at the key indent)"
+pp "pull_request ready" "on:\n  pull_request:\n    types:\n    - opened\n    - ready_for_review\n" "types that a draft fires (block list at the key indent), ready_for_review among them"
 pp ''           'on:\n  pull_request:\n    types: [closed, ready_for_review]\n' "types only closed, ready_for_review"
 pp pull_request_target 'on:\n- pull_request_target\n' "pull_request_target, a list at column 0"
 pp ''           'on:\n  push:\n  issue_comment:\n' "no pull_request"
+pp pull_request 'on:\n  pull_request:\n    types: [opened, synchronize]\n' "types without ready_for_review"
+pp "pull_request ready" 'on: {pull_request: {types: [opened, ready_for_review]}}\n' "a flow mapping naming ready_for_review"
+pt all     "on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\n" "workflow_run with no branch filter" workflow_run
+pt clear   "on:\n  workflow_run:\n    workflows: [ci]\n    branches-ignore: ['ticket/**']\n" "workflow_run that leaves out ticket/**" workflow_run
+pt clear   "on:\n  push:\n" "no workflow_run" workflow_run
+# Each job read on its own (sec14 #2): "<hold> <quiet> <head> <job>", or unclear.
+jh() { check "job holds: $3" "$(printf '%b' "$2" | job_holds | paste -sd'|' -)" "$1"; }
+jh 'held 0 0 a|held 0 0 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps:\n    - run: x\n  b:\n    needs: a\n    steps:\n    - run: y\n' "needs a held job (steps at the key indent)"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+jh 'held 0 0 a|open 0 0 b' 'jobs:\n  a:\n    if: ${{ !github.event.pull_request.draft }}\n    steps: [{run: x}]\n  b:\n    needs: [a]\n    if: always()\n    steps: [{run: y}]\n' "needs a held job, but if: always()"
+jh 'held 0 0 a|held 0 0 c|held 0 0 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps: [{run: x}]\n  c:\n    needs:\n      - b\n    steps: [{run: x}]\n  b:\n    needs:\n    - a\n    steps: [{run: y}]\n' "block needs lists, a need named before its job"
+jh 'held 1 0 a' "jobs:\n  a:\n    if: |\n      github.event_name == 'push' ||\n      github.event.pull_request.draft == false\n    steps:\n      - uses: actions/checkout@v4\n" "a block if:"
+jh 'open 0 0 a' 'jobs:\n  a:\n    steps:\n      - if: github.event.pull_request.draft == false\n        run: make test\n' "a step's draft if: does not hold the job"
+jh 'open 0 0 a|open 1 0 b' '"jobs":\n  "a":\n    "if": github.ref == x\n    steps:\n      - uses: ./.github/actions/t\n  b:\n    steps:\n      - uses: actions/labeler@v5\n' "quoted keys, a local action; only a third-party action: quiet"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+jh 'open 0 0 a|open 0 0 b' 'jobs:\n  a:\n    env:\n      K: ${{ secrets.K }}\n    steps:\n      - uses: actions/x@v1\n  b:\n    uses: org/r/.github/workflows/w.yml@v1\n' "secrets in env, a called workflow"
+# shellcheck disable=SC2016
+jh 'held 1 1 a|open 1 1 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps:\n      - uses: actions/checkout@v4\n        with: {ref: "${{ github.event.pull_request.head.sha }}"}\n  b:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.workflow_run.head_branch }}\n' "head checkouts"
+jh 'open 0 0 a?b' 'jobs:\n  "a b":\n    steps: [{run: y}]\n' "an odd job id is shown safe"
+jh unclear 'jobs:\n  a: {runs-on: x, steps: [{run: y}]}\n' "a job as a flow mapping"
+jh unclear 'jobs: {a: {runs-on: x}}\n' "jobs: as a flow mapping"
+jh unclear 'jobs:\n  a:\n    <<: *defaults\n' "a merge key"
+jh unclear 'jobs:\n  a:\n    needs: [b,\n      c]\n' "a needs: list split over lines"
+jh unclear 'on: pull_request\n' "no jobs:"
+jh ''      'jobs: {}\n' "no jobs"
 d="$(repo wf '' go.mod)"; mkdir -p "$d/.github/workflows"
 printf 'on:\n  - push\n  - pull_request\n' > "$d/.github/workflows/up.yml"
 printf 'on:\n  push:\n    branches: [main]\n' > "$d/.github/workflows/ok.yaml"
 cp "$ROOT"/template/.github/workflows/*.yml "$d/.github/workflows/"; git -C "$d" add -A; git -C "$d" commit -qm wf
-check "push_workflows: only the one that runs on any branch (the kit's own do not)" "$(push_workflows "$d" HEAD | paste -sd, -)" "all .github/workflows/up.yml,pr .github/workflows/up.yml"
+check "push_workflows: only the one that runs on any branch (the kit's own do not)" "$(push_workflows "$d" HEAD | paste -sd, -)" "all .github/workflows/up.yml,jobs-unclear .github/workflows/up.yml"
 w="$d/.github/workflows"
 # shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
 printf 'on:\n  push:\n    branches: [main]\n  pull_request:\njobs:\n  t:\n    env:\n      K: ${{ secrets.K }}\n' > "$w/c2.yml"
@@ -426,10 +451,15 @@ printf 'on: pull_request\njobs:\n  t:\n    if: github.event.pull_request.draft =
 printf 'on: pull_request_target\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n' > "$w/prt.yml"
 printf 'on: pull_request_target\njobs:\n  label:\n    steps:\n      - uses: actions/labeler@v5\n' > "$w/label.yml"
 printf 'on: push\n' > "$w/$(printf 'd\303\251ploy.yml')"; : > "$w/empty.yml"; printf 'on: create\n' > "$w/c.yml"
+# sec14 #2: a workflow_run that checks out the PR run's head; one filtered off ticket branches.
+# shellcheck disable=SC2016
+printf 'on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\njobs:\n  x:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.workflow_run.head_sha }}\n' > "$w/wr.yml"
+sed 's/    types: \[completed\]/    branches: [main]/' "$w/wr.yml" > "$w/wrmain.yml"
+printf 'on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\njobs:\n  t:\n    if: github.event.pull_request.draft == false\n    steps: [{run: make}]\n' > "$w/ok2.yml"
 git -C "$d" add -A; git -C "$d" commit -qm more
 out="$(push_workflows "$d" HEAD | LC_ALL=C sort | paste -sd, -)"
-check "push_workflows: pull_request with no draft check, a PR-head checkout on pull_request_target, a non-ASCII name, an empty file, on: create" \
-  "$out" "all .github/workflows/déploy.yml,all .github/workflows/up.yml,create .github/workflows/c.yml,pr .github/workflows/c2.yml,pr .github/workflows/up.yml,prt-head .github/workflows/prt.yml,unclear .github/workflows/empty.yml"
+check "push_workflows: pull_request with no draft check, a PR-head checkout on pull_request_target, a non-ASCII name, an empty file, on: create, a draft check without ready_for_review, a workflow_run head checkout" \
+  "$out" "all .github/workflows/déploy.yml,all .github/workflows/up.yml,create .github/workflows/c.yml,jobs-unclear .github/workflows/up.yml,noready pull_request .github/workflows/drafty.yml,pr t .github/workflows/c2.yml,prt-head t .github/workflows/prt.yml,unclear .github/workflows/empty.yml,wr-head x .github/workflows/wr.yml"
 
 # --- the local kit: --local without --commit -------------------------------------------------------
 d="$(repo lk-go 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"

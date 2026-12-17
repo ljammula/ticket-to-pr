@@ -216,8 +216,12 @@ jobs:
 
 The kit's own workflows (`ci.yml`'s gate, `claude-review.yml`) already do. A `pull_request_target` job that
 checks out the PR's head is worse: it runs the change with the repo's secrets and a token that can write, so it
-needs the same check. A job with no secrets that you are
-happy to run on any change (a linter, a secret scan) can stay as it is. `TP_PR_READY=1` opens PRs ready, as
+needs the same check. A `workflow_run` job that checks out the run's head (`github.event.workflow_run.head_sha`)
+runs the change after CI on the draft, with the repo's secrets, and no draft check holds it (the event carries no
+PR): filter it with `branches-ignore: ['ticket/**']` under `workflow_run:`. Without `ready_for_review` in the
+types, marking the PR ready runs nothing, and a required check that `if:` skipped reads as passed. A job with no
+secrets that you are happy to run on any change (a linter, a secret scan) can stay as it is; doctor still names
+one with a `run:` step. `TP_PR_READY=1` opens PRs ready, as
 before: only for a repo whose CI holds no secrets and runs nothing on the open network.
 
 A draft holds back nothing that runs on a push. The run pushes a branch (`ticket/<slug>-<agent>-<stamp>`, and
@@ -232,8 +236,13 @@ on:
 ```
 
 The kit's `ci.yml` runs on a push to `main` only. `ticket-to-pr doctor` and `--gate-only` name the workflows on
-the default branch that a ticket's push or draft PR runs, reading them loosely (a file that mentions
-`pull_request.draft` anywhere counts as checking): read a warned file, and one that passes, by hand. Comment-triggered jobs need the same care: the kit's `claude.yml` (an
+the default branch that a ticket's push or draft PR runs, job by job: a `pull_request` job with secrets or a
+`run:` step, a local action or a called workflow, and a `pull_request_target` job that checks out the PR's head,
+whose `if:` does not mention `draft` (nor `needs:` a job whose does); a `workflow_run` job that checks out the
+run's head, unless the branch filter leaves out `ticket/**`; a draft check without `ready_for_review` in the
+types; and a file it cannot read (a flow mapping, an anchor). The reading is loose (any `if:` that mentions
+`draft` counts as checking): read a warned file, and one that passes, by hand. Comment-triggered jobs need the
+same care: the kit's `claude.yml` (an
 `@claude` comment asks Claude to push a fix) runs only on a PR that is ready for review, and never on a comment the
 runner posted (they start with `<!-- ticket-to-pr`). The runner's comments and PR bodies quote the agent's words
 with each `@`, `#N` and `://` broken by a zero-width space, so they read the same but trigger no mention, issue
