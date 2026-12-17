@@ -752,7 +752,7 @@ cx_try() {  # cx_try <what the box leaves: a command run in $cx/box/.codex>: the
   (cd "$cx/box/.codex" && eval "$1")
   local said; said="$( (HOME="$cx/mac"; . "$ROOT/local/agents/codex.sh"; agent_finish "$cx/box" "$cx/run") 2>&1)"
   printf '%s|%s|%s' "$(jq -r .tokens.refresh_token "$cx/mac/.codex/auth.json")" "$([ -e "$cx/box/.codex" ] || [ -e "$cx/run/.auth.orig" ] && echo left)" \
-    "$(printf '%s' "$said" | grep -q 'run codex login' && echo told)"
+    "$(grep -q 'run codex login' <<<"$said" && echo told)"
 }
 check "codex: a refresh of the same account is not taken; the dev is told to codex login" \
   "$(cx_try "printf '{\"tokens\":{\"account_id\":\"acc-1\",\"refresh_token\":\"new\"}}' > auth.json")" "old||told"

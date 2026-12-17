@@ -492,7 +492,7 @@ gj() {   # gj <package> <pass|fail> <tests...>: go test -json lines
   for t in "$@"; do printf '{"Action":"run","Package":"%s","Test":"%s"}\n{"Action":"%s","Package":"%s","Test":"%s"}\n' "$p" "$t" "$a" "$p" "$t"; done
   [ "$a" = pass ] || printf '{"Action":"fail","Package":"%s"}\n' "$p"
 }
-gset() { rm -f "$fg"/*; while [ $# -gt 1 ]; do printf '%s\n' "$2" > "$fg/$1.out"; case "$2" in *'"fail"'*|*FAIL*) echo 1 > "$fg/$1.rc" ;; esac; shift 2; done; }
+gset() { rm -f "${fg:?}"/*; while [ $# -gt 1 ]; do printf '%s\n' "$2" > "$fg/$1.out"; case "$2" in *'"fail"'*|*FAIL*) echo 1 > "$fg/$1.rc" ;; esac; shift 2; done; }
 gscore() { FAKE_GO="$fg" fscore "$1" "${3:-$TMP/arms/$2}"; tail -1 "$TMP/fake.tsv"; }   # docker calls, then the row
 pass_h="$(gj example.com/m/a pass TestH)"; fail_b="$(gj example.com/m/b fail TestFlaky)"; pass_b="$(gj example.com/m/b pass TestFlaky)"
 FTASK=gf1

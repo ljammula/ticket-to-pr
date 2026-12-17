@@ -281,7 +281,7 @@ flaky_ok() {
     for p in $(printf '%s\n' "$fs" | cut -d' ' -f1 | sort -u); do
       ts="$(printf '%s\n' "$fs" | awk -v p="$p" '$1 == p && NF > 1 { print $2 }' | paste -sd'|' -)"
       (cd "$tmp/base/$m" && go test -json -count=3 ${GO_TEST_RACE:+"$GO_TEST_RACE"} ${ts:+-run "^($ts)\$"} "$p") 2>&1 | failed_tests > "$tmp/flaky-base" || true
-      if [ -z "$ts" ]; then cut -d' ' -f1 "$tmp/flaky-base" | grep -qxF "$p" || why="package $p passed 3 runs of 3 on the base"
+      if [ -z "$ts" ]; then grep -qxF "$p" < <(cut -d' ' -f1 "$tmp/flaky-base") || why="package $p passed 3 runs of 3 on the base"
       else for t in $(tr '|' ' ' <<< "$ts"); do grep -qxF "$p $t" "$tmp/flaky-base" || { why="$t passed 3 runs of 3 on the base"; break; }; done; fi
       [ -z "$why" ] || break
     done
@@ -382,7 +382,7 @@ skips_new() {
     ts="$(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { sub(/\/.*/, "", $2); print $2 }' | sort -u | paste -sd'|' -)"
     (cd "$tmp/base/$m" && go test -json -count=1 ${GO_TEST_RACE:+"$GO_TEST_RACE"} -run "^($ts)\$" "$p") > "$tmp/skip-base.json" 2>/dev/null || true
     for t in $(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { print $2 }'); do
-      ! grep -F '"Action":"pass"' "$tmp/skip-base.json" | grep -qF "\"Package\":\"$p\",\"Test\":\"$t\"," || bad="$bad  $p $t
+      ! grep -qF "\"Package\":\"$p\",\"Test\":\"$t\"," < <(grep -F '"Action":"pass"' "$tmp/skip-base.json") || bad="$bad  $p $t
 "
     done
   done
@@ -414,7 +414,7 @@ $(cd "$m" && go list -e -f '{{.ImportPath}}' "${tp[@]}" 2>/dev/null)"
     # tests the change adds that this build does not compile: they cannot run
     nb="$(comm -23 <(printf '%s\n' "$now") <(built_tests "$m" "$p") | comm -23 - <(printf '%s\n' "$was") | grep . || true)"
     for t in $(printf '%s\n' "$sk" | awk -v p="$p" '$1 == p { print $2 }') $nb; do
-      ! printf '%s\n' "$was" | grep -qxF "$t" || continue   # the base has it: skips_new judges it
+      ! grep -qxF "$t" <<<"$was" || continue   # the base has it: skips_new judges it
       case " $nb " in *" $t "*) t="$t (not built: a build tag leaves its file out)" ;; *) t="$t (skipped)" ;; esac
       if [ -n "$gone" ]; then bad="$bad  $p $t, in place of: $gone
 "; else seen="$seen $p ${t% (skipped)}"; fi

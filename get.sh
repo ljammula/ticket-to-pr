@@ -43,7 +43,7 @@ if [ "$local_only" = 1 ] && [ "$(uname -s)" = Darwin ]; then
   if command -v docker >/dev/null && docker info >/dev/null 2>&1; then docker_ok=1; tools=(docker-compose jq gh)
   elif [ ! -f "$HOME/.colima/ticket-to-pr/colima.yaml" ] && [ -z "${TICKET_TO_PR_COLIMA:-}" ] &&
        { [ -d /Applications/Docker.app ] || [ -d "$HOME/Applications/Docker.app" ] ||
-         { command -v docker >/dev/null && docker context ls -q 2>/dev/null | grep -qx desktop-linux; }; }; then
+         { command -v docker >/dev/null && grep -qx desktop-linux < <(docker context ls -q 2>/dev/null); }; }; then
     # Docker Desktop is there but stopped: a second docker VM would only compete with it.
     die "Docker Desktop is installed but not running: start it (open -a Docker), then run this again. To use a colima VM instead, run it again with TICKET_TO_PR_COLIMA=1"
   fi

@@ -160,7 +160,7 @@ row() {  # row <status> <hidden> <full> <files> <lines>
   [ -s "$scores" ] || printf 'label\tstatus\thidden\tfull\tseconds\tfiles\tlines\tminutes\tnote\tmodel\trun\tusd\ttok_in\ttok_out\ttok_cache_read\ttok_cache_write\n' > "$scores"
   # A scores.tsv from before the model, run or spend columns: add them to the header (older rows read as empty).
   for c in model run usd tok_in tok_out tok_cache_read tok_cache_write; do
-    head -1 "$scores" | tr '\t' '\n' | grep -qx "$c" || { sed "1s/\$/$tab$c/" "$scores" > "$tmp/scores" && cat "$tmp/scores" > "$scores"; }
+    grep -qx "$c" < <(head -1 "$scores" | tr '\t' '\n') || { sed "1s/\$/$tab$c/" "$scores" > "$tmp/scores" && cat "$tmp/scores" > "$scores"; }
   done
   echo "$line" >> "$scores"; echo "$line"
 }
@@ -172,7 +172,7 @@ rsync -a --delete --exclude .git --exclude .venv --exclude node_modules --exclud
   --exclude .pytest_cache --exclude .ticket-to-pr --exclude backlog --exclude '.ticket*' --exclude coverage.out \
   "$src/" "$s/"
 git -C "$s" add -A
-read -r files lines < <(git -C "$s" diff --cached --numstat HEAD | awk '{n++; l += ($1=="-"?0:$1) + ($2=="-"?0:$2)} END {print n+0, l+0}')
+read -r files nlines < <(git -C "$s" diff --cached --numstat HEAD | awk '{n++; l += ($1=="-"?0:$1) + ($2=="-"?0:$2)} END {print n+0, l+0}')
 # The arm's own Go test files: a test they define is never excused as flaky (excuse, below).
 { git -C "$s" diff --cached --no-renames --name-only HEAD; git -C "$s" ls-files --others; } | grep '_test\.go$' > "$tmp/arm_tests" || true
 
@@ -433,10 +433,10 @@ fi
 
 [ ! -s "$tmp/why" ] || { w="$(paste -sd';' - < "$tmp/why" | sed 's/;/; /g')"; [ "$note" = - ] && note="$w" || note="$note; $w"; }
 if [ "$h" = error ] || [ "$f" = error ]; then st=error   # the infrastructure failed: rescore it
-elif [ "$h" = timeout ] || [ "$f" = timeout ]; then st=timeout
+elif [ "$h" = timeout ] || [ "$f" = timeout ]; then st="timeout"
 elif [ "$h" = build_fail ]; then st=build_fail
 elif ok_run "$h" && ok_run "$f" && [ -n "$suspect" ]; then st=suspect
   note="$([ "$note" = - ] || printf '%s; ' "$note")code reaches into pytest: $suspect"
 elif ok_run "$h" && ok_run "$f"; then st=pass
 else st=fail; fi
-row "$st" "$h" "$f" "$files" "$lines"
+row "$st" "$h" "$f" "$files" "$nlines"

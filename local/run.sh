@@ -972,7 +972,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # Complexity (local/lib/complexity.py) is measured on Actions only: its tools (gocyclo, radon) are
   # fetched when it runs, and a box here has no network after the gate. Said once, for Go or Python.
   rm -f "$run/complexity.md"
-  if git -C "$work" -c core.quotePath=false diff --name-only "$base" HEAD | grep -qE '\.(go|py)$'; then echo "_Complexity: not measured by the local runner._" > "$run/complexity.md"; fi
+  if grep -qE '\.(go|py)$' < <(git -C "$work" -c core.quotePath=false diff --name-only "$base" HEAD); then echo "_Complexity: not measured by the local runner._" > "$run/complexity.md"; fi
   # Risky paths changed without a reviewed plan: say so first, so the reviewer reads the code.
   local touched=""
   if [ "$reviewed" != 1 ] && [ -s "$run/plan-paths" ]; then
