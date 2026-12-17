@@ -9,7 +9,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-export GIT_CONFIG_GLOBAL="$TMP/gitconfig" EVAL_HIDDEN="$TMP/hidden"
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig" EVAL_HIDDEN="$TMP/hidden" EVAL_TOUCHES="$TMP/touches.tsv"   # never the real log
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
 
@@ -119,6 +119,83 @@ has "judged: confirmed and false at once is refused" "$(python3 "$ROOT/eval/comp
 # The upper bound against a hand check: none in 35 runs is 1 - 0.05^(1/35) = 8.2%; 59 runs for 5%.
 has "upper bound: none in 35" "$(python3 -c "import sys; sys.path.insert(0, '$ROOT/eval'); import compare; print(f'{compare.upper95(0, 35):.4f} {compare.upper95(1, 8):.4f}')")" "0.0820 0.4707"
 rm -rf "$TMP/tasks/t9" "$EVAL_HIDDEN/t1/barecheck.tsv"
+
+# --- touch.sh: human touches per arm; compare.py's human minutes per merged PR -----------------
+# Before any touch: "not recorded", and the rest of the output as it was.
+out="$(python3 "$ROOT/eval/compare.py" "$TMP"/tasks/t*/)"
+has "human: an empty log is not recorded" "$out" "human min factory   not recorded"
+has "human: ...for each arm" "$out" "human min bare      not recorded"
+has "human: printed beside the spend" "$(grep -A1 '^spend bare' <<<"$out")" "human min factory"
+T="$ROOT/eval/touch.sh"
+refused() {   # refused <name> <args...>: exit 2, nothing logged
+  local n="$1" before after rc; shift; before="$(cat "$EVAL_TOUCHES" 2>/dev/null)"
+  "$T" "$@" >/dev/null 2>&1; rc=$?; after="$(cat "$EVAL_TOUCHES" 2>/dev/null)"
+  if [ "$rc" = 2 ] && [ "$before" = "$after" ]; then ok "touch: refuses $n"; else fail "touch: refuses $n (rc $rc)"; fi
+}
+refused "no minutes" factory t1 review
+refused "zero minutes" factory t1 review 0
+refused "negative minutes" factory t1 review -3
+refused "minutes that are not a number" factory t1 review 12m
+refused "an unknown type" factory t1 coffee 5
+refused "an arm with a space" "fac tory" t1 review 5
+refused "an arm with a tab" "$(printf 'a\tb')" t1 review 5
+refused "an empty task" factory '' review 5
+refused "merged without yes or no" factory t1 merged maybe
+refused "a bad repo for --from-gh" --from-gh 'o/r;x' 3
+refused "a bad PR number for --from-gh" --from-gh o/r 3a
+"$T" factory t1 ticket 20 wrote it from the issue; "$T" 'factory#2' t1 review 10.5; "$T" factory t1 merged yes
+"$T" factory t2 plan 5; "$T" factory t2 fix 4.5 "$(printf 'a\tnote')"; "$T" factory t2 merged no
+"$T" bare t1 ticket 20; "$T" bare t1 review 8; "$T" bare t1 merged no; "$T" bare t1 merged yes
+"$T" interactive t1 steer 30; "$T" factory elsewhere review 99
+has "touch: a row per touch, with its note" "$(sed -n 2p "$EVAL_TOUCHES")" "	factory	t1	ticket	20	wrote it from the issue"
+has "touch: a tab in the note is a space" "$(cat "$EVAL_TOUCHES")" "	factory	t2	fix	4.5	a note"
+if [ "$(awk -F'\t' 'NF != 6' "$EVAL_TOUCHES" | wc -l | tr -d ' ')" = 0 ]; then ok "touch: every row has six columns"; else fail "touch: every row has six columns"; fi
+out="$(python3 "$ROOT/eval/compare.py" "$TMP"/tasks/t*/)"
+has "human: every touch over the merged PRs, failed attempts too" "$out" "human min factory   40 min (ticket 20, plan 5, review 10.5, fix 4.5) on 2 ticket(s); 1 merged PR(s); 40.0 min per merged PR (failed attempts included)"
+has "human: the latest merged row counts" "$out" "human min bare      28 min (ticket 20, review 8) on 1 ticket(s); 1 merged PR(s); 28.0 min per merged PR"
+has "human: another arm in the log is listed" "$out" "human min interactive 30 min (steer 30) on 1 ticket(s); 0 merged PR(s); no merged PR: minutes per merged PR not defined; merged not recorded on 1"
+hasnt "human: a task not compared is not counted" "$out" "99"
+has "human: the rest of the output is unchanged" "$out" "pass rate factory   3/4 = 75%"
+# The gh comment parser: a stub gh serves a PR's comments, reviews and merged state.
+ghs="$TMP/ghstub"; mkdir -p "$ghs"
+cat > "$ghs/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+case "$*" in
+  "api --paginate repos/o/r/issues/7/comments")
+    printf '%s' '[{"id":101,"created_at":"2026-12-01T10:00:00Z","user":{"login":"dev"},"author_association":"MEMBER","body":"looks good\r\nt review 12 read the diff\r\nt fix 5\r\nnot t review 3"}]'
+    printf '%s' '[{"id":102,"created_at":"2026-12-01T11:00:00Z","user":{"login":"stranger"},"author_association":"NONE","body":"t review 999"}]' ;;
+  "api --paginate repos/o/r/pulls/7/reviews")
+    printf '%s' '[{"id":7,"submitted_at":"2026-12-01T12:00:00Z","user":{"login":"lead"},"author_association":"OWNER","body":"t steer 0.5"},{"id":8,"submitted_at":"2026-12-01T12:00:00Z","user":{"login":"lead"},"author_association":"OWNER","body":"t plan 0\nt nap 4"}]' ;;
+  "api repos/o/r/pulls/7") printf '{"merged":%s}\n' "${GH_MERGED:-true}" ;;
+  *) echo "gh stub: $*" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$ghs/gh"; export GH_LOG="$TMP/gh.log"
+fromgh() { PATH="$ghs:$PATH" "$T" --from-gh o/r 7 "$@" 2>&1; }
+out="$(fromgh)"
+has "gh: comment lines become touches" "$out" "o/r#7 (factory): 3 touch(es) added, 0 already logged; merged yes"
+rows="$(grep 'o/r#7' "$EVAL_TOUCHES")"
+has "gh: a conversation comment, its time, author and note" "$rows" "2026-12-01T10:00:00Z	factory	o/r#7	review	12	gh:c101.1 @dev read the diff"
+has "gh: a second line of the same comment" "$rows" "	fix	5	gh:c101.2 @dev"
+has "gh: a review's summary" "$rows" "	steer	0.5	gh:r7.0 @lead"
+hasnt "gh: a stranger's comment is not counted" "$rows" "999"
+hasnt "gh: a line that only mentions it is not one" "$rows" "	3	"
+hasnt "gh: an unknown type is not one" "$rows" "nap"
+has "gh: zero minutes are skipped, said so" "$out" "skipped r8.0: 0 is not a positive number"
+has "gh: the merged state is GitHub's" "$rows" "	merged	-	yes"
+out="$(fromgh)"
+has "gh: a rerun adds nothing twice" "$out" "0 touch(es) added, 3 already logged; merged yes"
+if [ "$(grep -c 'o/r#7' "$EVAL_TOUCHES")" = 4 ]; then ok "gh: ...no merged row twice"; else fail "gh: ...no merged row twice"; fi
+GH_MERGED=false fromgh >/dev/null
+has "gh: a changed merged state is added" "$(grep 'o/r#7' "$EVAL_TOUCHES" | tail -1)" "	merged	-	no"
+has "gh: another arm" "$(fromgh bare)" "o/r#7 (bare): 0 touch(es) added, 3 already logged"
+has "gh: a gh failure is said" "$(PATH="$ghs:$PATH" "$T" --from-gh o/r 8 2>&1)" "gh api could not read o/r#8's comments"
+# Real tickets: --touches alone reads every task in the log.
+out="$(python3 "$ROOT/eval/compare.py" --touches "$EVAL_TOUCHES")"; rc=$?
+has "human: --touches alone, every ticket" "$out" "human min factory   156.5 min (ticket 20, plan 5, steer 0.5, review 121.5, fix 9.5) on 4 ticket(s); 1 merged PR(s); 156.5 min per merged PR (failed attempts included); merged not recorded on 1"
+if [ "$rc" = 0 ]; then ok "human: --touches alone exits 0"; else fail "human: --touches alone exits 0 (got $rc)"; fi
+rm -f "$EVAL_TOUCHES"
 
 # The eval's test rule is the guard's: support (eval/lib.sh) picks what test_kind names, no more.
 corpus="tests/__init__.py src/a.py internal/testutil/x.go a/testdata/x.json x_test.go README.md tests/README.md
