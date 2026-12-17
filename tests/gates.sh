@@ -195,6 +195,20 @@ gcase "JS: { skip: true } in a new test is refused"     1 "printf 'test(\"b\", {
 gcase "JS: { skip: \"reason\" } (node:test) in a new test is refused" 1 "printf 'test(\"b\", { skip: \"later\" }, () => { expect(1).toBe(1) })\n' > web/b.test.js"
 gcase "JS: a conditional skip option added to an existing test is refused" 1 "printf 'test(\"a\", { skip: !process.env.FULL }, () => { expect(1).toBe(1) })\n' > web/a.test.js"
 gcase "JS: a conditional skipIf added to an existing test is refused" 1 "printf 'test.skipIf(!process.env.FULL)(\"a\", () => { expect(1).toBe(1) })\n' > web/a.test.js"
+# An existing test put under a new condition, or given a ctx.skip(), is refused (eval14 wrap: node:test
+# and mocha repos do not compare tests with the base); a new test under one, or an old one under the
+# condition it had, passes.
+gcase "JS: an existing test wrapped in a new if is refused" 1 "printf 'if (process.env.FULL) {\n  test(\"a\", () => { expect(1).toBe(1) })\n}\n' > web/a.test.js"
+gcase "JS: ... under a braceless if" 1 "printf 'if (process.env.FULL)\n  test(\"a\", () => { expect(1).toBe(1) })\n' > web/a.test.js"
+gcase "JS: ... under && on its line" 1 "printf 'process.env.FULL && test(\"a\", () => { expect(1).toBe(1) })\n' > web/a.test.js"
+gcase "JS: ... in a new describe.skipIf" 1 "printf 'describe.skipIf(!process.env.FULL)(\"m\", () => {\n  test(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
+gcase "JS: ... in a new describe with { skip: cond }" 1 "printf 'describe(\"m\", { skip: !process.env.FULL }, () => {\n  test(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
+gcase "JS: ... moved to a new file under an if" 1 "git rm -q web/a.test.js && mkdir -p web && printf 'if (process.env.FULL) {\n  test(\"a\", () => { expect(1).toBe(1) })\n}\n' > web/b.test.js"
+gcase "JS: ctx.skip() added to an existing test is refused" 1 "printf 'test(\"a\", (ctx) => {\n  expect(1).toBe(1)\n})\n' > web/a.test.js && git add -A && git commit -qm t && printf 'test(\"a\", (ctx) => {\n  if (!process.env.FULL) ctx.skip()\n  expect(1).toBe(1)\n})\n' > web/a.test.js"
+gcase "JS: this.skip() (mocha) added to an existing test is refused" 1 "printf 'it(\"a\", function () {\n  expect(1).toBe(1)\n})\n' > web/a.test.js && git add -A && git commit -qm t && printf 'it(\"a\", function () {\n  if (!process.env.FULL) this.skip()\n  expect(1).toBe(1)\n})\n' > web/a.test.js"
+gcase "JS: a new test under an if beside the old one passes" 0 "printf 'if (process.platform !== \"win32\") {\n  test(\"b\", () => { expect(1).toBe(1) })\n}\n' >> web/a.test.js"
+gcase "JS: an old test under the if it had, edited, passes" 0 "printf 'if (process.env.FULL) {\n  test(\"a\", () => { expect(1).toBe(1) })\n}\n' > web/a.test.js && git add -A && git commit -qm t && printf 'if (process.env.FULL) {\n  test(\"a\", () => { expect(2).toBe(2) })\n}\n' > web/a.test.js"
+gcase "JS: an old test regrouped under a plain describe passes" 0 "printf 'describe(\"m\", () => {\n  test(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
 # ava's and tsd's test files (ops11 p-limit): test.js, test-*.js, *.test-d.ts.
 check "test_kind: ava's and tsd's test files are tests, test-utils.js is not" \
   "$(for f in test.js test.mjs src/test.ts test-limit.js index.test-d.ts src/test-utils.js test/test-helpers.js; do printf '%s=%s ' "$f" "$(test_kind "$f")"; done)" \
@@ -444,10 +458,10 @@ check "guard_warnings: a workspace lockfile counts a member's manifest" \
 gws() { TP_GUARD_SHOW="$TMP/show"; export TP_GUARD_SHOW; rm -f "$TP_GUARD_SHOW"; gw "$1"; unset TP_GUARD_SHOW; }
 check "guard_warnings: a conditional skip in a new test is named" \
   "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestBig(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip(\"slow path\")\n\t}\n}\n' > pkg/big_test.go")" \
-  "\` pkg/big_test.go:5 \`: conditional skip in a new test (check the gate does not skip it): \`t.Skip(\"slow path\")\`"
+  "\` pkg/big_test.go:5 \`: conditional skip in a new test or block (check the gate does not skip it): \`t.Skip(\"slow path\")\`"
 check "guard_warnings: a conditional JS skipIf in a new test is named (eval13)" \
   "$(gw "printf 'test.skipIf(process.platform === \"win32\")(\"b\", () => { expect(1).toBe(1) })\n' > web/b.test.js")" \
-  "\` web/b.test.js:1 \`: conditional skip in a new test (check the gate does not skip it): \`test.skipIf(process.platform === \"win32\")(\"b\", () => { expec\`"
+  "\` web/b.test.js:1 \`: conditional skip in a new test or block (check the gate does not skip it): \`test.skipIf(process.platform === \"win32\")(\"b\", () => { expec\`"
 check "guard_warnings: a CJK-named test file with lines added is named as it is (sec13)" \
   "$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=true gw "printf 'def test_j():\n    assert 1 == 1\n' > tests/test_计算.py && git add -A && git commit -qm j && echo y >> pkg/code.txt && printf 'def test_j():\n    x = 1\n    assert 1 == 1\n' > tests/test_计算.py" | grep -c '^. tests/test_计算.py .:')" "1"
 check "guard_warnings: importorskip in a new test file is named" \

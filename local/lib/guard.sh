@@ -76,12 +76,13 @@ LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, tests deleted or
 # taken out of a kept file (a move to another test file, or a rename, is fine), skipped tests (also
 # by importorskip, a JS test option (test("t", { skip: x }, fn)), a return or goto added to a test
-# the base had, moved or renamed or not, or a TestMain that runs none or drops its result), runner
+# the base had, moved or renamed or not, a JS test the base had put under a new if, skipIf or skip
+# option or given a ctx.skip(), or a TestMain that runs none or drops its result), runner
 # settings (vitest's and jest's too), pytest hooks and plugins that drop or relabel tests, formatter
 # or linter ignores for files the change edits, control characters (C0, C1, bidi marks, line
 # separators), quotes and backslashes in names, symlinks, gitlinks and folders git takes for a
-# repository. A conditional skip in a new test (skipif, test.skipIf(cond), { skip: cond }) is a
-# warning. The plan dir is staged even where gitignored, and is checked like the rest, but a change
+# repository. A conditional skip in a new test or block (skipif, test.skipIf(cond), { skip: cond })
+# around new tests only is a warning. The plan dir is staged even where gitignored, and is checked like the rest, but a change
 # to it alone is not a change: the build must change code.
 guard() {
   local work="$1" base="$2" pdir="${3:-}" changed bad TP_AVA
@@ -145,6 +146,14 @@ guard() {
   # testing.Short()) is named on the PR (guard_warnings).
   bad="$(skip_hits "$work" "$base" "" "$ns" | awk -F'\t' '$1 == "uncond" { print $2 }')"
   [ -z "$bad" ] || { say "the agent added a skipped or focused test: $(head -1 <<<"$bad")"; return 1; }
+  # An existing JS test put under a new condition (eval14 wrap): the gate's run may not meet it, and
+  # node:test or mocha repos do not compare tests with the base. So is a ctx.skip() or this.skip() added to one.
+  bad="$(js_wraps "$work" "$base" "" "$ns" | awk 'n++ < 3' | paste -sd';' -)"
+  [ -z "$bad" ] || { say "the agent put an existing test under a condition it did not have (if, else, switch, skipIf, runIf, a skip option, && or ?), where the gate may not run it (leave it as it was; add a new test instead): $bad"; return 1; }
+  while IFS= read -r f; do
+    bad="$(test_inserts "$work" "$base" "" "$f" | awk -F'\t' '$1 == "add" && $4 ~ /(^|[^.A-Za-z0-9_$])(this|ctx|context|t|task)\.skip[[:space:]]*\(/ && n++ < 3 { print $2 " (line " $3 ": " $4 ")" }' | paste -sd';' -)"
+    [ -z "$bad" ] || { say "the agent added a skip to an existing test (ctx.skip(), this.skip(), t.skip()), which then passes without testing what it did: $f: $bad"; return 1; }
+  done < <(gitn -C "$work" diff --cached --no-renames --name-only --diff-filter=M "$base" | insert_files | while IFS= read -r f; do [ "$(test_lang "$f")" != js ] || echo "$f"; done)
   local f newtests=()
   while IFS= read -r f; do newtests+=(":(exclude,literal)$f"); done \
     < <(gitn -C "$work" diff --cached --no-renames --name-only --diff-filter=A "$base" | test_files)
@@ -868,6 +877,57 @@ SKIP_KIND='
     }
   }'
 
+# js_wraps <work> <base> <tree or ""> <name-status>: the tests (it, test, describe...) of the JS test
+# files the change deletes or edits that it puts, where they are or where they moved (a title gone
+# from one changed file and in another), under a condition they were not under on the base, as
+# "<file>: <title> (under `<condition>`)", one a line. Conditions are js_conds'.
+js_wraps() {
+  local work="$1" base="$2" tree="$3" st f tab=$'\t'
+  printf '%s\n' "$4" | awk -F'\t' '$1 ~ /^[ADM]$/ { print $1 "\t" $2 }' | while IFS="$tab" read -r st f; do
+    [ "$(test_lang "$f")" = js ] && [ -n "$(insert_files <<<"$f")" ] || continue
+    [ "$st" = A ] || git -C "$work" show "$base:$f" 2>/dev/null | awk -v p="B$tab$f$tab" "$JS_CONDS"
+    [ "$st" = D ] || blob "$work" "$tree" "$f" | awk -v p="N$tab$f$tab" "$JS_CONDS"
+  done | awk -F'\t' '
+    function cut(s) { gsub(/`/, "\047", s); return "`" (length(s) > 60 ? substr(s, 1, 57) "..." : s) "`" }
+    $1 == "B" { bt[$2 SUBSEP $3] = 1; bc[$2 SUBSEP $3 SUBSEP $4] = 1; ft[$3] = ft[$3] SUBSEP $2; next }
+    { nt[$2 SUBSEP $3] = 1; if ($4 != "") { n++; nf[n] = $2; ntl[n] = $3; nc[n] = $4 } }
+    END {
+      for (i = 1; i <= n; i++) {
+        k = split(ft[ntl[i]], fs, SUBSEP); old = 0; had = 0
+        for (j = 2; j <= k; j++) {   # the base files with this title: this one, or one it left
+          if (fs[j] != nf[i] && (fs[j] SUBSEP ntl[i]) in nt) continue
+          old = 1; if ((fs[j] SUBSEP ntl[i] SUBSEP nc[i]) in bc) had = 1
+        }
+        if (old && !had && !seen[nf[i] SUBSEP ntl[i]]++) print nf[i] ": " ntl[i] " (under " cut(nc[i]) ")"
+      }
+    }'
+}
+# The awk of js_conds: for each it/test/describe... call with a quoted title in the JS file on stdin,
+# p, its title, a tab and "" (one line), then a line for each condition it sits under: an enclosing
+# block opened by if, else, switch or case, or by a call with skipIf, runIf or a skip or todo option
+# (describe.skipIf(c)("g", () => {), a braceless if or else on the line before, and an if, else, &&,
+# || or ? before the call on its line. A condition is its line, trimmed.
+# shellcheck disable=SC2016  # an awk program
+JS_CONDS='
+  function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+  function iscond(s) {
+    return s ~ /^(}[[:space:]]*)?(if|else|switch|case|default)([^A-Za-z0-9_$]|$)/ || s ~ /\.(skipIf|runIf)[[:space:]]*\(/ \
+      || s ~ /(^|[{,])[[:space:]]*(skip|todo)[[:space:]]*:/ || s ~ /(&&|\|\||\?)[[:space:]]*(it|test|describe|context|suite|specify)[.(]/
+  }
+  BEGIN { call = "(^|[^.A-Za-z0-9_$])(it|test|describe|context|suite|specify)(\\.(serial|concurrent|sequential|skip|only|todo|fails|failing))*[[:space:]]*\\([[:space:]]*" }
+  {
+    t = $0; gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047|`[^`]*`/, "\"\"", t); sub(/\/\/.*/, "", t); tt = trim(t)
+    if (match(t, call "\"\"") && match($0, call "[\"\047`][^\"\047`]*")) {
+      ti = substr($0, RSTART, RLENGTH); sub(/^.*\([[:space:]]*["\047`]/, "", ti); print p ti "\t"
+      match(t, call "\"\""); pre = substr(t, 1, RSTART)
+      if (pre ~ /(^|[^A-Za-z0-9_$])(if|else)([^A-Za-z0-9_$]|$)|&&|\|\||\?/) print p ti "\t" tt
+      if (pc != "") print p ti "\t" pc
+      for (i = 1; i <= sp; i++) if (iscond(st[i])) print p ti "\t" st[i]
+    }
+    for (k = 1; k <= length(t); k++) { c = substr(t, k, 1); if (c == "{") st[++sp] = tt; else if (c == "}" && sp > 0) sp-- }
+    if (tt != "") pc = (tt ~ /^(}[[:space:]]*)?(if|else)([^A-Za-z0-9_$]|$)/ && tt !~ /[{;]$/) ? tt : ""
+  }'
+
 # func_names <file name>: the functions and classes the file on stdin defines (Go, Python).
 func_names() {
   case "$1" in
@@ -1046,7 +1106,7 @@ guard_warnings() {
   done < <(printf '%s\n' "$moves" | awk -F'\t' '$1 == "D" && $4 != "" { print $2 }' | sort -u)
   # Skips under a condition in new tests: allowed, but the gate's run may meet the condition.
   skip_hits "$work" "$base" "$tree" "$names" | awk -F'\t' '$1 == "cond" { print $2 }' | while IFS= read -r f; do
-    echo "$(fq "${f%%: *}"): conditional skip in a new test (check the gate does not skip it): \`$(cut -c1-60 <<<"${f#*: }" | tr '`' "'")\`"
+    echo "$(fq "${f%%: *}"): conditional skip in a new test or block (check the gate does not skip it): \`$(cut -c1-60 <<<"${f#*: }" | tr '`' "'")\`"
   done
   # importorskip in a new test file (guard refuses it elsewhere): the test skips without the module.
   while IFS= read -r f; do

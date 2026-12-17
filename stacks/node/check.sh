@@ -277,15 +277,37 @@ tests_lost() {
       return [...now.values()].some(n => n.file === f && re.test(n.title)) }
     // a test file of another runner (a Playwright or Cypress spec, node:test) that gave no result: the gate
     // never runs those, so its new tests are not unrun, but a gone test could hide there: a TP-NOTE names it
+    // Only an import or require that starts a line counts (not one in a comment); a .cy.* name only
+    // where the repo (the base, or the change) has a Cypress config.
+    const cyconf = ["cypress.json", ...["js", "ts", "mjs", "cjs", "mts", "cts"].map(x => "cypress.config." + x)]
+      .some(c => fs.existsSync(c) || fs.existsSync(path.join(process.argv[3], c)))
     const fw = f => { let src = ""; try { src = fs.readFileSync(f, "utf8") } catch (e) {}
       if (/(from|require|import)\s*\(?\s*["\x27](vitest|@jest\/globals)["\x27]/.test(src)) return null
-      const m = src.match(/(from|require|import)\s*\(?\s*["\x27](@playwright\/[\w-]+|playwright\/test|cypress|node:test)["\x27]/)
-      return m ? m[2] : /\.cy\.[cm]?[jt]sx?$/.test(f) ? "cypress" : null }
+      const m = src.match(/^[ \t]*(import\b[^\n;]*?\bfrom\s*|import\s*\(?\s*|((const|let|var)\s[^=\n]*=\s*)?(await\s+)?(require|import)\s*\(\s*|\}\s*from\s*)["\x27](@playwright\/[\w-]+|playwright\/test|cypress|node:test)["\x27]/m)
+      return m ? m[6] : cyconf && /\.cy\.[cm]?[jt]sx?$/.test(f) ? "cypress" : null }
+    // stand <gone test>: an edited file of another runner, with no result, that holds a stand-in for it
+    // (the same or a like title, or 80% of the lines of its body but the first, as the guard takes a rename):
+    // the test moved where the gate does not run it, so it is unrun, not deleted.
+    const lines = f => { try { return fs.readFileSync(f, "utf8").split("\n") } catch (e) { return [] } }
+    const body = t => { const L = lines(path.join(process.argv[3], t.file)), out = []
+      const re = new RegExp("(^|[^\\w$.])(test|it)(\\.\\w+)*\\s*\\(\\s*([\"\\x27`])" + esc(t.title) + "\\4"), i = L.findIndex(l => re.test(l))
+      if (i < 0) return out
+      for (let j = i, d = 0; j < L.length; j++) {
+        for (const c of L[j].replace(/(["\x27`])(?:\\.|(?!\1)[^\\])*\1/g, "")) d += "({".includes(c) ? 1 : ")}".includes(c) ? -1 : 0
+        const x = L[j].trim(); if (j > i && x && !/^[\]{}();,\s]*$/.test(x)) out.push(x)
+        if (d <= 0) break
+      }
+      return out }
+    const otherf = js.filter(f => ![...now.values()].some(n => n.file === f) && fw(f))
+    const stand = t => { const b = body(t)
+      return otherf.find(f => { const ls = new Set(lines(f).map(x => x.trim()))
+        return titles(f).map(unq).some(x => x && t.title && like(x, t.title)) || (b.length && b.filter(x => ls.has(x)).length >= 0.8 * b.length) }) }
+    const stood = new Map(); for (const [k, t] of gone) { const f = stand(t); if (f) stood.set(k, f) }
     const unrun = [], others = []
     for (const f of js) { const old = titles(path.join(process.argv[3], f))
       if (!titles(f).some(x => !old.includes(x) && !named(f, x))) continue
       const o = [...now.values()].some(n => n.file === f) ? null : fw(f)
-      if (o) others.push(f + " (" + o + ")"); else unrun.push(f) }
+      if (o) { if (![...stood.values()].includes(f)) others.push(f + " (" + o + ")") } else unrun.push(f) }
     for (const pass of [true, false]) for (const [k, t] of gone) {
       if (moved.has(k)) continue
       let best = null
@@ -305,6 +327,7 @@ tests_lost() {
       else if (!n && moved.has(k)) { const [nk, m] = moved.get(k)
         if (m.status === "passed") console.log("TP-NOTE: " + k + " passes on the base and is gone with this change: taken as renamed or moved to " + nk + ", new, which passes")
         else what = "is gone, and " + nk + ", new with the change, which could stand in for it, is " + m.status }
+      else if (gn && stood.has(k)) what = "is gone, and " + stood.get(k) + " (" + fw(stood.get(k)) + "), which the change adds or edits and which holds a test like it (its title or most of its body), is a test file of another runner that the gate does not run: the test moved where it does not run"
       // unpaired, it counts as deleted only where no renamed copy of it could be hiding
       else if (gn && skipped.length) what = "is gone, no new passing test stands in for it by title or file name, and " + some(skipped, ", new with the change, is skipped (skip or todo)", ", new with the change, are skipped (skip or todo)") + ": a renamed test can hide behind a skip"
       else if (gn && unrun.length) what = "is gone, no new passing test stands in for it by title or file name, and " + some(unrun, ", which the change adds or edits, gives", ", which the change adds or edits, give") + " no test result for a test it adds: the test runner does not run it there, where a renamed test can hide"
