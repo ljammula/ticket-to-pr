@@ -90,10 +90,14 @@ spend_sessions() {
 }
 
 # spend_keep <dest> <cost.tsv>...: <dest>, a cost.tsv of the files' sessions, in order, and their total.
+# <dest> may be in your checkout (a saved plan's): written as a new file that replaces whatever was
+# there, never through it (> onto a link, a repo's own, writes where it points).
 spend_keep() {
-  local d="$1"; shift
-  { echo "$SPEND_HEAD"; spend_sessions "$@"; } > "$d.n" && { cat "$d.n"; spend_total "$d.n"; } > "$d"
-  rm -f "$d.n"; return 0
+  local d="$1" t tot; shift
+  t="$(mktemp "$d.XXXXXX")" || return 0
+  { echo "$SPEND_HEAD"; spend_sessions "$@"; } > "$t" && tot="$(spend_total "$t")" &&
+    printf '%s\n' "$tot" >> "$t" && chmod 644 "$t" && rm -rf "$d" && mv "$t" "$d"
+  rm -f "$t"; return 0
 }
 
 # spend_seed <saved cost.tsv> <run>: a build of a saved plan: <run>/cost.tsv starts with the plan's

@@ -640,11 +640,13 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local PLAN_DROPPED="$run/plan-dropped"   # what plain_tree took out of the plan folder (plan.sh), for the plan PR
   # The plan folders, here and in your checkout, before anything is written or deleted there: no link
   # (a repo can commit one) may aim that outside the repo.
-  if ! plan_path_ok "$repo" "$PLANS/$tid" "$OLD_PLANS/$tid" || ! plan_path_ok "$work" "$PLANS/$tid" "$(plan_dir "$tid")"; then
-    end_run; say "NOT DONE $tid: a plan folder is a link (see above): nothing was written or deleted through it"; return 1
+  # The saved plan folder holds only the runner's own plain files (plan_plain); the old backlog/plans/
+  # is checked only when a plan waits there (plan_move).
+  if ! plan_dest_ok "$repo/$PLANS/$tid" || ! plan_path_ok "$work" "$PLANS/$tid" "$(plan_dir "$tid")"; then
+    end_run; say "NOT DONE $tid: a plan folder is a link, holds one or is committed (see above): nothing was written or deleted through it"; return 1
   fi
   plan_ignored "$repo"
-  plan_move "$repo" "$tid"   # a plan still waiting in backlog/plans/ (before it moved to $PLANS)
+  plan_move "$repo" "$tid" || true   # a plan still waiting in backlog/plans/ (before it moved to $PLANS); not moved: said why
   saved="$repo/$PLANS/$tid"
   if [ "$open_pr" = 1 ] && [ -n "$origin" ]; then
     IFS=$'\t' read -r ppr purl approved built < <(plan_pr "$work" "$pbranch") || true
@@ -681,7 +683,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
       if ! git -C "$work" diff --cached --quiet; then
         if ! { git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: plan revised" &&
                git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log"; }; then
-          cat "$run/push.log" >&2 2>/dev/null; say "NOT DONE $tid: could not push the revised plan. Work kept in $run"; return 1
+          term_text < "$run/push.log" >&2 2>/dev/null; say "NOT DONE $tid: could not push the revised plan. Work kept in $run"; return 1
         fi
         revised=1
       fi

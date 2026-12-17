@@ -91,7 +91,7 @@ code_list() {
 pr_draft_note() {
   [ "${TP_PR_READY:-0}" = 1 ] && return 0
   echo "> [!NOTE]"
-  echo "> Opened as a draft by ticket-to-pr: a person marks it ready for review after reading the change. Until then, CI that holds secrets or reaches the open network should not run its code."
+  echo "> Opened as a draft by ticket-to-pr: a person marks it ready for review after reading the change. A draft holds back only CI jobs that check for one (\`github.event.pull_request.draft == false\`): until then, CI that holds secrets or reaches the open network should not run its code."
   echo
 }
 
