@@ -183,6 +183,21 @@ compared() {
   [ "$wst" != 0 ] || { echo "'$*' in module $m passes on the base and fails with this change"; return 1; }
   note "OLD FAILURE, NOT JUDGED: '$*' in module $m fails on the base too, with nothing new. Fix it in its own ticket."
 }
+# lint_new <module>: golangci-lint on the issues new since the base. When it cannot run at all
+# (exit above 1: most often a config this golangci-lint cannot load, like a v1 config under v2) and
+# cannot run on the base either, that is an old failure, not this change's: noted, not judged.
+lint_new() {
+  local m="$1" st=0 wst=0
+  (cd "$m" && golangci-lint run ${base:+--new-from-rev="$base"} ./...) || st=$?
+  [ "$st" -gt 1 ] || return "$st"
+  [ -n "$base" ] || return "$st"
+  if ! is_base; then
+    base_tree && [ -f "$tmp/base/$m/go.mod" ] || return "$st"   # a module new with the change: judged
+    (cd "$tmp/base/$m" && golangci-lint run ./...) > /dev/null 2>&1 || wst=$?
+    [ "$wst" -gt 1 ] || return "$st"
+  fi
+  note "OLD FAILURE, NOT JUDGED: golangci-lint cannot run in module $m (exit $st), on the base too (most often a lint config this golangci-lint cannot load). Lint judged nothing in this module; fix it in its own ticket."
+}
 # gotest_text: `go test -json` on stdin, shown as plain `go test` shows it: each package's own lines
 # (ok, FAIL, coverage, build errors, a TestMain's output) and the output of each test that failed.
 gotest_text() {
@@ -595,7 +610,7 @@ else
 
   step "golangci-lint (issues new since the base)"
   # `|| exit`: bash 3.2 (macOS, a pre-push hook) ignores set -e for a failed (cd && cmd)
-  for m in "${mods[@]}"; do in_mod "$m"; (cd "$m" && golangci-lint run ${base:+--new-from-rev="$base"} ./...) || exit 1; done
+  for m in "${mods[@]}"; do in_mod "$m"; lint_new "$m" || exit 1; done
 
   step "unused code in the changed packages (whole packages, new since the base)"
   for m in "${mods[@]}"; do in_mod "$m"; unused_new "$m"; done

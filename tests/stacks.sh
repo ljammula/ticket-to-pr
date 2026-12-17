@@ -1187,6 +1187,33 @@ if [ "${1:-}" = --live ]; then
   gate "Node: a mocha test the base passes, skipped, fails"  1 "test/add.test.js > add adds negatives: is skipped" node mo_skip
 fi
 
+# lint_new (go): golangci-lint that cannot run at all (exit 3, a config it cannot load) is an old
+# failure only when it cannot run on the base either. A stub golangci-lint exits STUB_NOW in the
+# checkout and STUB_BASE in the base copy.
+mkdir -p "$TMP/stubgl"; cat > "$TMP/stubgl/golangci-lint" <<'SH'
+#!/bin/sh
+case "$PWD" in *.tmp/base*) echo "base lint"; exit "$STUB_BASE" ;; esac
+echo "lint now"; exit "$STUB_NOW"
+SH
+chmod +x "$TMP/stubgl/golangci-lint"
+lcase() {  # lcase <what> <want status> <text> <exit now> <exit on the base> [isbase]
+  local d="$TMP/stubgl/r" out got
+  rm -rf "$d" "$d.tmp"; mkdir -p "$d" "$d.tmp"; git init -q "$d"; printf 'module x\n' > "$d/go.mod"
+  git -C "$d" add -A; git -C "$d" commit -qm base; [ "${6:-}" = isbase ] || echo change > "$d/f.txt"
+  out="$(cd "$d" && PATH="$TMP/stubgl:$PATH" STUB_NOW="$4" STUB_BASE="$5" bash -c \
+    'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^is_base()/p" -e "/^lint_new()/,/^}/p" "$1")"
+     base="$(git rev-parse HEAD)"; tmp="$PWD.tmp"; base_tree() { mkdir -p "$tmp/base" && cp go.mod "$tmp/base/"; }
+     lint_new .' _ "$ROOT/stacks/go/check.sh" 2>&1)"; got=$?
+  if { [ "$got" = 0 ] && [ "$2" = 0 ]; } || { [ "$got" != 0 ] && [ "$2" = 1 ]; }; then case "$out" in *"$3"*) ok "lint (go): $1" ;; *) fail "lint (go): $1: no text: $3"; printf '%s\n' "$out" | tail -5 | sed 's/^/    /' ;; esac
+  else fail "lint (go): $1: status $got"; printf '%s\n' "$out" | tail -5 | sed 's/^/    /'; fi
+}
+lcase "new issues fail the gate"                                   1 "lint now" 1 0
+lcase "a clean change passes"                                      0 "lint now" 0 0
+lcase "lint that cannot run here or on the base is an old failure" 0 "OLD FAILURE, NOT JUDGED: golangci-lint cannot run in module . (exit 3)" 3 3
+lcase "lint that cannot run here but runs on the base fails"       1 "lint now" 3 0
+lcase "  ... also when the base has lint issues of its own"        1 "lint now" 3 1
+lcase "the base itself, lint that cannot run: an old failure"      0 "OLD FAILURE, NOT JUDGED" 3 0 isbase
+
 downgrades
 echo
 if [ "$fails" = 0 ]; then echo "all stack gate tests passed"; else echo "$fails stack gate test(s) FAILED"; exit 1; fi
