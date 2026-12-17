@@ -25,6 +25,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `local/lib/box.sh`, `guard.sh`, `kit.sh`, `prbody.sh`, `doctor.sh` | The container and its settings; what a change may not do; the local kit (the repo's ignored `.ticket-to-pr/kit/`, copied into each clone, kept out of the commit); PR bodies poured into the repo's PR template; `ticket-to-pr doctor` | `run.sh` |
 | `local/lib/plan.sh` | Planning: when a ticket gets a plan, where it waits, the coworker's draft PR | `run.sh` |
 | `local/lib/gomod.sh` | Private Go modules: the Mac downloads what the default branch's `go.mod` needs and the container loads it into its cache; no credential enters the container | `run.sh` |
+| `local/lib/complexity.py` | Complexity of the Go and Python files a change touched, before and after, for the PR body | `run.sh`, `ticket.yml` |
 | `local/agents/<name>.sh` | One file per agent; the contract is in [`local/agents/README.md`](local/agents/README.md) | `run.sh --agent` |
 | `local/Dockerfile` | The container image. A change bumps the tag in `local/lib/box.sh`; before merge, run `ticket-to-pr --gate-only` with the new image in each repo that uses the runner and list the results in the PR | `run.sh` |
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions and of install.sh's gate choice | `lint.yml`, you |
