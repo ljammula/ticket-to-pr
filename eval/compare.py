@@ -214,13 +214,18 @@ def pr_id(task):
 
 def read_touches(path, tasks=None):
     """{arm: {"min": {type: minutes}, "own": {attempt: minutes}, "merged": {attempt: bool},
-    "attempts": set}} from eval/touch.sh's log (time, arm, task, type, minutes, note). An attempt is
-    (label, task): a trial label (factory#2) counts for its arm, as its own attempt, so each merged
-    trial is a merged PR and a later trial's "merged no" does not undo an earlier one. The latest
-    merged row of an attempt wins. tasks: only these tasks (None: every task, for real tickets)."""
+    "attempts": set}} from eval/touch.sh's log (time, arm, task, type, minutes, note[, source]). An
+    attempt is (label, task): a trial label (factory#2) counts for its arm, as its own attempt, so each
+    merged trial is a merged PR and a later trial's "merged no" does not undo an earlier one. The
+    latest merged row of an attempt wins. A ticket or plan touch logged on the bare arm label (factory,
+    no trial) with no merged row of its own is the task's, shared by its trials: when the arm has
+    other attempts on that task, its minutes are spread evenly over the task's merged attempts (still
+    in the mean when none merged) and it is no attempt of its own. tasks: only these tasks (None: every
+    task, for real tickets)."""
     out = {}
     if not os.path.exists(path):
         return out
+    shared = {}   # (arm, task): ticket and plan minutes on the bare arm label
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             p = line.rstrip("\n").split("\t")
@@ -240,8 +245,21 @@ def read_touches(path, tasks=None):
                 m = num(p[4])
                 if m is not None and m > 0 and math.isfinite(m):
                     a["min"][kind] = a["min"].get(kind, 0.0) + m
-                    a["own"][at] = a["own"].get(at, 0.0) + m
-                    a["attempts"].add(at)
+                    if kind in ("ticket", "plan") and "#" not in p[1]:
+                        shared[(arm, task)] = shared.get((arm, task), 0.0) + m
+                    else:
+                        a["own"][at] = a["own"].get(at, 0.0) + m
+                        a["attempts"].add(at)
+    for (arm, task), m in shared.items():
+        a, at = out[arm], (arm, task)
+        others = [x for x in a["attempts"] if x[1] == task and x != at]
+        if at in a["merged"] or not others:   # the bare label is the attempt (factory t1 ... merged yes)
+            a["own"][at] = a["own"].get(at, 0.0) + m
+            a["attempts"].add(at)
+            continue
+        won = [x for x in others if a["merged"].get(x)]
+        for x in won:
+            a["own"][x] = a["own"].get(x, 0.0) + m / len(won)
     return out
 
 
