@@ -27,7 +27,7 @@ keeps its sign-in in a file or env var, the only credential in the container.
 | Agent | Sign-in inside the container | Set up once |
 |---|---|---|
 | `claude` | `CLAUDE_CODE_OAUTH_TOKEN` (model access only) | `claude setup-token`, then the keychain line in `claude.sh` |
-| `codex` | a copy of `~/.codex/auth.json`, handed back if refreshed | `codex login` |
+| `codex` | a copy of `~/.codex/auth.json`, handed back if refreshed for the same account | `codex login` |
 | `copilot` | `COPILOT_GITHUB_TOKEN`: a GitHub App user token from an app with no permissions, refreshed each run, or a fine-grained token with only **Copilot Requests** (classic and OAuth tokens reach your repos, so are refused) | `ticket-to-pr login --agent copilot <client id>`, or a token: the steps at the top of `copilot.sh` |
 
 ## Adding an agent (pi, for example)
