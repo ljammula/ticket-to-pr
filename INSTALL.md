@@ -73,10 +73,16 @@ holds no secrets and runs nothing on the open network.
 A draft holds back nothing that runs on a push. A workflow with `on: push` (or `on: [push, pull_request]`) and no
 branch filter runs as soon as the runner pushes a ticket's `ticket/...` branch, before any PR, with the repo's
 secrets: give each such trigger `branches: [main]` (or `branches-ignore: ['ticket/**']`); `on: create` runs then
-too. `ticket-to-pr doctor` lists the workflows on the default branch whose push trigger lets `ticket/**` through,
-those on `pull_request` that never mention `pull_request.draft` (and `pull_request_target` ones that check out the
-PR's head), and those it cannot read for sure (a flow mapping such as `on: {push: ...}`): check those by hand.
-Its reading is loose (one draft check anywhere in a file passes the file), so read each job that holds secrets.
+too. A `workflow_run` workflow that checks out the run's head (`github.event.workflow_run.head_sha`) runs the
+change after CI on the draft, with the repo's secrets, and no draft check holds it (the event carries no PR):
+give it `branches-ignore: ['ticket/**']` under `workflow_run:`. `ticket-to-pr doctor` reads the workflows on the
+default branch and names: each whose push trigger lets `ticket/**` through; each `pull_request` job whose own
+`if:` does not mention `draft` (nor `needs:` a job whose does) and that holds secrets or has a `run:` step, a local
+action or a called workflow; each `pull_request_target` job without that check that checks out the PR's head; each
+`workflow_run` job that checks out the run's head when the branch filter lets `ticket/**` through; each file with a
+draft check whose `pull_request` types leave out `ready_for_review`; and each it cannot read for sure (a flow
+mapping such as `on: {push: ...}` or a job written as one, an anchor): check those by hand. Its reading is loose
+(an `if:` that mentions `draft` anywhere counts as the check), so read each job that holds secrets.
 `--gate-only` (step 3) warns of them too. The kit's own workflows already filter their push triggers and check
 for drafts.
 

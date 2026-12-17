@@ -478,13 +478,26 @@ dw="$TMP/dw"; git init -q "$dw"; mkdir -p "$dw/.github/workflows"; touch "$dw/go
 printf 'on:\n  push:\n    branches: [main]\n  pull_request:\njobs:\n  test:\n    env:\n      API_KEY: ${{ secrets.API_KEY }}\n    steps:\n      - run: make test\n' > "$dw/.github/workflows/ci.yml"
 git -C "$dw" add -A; git -C "$dw" commit -qm wf
 out="$(doctor_workflows "$dw" 2>&1)"
-has   "doctor: a pull_request workflow with no draft check is named" "$out" "ci.yml runs on pull_request and no job checks for drafts"
+has   "doctor: a pull_request workflow with no draft check is named" "$out" "ci.yml runs on pull_request and its job test, holding secrets or running the change's code, doesn't check for drafts"
 hasnt "  not called clear" "$out" "no workflow runs"
 has   "  the fix names the draft check" "$out" "if: github.event.pull_request.draft == false"
+has   "  and ready_for_review" "$out" "add ready_for_review to the event's types"
 has   "push_warnings names it too (as --gate-only prints it)" "$(push_warnings "$dw")" "ci.yml runs on pull_request"
 sed -i.bak 's/^  test:$/  test:\n    if: github.event.pull_request.draft == false/' "$dw/.github/workflows/ci.yml"; rm -f "$dw/.github/workflows/ci.yml.bak"
 git -C "$dw" commit -qam draft
-has   "doctor: with the draft check, clear" "$(doctor_workflows "$dw" 2>&1)" "no workflow runs a ticket's code before a person reads it"
+# ops14 #1: the draft check without ready_for_review in the types: marking it ready runs nothing.
+out="$(doctor_workflows "$dw" 2>&1)"
+has   "doctor: a draft check with the default types is named" "$out" "ci.yml checks for drafts but its pull_request types leave out ready_for_review"
+hasnt "  not called clear" "$out" "no workflow runs"
+sed -i.bak 's/^  pull_request:$/  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]/' "$dw/.github/workflows/ci.yml"; rm -f "$dw/.github/workflows/ci.yml.bak"
+git -C "$dw" commit -qam ready
+has   "doctor: with the draft check and ready_for_review, clear" "$(doctor_workflows "$dw" 2>&1)" "no workflow runs a ticket's code before a person reads it"
+# sec14 #2: a second job with secrets and no draft check, beside one that checks.
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+printf '  deploy:\n    steps:\n      - run: make deploy\n        env:\n          T: ${{ secrets.T }}\n' >> "$dw/.github/workflows/ci.yml"
+git -C "$dw" commit -qam second
+has   "doctor: one draft-checked job does not pass the file" "$(doctor_workflows "$dw" 2>&1)" "its job deploy, holding secrets"
+git -C "$dw" reset -q --hard HEAD~1
 # A name that would rewrite the terminal reaches it plain.
 printf 'on: push\n' > "$dw/.github/workflows/$(printf 'x\033[2Jy').yml"; git -C "$dw" add -A; git -C "$dw" commit -qm esc
 check "doctor: a workflow name with an escape: shown without it" "$(doctor_workflows "$dw" 2>&1 | grep -c "$(printf '\033')")" 0
@@ -501,6 +514,13 @@ sk="$TMP/skit"; cp -R "$nk" "$sk"; git -C "$sk" init -q; git -C "$sk" add -A; gi
 git -C "$sk" commit -q --allow-empty -m b; git clone -q --depth 1 "file://$sk" "$TMP/skit2" 2>/dev/null
 out="$(HERE="$TMP/skit2/local"; DOC_FAIL=0; doctor_repo "$dw" 2>&1)"
 has   "doctor: a shallow kit says history matching needs a full clone" "$out" "fetch --unshallow"
+# ops14 #6: a shallow kit whose history still holds the old claude.yml matches it: no note then.
+s3="$TMP/skit3"; cp -R "$nk" "$s3"; git -C "$s3" init -q; cp "$dw/.github/workflows/claude.yml" "$s3/template/.github/workflows/"
+git -C "$s3" add -A; git -C "$s3" commit -qm old; cp "$ROOT/template/.github/workflows/claude.yml" "$s3/template/.github/workflows/"
+git -C "$s3" commit -qam new; git clone -q --depth 2 "file://$s3" "$TMP/skit4" 2>/dev/null
+out="$(HERE="$TMP/skit4/local"; DOC_FAIL=0; doctor_repo "$dw" 2>&1)"
+has   "doctor: a shallow kit that matched the old claude.yml calls it out of date" "$out" "kit files are out of date: .github/workflows/claude.yml"
+hasnt "  with no note on matching" "$out" "this kit is"
 # A MAKE_TARGETS with shell or escapes in it: named, never echoed.
 sed -i.bak "s|^MAKE_TARGETS=.*|MAKE_TARGETS=\"check'\$(touch $TMP/pwned)'$(printf '\033')[2J\"|" "$dw/scripts/check.sh"; rm -f "$dw/scripts/check.sh.bak"
 git -C "$dw" commit -qam mk

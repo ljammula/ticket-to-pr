@@ -76,10 +76,12 @@ doctor` prints the same steps.
 3. Review the PR. It opens as a draft: mark it ready for review once you have read it (`gh pr ready <n>`, as the
    `DONE` line says). GitHub runs `pull_request` (and `pull_request_target`) jobs on a draft too: a draft holds back
    only jobs that check for one (`if: github.event.pull_request.draft == false`), as the kit's workflows do. Give
-   the repo's own CI jobs that hold secrets that condition (`ticket-to-pr doctor` and `--gate-only` name workflows
-   that lack it), and a branch filter to its `on: push` jobs (`branches: [main]`): the run pushes a
-   `ticket/<slug>-<agent>-<stamp>` branch. See [CI and drafts](local/README.md#ci-and-drafts). `TP_PR_READY=1`
-   opens it ready instead, for a repo whose CI holds no secrets and runs nothing on the open network.
+   each of the repo's own CI jobs that hold secrets or run the change's code that condition, and `ready_for_review`
+   among its `pull_request` types (without it, marking the PR ready runs nothing, and a required check skipped by
+   `if:` reads as passed); `ticket-to-pr doctor` and `--gate-only` name jobs that lack either, reading loosely.
+   Give its `on: push` jobs a branch filter (`branches: [main]`): the run pushes a `ticket/<slug>-<agent>-<stamp>`
+   branch. See [CI and drafts](local/README.md#ci-and-drafts). `TP_PR_READY=1` opens it ready instead, for a repo
+   whose CI holds no secrets and runs nothing on the open network.
 
 Options: `--agent claude|codex|copilot|opencode|external` (default `claude`, or `TP_AGENT`; `opencode` runs on a
 model you serve yourself, `external` waits for any agent outside the box), `--model <name>` (default: the

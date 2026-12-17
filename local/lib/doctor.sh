@@ -243,7 +243,9 @@ doctor_repo() {
   # Workflows an older kit wrote and you edited, which lack what the kit's now have.
   printf '%s\n' "$out" | sed -n 's/^old       //p' | while IFS= read -r l; do warn "$l"; done
   # Why an unedited file from an older kit may read as edited: update cannot see the kit's history.
-  printf '%s\n' "$out" | sed -n 's/^ *(\(this kit is .*\))$/\1/p' | head -1 | while IFS= read -r l; do warn "$l"; done
+  # Said only beside a file update could not match (edited, old), not after one it matched.
+  printf '%s\n' "$out" | grep -qE '^(edited    scripts/check\.sh|old       )' \
+    && printf '%s\n' "$out" | sed -n 's/^ *(\(this kit is .*\))$/\1/p' | head -1 | while IFS= read -r l; do warn "$l"; done
   # A committed gate reaches tickets once merged: the default branch's is the one they get.
   if [ "${gate_src#git:}" != "$gate_src" ] && [ -f "$repo/scripts/check.sh" ] \
      && ! git -C "$repo" show "${gate_src#git:}:scripts/check.sh" 2>/dev/null | cmp -s - "$repo/scripts/check.sh"; then
@@ -268,13 +270,14 @@ doctor_repo() {
   fi
 }
 
-# push_trigger: reads one workflow file on stdin and prints "all" when a push to a ticket's branch
-# (ticket/...) runs it, "create" when only on: create does (the push creates the branch), "unclear"
-# when this simple line reading cannot tell (no on: found, a flow list or mapping split over lines),
-# else "clear". Branch filter patterns as GitHub reads them: ** anything, * no slash, ? one
-# character, ! negates.
+# push_trigger [event]: reads one workflow file on stdin and prints "all" when a push to a ticket's
+# branch (ticket/...) runs it, "create" when only on: create does (the push creates the branch),
+# "unclear" when this simple line reading cannot tell (no on: found, a flow list or mapping split over
+# lines), else "clear". Branch filter patterns as GitHub reads them: ** anything, * no slash, ? one
+# character, ! negates. With event workflow_run: the same for a run on a ticket's branch (its
+# branches: filter is read like push's).
 push_trigger() {
-  awk '
+  awk -v ev="${1:-push}" '
     BEGIN { q = sprintf("%c", 39) }
     function ind(s) { match(s, /^ */); return RLENGTH }
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
@@ -292,7 +295,7 @@ push_trigger() {
     { line = $0; sub(/\r$/, "", line)
       if (line ~ /^[ \t]*#/ || line ~ /^[ \t]*$/) next
       sub(/[ \t]+#.*$/, "", line) }
-    inon && evi <= 0 && line ~ /^-[ \t]/ { k = unq(substr(line, 3)); if (k == "push") haspush = 2; if (k == "create") create = 1; next }   # on: as a list at column 0
+    inon && evi <= 0 && line ~ /^-[ \t]/ { k = unq(substr(line, 3)); if (k == ev) haspush = 2; if (k == "create") create = 1; next }   # on: as a list at column 0
     # The top-level on: key.
     ind(line) == 0 {
       inon = 0; inpush = 0
@@ -300,9 +303,9 @@ push_trigger() {
         found = 1; v = line; sub(/^[^:]*:/, "", v); v = trim(v)
         if (v == "") { inon = 1; evi = -1; next }
         if (v ~ /^[\[{]/ && v !~ /[\]}]$/) { state = "unclear"; next }   # split over lines
-        if (v ~ /^\[/) { gsub(/[\[\]"]/, " ", v); gsub(q, " ", v); v = " " v " "; state = (v ~ /[ ,]push[ ,]/) ? "all" : (v ~ /[ ,]create[ ,]/) ? "create" : "clear"; next }
-        if (v ~ /^\{/) { state = (v ~ /push|create/) ? "unclear" : "clear"; next }
-        state = (unq(v) == "push") ? "all" : (unq(v) == "create") ? "create" : "clear"; next
+        if (v ~ /^\[/) { gsub(/[\[\]"]/, " ", v); gsub(q, " ", v); v = " " v " "; state = (v ~ ("[ ,]" ev "[ ,]")) ? "all" : (v ~ /[ ,]create[ ,]/) ? "create" : "clear"; next }
+        if (v ~ /^\{/) { state = (v ~ (ev "|create")) ? "unclear" : "clear"; next }
+        state = (unq(v) == ev) ? "all" : (unq(v) == "create") ? "create" : "clear"; next
       }
       next
     }
@@ -311,10 +314,10 @@ push_trigger() {
       if (evi < 0) evi = i
       if (i == evi) {   # an event
         inpush = 0
-        if (t ~ /^- /) { k = unq(substr(t, 3)); if (k == "push") haspush = 2; if (k == "create") create = 1; next }   # on: as a list
+        if (t ~ /^- /) { k = unq(substr(t, 3)); if (k == ev) haspush = 2; if (k == "create") create = 1; next }   # on: as a list
         k = t; sub(/[ \t]*:.*$/, "", k)
         if (unq(k) == "create" && t ~ /:/) create = 1   # create takes no filter: any new branch
-        if (unq(k) == "push" && t ~ /:/) {
+        if (unq(k) == ev && t ~ /:/) {
           v = t; sub(/^[^:]*:/, "", v); v = trim(v); haspush = 1
           if (v == "") { inpush = 1; pki = -1; cur = "" }
           else if (v ~ /^(\{\}|null|~)$/) haspush = 2
@@ -353,7 +356,8 @@ push_trigger() {
 
 # pr_trigger: reads one workflow file on stdin and prints pull_request and pull_request_target, one a
 # line, for each of them that a draft PR's events run: each unless its types: are only closed or
-# ready_for_review (a person marks a draft ready). A flow mapping is read as running on drafts.
+# ready_for_review (a person marks a draft ready). A flow mapping is read as running on drafts. The
+# name is followed by " ready" when its types take ready_for_review (with none given, they do not).
 pr_trigger() {
   awk '
     BEGIN { q = sprintf("%c", 39) }
@@ -361,7 +365,7 @@ pr_trigger() {
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function unq(s) { s = trim(s); if (s ~ /^".*"$/ || s ~ ("^" q ".*" q "$")) s = substr(s, 2, length(s) - 2); return s }
     function ev(e) { return e == "pull_request" || e == "pull_request_target" }
-    function words(v, e,   n, i, w) { gsub(/[\[\]{}:,"]/, " ", v); gsub(q, " ", v); n = split(v, w, " "); for (i = 1; i <= n; i++) if (e == "") { if (ev(w[i])) on[w[i]] = 1 } else typ[e, w[i]] = 1 }
+    function words(v, e,   n, i, w) { gsub(/[\[\]{}:,"]/, " ", v); gsub(q, " ", v); n = split(v, w, " "); for (i = 1; i <= n; i++) if (e == "") { if (ev(w[i])) on[w[i]] = 1; if (w[i] == "ready_for_review") flowready = 1 } else typ[e, w[i]] = 1 }
     { line = $0; sub(/\r$/, "", line)
       if (line ~ /^[ \t]*#/ || line ~ /^[ \t]*$/) next
       sub(/[ \t]+#.*$/, "", line) }
@@ -388,21 +392,101 @@ pr_trigger() {
     }
     END {
       for (e in on) {
-        if (hast[e]) { other = 0; for (k in typ) { split(k, kk, SUBSEP); if (kk[1] == e && kk[2] != "closed" && kk[2] != "ready_for_review") other = 1 }; if (!other) continue }
-        print e
+        rdy = flowready
+        if (hast[e]) {
+          other = 0; rdy = 0
+          for (k in typ) { split(k, kk, SUBSEP); if (kk[1] != e) continue; if (kk[2] == "ready_for_review") rdy = 1; else if (kk[2] != "closed") other = 1 }
+          if (!other) continue
+        }
+        print e (rdy ? " ready" : "")
+      }
+    }
+  '
+}
+
+# What checks out the change's head in a job that runs in the base branch's context: a PR's head
+# (pull_request_target) or a finished run's (workflow_run).
+WF_HEAD_RE='pull_request[.]head[.](sha|ref)|github[.]head_ref|refs/pull/|gh pr checkout|workflow_run[.](head_sha|head_branch|head_commit|pull_requests)'
+
+# job_holds: reads one workflow file on stdin and prints, for each job under jobs:, "<hold> <quiet>
+# <head> <job>": hold is held when its if: mentions draft, or it needs a held job and its if: has no
+# always(), failure() or cancelled() (a skipped need skips it), else open; quiet is 1 when it holds no
+# secrets and runs nothing of the change's (no run:, no local action, no called workflow); head is 1
+# when it checks out a head (WF_HEAD_RE). Prints only "unclear" when this line reading cannot follow
+# the jobs (no jobs:, a flow mapping, an anchor or merge key, a needs: list split over lines).
+job_holds() {
+  awk -v hre="$WF_HEAD_RE" '
+    BEGIN { q = sprintf("%c", 39); la = "uses[ \t]*:[ \t]*[\"" q "]?[.]/" }
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function unq(s) { s = trim(s); if (s ~ /^".*"$/ || s ~ ("^" q ".*" q "$")) s = substr(s, 2, length(s) - 2); return s }
+    function addneeds(v,   n, i, w) {
+      v = trim(v); if (v ~ /^\[/ && v !~ /\]$/) { bad = 1; return }
+      gsub(/[\[\],"]/, " ", v); gsub(q, " ", v); n = split(v, w, " "); for (i = 1; i <= n; i++) needs[cj] = needs[cj] " " w[i]
+    }
+    { line = $0; sub(/\r$/, "", line)
+      if (line ~ /^[ \t]*#/ || line ~ /^[ \t]*$/) next
+      sub(/[ \t]+#.*$/, "", line) }
+    ind(line) == 0 {
+      injobs = 0; k = line; sub(/[ \t]*:.*$/, "", k)
+      if (unq(k) == "jobs" && line ~ /:/) {
+        found = 1; v = line; sub(/^[^:]*:/, "", v); v = trim(v)
+        if (v == "") { injobs = 1; ji = -1 } else if (v != "{}") bad = 1   # {}: no jobs
+      }
+      next
+    }
+    !injobs { next }
+    {
+      i = ind(line); t = trim(line)
+      if (ji < 0) ji = i
+      if (i <= ji) {   # a job: its id, then a block mapping
+        k = t; sub(/[ \t]*:.*$/, "", k); v = t; sub(/^[^:]*:/, "", v)
+        if (i < ji || t ~ /^-/ || t !~ /:/ || trim(v) != "") { bad = 1; next }
+        cj = unq(k); jobs[++nj] = cj; jki = -1; key = ""; next
+      }
+      if (jki < 0) jki = i
+      if (i == jki && t !~ /^-/) {   # a key of the job
+        key = t; sub(/[ \t]*:.*$/, "", key); key = unq(key); v = t; sub(/^[^:]*:/, "", v); v = trim(v)
+        if (key == "<<") bad = 1
+        else if (key == "if") ifv[cj] = v
+        else if (key == "needs") addneeds(v)
+        else if (key == "uses") code[cj] = 1   # a called workflow
+      } else if (key == "if") ifv[cj] = ifv[cj] " " t   # a block or folded if:
+      else if (key == "needs" && t ~ /^- /) addneeds(substr(t, 3))
+      if (t ~ /secrets/) sec[cj] = 1
+      if (t ~ /(^|[^A-Za-z0-9_-])run[ \t]*:/ || t ~ la) code[cj] = 1
+      if (t ~ hre) head[cj] = 1
+    }
+    END {
+      if (bad || !found) { print "unclear"; exit }
+      for (n = 1; n <= nj; n++) if (ifv[jobs[n]] ~ /draft/) held[jobs[n]] = 1
+      for (more = 1; more; ) {   # needs of held jobs, until nothing changes
+        more = 0
+        for (n = 1; n <= nj; n++) {
+          j = jobs[n]; if (held[j] || ifv[j] ~ /always[(]|failure[(]|cancelled[(]/) continue
+          c = split(needs[j], w, " "); for (m = 1; m <= c; m++) if (held[w[m]]) { held[j] = 1; more = 1; break }
+        }
+      }
+      for (n = 1; n <= nj; n++) {
+        j = jobs[n]; id = j; gsub(/[^A-Za-z0-9_.-]/, "?", id)
+        print (held[j] ? "held" : "open"), ((sec[j] || code[j]) ? 0 : 1), (head[j] ? 1 : 0), id
       }
     }
   '
 }
 
 # push_workflows <repo> <rev>: the workflows at <rev> that run a ticket's code before a person has read
-# it, "<how> <path>" a line: how is all (a push to any branch runs it), create (on: create), unclear
-# (a trigger this simple reading does not follow, or an empty or unreadable file), pr (on:
-# pull_request with no draft check anywhere in the file), prt-head (on: pull_request_target, no draft
-# check, and it checks out the PR's head). The draft check is read loosely: the file mentions
-# pull_request.draft or draft == false, as the kit's own workflows do.
+# it, "<how> [<jobs>] <path>" a line: how is all (a push to any branch runs it), create (on: create),
+# unclear (a push trigger this simple reading does not follow, or an empty or unreadable file), pr (on:
+# pull_request, and jobs, comma-separated, have no draft check and hold secrets or run the change's
+# code), prt-head (on: pull_request_target, and jobs with no draft check check out the PR's head),
+# wr-head (on: workflow_run, its branches let a ticket's through, and jobs check out the run's head: a
+# draft check cannot hold these, the event has no PR), noready (a draft check, but pull_request or
+# pull_request_target types without ready_for_review: marking it ready runs nothing), jobs-unclear (a
+# PR event, and jobs: this reading cannot follow). The draft check is read loosely: a job's if:
+# mentions draft, as the kit's own workflows' do, or the job needs one that does.
 push_workflows() {
-  local f how body e
+  local f how body e r jobs held ids said
   # -z: a name with non-ASCII or odd characters comes as it is, not quoted (then unreadable).
   git -C "$1" ls-tree -z --name-only "$2" -- .github/workflows/ 2>/dev/null | while IFS= read -r -d '' f; do
     case "$f" in *.yml|*.yaml) ;; *) continue ;; esac
@@ -411,33 +495,55 @@ push_workflows() {
     if [ -z "$body" ]; then echo "unclear $f"; continue; fi
     how="$(printf '%s\n' "$body" | push_trigger)" || how=unclear
     case "$how" in all|create|unclear) echo "$how $f" ;; esac
-    ! grep -qE 'pull_request\.draft|draft[[:space:]]*==[[:space:]]*false' <<<"$body" || continue
-    for e in $(printf '%s\n' "$body" | pr_trigger); do
-      if [ "$e" = pull_request ]; then echo "pr $f"
-      # pull_request_target runs the default branch's workflow: the change's code only once checked out.
-      elif grep -qE 'pull_request\.head\.(sha|ref)|github\.head_ref|refs/pull/|gh pr checkout' <<<"$body"; then echo "prt-head $f"; fi
-    done
+    jobs="$(printf '%s\n' "$body" | job_holds)"
+    held=""; ! grep -q '^held ' <<<"$jobs" || held=1
+    said=""
+    while read -r e r; do
+      if [ "$jobs" = unclear ]; then
+        # pull_request_target runs the default branch's workflow: the change's code only once checked out.
+        if [ -z "$said" ] && { [ "$e" = pull_request ] || grep -qE "$WF_HEAD_RE" <<<"$body"; }; then echo "jobs-unclear $f"; said=1; fi
+        continue
+      fi
+      if [ "$e" = pull_request ]; then ids="$(awk '$1 == "open" && $2 == 0 { print $4 }' <<<"$jobs" | paste -sd, -)"; how="pr"
+      else ids="$(awk '$1 == "open" && $3 == 1 { print $4 }' <<<"$jobs" | paste -sd, -)"; how="prt-head"; fi
+      [ -z "$ids" ] || echo "$how $ids $f"
+      [ -z "$held" ] || [ "$r" = ready ] || echo "noready $e $f"
+    done < <(printf '%s\n' "$body" | pr_trigger)
+    # workflow_run runs in the default branch's context after the PR's CI, draft or not.
+    grep -q workflow_run <<<"$body" || continue
+    case "$(printf '%s\n' "$body" | push_trigger workflow_run)" in all|unclear) ;; *) continue ;; esac
+    if [ "$jobs" = unclear ]; then
+      [ -n "$said" ] || ! grep -qE "$WF_HEAD_RE" <<<"$body" || echo "jobs-unclear $f"
+    else
+      ids="$(awk '$3 == 1 { print $4 }' <<<"$jobs" | paste -sd, -)"
+      [ -z "$ids" ] || echo "wr-head $ids $f"
+    fi
   done
 }
 
 # push_warnings <repo>: one line per workflow push_workflows names, on the branch tickets start from.
 push_warnings() {
-  local rev f how
+  local rev f how ids js s
   rev="origin/$(base_branch "$1" 2>/dev/null)"
   git -C "$1" rev-parse -q --verify "$rev^{commit}" >/dev/null 2>&1 || rev=HEAD
   push_workflows "$1" "$rev" | while read -r how f; do
+    ids=""; case "$how" in pr|prt-head|wr-head|noready) ids="${f%% *}"; f="${f#* }" ;; esac
+    case "$ids" in *,*) js="jobs ${ids//,/, }" s="" ;; *) js="job $ids" s=s ;; esac   # s: the verb's
     case "$how" in
       all) echo "$f runs on a push to any branch: a ticket's branch runs it, with the repo's secrets, before anyone reads the change (a draft PR holds back only jobs that check for drafts)" ;;
       create) echo "$f runs on: create, so pushing a ticket's new branch runs it, with the repo's secrets, before anyone reads the change: drop create, or have its jobs check if: github.ref_type == 'tag'" ;;
-      pr) echo "$f runs on pull_request and no job checks for drafts: a ticket's draft PR runs it, with the repo's secrets, before anyone reads the change (a draft holds back only jobs that check for drafts)" ;;
-      prt-head) echo "$f runs on pull_request_target and checks out the PR's head with no draft check: the agent's code runs with the repo's secrets and a token that can write as soon as the draft PR opens" ;;
+      pr) echo "$f runs on pull_request and its $js, holding secrets or running the change's code, do${s/s/es}n't check for drafts: a ticket's draft PR runs it, with the repo's secrets, before anyone reads the change (a draft holds back only jobs that check for drafts)" ;;
+      prt-head) echo "$f runs on pull_request_target and its $js check$s out the PR's head with no draft check: the agent's code runs with the repo's secrets and a token that can write as soon as the draft PR opens" ;;
+      wr-head) echo "$f runs on workflow_run and its $js check$s out the run's head: after CI on a ticket's draft PR, the agent's code runs with the repo's secrets and a token that can write (a draft check cannot hold it; filter its branches)" ;;
+      noready) echo "$f checks for drafts but its $ids types leave out ready_for_review: marking the draft ready starts nothing, so its draft-checked jobs never run on the PR (a required check skipped by if: reads as passed)" ;;
+      jobs-unclear) echo "$f runs on a pull request's events and doctor cannot read its jobs: (a flow mapping, an anchor, no jobs:): check by hand that each job holding secrets or running the change's code checks for drafts" ;;
       *) echo "$f: cannot tell which branches its push trigger takes, or the file reads as empty: check that it leaves out ticket/** and checks for drafts" ;;
     esac
   done
 }
 
 # The fix for what push_warnings names, said once after its lines (doctor, --gate-only).
-PUSH_FIX="under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); in a pull_request or pull_request_target workflow, give each job if: github.event.pull_request.draft == false; see INSTALL.md, step 1 (drafts)"
+PUSH_FIX="under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); in a pull_request or pull_request_target workflow, give each job if: github.event.pull_request.draft == false and add ready_for_review to the event's types (types: [opened, synchronize, reopened, ready_for_review]); under on: workflow_run:, add branches-ignore: ['ticket/**']; see INSTALL.md, step 1 (drafts)"
 
 # doctor_workflows <repo>: push_warnings, with the fix.
 doctor_workflows() {
