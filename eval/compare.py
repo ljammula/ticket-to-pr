@@ -3,6 +3,7 @@
 
   eval/compare.py [--a factory] [--b bare] [--margin 0.10] [--runs DIR]... [--false-blocks F] <task-dir>...
   eval/compare.py --plan --margin 0.10 [--discordant 0.10] [--pass 0.9]...
+  eval/compare.py --touches FILE      (human minutes per merged PR alone: real tickets)
 
 Reads each task's scores.tsv (eval/score.sh; in the task's hidden folder, or the task folder for a
 task scored before scores moved). An arm's rows are those labelled with the arm (`factory`) or a
@@ -17,7 +18,9 @@ discordant tasks, median minutes per arm (one decimal), median diff size, and th
 ran. It also says, per arm, how many trials passed the hidden tests and how many the full suite (a
 pass needs both), and how many of those passed only after score.sh's rerun (flaky, quarantined), and
 each arm's model spend where its agent reported it (score.sh's usd and tok_* columns: dollars in total
-and per ticket, tokens per ticket; per task in the table; "not recorded" where no trial has it). With --margin M (fixed before the run: pre-register it; 0.10 or 10%, never a bare 10) it says
+and per ticket, tokens per ticket; per task in the table; "not recorded" where no trial has it), and each
+arm's human minutes per merged PR from eval/touch.sh's log (--touches; every touch, on tickets that
+never merged too, over the merged PRs; tracked, not a pass bar). With --margin M (fixed before the run: pre-register it; 0.10 or 10%, never a bare 10) it says
 whether a is non-inferior to b: the lower end of Newcombe's interval is above -M.
 
 --plan (with --margin, no tasks) prints how many tasks a tie needs before that lower end can clear
@@ -185,6 +188,71 @@ def spend_cell(rs):
         return f"${statistics.mean(usd):.2f}"
     tok = [sum(v for k, v in s.items() if k != "usd") for s in got if s]
     return f"{tokens(statistics.mean(tok))} tok" if tok else "-"
+
+
+# Human touches on a ticket (eval/touch.sh): tracked, not a pass bar.
+TOUCH_TYPES = ("ticket", "plan", "steer", "review", "fix")
+
+
+def touches_path(o):
+    """eval/touch.sh's log: --touches, else $EVAL_TOUCHES, else $TP_HOME/touches.tsv."""
+    home = os.environ.get("TP_HOME") or os.path.expanduser("~/.cache/ticket-to-pr")
+    return o.touches or os.environ.get("EVAL_TOUCHES") or os.path.join(home, "touches.tsv")
+
+
+def read_touches(path, tasks=None):
+    """{arm: {"min": {type: minutes}, "merged": {task: bool}, "tasks": set}} from eval/touch.sh's log
+    (time, arm, task, type, minutes, note). A trial label (factory#2) counts for its arm; the latest
+    merged row of a task wins. tasks: only these tasks (None: every task, for real tickets)."""
+    out = {}
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            p = line.rstrip("\n").split("\t")
+            if len(p) < 5 or p[:2] == ["time", "arm"]:
+                continue
+            arm, task, kind = p[1].split("#", 1)[0], p[2], p[3]
+            if tasks is not None and task not in tasks:
+                continue
+            a = out.setdefault(arm, {"min": {}, "merged": {}, "tasks": set()})
+            if kind == "merged":
+                w = (p[5] if len(p) > 5 else "").split()[:1]
+                if w and w[0] in ("yes", "no"):
+                    a["merged"][task] = w[0] == "yes"
+                    a["tasks"].add(task)
+            elif kind in TOUCH_TYPES:
+                m = num(p[4])
+                if m is not None and m > 0 and math.isfinite(m):
+                    a["min"][kind] = a["min"].get(kind, 0.0) + m
+                    a["tasks"].add(task)
+    return out
+
+
+def mins(x):
+    return f"{x:.1f}".rstrip("0").rstrip(".")
+
+
+def human_summary(a):
+    """An arm's human minutes: by type, merged PRs, and minutes per merged PR, every touch counted
+    (those on tickets that never merged too); "not recorded" when the log has none."""
+    if not a or not a["min"]:
+        return "not recorded"
+    total = sum(a["min"].values())
+    by = ", ".join(f"{k} {mins(a['min'][k])}" for k in TOUCH_TYPES if k in a["min"])
+    merged = sum(a["merged"].values())
+    unknown = len(a["tasks"] - set(a["merged"]))
+    out = f"{mins(total)} min ({by}) on {len(a['tasks'])} ticket(s); {merged} merged PR(s)"
+    out += (f"; {total / merged:.1f} min per merged PR (failed attempts included)" if merged
+            else "; no merged PR: minutes per merged PR not defined")
+    return out + (f"; merged not recorded on {unknown}" if unknown else "")
+
+
+def print_human(o, tasks=None):
+    """The "human min" lines: each arm's minutes per merged PR, from eval/touch.sh's log."""
+    got = read_touches(touches_path(o), tasks)
+    for arm in [o.a, o.b] + sorted(k for k in got if k not in (o.a, o.b)):
+        print(f"human min {arm:<9} {human_summary(got.get(arm))}")
 
 
 def models(rs):
@@ -467,6 +535,7 @@ def main():
     ap.add_argument("--plan", action="store_true", help="with --margin: how many tasks a tie needs to clear it (no tasks)")
     ap.add_argument("--discordant", type=float, default=0.0, help="--plan: expected share of discordant tasks (default 0)")
     ap.add_argument("--pass", dest="passes", type=float, action="append", help="--plan: each arm's expected pass rate (repeatable)")
+    ap.add_argument("--touches", help="eval/touch.sh's log (default $EVAL_TOUCHES, else $TP_HOME/touches.tsv); alone: print its human minutes")
     ap.add_argument("tasks", nargs="*")
     o = ap.parse_args()
     if o.plan:
@@ -477,8 +546,8 @@ def main():
         top = 1 - o.discordant / 2
         plan(o.margin, o.discordant, o.passes or [top] + [p for p in (0.9, 0.8, 0.7) if p < top])
         return 0
-    if not o.tasks and not o.runs:
-        ap.error("give the task folders, --runs (real tickets), or --plan")
+    if not o.tasks and not o.runs and not o.touches:
+        ap.error("give the task folders, --runs (real tickets), --touches, or --plan")
     judged = read_judged(o.confirmed_catches, o.false_blocks)
 
     rows, missing = [], []
@@ -487,6 +556,8 @@ def main():
         a, b = trials(t, o.a), trials(t, o.b)
         (rows if a and b else missing).append((name, Arm(a) if a else None, Arm(b) if b else None, t))
     rc = compare(o, rows, missing) if o.tasks else 0
+    if not o.tasks:   # real tickets: every task in the log
+        print_human(o)
     if o.runs:
         print()
         report_catches(o, rows + missing, judged)
@@ -540,6 +611,8 @@ def compare(o, rows, missing):
     # Model spend, tracked (not a limit): where each arm's agent reported it (score.sh's usd, tok_*).
     for arm, i in ((o.a, 1), (o.b, 2)):
         print(f"spend {arm:<13} {spend_summary(row for x in rows for row in x[i].rows)}")
+    # Human minutes per merged PR, tracked (not a pass bar): eval/touch.sh's log, these tasks only.
+    print_human(o, {x[0] for x in rows + missing})
     nl, nh = newcombe_paired(both, only_a, only_b, neither)
     print(f"difference          {(pa - pb) / n:+.0%}   95% [{nl:+.0%}, {nh:+.0%}]  "
           f"({o.a} - {o.b}, majority outcome; Newcombe, paired)")

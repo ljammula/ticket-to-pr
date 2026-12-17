@@ -24,6 +24,7 @@ EVAL_MODEL=<model> AGENT_SECONDS=<wall time> eval/score.sh tasks/<id> ~/arms/<id
 #   (with the agent's own output: AGENT_LOG=<file> EVAL_AGENT=claude also records its spend; see Model spend)
 eval/barecheck.sh tasks/<id> ~/arms/<id>-bare-1 bare#1   # the guard and the gate on the bare arm's tree
 # ...trials #2 and #3 the same way, then (margin fixed before the run):
+eval/touch.sh factory <id> review 12             # each human touch, per arm (see Human minutes)
 eval/compare.py --margin 0.10 --runs $TP_HOME/runs --confirmed-catches confirmed-catches.tsv \
   --false-blocks false-blocks.tsv tasks/*/
 ```
@@ -133,6 +134,27 @@ trial, else tokens) beside the table and, after the pass counts, each arm's doll
 ticket and its tokens per ticket, each over the trials that recorded it, or "not recorded". Spend
 is compared, never used to pick or stop a run: the goal is the factory's quality at the bare
 arm's, on the same model.
+
+**Human minutes per merged PR (tracked, not a pass bar).** Beside the v1 bar (the factory's
+quality on par with the bare arm's, by the hidden tests), track what each arm costs people: every
+human touch on a ticket, failed attempts included, divided by the PRs that merged. Run a stopwatch
+for each touch and log it when it ends, one command per touch:
+`eval/touch.sh <arm> <task-or-PR> <type> <minutes> [note]`, `type` one of `ticket` (writing it),
+`plan` (reading or fixing the plan), `steer` (answering or redirecting the agent mid-run), `review`
+(reading the PR), `fix` (changing its code yourself); e.g. `eval/touch.sh factory lo-795f6b97 review 12`.
+The arm is one word (`factory`, `bare`, `interactive`...; a trial label `factory#2` counts for
+`factory`), the task an eval task's id or a PR (`<owner/repo>#<n>`); minutes a positive number.
+When it is settled, `eval/touch.sh <arm> <task> merged yes|no` (the latest row counts). On a real
+PR a dev can instead comment one line per touch, `t review 12` (or `t fix 5 the null case`), in the
+PR's conversation or a review's summary; `eval/touch.sh --from-gh <owner/repo> <PR> [arm]` (arm
+default `factory`) reads them with `gh api`, from owners, members and collaborators only, adds each
+once (by comment id, so rerun it freely) and records the PR's merged state from GitHub. Rows go to
+`$EVAL_TOUCHES`, default `$TP_HOME/touches.tsv` (time, arm, task, type, minutes, note; one log for
+eval tasks and real tickets). `compare.py` prints, after the spend, each arm's minutes by type, its
+merged PRs and the minutes per merged PR (all its touches, on tickets that never merged too), or
+"not recorded"; with task folders it counts only those tasks, with `--runs` alone or `--touches
+<log>` alone every ticket in the log. A ticket that never merged raises the number; one with no
+merged row is counted in the minutes and named. It is compared between arms, never a pass bar.
 
 **Non-inferiority.** `compare.py` prints the difference in pass rate (factory − bare) on the
 majority outcome with Newcombe's 95% interval for paired proportions (method 10), and the
