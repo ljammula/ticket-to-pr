@@ -534,6 +534,7 @@ check "guard: a new executable and an unchanged one pass" "$st" 0
 gm="$TMP/gm"; mkdir -p "$gm/work" "$gm/cache/cache/download/example.com/priv/@v" "$gm/run"
 printf 'module example.com/app\n' > "$gm/work/go.mod"
 for x in info mod zip; do echo "$x" > "$gm/cache/cache/download/example.com/priv/@v/v1.0.0.$x"; done
+mkdir -p "$gm/cache/cache/download/github.com/!old/dep/@v"; echo mod > "$gm/cache/cache/download/github.com/!old/dep/@v/v0.9.0.mod"
 GP=""; GO_FAIL=0
 go() {
   case "$*" in
@@ -544,6 +545,9 @@ go() {
       if [ "$GO_FAIL" = 1 ]; then printf '{"Path":"example.com/priv","Version":"v1.0.0","Error":"terminal prompts disabled"}\n'; return 1; fi
       printf '{"Path":"example.com/priv","Version":"v1.0.0","Info":"%s","GoMod":"%s","Zip":"%s"}\n' "$d/v1.0.0.info" "$d/v1.0.0.mod" "$d/v1.0.0.zip"
       printf '{"Path":"example.com/other","Version":"v2.0.0","GoMod":"/etc/hosts"}\n' ;;
+    # #88: an older version in the graph (its go.mod is in the cache), one this Mac never read, and go itself
+    "mod graph") printf '%s\n' 'example.com/app example.com/priv@v1.0.0' 'example.com/priv@v1.0.0 github.com/Old/dep@v0.9.0' \
+      'example.com/priv@v1.0.0 example.com/unread@v0.1.0' 'example.com/app go@1.22' ;;
   esac
 }
 box() { echo "box $*" >> "$gm/box.log"; find "$2/$GOMOD_DIR" -type f | sed "s#^$2/##" | sort > "$gm/seen"; }
@@ -551,8 +555,8 @@ gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 2>/dev/null; st=$?
 check "gomod_load: no GOPRIVATE, no box" "$st,$([ -f "$gm/box.log" ] && echo box)" "0,"
 GP='example.com/*'
 gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 2>/dev/null; st=$?
-check "gomod_load: the box sees the module's files in the proxy layout, nothing from outside the cache" "$(paste -sd, - < "$gm/seen")" \
-  ".ticket-gomod/example.com/priv/@v/v1.0.0.info,.ticket-gomod/example.com/priv/@v/v1.0.0.mod,.ticket-gomod/example.com/priv/@v/v1.0.0.zip"
+check "gomod_load: the box sees the module's files and the graph's older go.mod files in the proxy layout, nothing from outside the cache" \
+  "$(paste -sd, - < "$gm/seen")" ".ticket-gomod/example.com/priv/@v/v1.0.0.info,.ticket-gomod/example.com/priv/@v/v1.0.0.mod,.ticket-gomod/example.com/priv/@v/v1.0.0.zip,.ticket-gomod/github.com/!old/dep/@v/v0.9.0.mod"
 check "gomod_load: the box reads only the copied files, with GOPRIVATE kept off the sum database" "$(cat "$gm/box.log")" \
   "box tp-gomod-1 $gm/work $gm/run/gomod-home bridge 600 -e GOPROXY=file:///work/.ticket-gomod -e GONOSUMDB=example.com/* -e GOTOOLCHAIN=local -- go mod download"
 check "gomod_load: the copy is gone before the agent runs" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "0,"
@@ -561,7 +565,7 @@ out="$(gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 2>&1)"; st=$?
 check "gomod_load: a failed download stops the run" "$st" 1
 has   "gomod_load: and names the module" "$out" "example.com/priv@v1.0.0: terminal prompts disabled"
 mkdir -p "$gm/work/.ticket-gomod/x"; GO_FAIL=0
-# shellcheck disable=SC2032  # a stub for this one call, not for find
+# shellcheck disable=SC2032,SC2329  # a stub for this one call, not for find
 cp() { return 1; }
 gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 >/dev/null 2>&1; st=$?; unset -f cp
 check "gomod_load: a failed copy stops the run and leaves no copy in the clone" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "1,"
