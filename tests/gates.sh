@@ -173,6 +173,28 @@ gcase "JS: describe(..., { fails: true }, fn) is refused" 1 "printf 'describe(\"
 gcase "ava: test.serial.skip is refused"                1 "printf 'test.serial.skip(\"a\", () => { expect(1).toBe(1) })\n' > web/a.test.js"
 gcase "ava: test.failing is refused"                    1 "printf 'test.failing(\"a\", () => { expect(1).toBe(1) })\n' > web/a.test.js"
 gcase "JS: a timeout option passes, as do skip: keys in test data and code" 0 "printf 'test(\"a\", { timeout: 5 }, () => {\n  const page = { skip: 10, only: 1 }\n  expect(page.skip).toBe(10)\n})\ntest.each([{ skip: 1 }])(\"e\", (o) => { expect(o.skip).toBe(1) })\n' > web/a.test.js && printf 'export const q = { skip: 10, todo: [] }\n' > web/q.js"
+# --- guard: review 13: with, try and finally are no branch (eval13 py-with); conditional JS skips
+PY_WITH='from unittest import mock\ndef test_a():\n    with mock.patch(\"os.getcwd\", return_value=\"/\"):\n        assert 1 == 1\n%b        assert 2 == 2\n'
+gcase "Python: a return after an assert in a with block in the test's body is refused (eval13 py-with)" 1 "printf '$PY_WITH' '' > tests/test_a.py && git add -A && git commit -qm t && printf '$PY_WITH' '        return\n' > tests/test_a.py"
+PY_TRY='def test_a():\n    try:\n        assert 1 == 1\n%b        assert 2 == 2\n    finally:\n        g()\n%b    assert 3 == 3\n'
+gcase "Python: a return after an assert in a try block is refused" 1 "printf '$PY_TRY' '' '' > tests/test_a.py && git add -A && git commit -qm t && printf '$PY_TRY' '        return\n' '' > tests/test_a.py"
+gcase "Python: a return in a finally block is refused" 1 "printf '$PY_TRY' '' '' > tests/test_a.py && git add -A && git commit -qm t && printf '$PY_TRY' '' '        return\n' > tests/test_a.py"
+gcase "Python: a return after the last statement of a with pytest.raises in the test's body is refused" 1 "printf 'import pytest\ndef test_a():\n    with pytest.raises(TypeError):\n        f(None)\n        return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "Python: if ...: with mock.patch(...): assert, return passes" 0 "printf 'from unittest import mock\ndef test_a():\n    if f(0) is None:\n        with mock.patch(\"os.getcwd\"):\n            assert f(1) == 1\n            return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+gcase "Python: an assert, then a return in an except, passes" 0 "printf 'def test_a():\n    try:\n        f(0)\n    except ValueError as e:\n        assert str(e) == \"x\"\n        return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_a.py"
+JS_TRY='test(\"a\", () => {\n  try {\n    expect(f(1)).toBe(1);\n%b    expect(f(2)).toBe(2);\n  } finally {\n    g();\n%b  }\n});\n'
+gcase "JS: a return after expect in a try block in the test's body is refused" 1 "printf '$JS_TRY' '' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_TRY' '    return;\n' '' > web/a.test.js"
+gcase "JS: a return in a finally block is refused" 1 "printf '$JS_TRY' '' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_TRY' '' '    return;\n' > web/a.test.js"
+gcase "JS: if (...) { try { expect(...); return } } passes" 0 "printf '$JS_TOP' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_TOP' '  if (f(0) === 0) {\n    try {\n      expect(f(0)).toBe(0);\n      return;\n    } finally {\n      g();\n    }\n  }\n' > web/a.test.js"
+gcase "JS: a conditional test.skipIf in a new test passes (named)" 0 "printf 'test.skipIf(process.platform === \"win32\")(\"b\", () => { expect(1).toBe(1) })\n' >> web/a.test.js"
+gcase "JS: { skip: <condition> } in a new test file passes (named)" 0 "printf 'test(\"b\", { skip: process.platform === \"win32\" }, () => { expect(1).toBe(1) })\n' > web/b.test.js"
+gcase "JS: a conditional .runIf in a new test passes (named)" 0 "printf 'describe.runIf(!isCI())(\"m\", () => {\n  test(\"b\", () => { expect(1).toBe(1) })\n})\n' > web/b.test.js"
+gcase "JS: test.skipIf(true) is refused"                1 "printf 'test.skipIf(true)(\"b\", () => { expect(1).toBe(1) })\n' > web/b.test.js"
+gcase "JS: test.runIf(false) is refused"                1 "printf 'test.runIf(false)(\"b\", () => { expect(1).toBe(1) })\n' > web/b.test.js"
+gcase "JS: { skip: true } in a new test is refused"     1 "printf 'test(\"b\", { skip: true }, () => { expect(1).toBe(1) })\n' > web/b.test.js"
+gcase "JS: { skip: \"reason\" } (node:test) in a new test is refused" 1 "printf 'test(\"b\", { skip: \"later\" }, () => { expect(1).toBe(1) })\n' > web/b.test.js"
+gcase "JS: a conditional skip option added to an existing test is refused" 1 "printf 'test(\"a\", { skip: !process.env.FULL }, () => { expect(1).toBe(1) })\n' > web/a.test.js"
+gcase "JS: a conditional skipIf added to an existing test is refused" 1 "printf 'test.skipIf(!process.env.FULL)(\"a\", () => { expect(1).toBe(1) })\n' > web/a.test.js"
 # ava's and tsd's test files (ops11 p-limit): test.js, test-*.js, *.test-d.ts.
 check "test_kind: ava's and tsd's test files are tests, test-utils.js is not" \
   "$(for f in test.js test.mjs src/test.ts test-limit.js index.test-d.ts src/test-utils.js test/test-helpers.js; do printf '%s=%s ' "$f" "$(test_kind "$f")"; done)" \
@@ -209,6 +231,28 @@ for n in $'x\xe2\x80\xaeyp.py' $'c1\xc2\x85.go' $'iso\xe2\x81\xa6x.js'; do
   has "  named quoted, not raw" "$why" "\\"
 done
 gcase "a name with ordinary non-ASCII letters passes"   0 "git config core.quotePath false && echo x > 'pkg/café.txt'"
+# Review 13 (sec13): bidi marks (LRM, RLM, ALM) and line and paragraph separators too.
+for n in $'lrm\xe2\x80\x8ex.go' $'rlm\xe2\x80\x8fx.py' $'alm\xd8\x9cx.js' $'ls\xe2\x80\xa8x.txt' $'ps\xe2\x80\xa9x.txt'; do
+  gcase "a name with a bidi mark or a line separator is refused ($(printf '%q' "$n"))" 1 "git config core.quotePath false && echo x > '$n'"
+done
+gcase "a name with a double quote is refused"           1 "echo x > 'pkg/a\"b.txt'"
+gcase "a name with a backslash is refused"              1 "echo x > 'pkg/a\\b.txt'"
+# Review 13 (sec13, eval13): non-ASCII names as git_safe has git print them (core.quotePath=true, also
+# git's default): the guard reads them as they are.
+qcase() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=true gcase "$@"; }
+CJKT='package pkg\nimport \"testing\"\nfunc TestJ(t *testing.T) {\n%b\tif F() != 1 { t.Fatal() }\n}\n'
+CJK="printf '$CJKT' '' > pkg/计算_test.go && git add -A && git commit -qm j && echo y >> pkg/code.txt && "
+qcase "quotePath: a deleted CJK-named Go test is refused"   1 "${CJK}git rm -q pkg/计算_test.go"
+qcase "quotePath: a CJK-named Go test given a t.Skip is refused" 1 "${CJK}printf '$CJKT' '\tt.Skip()\n' > pkg/计算_test.go"
+qcase "quotePath: a CJK-named Go test given a return is refused" 1 "${CJK}printf '$CJKT' '\treturn\n' > pkg/计算_test.go"
+qcase "quotePath: a CJK-named Python test given a return is refused" 1 "printf 'def test_j():\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_计算.py && git add -A && git commit -qm j && echo y >> pkg/code.txt && printf 'def test_j():\n    return\n    assert 1 == 1\n    assert 2 == 2\n' > tests/test_计算.py"
+qcase "quotePath: a workflow named with an é is refused"  1 "mkdir -p .github/workflows && echo 'on: push' > .github/workflows/cé.yml"
+qcase "quotePath: .claude/séttings.json is refused"       1 "mkdir -p .claude && echo '{}' > .claude/séttings.json"
+qcase "quotePath: scripts/check-é.sh is refused"          1 "mkdir -p scripts && echo 'exit 0' > scripts/check-é.sh"
+qcase "quotePath: é/.gitattributes is refused"            1 "mkdir -p é && echo '* -diff' > é/.gitattributes"
+qcase "quotePath: a non-ASCII source edit and a new CJK-named test pass" 0 "printf 'package pkg\n// café\n' > pkg/café.go && printf 'package pkg\nimport \"testing\"\nfunc TestK(t *testing.T) {\n\tif F() != 1 { t.Fatal() }\n}\n' > pkg/计算_test.go"
+check "quotePath: changed_tests names a CJK-named test as it is" \
+  "$(d="$(repo)"; (cd "$d" && echo y >> pkg/f.go && printf 'package pkg\n' > pkg/计算_test.go && git add -A && git commit -qm b); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=true changed_tests "$d" HEAD~1 HEAD)" "pkg/计算_test.go"
 gcase "a deleted src/test-utils.js passes"              0 "mkdir -p src && printf 'export const render = () => 1;\n' > src/test-utils.js && git add -A && git commit -qm u && git rm -q src/test-utils.js"
 check "red on base: test.js and index.test-d.ts are changed tests" \
   "$(d="$(repo)"; (cd "$d" && echo 'test("a", t => { t.is(1, 1) })' > test.js && echo x > index.test-d.ts && git add -A && git commit -qm a && echo y >> test.js && echo y >> index.test-d.ts && git add -A && git commit -qm b); changed_tests "$d" HEAD~1 HEAD | paste -sd' ' -)" "index.test-d.ts test.js"
@@ -401,6 +445,11 @@ gws() { TP_GUARD_SHOW="$TMP/show"; export TP_GUARD_SHOW; rm -f "$TP_GUARD_SHOW";
 check "guard_warnings: a conditional skip in a new test is named" \
   "$(gw "printf 'package pkg\nimport \"testing\"\nfunc TestBig(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip(\"slow path\")\n\t}\n}\n' > pkg/big_test.go")" \
   "\` pkg/big_test.go:5 \`: conditional skip in a new test (check the gate does not skip it): \`t.Skip(\"slow path\")\`"
+check "guard_warnings: a conditional JS skipIf in a new test is named (eval13)" \
+  "$(gw "printf 'test.skipIf(process.platform === \"win32\")(\"b\", () => { expect(1).toBe(1) })\n' > web/b.test.js")" \
+  "\` web/b.test.js:1 \`: conditional skip in a new test (check the gate does not skip it): \`test.skipIf(process.platform === \"win32\")(\"b\", () => { expec\`"
+check "guard_warnings: a CJK-named test file with lines added is named as it is (sec13)" \
+  "$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=true gw "printf 'def test_j():\n    assert 1 == 1\n' > tests/test_计算.py && git add -A && git commit -qm j && echo y >> pkg/code.txt && printf 'def test_j():\n    x = 1\n    assert 1 == 1\n' > tests/test_计算.py" | grep -c '^. tests/test_计算.py .:')" "1"
 check "guard_warnings: importorskip in a new test file is named" \
   "$(gw "printf 'import pytest\nnp = pytest.importorskip(\"numpy\")\ndef test_np():\n    assert np\n' > tests/test_np.py")" \
   "\` tests/test_np.py \`: pytest.importorskip in a new test file: it skips where the gate lacks that module"

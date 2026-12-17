@@ -17,7 +17,7 @@ RED_ON_BASE="${TP_RED_ON_BASE:-warn}"
 # the base runs ava).
 changed_tests() {
   local TP_AVA; TP_AVA="$(ava_repo "$1" "$2")"
-  git -C "$1" diff --no-renames --name-only --diff-filter=AM "$2" "$3" | test_files
+  gitn -C "$1" diff --no-renames --name-only --diff-filter=AM "$2" "$3" | test_files
 }
 
 # Files a test may read that the change adds (data, fixtures, snapshots) go into the base tree too:
@@ -35,8 +35,8 @@ red_tree() {
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     mkdir -p "$dir/$(dirname "$f")"; git -C "$work" show "$tree:$f" > "$dir/$f"
-  done < <(printf '%s\n' "$files"; git -C "$work" diff --no-renames --name-only --diff-filter=A "$base" "$tree" | grep -vE "$TEST_FILE|$CODE_FILE"
-           git -C "$work" diff --no-renames --name-only --diff-filter=AM "$base" "$tree" | while IFS= read -r f; do
+  done < <(printf '%s\n' "$files"; gitn -C "$work" diff --no-renames --name-only --diff-filter=A "$base" "$tree" | grep -vE "$TEST_FILE|$CODE_FILE"
+           gitn -C "$work" diff --no-renames --name-only --diff-filter=AM "$base" "$tree" | while IFS= read -r f; do
              case "$f" in (conftest.py|*/conftest.py) echo "$f" ;; (*) [ "$(test_kind "$f")" != helper ] || echo "$f" ;; esac; done)
 }
 
@@ -180,7 +180,7 @@ red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
      || { [ -f "$junit" ] && grep -q '<failure' "$junit"; }; then failed=1; fi
   if [ -n "$names" ]; then
     # The change's code: every file but its tests (a test helper is code its tests lean on).
-    code="$(git -C "$work" diff --no-renames --name-only "$base" "$tree" | grep -vxF -f <(changed_tests "$work" "$base" "$tree"; echo /) || true)"
+    code="$(gitn -C "$work" diff --no-renames --name-only "$base" "$tree" | grep -vxF -f <(changed_tests "$work" "$base" "$tree"; echo /) || true)"
     # shellcheck disable=SC2086  # one path per word: the repo's own file names
     [ -z "$code" ] || added="$(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "$base" "$tree" -- $code | grep -E '^\+' | grep -vE '^\+\+\+ ')"
     # Every missing name must be one the change's code (not its tests) defines.
