@@ -49,4 +49,4 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           claude_args: |
             --max-turns 80
-            --append-system-prompt "Follow AGENTS.md and the engineering standards it names. Use the tdd skill for code changes and run ./scripts/check.sh before pushing."
+            --append-system-prompt "Follow AGENTS.md and the engineering standards it names, and the repo's own instruction files where they exist: CLAUDE.md, .github/copilot-instructions.md, and README.md for build, test and dev setup. Where they differ on code conventions, the repo's own files win; the rules in this prompt still hold. Never edit the protected paths listed in AGENTS.md. Use the tdd skill for code changes and run ./scripts/check.sh before pushing."

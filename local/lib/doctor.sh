@@ -81,6 +81,19 @@ doctor_agent() {
   fi
 }
 
+# lint_targets <repo>: the Makefile's targets whose name says they lint, as "a, b".
+lint_targets() {
+  local mk
+  for mk in GNUmakefile makefile Makefile; do [ -f "$1/$mk" ] && break; done
+  [ -f "$1/$mk" ] || return 0
+  sed -nE 's/^([A-Za-z0-9_.-]*(lint|vet|staticcheck|golangci)[A-Za-z0-9_.-]*):.*/\1/p' "$1/$mk" | sort -u | paste -sd, - | sed 's/,/, /g'
+}
+
+# lint_scripts <repo>: the repo's lint scripts (*lint*.sh at the top or in scripts/), as "a, b".
+lint_scripts() {
+  { find "$1" "$1/scripts" -maxdepth 1 -name '*lint*.sh' 2>/dev/null || true; } | sed "s#^$1/##" | sort -u | paste -sd, - | sed 's/,/, /g'
+}
+
 # doctor_repo <repo>: the kit for this repo (local, or committed on the default branch) and its gate.
 doctor_repo() {
   local repo="$1" out default base missing gt kit gate_src=""
@@ -131,7 +144,10 @@ doctor_repo() {
   if [ -n "$gt" ]; then
     case " $gt " in
       *" check "*|*" lint "*) good "gate runs make $gt" ;;
-      *) warn "gate runs make $gt: nothing in it lints"; hint "add the repo's lint target to MAKE_TARGETS in $([ -n "$kit" ] && echo "$LOCAL_KIT/")scripts/check.sh" ;;
+      *) local lt ls; lt="$(lint_targets "$repo")"; ls="$(lint_scripts "$repo")"; [ -n "$lt" ] || lt="the repo's lint target"
+         warn "gate runs make $gt: nothing in it lints"
+         hint "add $lt to MAKE_TARGETS in $([ -n "$kit" ] && echo "$LOCAL_KIT/")scripts/check.sh"
+         [ -z "$ls" ] || hint "the repo has $ls: a Makefile target that runs it can go there too" ;;
     esac
   else
     good "gate: scripts/check.sh"
