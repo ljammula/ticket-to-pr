@@ -10,9 +10,10 @@
 #    no callback URL, Webhook off, "Enable Device Flow" on, no repository, organization or account
 #    permissions; do not install it. Then, in your own terminal, with the app's Client ID:
 #      ticket-to-pr login --agent copilot <client id>
-#    This keeps the client id, an 8-hour token and a refresh token in the keychain. A run reuses
-#    the token while it has 4 hours left, then trades the refresh token for a new pair, so a batch
-#    gets at least 4 hours. Sign in again after 6 months unused.
+#    This keeps the client id, an 8-hour token and a refresh token in the keychain. Each ticket
+#    reuses the token while it can last the ticket, else trades the refresh token for a new pair;
+#    a refresh retires the old token, so run one batch at a time with this sign-in (a second
+#    batch can renew it under the first one's ticket). Sign in again after 6 months unused.
 # 2. A fine-grained personal access token with only the account permission "Copilot Requests"
 #    (github.com/settings/personal-access-tokens/new, Repository access: "Public repositories",
 #    no repository permissions). Store it once; it wins over 1:
@@ -39,31 +40,52 @@ agent_check() {
   fi
   case "$seen" in
     0) ;;
-    error) die "GitHub refused COPILOT_GITHUB_TOKEN (expired or revoked?): make a new one (local/agents/copilot.sh)" ;;
+    error) die "GitHub refused COPILOT_GITHUB_TOKEN (expired or revoked?): $([ -n "${COPILOT_FROM_APP:-}" ] && echo "sign in again: ticket-to-pr login --agent copilot <client id>" || echo "make a new one") (local/agents/copilot.sh)" ;;
     *) die "COPILOT_GITHUB_TOKEN can see private repos: it would reach them from the box. Use an app with no permissions, or a token with Repository access \"Public repositories\" and only Copilot Requests" ;;
   esac
   export COPILOT_GITHUB_TOKEN
 }
 
-# copilot_app_token: set COPILOT_GITHUB_TOKEN from the app sign-in ticket-to-pr login kept.
-# The kept token is reused while it has 4 hours left, so a run (or doctor) started meanwhile does
-# not refresh it: a refresh retires the old token, and would cut off a run still using it. Nearer
-# its expiry, the refresh token buys a new 8-hour token and a new refresh token. Nothing kept: no
-# change.
+# copilot_app_token: set COPILOT_GITHUB_TOKEN from the app sign-in ticket-to-pr login kept. A
+# refresh retires the old token at once (tested: 401 straight after), so the kept token is reused
+# while it can last one ticket (plan, build and a retry, plus a margin) and is refreshed only
+# between tickets. With TP_CHECK_ONLY (doctor) it is refreshed only once expired, when no run can
+# still be using it. A lock folder keeps two refreshes from using the same refresh token. Nothing
+# kept: no change.
 copilot_app_token() {
-  local id rt r kept now
-  id="$(keychain COPILOT_APP_CLIENT_ID)" && rt="$(keychain COPILOT_APP_REFRESH_TOKEN)" || return 0
+  local id kept now need lock="$TP_HOME/copilot-token.lock" i got=""
+  id="$(keychain COPILOT_APP_CLIENT_ID)" && keychain COPILOT_APP_REFRESH_TOKEN >/dev/null || return 0
+  COPILOT_FROM_APP=1
+  need=$(( 3 * AGENT_TIMEOUT + 900 ))
+  [ -z "${TP_CHECK_ONLY:-}" ] || need=0
+  mkdir -p "$TP_HOME"
+  for i in $(seq 1 60); do
+    mkdir "$lock" 2>/dev/null && { got=1; break; }
+    [ -z "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] || rmdir "$lock" 2>/dev/null
+    sleep 1
+  done
+  [ -n "$got" ] || die "another ticket-to-pr is renewing the Copilot sign-in: try again in a minute"
   now="$(date +%s)"
   kept="$(keychain COPILOT_APP_TOKEN || true)"   # <expiry, epoch seconds>:<ghu_ token>
   case "$kept" in
     *[!0-9]*:ghu_*) ;;
-    [0-9]*:ghu_*) [ "${kept%%:*}" -le $((now + 4 * 3600)) ] || { COPILOT_GITHUB_TOKEN="${kept#*:}"; return 0; } ;;
+    [0-9]*:ghu_*) if [ "${kept%%:*}" -gt $((now + need)) ]; then COPILOT_GITHUB_TOKEN="${kept#*:}"; rmdir "$lock"; return 0; fi ;;
   esac
-  r="$(printf 'client_id=%s&grant_type=refresh_token&refresh_token=%s' "$id" "$rt" \
+  ( copilot_refresh "$id" "$now" ) || { rmdir "$lock"; exit 1; }   # its error is already printed
+  rmdir "$lock"
+  kept="$(keychain COPILOT_APP_TOKEN)"
+  COPILOT_GITHUB_TOKEN="${kept#*:}"
+}
+
+# copilot_refresh <client id> <now>: trade the kept refresh token for a new token and refresh token,
+# both kept in the keychain.
+copilot_refresh() {
+  local r
+  r="$(printf 'client_id=%s&grant_type=refresh_token&refresh_token=%s' "$1" "$(keychain COPILOT_APP_REFRESH_TOKEN)" \
     | curl -fsS -X POST -H 'Accept: application/json' -d @- https://github.com/login/oauth/access_token)" \
     || die "could not reach GitHub to refresh the Copilot sign-in"
-  copilot_store "$r" "$now" \
-    || die "GitHub did not refresh the Copilot sign-in ($(printf '%s' "$r" | jq -r '.error // "no token in its answer"' 2>/dev/null)): ticket-to-pr login --agent copilot $id"
+  copilot_store "$r" "$2" \
+    || die "GitHub did not refresh the Copilot sign-in ($(printf '%s' "$r" | jq -r '.error // "no token in its answer"' 2>/dev/null)): ticket-to-pr login --agent copilot $1"
 }
 
 # copilot_store <token response> <now>: keep its refresh token and its access token (with the
@@ -120,6 +142,8 @@ agent_login() {
 }
 
 agent_prepare() {  # agent_prepare <home> <run>
+  # An app sign-in is renewed per ticket, so a long batch never outlives its token.
+  [ -z "${COPILOT_FROM_APP:-}" ] || copilot_app_token
   export COPILOT_AUTO_UPDATE=false
   AGENT_ENV=(COPILOT_GITHUB_TOKEN COPILOT_AUTO_UPDATE)
 }

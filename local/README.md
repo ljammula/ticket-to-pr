@@ -37,7 +37,7 @@ ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App,
 ```
 
 A ticket is its id or its file: markdown with `status: ready`. `ticket-to-pr doctor` checks the Mac and the repo
-and changes nothing, except renewing a Copilot app sign-in that has under 4 hours left. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
+and changes nothing, except renewing a Copilot app sign-in that has expired. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
 
 | Option | What it does |
 |---|---|

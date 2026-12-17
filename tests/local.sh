@@ -650,7 +650,7 @@ cp_check() (
   }
   curl() {
     printf 'args: %s\nstdin: %s\n' "$*" "$(cat)" >> "$cp_t/curl"
-    case "$*" in *access_token*|*device/code*) printf '%s' "$refresh" ;; *user/repos*) printf '%s' "$repos" ;; esac
+    case "$*" in *access_token*|*device/code*) printf '%s' "$refresh" ;; *user/repos*) [ "$repos" != FAIL ] || return 22; printf '%s' "$repos" ;; esac
   }
   unset COPILOT_GITHUB_TOKEN
   # shellcheck source=local/agents/copilot.sh
@@ -673,9 +673,29 @@ check "copilot app: a token with 4 hours left is reused, not refreshed (a refres
 out="$(cp_check "$app_kc
 COPILOT_APP_TOKEN=$(( $(date +%s) + 3 * 3600 )):ghu_kept" "$fresh" '[]')"
 check "copilot app: a token near its expiry is refreshed" "$out" "token=ghu_new"
+out="$(TP_CHECK_ONLY=1 cp_check "$app_kc
+COPILOT_APP_TOKEN=$(( $(date +%s) + 3600 )):ghu_kept" "$fresh" '[]')"
+check "copilot app: doctor reuses a token that has not expired, so it cuts off no run" \
+  "$out,$(grep -c access_token "$cp_t/curl")" "token=ghu_kept,0"
+out="$(TP_CHECK_ONLY=1 cp_check "$app_kc
+COPILOT_APP_TOKEN=$(( $(date +%s) - 60 )):ghu_kept" "$fresh" '[]')"
+check "copilot app: doctor renews an expired one" "$out" "token=ghu_new"
+check "  and leaves no lock behind" "$(ls -d "$TP_HOME/copilot-token.lock" 2>/dev/null)" ""
+cp_two_tickets() {
+  agent_check || return 1
+  printf 'COPILOT_APP_TOKEN=%s:ghu_kept\n' "$(( $(date +%s) + 3600 ))" >> "$cp_t/kc"
+  agent_prepare "$TMP" "$TMP"
+}
+out="$(cp_check "$app_kc
+COPILOT_APP_TOKEN=$(( $(date +%s) + 5 * 3600 )):ghu_kept" "$fresh" '[]' cp_two_tickets)"
+check "copilot app: a later ticket in the batch renews a token that could not last it" "$out" "token=ghu_new"
+out="$(cp_check "$app_kc
+COPILOT_APP_TOKEN=$(( $(date +%s) + 5 * 3600 )):ghu_kept" "$fresh" FAIL)"
+has   "copilot app: a revoked kept token asks to sign in again, not for a new token" "$out" "sign in again: ticket-to-pr login --agent copilot"
 out="$(cp_check "$app_kc" '{"error":"bad_refresh_token"}' '[]')"
 has   "copilot app: a refused refresh names GitHub's reason and the login" "$out" "(bad_refresh_token): ticket-to-pr login --agent copilot Iv1"
 check "  and keeps nothing" "$(grep -c -e ghr_new -e ghu_ "$cp_t/kc")" 0
+check "  and leaves no lock for the next run to wait on" "$(ls -d "$TP_HOME/copilot-token.lock" 2>/dev/null)" ""
 out="$(cp_check "$app_kc" '{"access_token":"ghu_new","refresh_token":"ghr_x\ndelete-keychain"}' '[]')"
 has   "copilot app: a refresh token of the wrong shape is not written to the keychain" "$out" "ticket-to-pr login --agent copilot Iv1"
 check "  (nothing written)" "$(grep -c delete-keychain "$cp_t/kc")" 0
