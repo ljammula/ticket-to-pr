@@ -412,9 +412,9 @@ WF_HEAD_RE='pull_request[.]head[.](sha|ref)|github[.]head_ref|refs/pull/|gh pr c
 # no always(), failure() or cancelled() (a skipped need skips it), else open. quiet is 1 when it holds no
 # secrets (in the job, or outside jobs: as a workflow-level env:; GITHUB_TOKEN, which every job has,
 # aside) and runs nothing of the change's: no run:, no local action, no called workflow, and, once it
-# checks out code or downloads an artifact, no action but actions/checkout, setup-*, cache,
-# upload-artifact, download-artifact and the kit's secret scan, trufflehog (they read or store files,
-# and run none of them). head is 1 when it checks out a
+# checks out code or downloads an artifact, no action but actions/checkout, setup-* (not
+# setup-python with pip-install, which can install the change), cache, upload-artifact,
+# download-artifact and the kit's secret scan, trufflehog (they read or store files, and run none of them). head is 1 when it checks out a
 # head (WF_HEAD_RE on a ref: line, a git fetch/checkout line or gh pr checkout), m when it mentions
 # one elsewhere (or a head sha or ref, as HEAD_SHA or pr.head.ref) and checks out a computed ref
 # (${{ }} or $VAR: what the head went into?), else 0.
@@ -424,7 +424,7 @@ WF_HEAD_RE='pull_request[.]head[.](sha|ref)|github[.]head_ref|refs/pull/|gh pr c
 # key, a needs: list split over lines).
 job_holds() {
   awk -v hre="$WF_HEAD_RE" '
-    BEGIN { q = sprintf("%c", 39); inert = "^(actions/(checkout|setup-[a-z0-9-]+|cache(/restore|/save)?|upload-artifact|download-artifact)|trufflesecurity/trufflehog)(@|$)"; la = "uses[ \t]*:[ \t]*[\"" q "]?[.]/"; gitco = "(^|[^A-Za-z0-9_./-])git[ \t][^|;&]*(fetch|checkout|switch|pull|clone)" }
+    BEGIN { q = sprintf("%c", 39); inert = "^(actions/(checkout|setup-[a-z0-9-]+|cache(/restore|/save)?|upload-artifact|download-artifact)|trufflesecurity/trufflehog)(@|$)"; la = "uses[ \t]*:[ \t]*[\"" q "]?[.]/"; gitco = "(^|[^A-Za-z0-9_./-])git[ \t][^|;&]*(fetch|checkout|switch|pull|clone)"; setpy = "^actions/setup-python(@|$)"; pipi = "(^|[{,][ \t]*|- )[\"" q "]?pip-install[\"" q "]?[ \t]*:" }
     function ind(s) { match(s, /^ */); return RLENGTH }
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function unq(s) { s = trim(s); if (s ~ /^".*"$/ || s ~ ("^" q ".*" q "$")) s = substr(s, 2, length(s) - 2); return s }
@@ -462,12 +462,14 @@ job_holds() {
         else if (key == "uses") code[cj] = 1   # a called workflow
       } else if (key == "if") ifv[cj] = ifv[cj] " " t   # a block or folded if:
       else if (key == "needs" && t ~ /^- /) addneeds(substr(t, 3))
-      if (t ~ /^- /) act = ""   # a new step
+      if (t ~ /^- /) { act = ""; spi = 0 }   # a new step
       if (!(i == jki && key == "uses")) for (r = t; match(r, /(^|[{,][ \t]*|- )uses[ \t]*:[ \t]*[^],} \t]+/); r = substr(r, RSTART + RLENGTH)) {
         a = substr(r, RSTART, RLENGTH); sub(/^.*uses[ \t]*:/, "", a); a = unq(a); act = a   # a step action
         if (a ~ /^actions\/(checkout|download-artifact)(@|$)/) has[cj] = 1
-        if (a !~ inert) other[cj] = 1
+        if (a !~ inert || (spi && a ~ setpy)) other[cj] = 1
       }
+      # setup-python installs what pip-install names (-e . builds the change): not inert then.
+      if (tolower(t) ~ pipi) { spi = 1; if (act ~ setpy) other[cj] = 1 }
       if (secret(t)) sec[cj] = 1
       if (t ~ /(^|[^A-Za-z0-9_-])run[ \t]*:/ || t ~ la) code[cj] = 1
       rf = (t ~ /(^|- |[{,][ \t]*)ref[ \t]*:/ && act ~ /^(actions\/checkout(@|$)|$)/)   # a checkout ref:, not another action input

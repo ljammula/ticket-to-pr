@@ -75,6 +75,14 @@ gcase "a pytest_ignore_collect hook is refused"         1 "printf 'def pytest_ig
 gcase "jest testPathIgnorePatterns is refused"          1 "printf '{\"jest\": {\"testPathIgnorePatterns\": [\"web\"]}}\n' > package.json"
 gcase "a .gitattributes is refused"                     1 "echo '*.go -diff' > .gitattributes"
 gcase "a nested .gitattributes is refused"              1 "echo '* linguist-generated' > pkg/.gitattributes"
+# sec16: one naming a filter your git config defines is refused before git reads a file (git add -A
+# would run it on this Mac), in any letter case; one in an ignored folder with nothing tracked is fine.
+git config --global filter.tpdemo.clean "sh -c 'echo ran >> $TMP/filter-ran; cat'"
+gcase "a .gitattributes naming your git's filter"       1 "echo '* filter=tpdemo' > .gitattributes; printf 'X\n' > pkg/code.txt; touch -t 202001010000 pkg/code.txt"
+has   "  says why" "$why" "the agent added, changed or removed a .gitattributes"
+check "  and git never ran the filter" "$(cat "$TMP/filter-ran" 2>/dev/null)" ""
+gcase "a .GitAttributes (any case) is refused"          1 "echo '* filter=tpdemo' > .GitAttributes"
+gcase "one in an ignored folder with nothing tracked is fine" 0 "printf 'node_modules/\n' > .gitignore; mkdir -p node_modules/p; echo '* -diff' > node_modules/p/.gitattributes"
 gcase "a .gitmodules is refused"                        1 "printf '[submodule \"x\"]\n\tpath = x\n' > .gitmodules"
 gcase "a new symlink is refused"                        1 'ln -s /etc/passwd pkg/data'
 gcase "a file turned into a symlink is refused"         1 'rm pkg/code.txt && ln -s ../pyproject.toml pkg/code.txt'

@@ -49,6 +49,7 @@ risky_files() {
 
 PLANS=.ticket-to-pr/plans   # where plans live in a repo: one folder per ticket id
 OLD_PLANS=backlog/plans     # where they lived before: one waiting there moves (plan_move)
+PLAN_LIST=plan-files.md     # in a plan PR's folder: the plan's file list (plan_list), checked before its build
 
 # plan_path_ok <top> <rel>...: each <rel> under <top> holds no link, in any of its folders that exist,
 # and stays inside <top>. A repo can commit .ticket-to-pr/plans (or .ticket-to-pr, backlog/plans) as a
@@ -146,22 +147,31 @@ plan_move() {
 # plan_files <list> <out>: the agent's list of the files its plan touches (.ticket-plan-files), keeping
 # only lines that are plain repository paths (letters, digits, . _ / + @ -; no leading - or /, no ..),
 # at most 300 characters, into <out>; prints how many other lines it dropped. Its names reach your
-# terminal and the plan PR, where an escape sequence or "<!--" could act.
+# terminal and the plan PR, where an escape sequence or "<!--" could act. A path is written as git
+# names it (./scripts/check.sh as scripts/check.sh), so the protected and risky patterns match it.
 plan_files() {
   : > "$2"
-  LC_ALL=C awk -v out="$2" '{ sub(/\r$/, "") } !NF { next }
+  LC_ALL=C awk -v out="$2" '{ sub(/\r$/, ""); gsub(/\/\/+/, "/"); while (sub(/\/\.\//, "/")) ; while (sub(/^\.\//, "")) ; } !NF { next }
     /^[A-Za-z0-9._+@][A-Za-z0-9._\/+@-]*$/ && length($0) <= 300 && $0 !~ /(^|\/)\.\.(\/|$)/ { print > out; next }
     { odd++ } END { close(out); print odd + 0 }' "$1"
 }
 
 # plan_protected <files list>: the files in the plan's list that the guard refuses outright (guard.sh's
-# PROTECTED and GIT_META), from its plain paths only (plan_files: the names reach your terminal).
+# PROTECTED and GIT_META), from its plain paths only (plan_files: the names reach your terminal), in
+# any letter case (on macOS .GITHUB/x is .github/x).
 plan_protected() {
   local ok
   [ -s "$1" ] || return 0
   ok="$(mktemp)"; plan_files "$1" "$ok" >/dev/null
-  grep -E "$PROTECTED|$GIT_META" "$ok" || true
+  grep -iE "$PROTECTED|$GIT_META" "$ok" || true
   rm -f "$ok"
+}
+
+# plan_list <list> <plan folder>: the list's plain paths (plan_files) into the folder as PLAN_LIST,
+# which a plan PR carries; no list leaves the folder's own.
+plan_list() {
+  [ -s "$1" ] || return 0
+  rm -f "$2/$PLAN_LIST"; plan_files "$1" "$2/$PLAN_LIST" >/dev/null
 }
 
 # plan_protected_stop <tid> <protected files> <dir>: the line that ends a run whose plan needs a person.
@@ -331,6 +341,9 @@ build_with_plan() {  # build_with_plan <plan dir>: added to the build prompt whe
 plan_only() {
   local bad
   plain_tree "$1" "$3" || return 1
+  # Before git reads the tree: an attribute the agent wrote could run a filter from your git config.
+  bad="$(attrs_changed "$1" "$2" "$3")"
+  [ -z "$bad" ] || { say "the planning session changed files outside $3: $(printf '%s\n' "$bad" | head -3 | paste -sd, - | term_text)"; return 1; }
   # A failed add must fail the step: an empty list would read as "nothing outside the plan".
   if ! bad="$(git -C "$1" add -A 2>&1)" || ! bad="$(git -C "$1" diff --cached --name-only "$2")"; then
     git -C "$1" reset -q 2>/dev/null
