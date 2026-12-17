@@ -201,6 +201,11 @@ check "plan_built: the plan as built, with your feedback" \
   "$(cat "$co/backlog/plans/T-7/outline.md" "$co/backlog/plans/T-7/feedback.md")" "$(printf 'built\nuse paging')"
 check "plan_built: says where the code went" "$(cat "$co/backlog/plans/T-7/built.md")" "Built: https://example.com/pr/1"
 check "plan_waiting: a built plan does not wait" "$(plan_waiting "$co" T-7 && echo waiting)" ""
+# The build agent had the plan folder: one that leads out of the work tree is not copied or written through.
+mkdir -p "$TMP/pb-out"; rm -rf "$pk/.agents/artifacts/t-7"; ln -s "$TMP/pb-out" "$pk/.agents/artifacts/t-7"
+plan_built "$pk" .agents/artifacts/t-7 "$co/backlog/plans/T-8" https://example.com/pr/2 2>/dev/null
+check "plan_built: a symlinked plan folder gets nothing written through it" "$(find "$TMP/pb-out" -type f | wc -l | tr -d ' ')" 0
+check "plan_built: the checkout still records where the code went" "$([ ! -L "$co/backlog/plans/T-8" ] && cat "$co/backlog/plans/T-8/built.md")" "Built: https://example.com/pr/2"
 has "plan_note: a plan PR's plan is in its history only" "$(plan_note 12 1)" "earlier commits"
 check "plan_note: a reviewed plan" "$(plan_note "" 1)" "Plan: reviewed and approved before the build; on the author's machine, not committed."
 check "plan_note: an unreviewed plan" "$(plan_note "" 0)" "Plan: not reviewed (no risky path); on the author's machine, not committed."

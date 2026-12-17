@@ -78,7 +78,9 @@ plan_keep() { git -C "$1" rm -rq --cached --ignore-unmatch -- "$3" "$PLANS/$2" >
 # where the code went, so the plan no longer counts as waiting.
 plan_built() {
   local tmp f; tmp="$(mktemp -d)"
-  cp -R "$1/$2" "$tmp/plan"
+  # The build agent had the plan folder: take it only while no symlink leads it out of the work tree.
+  if [ "$(cd "$1/$2" 2>/dev/null && pwd -P)" = "$(cd "$1" && pwd -P)/$2" ]; then cp -R "$1/$2" "$tmp/plan"
+  else say "the plan folder $2 leads out of the work tree: not kept"; mkdir "$tmp/plan"; fi
   for f in "$3"/feedback*.md "$3/summary.md"; do [ ! -f "$f" ] || cp "$f" "$tmp/plan/"; done
   rm -rf "$3"; mkdir -p "$(dirname "$3")"; mv "$tmp/plan" "$3"; rmdir "$tmp"
   printf 'Built: %s\n' "$4" > "$3/built.md"
