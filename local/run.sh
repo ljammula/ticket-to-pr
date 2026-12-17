@@ -176,7 +176,7 @@ worktree_tree() {
 
 # gitlinks <work> <base> <tree>: submodule entries (nested git repos) the change adds or changes: the
 # commit would carry a pointer to a commit nobody can fetch, and none of the files in it.
-gitlinks() { git -C "$1" diff --no-renames --raw "$2" "$3" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print }'; }
+gitlinks() { git -C "$1" -c core.quotePath=false diff --no-renames --raw "$2" "$3" | awk '$2 == "160000" { sub(/^[^\t]*\t/, ""); print }'; }
 
 # refused_since <log.jsonl> <lines> [upstream]: the hosts the egress proxy refused after the log's first
 # <lines>; with upstream, only those the dev's own upstream proxy refused (the list allowed them),
@@ -894,11 +894,11 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # Complexity (local/lib/complexity.py) is measured on Actions only: its tools (gocyclo, radon) are
   # fetched when it runs, and a box here has no network after the gate. Said once, for Go or Python.
   rm -f "$run/complexity.md"
-  if git -C "$work" diff --name-only "$base" HEAD | grep -qE '\.(go|py)$'; then echo "_Complexity: not measured by the local runner._" > "$run/complexity.md"; fi
+  if git -C "$work" -c core.quotePath=false diff --name-only "$base" HEAD | grep -qE '\.(go|py)$'; then echo "_Complexity: not measured by the local runner._" > "$run/complexity.md"; fi
   # Risky paths changed without a reviewed plan: say so first, so the reviewer reads the code.
   local touched=""
   if [ "$reviewed" != 1 ] && [ -s "$run/plan-paths" ]; then
-    touched="$(git -C "$work" diff --name-only "$base" HEAD | risky_files "$run/plan-paths")"
+    touched="$(git -C "$work" -c core.quotePath=false diff --name-only "$base" HEAD | risky_files "$run/plan-paths")"
   fi
   local plan_line=""
   [ -z "$pdir" ] || plan_line="$(plan_note "$ppr" "$reviewed")"

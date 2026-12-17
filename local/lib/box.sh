@@ -18,10 +18,10 @@ die() { say "error: $*"; exit 1; }
 # term_text: stdin as text for the terminal: an agent's summary or a gate's log loses colour and
 # cursor codes (no_ansi's pattern, redbase.sh) and every control character but newline and tab, so it
 # cannot rewrite or hide what you read there; nor UTF-8's C1 controls (U+0080-009F, a terminal may
-# take U+009B for ESC [) and bidi overrides (U+202A-202E, U+2066-2069), which reorder what you see.
+# take U+009B for ESC [) bidi marks and overrides (U+200E-200F, U+061C, U+202A-202E, U+2066-2069) and line separators (U+2028-2029), which reorder or break what you see.
 term_text() {
   LC_ALL=C sed -e $'s/\x1b\\[[0-9;?]*[ -/]*[@-~]//g' -e $'s/\xc2[\x80-\x9f]//g' \
-    -e $'s/\xe2\x80[\xaa-\xae]//g' -e $'s/\xe2\x81[\xa6-\xa9]//g' | LC_ALL=C tr -d '\000-\010\013-\037\177'
+    -e $'s/\xe2\x80[\x8e\x8f\xa8-\xae]//g' -e $'s/\xe2\x81[\xa6-\xa9]//g' -e $'s/\xd8\x9c//g' | LC_ALL=C tr -d '\000-\010\013-\037\177'
 }
 
 need_docker() {
