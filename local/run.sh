@@ -553,7 +553,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   if [ "$EGRESS" = on ]; then
     [ ! -f "$work/.ticket-to-pr/allow-hosts" ] || repo_hosts "$work/.ticket-to-pr/allow-hosts" > "$run/allow-hosts"
     net="$(egress_up "$run" "$stamp")" || { run_cleanup; say "NOT DONE $tid: no egress proxy. Work kept in $run"; return 1; }
-    egress_env
+    egress_env "$work/.ticket-to-pr/compose.yml"
   fi
   # Local dependencies from the default branch's compose file (never the agent's copy), checked and
   # started on the internal network from the start (compose_up), so no service ever has a route out.
@@ -1100,7 +1100,7 @@ gate_run() {
   if [ "$EGRESS" = on ]; then
     [ ! -f "$run/work/.ticket-to-pr/allow-hosts" ] || repo_hosts "$run/work/.ticket-to-pr/allow-hosts" > "$run/allow-hosts"
     net="$(egress_up "$run" "$stamp")" || { run_cleanup; echo "no egress proxy" > "$run/gate-not-run"; return 125; }
-    egress_allow "$run" gate; egress_env
+    egress_allow "$run" gate; egress_env "$run/work/.ticket-to-pr/compose.yml"
   fi
   if [ -f "$run/work/.ticket-to-pr/compose.yml" ]; then
     proj="tp-gate-$stamp"; CUR_PROJ="$proj" CUR_COMPOSE="$run/work/.ticket-to-pr/compose.yml"

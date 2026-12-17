@@ -116,7 +116,7 @@ services:
     command: ["sh", "-c", "for u in http://172.17.0.1:$hport/ https://1.1.1.1/; do curl -sS --noproxy '*' --max-time 5 -o /dev/null \$\$u && echo ROUTE-OUT \$\$u; done; echo probed; exec python3 -m http.server 8000"]
 YML
 compose_up "$run/compose.yml" "$proj" "$run/repo" "$net" >/dev/null 2>&1 || { echo "FAIL compose service did not start"; exit 1; }
-egress_env
+egress_env "$run/compose.yml"
 egress_allow "$run" agent
 
 # probe <name> <want: ok|no> <shell command run in a box on the internal network>
@@ -192,6 +192,7 @@ if [ -n "$lan" ]; then host_probe "its LAN address" "$lan"; else na "the host vi
 
 # The repo's service: reachable from the box by name, and itself locked in (no network but the internal one).
 probe "compose service by name from the box"  ok "curl -sSf -o /dev/null --noproxy '*' --max-time 5 http://svc:8000/"
+probe "compose service over HTTP with the box's proxy env" ok "curl -sSf -o /dev/null --max-time 5 http://svc:8000/"
 svc="$(docker ps -q --filter "label=com.docker.compose.project=$proj")"
 check_svc() {  # check_svc <name> <want ok|no> <command in the service>
   local code; docker exec "$svc" sh -c "$3" >/dev/null 2>&1; code=$?
