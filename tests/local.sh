@@ -257,6 +257,14 @@ check "plan_protected_stop: the NOT DONE line" "$(plan_protected_stop T-9 "$pbad
 mkdir -p "$TMP/pw/.agents/artifacts/t-9" "$TMP/pr"; echo plan > "$TMP/pw/.agents/artifacts/t-9/plan.md"; cp "$TMP/pf-bad" "$TMP/pr/plan-files"
 save_plan "$TMP/pw" .agents/artifacts/t-9 "$TMP/pr" "$TMP/saved9"
 check "save_plan keeps the file list, so --approve can check it" "$(plan_protected "$TMP/saved9/plan-files")" "$pbad"
+# sec16: ./scripts/check.sh is scripts/check.sh; a plan PR carries its list (plan_list).
+printf './scripts/check.sh\n.//.github/./workflows/x.yml\nok.go\n' > "$TMP/pf-dot"
+check "plan_protected: a leading ./ (and // or /./) is the same path" "$(plan_protected "$TMP/pf-dot")" $'scripts/check.sh\n.github/workflows/x.yml'
+printf '.GITHUB/x\n' > "$TMP/pf-case"; check "plan_protected: any letter case" "$(plan_protected "$TMP/pf-case")" ".GITHUB/x"
+mkdir -p "$TMP/pl"; echo old > "$TMP/pl/$PLAN_LIST"; plan_list "$TMP/none" "$TMP/pl"
+check "plan_list: no list keeps the folder's own" "$(cat "$TMP/pl/$PLAN_LIST")" old
+plan_list "$TMP/pf-dot" "$TMP/pl"
+check "plan_list: the plain paths, as git names them" "$(paste -sd, - < "$TMP/pl/$PLAN_LIST")" "scripts/check.sh,.github/workflows/x.yml,ok.go"
 check "plan_mode: the ticket template waits for review" "$(plan_mode "$ROOT/template/backlog/TEMPLATE.md")" review
 
 # --- extra root certificates for the box (TLS-inspecting networks such as Zscaler) -------------------
@@ -718,6 +726,42 @@ mkdir -p "$nc/.agents/artifacts/t-1"; echo p > "$nc/.agents/artifacts/t-1/plan.m
 no_change "$nc" "$ncb" .agents/artifacts/t-1; check "no_change: a plan alone is no change" "$?" 0
 echo b > "$nc/a"; no_change "$nc" "$ncb" .agents/artifacts/t-1; check "no_change: an edit is a change" "$?" 1
 
+# --- sec16: a .gitattributes the agent wrote runs no filter of your git config ----------------------
+# attrs_changed answers from names and --no-filters hashes; keep_exec, no_change and plan_only ask it
+# before git reads the tree. The filter logs to fr whenever git runs it.
+fr="$TMP/filter-ran"; git config --global filter.tpdemo.clean "sh -c 'echo ran >> $fr; cat'"
+git config --global filter.tpdemo.smudge "sh -c 'echo ran >> $fr; cat'"
+fa="$TMP/fa"; git init -q "$fa"; printf 'node_modules/\nbuild/\n' > "$fa/.gitignore"; echo '*.bin -diff' > "$fa/.gitattributes"
+printf '#!/bin/sh\n' > "$fa/run.sh"; chmod 755 "$fa/run.sh"; mkdir -p "$fa/build"; echo keep > "$fa/build/keep.txt"
+git -C "$fa" add -A; git -C "$fa" add -f build/keep.txt; git -C "$fa" commit -qm a; fab="$(git -C "$fa" rev-parse HEAD)"
+check "attrs_changed: the base's own is no change" "$(attrs_changed "$fa" "$fab")" ""
+mkdir -p "$fa/node_modules/p"; echo '* filter=tpdemo' > "$fa/node_modules/p/.gitattributes"
+check "attrs_changed: one in an ignored folder with nothing tracked is never read" "$(attrs_changed "$fa" "$fab")" ""
+echo '* filter=tpdemo' > "$fa/build/.gitattributes"
+check "attrs_changed: one in an ignored folder that holds a tracked file counts" "$(attrs_changed "$fa" "$fab")" "build/.gitattributes"
+rm "$fa/build/.gitattributes"; echo '* filter=tpdemo' > "$fa/.GitAttributes"; rm "$fa/.gitattributes"
+check "attrs_changed: any letter case, and the base's gone" "$(attrs_changed "$fa" "$fab" | paste -sd, -)" ".GitAttributes,.gitattributes"
+check "attrs_changed: under the plan dir even where ignored" "$(rm "$fa/.GitAttributes"; git -C "$fa" checkout -q -- .gitattributes; attrs_changed "$fa" "$fab" node_modules/p)" "node_modules/p/.gitattributes"
+# The reviewer's repro: run.sh made 0644 and rewritten at the same size and an old time, so git must
+# hash it again; with the agent's .gitattributes, neither keep_exec nor no_change lets git do that.
+echo '* filter=tpdemo' > "$fa/.gitattributes"; chmod 644 "$fa/run.sh"; printf '#!/bin/X\n' > "$fa/run.sh"; touch -t 202001010000 "$fa/run.sh"; : > "$fr"
+out="$(keep_exec "$fa" "$fab" 2>&1)"
+check "keep_exec: nothing while the agent's .gitattributes differ (the guard refuses them)" "$out|$([ -x "$fa/run.sh" ] && echo x)" "|"
+no_change "$fa" "$fab"; check "no_change: a changed .gitattributes is a change, staged by nobody" "$?|$(git -C "$fa" diff --cached --name-only)" "1|"
+check "  and the filter never ran" "$(cat "$fr")" ""
+mkdir -p "$fa/.agents/artifacts/t-1"; echo '# o' > "$fa/.agents/artifacts/t-1/05-structure-outline.md"
+out="$(plan_only "$fa" "$fab" .agents/artifacts/t-1 2>&1)"; st=$?
+check "plan_only: a planning session's .gitattributes is refused" "$st" 1
+has   "  named" "$out" ".gitattributes"
+check "  before git ran the filter" "$(cat "$fr")" ""
+
+# --- sec16: setup-python's pip-install runs the change's build: not inert after a checkout ------------
+jw() { printf 'on: pull_request\npermissions:\n  contents: write\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n%b' "$1" | job_holds; }
+check "job_holds: setup-python with pip-install: -e . is not quiet (sec16 w4)" "$(jw '      - uses: actions/setup-python@v5\n        with:\n          python-version: "3.12"\n          pip-install: -e .\n')" "open 0 0 0 build"
+check "job_holds: setup-python alone stays quiet" "$(jw '      - uses: actions/setup-python@v5\n        with:\n          python-version: "3.12"\n')" "open 1 0 0 build"
+check "job_holds: pip-install before uses:, in a flow mapping, any case" "$(jw '      - with: {Pip-Install: -e .}\n        uses: actions/setup-python@v5\n')" "open 0 0 0 build"
+check "job_holds: another action's pip-install input is that action's" "$(jw '      - uses: actions/setup-node@v4\n        with:\n          pip-install: x\n')" "open 1 0 0 build"
+
 # --- review 2: the gate judges a fresh checkout of what is committed ------------------------------
 ct="$TMP/ct"; git init -q "$ct/src"
 printf '.venv/\nbuild/\n' > "$ct/src/.gitignore"; echo old > "$ct/src/gone.py"; echo a > "$ct/src/a.py"
@@ -877,6 +921,45 @@ wrun="$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-2' | tail -1)"
 check "stubbed ticket: the commit has the change, not the ignored .venv" "$(git -C "$wrun/work" show --name-only --format= HEAD | sort | paste -sd, -)" "backlog/T-2.md,test_x.py,x.py"
 check "stubbed ticket: no gate checkout left" "$([ -e "$wrun/gate-tree" ] && echo left)" ""
 check "stubbed ticket: every per-run volume dropped" "$(cat "$dk/vols")" ""
+# sec16: an agent's .gitattributes naming a filter of your git config (tpdemo, above), with a tracked
+# file rewritten at its size and an old time: refused twice, and git never ran the filter on this Mac.
+fa_run() (
+  box() {
+    case "$1" in tp-agent-*) echo '* filter=tpdemo' > "$2/.gitattributes"; printf '[project]\nname = "y"\n' > "$2/pyproject.toml"; touch -t 202001010000 "$2/pyproject.toml" ;; esac
+  }
+  EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1
+)
+: > "$fr"; out="$(fa_run)"; st=$?
+check "agent's .gitattributes: not done" "$st" 1
+has   "  the guard said why" "$out" "the agent added, changed or removed a .gitattributes"
+check "  and the filter never ran (keep_exec, no_change, guard, reset)" "$(cat "$fr")" ""
+# sec16: on the plan-PR path a plan that changes a protected path is never built either: the PR's
+# list (PLAN_LIST) before the label's build, the revised list before its push; ./scripts/check.sh too.
+p16="$TMP/p16"; git init -q --bare "$p16/o.git"; git init -q "$p16/c"; kit_files "$p16/c"
+printf 'id: T-3\ntitle: three\ntype: feature\nstatus: ready\n' > "$p16/c/backlog/T-3.md"
+git -C "$p16/c" add -A; git -C "$p16/c" commit -qm init; git -C "$p16/c" remote add origin "$p16/o.git"
+git -C "$p16/c" push -q origin HEAD:refs/heads/main; git -C "$p16/c" fetch -q origin; git -C "$p16/c" remote set-head origin main
+git -C "$p16/c" checkout -q -b plan; mkdir -p "$p16/c/$PLANS/T-3"; echo '# o' > "$p16/c/$PLANS/T-3/05-structure-outline.md"
+printf './scripts/check.sh\ngreet.go\n' > "$p16/c/$PLANS/T-3/$PLAN_LIST"; git -C "$p16/c" add -f "$PLANS"; git -C "$p16/c" commit -qm plan
+git -C "$p16/c" push -q origin plan:refs/heads/ticket/t-3-plan; git -C "$p16/c" checkout -q main; p16tip="$(git -C "$p16/o.git" rev-parse ticket/t-3-plan)"
+p16run() (  # p16run <approved>: the ticket with a stubbed plan PR; the agent box writes a revised plan
+  local ok="$1"; plan_pr() { printf '7\thttps://example.com/pull/7\t%s\t0\n' "$ok"; }; plan_seen() { :; }; plan_feedback() { echo 'please revise'; }
+  box() {
+    echo "$1" >> "$dk/box"
+    case "$1" in tp-agent-*) echo '# o2' > "$2/.agents/artifacts/t-3/05-structure-outline.md"; printf './scripts/check.sh\n' > "$2/.ticket-plan-files" ;; esac
+  }
+  EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$p16/c" "$p16/c/backlog/T-3.md" 1 2>&1
+)
+: > "$dk/box"; out="$(p16run 1)"; st=$?
+check "plan PR, approved: a plan listing ./scripts/check.sh is not built" "$st|$(grep -c '^tp-agent' "$dk/box")" "1|0"
+has   "  says why" "$out" "the plan changes protected paths (scripts/check.sh): a person makes this change"
+: > "$dk/box"; out="$(p16run 0)"; st=$?
+check "plan PR, revised: a revision listing it is not pushed" "$st|$(grep -c '^tp-agent' "$dk/box")|$(git -C "$p16/o.git" rev-parse ticket/t-3-plan)" "1|1|$p16tip"
+has   "  says why" "$out" "the plan changes protected paths (scripts/check.sh)"
+git -C "$p16/c" checkout -q plan; printf 'greet.go\n' > "$p16/c/$PLANS/T-3/$PLAN_LIST"; git -C "$p16/c" commit -qam list
+git -C "$p16/c" push -q -f origin plan:refs/heads/ticket/t-3-plan; git -C "$p16/c" checkout -q main
+: > "$dk/box"; out="$(p16run 1)"
+check "plan PR, approved: a plan with no protected path is built" "$(grep -c '^tp-agent' "$dk/box")|$(grep -c 'protected paths' <<<"$out")" "1|0"
 GATE_RC="137"; : > "$dk/box"
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "out-of-memory gate: not done" "$st" 1
@@ -1656,7 +1739,7 @@ bg_main 0 --gate-only "$bg/repo" >/dev/null
 check "--gate-only: runs the gate once and keeps no mark" "$(bg_gates),$(bg_marks)" "1,0"
 
 # --- #85: copilot signs in with a GitHub App user token, kept and refreshed in the keychain -----------
-cp_t="$TMP/copilot"; mkdir -p "$cp_t"
+cp_t="$TMP/copilot"; mkdir -p "$cp_t"; cp_none='{"total_count":0,"installations":[]}'
 # cp_check <keychain lines NAME=value> <refresh reply> <repos reply> [fn]: fn (default agent_check)
 # with a fake keychain and GitHub; prints the token it settled on. The fake curl logs its arguments
 # and stdin; the fake security stores what -i is told to add, unless CP_LOCKED is set.
@@ -1671,7 +1754,9 @@ cp_check() (
   }
   curl() {
     printf 'args: %s\nstdin: %s\n' "$*" "$(cat)" >> "$cp_t/curl"
-    case "$*" in *access_token*|*device/code*) printf '%s' "$refresh" ;; *user/repos*) [ "$repos" != FAIL ] || return 22; printf '%s' "$repos" ;; esac
+    case "$*" in *access_token*|*device/code*) printf '%s' "$refresh" ;; *user/repos*) [ "$repos" != FAIL ] || return 22; printf '%s' "$repos" ;;
+      *user/keys*) printf '%s' "${CP_KEYS:-403}" ;;
+      *user/installations*) [ "${CP_INST:-}" != FAIL ] || return 22; printf '%s' "${CP_INST:-$cp_none}" ;; esac
   }
   unset COPILOT_GITHUB_TOKEN
   # shellcheck source=local/agents/copilot.sh
@@ -1724,6 +1809,17 @@ out="$(CP_LOCKED=1 cp_check "$app_kc" "$fresh" '[]')"
 has   "copilot app: a keychain write that did not stick stops the run" "$out" "could not save the new Copilot refresh token"
 out="$(cp_check "$app_kc" "$fresh" '[{"name":"secret"}]')"
 has   "copilot app: an app that sees private repos is refused" "$out" "can see private repos"
+# sec16: no private repo seen is not enough: GitHub must refuse the token the SSH keys (403), and a
+# ghu_ token's app must be installed nowhere.
+out="$(CP_KEYS=200 cp_check "COPILOT_GITHUB_TOKEN=github_pat_x" '' '[]')"
+has   "copilot: a fine-grained token that can read SSH keys is refused" "$out" "did not refuse COPILOT_GITHUB_TOKEN your SSH keys (HTTP 200)"
+out="$(CP_KEYS=200 cp_check "$app_kc" "$fresh" '[]')"
+has   "copilot app: an app that can read SSH keys is refused" "$out" "(HTTP 200)"
+out="$(CP_INST='{"total_count":1,"installations":[{}]}' cp_check "$app_kc" "$fresh" '[]')"
+has   "copilot app: an app installed somewhere is refused" "$out" "is installed on an account or organization"
+out="$(CP_INST=FAIL cp_check "$app_kc" "$fresh" '[]')"
+has   "copilot app: no answer on installations stops the run" "$out" "could not ask GitHub where the Copilot app is installed"
+check "copilot: a fine-grained token is not asked about installations" "$(cp_check "COPILOT_GITHUB_TOKEN=github_pat_x" '' '[]' >/dev/null; grep -c installations "$cp_t/curl")" 0
 out="$(cp_check "COPILOT_GITHUB_TOKEN=gho_x" '' '[]')"
 has   "copilot: an OAuth token (gh, copilot login) is still refused" "$out" "must be a GitHub App user token"
 out="$(cp_check "COPILOT_GITHUB_TOKEN=github_pat_x

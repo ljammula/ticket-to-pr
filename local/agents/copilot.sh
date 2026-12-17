@@ -6,7 +6,8 @@
 # code. A classic or OAuth token (ghp_, gho_, as gh and copilot login make) can reach your repos,
 # so it is refused.
 # 1. A GitHub App user token (ghu_), where personal access tokens are not allowed: an app with no
-#    permissions and Device Flow on, not installed anywhere, then in your own terminal
+#    permissions and Device Flow on, not installed anywhere (agent_check refuses one that is, or
+#    one GitHub lets read your SSH keys), then in your own terminal
 #      ticket-to-pr login --agent copilot <client id>
 #    Step by step: local/README.md, "Copilot through a GitHub App".
 #    This keeps the client id, an 8-hour token and a refresh token in the keychain. Each ticket
@@ -15,7 +16,7 @@
 #    batch can renew it under the first one's ticket). Sign in again after 6 months unused.
 # 2. A fine-grained personal access token with only the account permission "Copilot Requests"
 #    (github.com/settings/personal-access-tokens/new, Repository access: "Public repositories",
-#    no repository permissions). Store it once; it wins over 1:
+#    no repository permissions; agent_check refuses one GitHub lets read your SSH keys). Store it once; it wins over 1:
 #      security add-generic-password -s ticket-to-pr -a COPILOT_GITHUB_TOKEN -w
 #    (Linux: export it from a file only you can read; see secret_hint. Sign-in 1 needs the macOS keychain.)
 # Either way only the token goes into the box (AGENT_ENV), with the network lock's Copilot hosts
@@ -45,6 +46,25 @@ agent_check() {
     0) ;;
     error) die "GitHub refused COPILOT_GITHUB_TOKEN (expired or revoked?): $([ -n "${COPILOT_FROM_APP:-}" ] && echo "sign in again: ticket-to-pr login --agent copilot <client id>" || echo "make a new one") (local/agents/copilot.sh)" ;;
     *) die "COPILOT_GITHUB_TOKEN can see private repos: it would reach them from the box. Use an app with no permissions, or a token with Repository access \"Public repositories\" and only Copilot Requests" ;;
+  esac
+  # Seeing no private repo is not enough. An account permission (Git SSH keys) could add a key that
+  # pushes to every repo you can: GitHub must refuse the token your keys (403). An app installed
+  # somewhere acts on those repos with its permissions: the app must be installed nowhere.
+  local code
+  code="$(printf 'Authorization: Bearer %s\n' "$COPILOT_GITHUB_TOKEN" | curl -sS -o /dev/null -w '%{http_code}' -H @- \
+    -H "Accept: application/vnd.github+json" https://api.github.com/user/keys 2>/dev/null)" || code=error
+  [ "$code" = 403 ] || die "GitHub did not refuse COPILOT_GITHUB_TOKEN your SSH keys (HTTP $code): it may be able to add one and push to your repos from the box. Use an app or a token with no permission but Copilot Requests (local/agents/copilot.sh)"
+  case "$COPILOT_GITHUB_TOKEN" in ghu_*)
+    seen=error
+    if body="$(printf 'Authorization: Bearer %s\n' "$COPILOT_GITHUB_TOKEN" | curl -fsS -H @- -H "Accept: application/vnd.github+json" \
+         "https://api.github.com/user/installations?per_page=1" 2>/dev/null)"; then
+      seen="$(printf '%s' "$body" | jq -e '.total_count | numbers' 2>/dev/null)" || seen=error
+    fi
+    case "$seen" in
+      0) ;;
+      error) die "could not ask GitHub where the Copilot app is installed (local/agents/copilot.sh)" ;;
+      *) die "the GitHub App behind COPILOT_GITHUB_TOKEN is installed on an account or organization: from the box it could act on those repos. Uninstall it (github.com/settings/installations); the sign-in needs no installation" ;;
+    esac ;;
   esac
   export COPILOT_GITHUB_TOKEN
 }

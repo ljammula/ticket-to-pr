@@ -97,9 +97,11 @@ field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
 # keep_exec <work> <base>: an agent's editor can rewrite a file through a temp file and drop its
 # executable bit (seen in the box: run.sh came back 0600). Put back the bit on files that had it, only
 # on a plain file reached through no link (the box wrote the tree; chmod follows a link). The guard
-# still refuses a bit it could not put back, and the Actions gate refuses any.
+# still refuses a bit it could not put back, and the Actions gate refuses any. Nothing while the
+# agent's .gitattributes differ from the base's (attrs_changed): the guard refuses those first.
 keep_exec() {
   local f
+  [ -z "$(attrs_changed "$1" "$2")" ] || return 0
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     { box_path_ok "$1" "$(dirname "$f")" && [ -f "$1/$f" ] && [ ! -L "$1/$f" ]; } || continue
@@ -375,6 +377,7 @@ secrets_add() {
 
 # no_change <work> <base> [plan dir]: the agent changed no file, the plan aside (it staged nothing).
 no_change() {
+  [ -z "$(attrs_changed "$1" "$2" "${3:-}")" ] || return 1   # a change, which the guard refuses before git reads it
   git -C "$1" add -A && [ -z "$(git -C "$1" diff --cached --name-only "$2" -- . ${3:+":(exclude)$3"})" ]
 }
 
@@ -618,6 +621,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     case $'\n'"${SPEND_RUNS:-}" in *$'\n'"$run"$'\n'*) ;; *) SPEND_RUNS="${SPEND_RUNS:-}$run"$'\n' ;; esac
     svc down || { git_stop; return 1; }
     rpi_out "$work"
+    # kit_out restores the kit with git checkout, which would apply a .gitattributes the agent wrote.
+    if [ -n "$kit" ] && [ -n "$(attrs_changed "$work" "$base")" ]; then
+      end_run; say "NOT DONE $tid: the agent wrote a .gitattributes, and with a local kit the runner restores the kit's files with git, which would apply it: nothing of it is used. Work kept in $run"; return 1
+    fi
     if [ -n "$kit" ] && ! kit_out "$kit" "$work" "$base"; then
       end_run; say "NOT DONE $tid: the agent replaced a kit folder with a link (see above): nothing of it is used. Work kept in $run"; return 1
     fi
@@ -640,6 +647,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
 
   # open_plan_pr: push the plan in $work/$pdir and open a draft PR for a coworker's review.
   open_plan_pr() {
+    # The plan's file list goes with it (plan_list), for the build to check after the label.
+    plan_list "$run/plan-files" "$work/$pdir"
     plan_out "$work" "$tid" "$pdir" || { say "NOT DONE $tid: the plan could not be staged for its PR. Work kept in $run"; return 1; }
     # The agent's summary as text that cannot hide or trigger anything (local/lib/prbody.sh).
     [ ! -s "$run/plan-summary.md" ] || { echo "The agent's summary, as it wrote it:"; echo; inert "$run/plan-summary.md"; } > "$run/plan-summary.inert"
@@ -691,6 +700,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     plan_feedback "$work" "$ppr" "$(plan_seen "$work" "$ppr")" > "$work/.ticket-plan-feedback.md" \
       || { end_run; say "NOT DONE $tid: could not read the comments on $purl"; return 1; }
     if [ "$approved" = 1 ]; then
+      # A plan that changes a protected path is never built, approved or not: a person makes that change.
+      risky="$(plan_protected "$work/$pdir/$PLAN_LIST")"; rm -f "$work/$pdir/$PLAN_LIST"
+      if [ -n "$risky" ]; then end_run; say "$(plan_protected_stop "$tid" "$risky" "$purl")"; return 1; fi
       spend_seed "$saved/cost.tsv" "$run"; ledger="$saved"   # what planning (and earlier builds) cost, so the ticket's spend covers it
       say "plan approved on $purl: building it"
     elif [ ! -s "$work/.ticket-plan-feedback.md" ]; then
@@ -704,6 +716,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
       [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
       end_run
       plan_only "$work" "$base" "$pdir" || { say "NOT DONE $tid: plan revision refused. Work kept in $run"; return 1; }
+      plan_list "$run/plan-files" "$work/$pdir"
+      risky="$(plan_protected "$work/$pdir/$PLAN_LIST")"
+      if [ -n "$risky" ]; then say "$(plan_protected_stop "$tid" "$risky" "$work/$pdir") (nothing pushed)"; return 1; fi
       local revised=0
       plan_out "$work" "$tid" "$pdir" || { say "NOT DONE $tid: the revised plan could not be staged. Work kept in $run"; return 1; }
       git -C "$work" diff --cached -a --no-ext-diff --no-textconv --no-color --no-renames "$base" > "$run/plan.diff"
@@ -736,6 +751,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
       reviewed=1; say "building the plan you approved in $saved"
     elif [ "$PLAN_TO_PR" = 1 ]; then
       end_run
+      risky="$(plan_protected "$saved/plan-files")"
+      if [ -n "$risky" ]; then say "$(plan_protected_stop "$tid" "$risky" "$saved")"; return 1; fi
+      [ ! -f "$saved/plan-files" ] || cp "$saved/plan-files" "$run/plan-files"
       [ ! -f "$saved/summary.md" ] || cp "$saved/summary.md" "$run/plan-summary.md"
       open_plan_pr; return
     elif [ -s "$saved/feedback.md" ]; then
@@ -820,7 +838,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
       gl="$(gitlinks "$work" "$base" "$tree")"
       [ -z "$gl" ] || { refused=1; echo "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)" > "$run/guard-$attempt.log"; }
     fi
-    git -C "$work" reset -q
+    # Staged nothing when the agent's .gitattributes differ (the guard refused first); reset would read them.
+    [ -n "$(attrs_changed "$work" "$base" "$pdir")" ] || git -C "$work" reset -q
     if [ -n "$refused" ]; then
       why="guard"; retry="$run/guard-$attempt.log"
       say "guard refused the change (attempt $attempt):"; term_text < "$retry" | sed 's/^/  /' >&2

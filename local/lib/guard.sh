@@ -88,6 +88,9 @@ LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 # to it alone is not a change: the build must change code.
 guard() {
   local work="$1" base="$2" pdir="${3:-}" changed bad TP_AVA
+  # Before git reads a file of the change: an attribute could run a filter from your git config.
+  bad="$(attrs_changed "$work" "$base" "$pdir")"
+  [ -z "$bad" ] || { say "the agent added, changed or removed a .gitattributes, which can make git run a program when it reads the change: $(printf '%s\n' "$bad" | head -3 | paste -sd, -)"; return 1; }
   TP_AVA="$(ava_repo "$work" "$base")"
   git -C "$work" add -A
   [ -z "$pdir" ] || [ ! -d "$work/$pdir" ] || git -C "$work" add -f -- "$pdir"
@@ -567,6 +570,36 @@ has_line() { [ "$(grep -cE -- "$1")" -gt 0 ]; }
 # -c outranks GIT_CONFIG_COUNT. Every list of names here comes from it or from -z, and guard
 # refuses control characters in names first, so a name is one line.
 gitn() { git -c core.quotePath=false "$@"; }
+
+# attrs_changed <work> <base> [plan dir]: the .gitattributes files (any letter case, any depth) in the
+# work tree that are not <base>'s as plain files, and <base>'s that are gone, one a line. Asked before
+# any git call that reads the tree's files (add -A, diff against the work tree): an attribute the
+# agent wrote can name a filter or textconv your git config defines, which git would run on this
+# Mac. Names, file types and --no-filters hashes only. One in a folder git ignores with nothing of
+# <base>'s in it is never read (node_modules), unless under the plan dir (add -f stages that).
+attrs_changed() {
+  local f d all want skip found
+  found="$(mktemp)"
+  # A folder find cannot read could still hide one that git opens by name.
+  (cd "$1" && find . -iname .gitattributes -print0) > "$found" 2>/dev/null || echo "(a folder the runner cannot read)"
+  all="$(gitn -C "$1" ls-tree -r --name-only "$2")"
+  want="$(gitn -C "$1" ls-tree -r "$2" | awk -F'\t' '{ n = $2; sub(/.*\//, "", n) } tolower(n) == ".gitattributes" { split($1, a, " "); print a[3] " " $2 }')"
+  while IFS= read -r -d '' f; do
+    f="${f#./}"; d="$(dirname "$f")"; skip=0
+    # A control character in a name would split the lists here: shown with ?, and changed.
+    case "$f" in *[[:cntrl:]]*) echo "${f//[[:cntrl:]]/?}"; continue ;; esac
+    case "$d/" in "${3:-.}"/*) ;; *)
+      [ "$d" = . ] || ! git -C "$1" check-ignore -q -- "$d/" 2>/dev/null \
+        || D="$d/" awk 'index($0, ENVIRON["D"]) == 1 { f = 1; exit } END { exit !f }' <<<"$all" || skip=1 ;;
+    esac
+    [ "$skip" = 0 ] || continue
+    { [ ! -L "$1/$f" ] && [ -f "$1/$f" ] && grep -qxF "$(git -C "$1" hash-object --no-filters -- "$f") $f" <<<"$want"; } || echo "$f"
+  done < "$found"
+  rm -f "$found"
+  printf '%s\n' "$want" | sed 's/^[^ ]* //' | while IFS= read -r f; do
+    [ -z "$f" ] || { [ -f "$1/$f" ] && [ ! -L "$1/$f" ]; } || echo "$f"
+  done
+}
 
 # blob <work> <tree or ""> <path>: the file as the change has it (in <tree>, else staged).
 blob() { git -C "$1" show "$2:$3" 2>/dev/null; }
