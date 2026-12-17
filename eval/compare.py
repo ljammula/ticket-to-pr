@@ -335,6 +335,7 @@ LAYERS = [
 ]
 # body.md warning lines that are not the guard's: red on base, gate notes, risky paths.
 NOT_GUARD = ("No test file changed for this", "The changed tests also pass on the base", "Red on base was not judged",
+             "Red on base was off",
              "Gate note:", "Changes risky paths")
 
 

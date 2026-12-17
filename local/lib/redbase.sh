@@ -225,8 +225,8 @@ red_verdict() {
 
 # red_note <result> <ticket type>: the warning for the top of the PR, or nothing.
 red_note() {
-  [ "$RED_ON_BASE" != off ] || return 0
   case "$2" in chore|docs|refactor) return 0 ;; esac
+  [ "$RED_ON_BASE" != off ] || { echo "Red on base was off for this run (TP_RED_ON_BASE=off): check by hand that the changed tests fail without the change."; return 0; }
   local why
   case "$1" in
     red*) ;;

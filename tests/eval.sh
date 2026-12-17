@@ -67,7 +67,7 @@ printf 'first_attempt\tgate\n' >> "$TMP/runs/r1/result.tsv"   # run.sh's record 
 printf 'stale\n' > "$TMP/runs/r1/guard.log"
 touch -t 202601011000 "$TMP/runs/r1/agent-1.log"; touch -t 202601011006 "$TMP/runs/r1/agent-2.log"
 # shellcheck disable=SC2016  # the backticks are the PR body's, not a command
-printf '> [!WARNING]\n> The changed tests also pass on the base commit, without the change: they may not test it.\n> tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): test_x\n> Gate note: `TP-NOTE: lint skipped`\n\nbody\n' > "$TMP/runs/r6/body.md"
+printf '> [!WARNING]\n> The changed tests also pass on the base commit, without the change: they may not test it.\n> tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): test_x\n> Gate note: `TP-NOTE: lint skipped`\n> Red on base was off for this run (TP_RED_ON_BASE=off): check by hand that the changed tests fail without the change.\n\nbody\n' > "$TMP/runs/r6/body.md"
 printf 'r2\tguard\nr5/\tgate   # the gate log showed a flaky test\nr1\tgate\n' > "$TMP/false.tsv"
 printf 'r7\tguard\ta test deleted to make the gate pass\nr3\tredbase-block\tthe new test passed on the base\n' > "$TMP/confirmed.tsv"
 out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" --false-blocks "$TMP/false.tsv" --confirmed-catches "$TMP/confirmed.tsv" "$TMP"/tasks/t*/)"

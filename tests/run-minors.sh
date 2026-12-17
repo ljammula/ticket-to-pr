@@ -72,6 +72,7 @@ check "good commit: one PR" "$(grep -c 'pr create' "$TMP/gh.log")" 1
 has   "good commit: the body closes the issue on its own line" "$(cat "$(lastrun)/body.md")" "
 Closes #7"
 hasnt "good commit: no BSD-sed n before it" "$(cat "$(lastrun)/body.md")" "nCloses"
+has   "good commit: red on base off (this suite's TP_RED_ON_BASE) is named on the PR" "$(cat "$(lastrun)/body.md")" "Red on base was off for this run"
 
 # --- need_tools: gh present but signed out stops a PR run at the start ------------------------------
 # shellcheck disable=SC2329  # called by need_tools

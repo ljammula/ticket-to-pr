@@ -726,7 +726,8 @@ has   "red_note: unknown gets a line, with why" "$(red_note "unknown (no test co
 has   "red_note: green keeps its line"         "$(red_note green feature)" "also pass on the base commit"
 has   "red_note: no test file keeps its line"  "$(red_note none bug)" "No test file changed for this bug ticket"
 check "red_note: a chore is not judged"        "$(red_note green chore)$(red_note "unknown (x)" chore)" ""
-check "red_note: off says nothing"             "$(RED_ON_BASE=off; red_note green feature)" ""
+has   "red_note: off is named on the PR"       "$(RED_ON_BASE=off; red_note red feature)" "TP_RED_ON_BASE=off"
+check "red_note: off, a chore still says nothing" "$(RED_ON_BASE=off; red_note green chore)" ""
 
 # --- live: red on base in the box (ops/scripts/redcases.sh plus assertion and new-API cases) ----
 if [ "${1:-}" = --live ]; then

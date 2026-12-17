@@ -986,7 +986,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local red_line="" warn gw
   # One warning per line: red on base (local/lib/redbase.sh), then what the guard let through but a
   # reviewer should look at (weakened assertions, test settings, lockfiles; local/lib/guard.sh).
-  warn="$( [ -z "$red" ] || red_note "$red" "$ttype")"
+  warn="$( [ -z "$red" ] && [ "$RED_ON_BASE" != off ] || red_note "$red" "$ttype")"
   gw="$(guard_warnings "$work" "$base" "$tree" | defuse)"   # it names the change's files
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
