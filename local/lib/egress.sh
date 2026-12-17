@@ -27,12 +27,17 @@ REGISTRY_HOSTS=(
   pub.dev
 )
 
-# Env for every box behind the proxy: both cases (Dart reads lowercase, Codex uppercase), an explicit
-# port, Node's own fetch made to honour it, and the agents' optional traffic off.
+# egress_env [compose file]: env for every box behind the proxy: both cases (Dart reads lowercase, Codex
+# uppercase), an explicit port, Node's own fetch made to honour it, and the agents' optional traffic off.
+# The repo's services skip the proxy, which refuses plain HTTP to them: they are on the internal
+# network, so skipping it reaches nothing else.
 egress_env() {
-  local p="http://egress:3128"
+  local p="http://egress:3128" np="localhost,127.0.0.1" svcs=""
+  [ -z "${1:-}" ] || [ ! -f "$1" ] || svcs="$(compose_env docker compose -f "$1" --project-directory "$(dirname "$1")" \
+    config --services 2>/dev/null | paste -sd, -)"
+  np="$np${svcs:+,$svcs}"
   EGRESS_ENV=(-e "HTTPS_PROXY=$p" -e "https_proxy=$p" -e "HTTP_PROXY=$p" -e "http_proxy=$p"
-    -e "NO_PROXY=localhost,127.0.0.1" -e "no_proxy=localhost,127.0.0.1" -e NODE_USE_ENV_PROXY=1
+    -e "NO_PROXY=$np" -e "no_proxy=$np" -e NODE_USE_ENV_PROXY=1
     -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_AUTOUPDATER=1
    )
 }
