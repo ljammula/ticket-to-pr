@@ -32,11 +32,12 @@ agent_check() {
   # The prefix does not prove the scope: a fine-grained token, or an app with repository
   # permissions, can still read and write repos. Ask GitHub what it can see, and refuse it if it
   # sees any private repo.
-  local body seen=error
-  if body="$(printf 'Authorization: Bearer %s\n' "$COPILOT_GITHUB_TOKEN" | curl -fsS -H @- -H "Accept: application/vnd.github+json" \
-       "https://api.github.com/user/repos?visibility=private&per_page=1" 2>/dev/null)"; then
-    seen="$(printf '%s' "$body" | jq 'length' 2>/dev/null)" || seen=error
-  fi
+  local body seen=error cst=0
+  body="$(printf 'Authorization: Bearer %s\n' "$COPILOT_GITHUB_TOKEN" | curl -fsS -H @- -H "Accept: application/vnd.github+json" \
+       "https://api.github.com/user/repos?visibility=private&per_page=1" 2>/dev/null)" || cst=$?
+  [ "$cst" != 0 ] || seen="$(printf '%s' "$body" | jq 'length' 2>/dev/null)" || seen=error
+  # curl exits 22 on an HTTP error (GitHub refused the token); anything else never reached GitHub.
+  case "$cst" in 0|22) ;; *) die "could not reach GitHub to check COPILOT_GITHUB_TOKEN (curl exit $cst, $(command -v curl)): a network, proxy or TLS problem, not the token. A curl other than /usr/bin/curl may not trust this Mac's certificates: try PATH=/usr/bin:\$PATH" ;; esac
   case "$seen" in
     0) ;;
     error) die "GitHub refused COPILOT_GITHUB_TOKEN (expired or revoked?): $([ -n "${COPILOT_FROM_APP:-}" ] && echo "sign in again: ticket-to-pr login --agent copilot <client id>" || echo "make a new one") (local/agents/copilot.sh)" ;;

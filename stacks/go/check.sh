@@ -46,7 +46,7 @@ gobin="$(go env GOBIN)"; vst=0
 case "$vst" in
   0) ;;
   3) echo "govulncheck found vulnerabilities (above): advisory, the gate goes on. Fix them in their own ticket." ;;
-  *) echo "govulncheck could not run (exit $vst)"; exit "$vst" ;;
+  *) echo "govulncheck could not run (exit $vst$([ "$vst" != 137 ] || echo ': out of memory, raise .ticket-to-pr/memory')): advisory, the gate goes on." ;;
 esac
 
 # Integration tests, if the repo has them: set INTEGRATION_CMD below, e.g. "make verify".

@@ -654,7 +654,7 @@ cp_check() (
   }
   curl() {
     printf 'args: %s\nstdin: %s\n' "$*" "$(cat)" >> "$cp_t/curl"
-    case "$*" in *access_token*|*device/code*) printf '%s' "$refresh" ;; *user/repos*) [ "$repos" != FAIL ] || return 22; printf '%s' "$repos" ;; esac
+    case "$*" in *access_token*|*device/code*) printf '%s' "$refresh" ;; *user/repos*) [ "$repos" != FAIL ] || return 22; [ "$repos" != TLS ] || return 60; printf '%s' "$repos" ;; esac
   }
   unset COPILOT_GITHUB_TOKEN
   # shellcheck source=local/agents/copilot.sh
@@ -770,6 +770,31 @@ cx_back() {  # cx_back <what the box leaves>: prints this Mac's auth.json after 
 check "codex: a refresh for the same account comes back" "$(cx_back same)" new
 check "codex: another account's sign-in does not" "$(cx_back other)" old
 check "codex: a symlink does not" "$(cx_back link)" old
+
+# #95: a curl that cannot reach GitHub (TLS) is not a token GitHub refused.
+out="$(cp_check "COPILOT_GITHUB_TOKEN=github_pat_x" '' TLS)"
+has   "copilot: a TLS failure says GitHub was not reached" "$out" "could not reach GitHub to check COPILOT_GITHUB_TOKEN (curl exit 60"
+case "$out" in *"GitHub refused"*) fail "copilot: a TLS failure is not reported as a refused token" ;; *) ok "copilot: a TLS failure is not reported as a refused token" ;; esac
+has   "copilot: a refused token is still named" "$(cp_check "COPILOT_GITHUB_TOKEN=github_pat_x" '' FAIL)" "GitHub refused COPILOT_GITHUB_TOKEN"
+
+# #99: the lint targets and scripts doctor suggests when the gate does not lint.
+lt99="$TMP/lt99"; mkdir -p "$lt99/scripts"
+printf 'test:\n\tgo test ./...\nlint: vet\n\tgolangci-lint run\ngo-vet:\n\tgo vet ./...\nbuild:\n\tgo build\n' > "$lt99/Makefile"
+: > "$lt99/scripts/lint.sh"
+check "lint_targets: the Makefile's lint targets" "$(lint_targets "$lt99")" "go-vet, lint"
+check "lint_scripts: the repo's lint scripts" "$(lint_scripts "$lt99")" "scripts/lint.sh"
+check "lint_targets: none in a Makefile without them" "$(printf 'test:\n\ttrue\n' > "$lt99/Makefile"; lint_targets "$lt99")" ""
+
+# #100: govulncheck that cannot run (out of memory) is advisory, like the vulnerabilities it reports.
+gv="$TMP/gv"; mkdir -p "$gv/repo/scripts" "$gv/bin"
+sed -e 's/^MAKE_TARGETS=.*/MAKE_TARGETS=""/' -e 's/^STACK=.*/STACK="go"/' "$ROOT/stacks/make/check.sh" > "$gv/repo/scripts/check.sh"
+printf '#!/bin/sh\ncase "$1 $2" in "env GOBIN") echo %s ;; esac\n' "$gv/bin" > "$gv/bin/go"
+printf '#!/bin/sh\nexit 137\n' > "$gv/bin/govulncheck"; chmod +x "$gv/bin/go" "$gv/bin/govulncheck" "$gv/repo/scripts/check.sh"
+out="$(PATH="$gv/bin:$PATH" "$gv/repo/scripts/check.sh" 2>&1)"; st=$?
+check "govulncheck out of memory: the gate goes on" "$st" 0
+has   "  and says why" "$out" "govulncheck could not run (exit 137: out of memory, raise .ticket-to-pr/memory): advisory"
+check "stacks: the go and make gates treat govulncheck the same" \
+  "$(grep -c 'could not run (exit $vst$(\[ "$vst" != 137 \] || echo .: out of memory, raise .ticket-to-pr/memory.)): advisory, the gate goes on' "$ROOT/stacks/go/check.sh" "$ROOT/stacks/make/check.sh" | cut -d: -f2 | paste -sd, -)" "1,1"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
