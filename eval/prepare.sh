@@ -79,7 +79,9 @@ patch_of . "${not_tests[@]}" > "$hid/gold.patch"
 
 # 3. The kit, as a person would install it for the local runner: install.sh's own defaults for
 # the gate (a Makefile's targets when the repo has them), no reviewer.
-if [ -f "$repo/go.mod" ]; then stack=go; else stack=python; fi
+if [ -f "$repo/go.mod" ]; then stack=go
+elif [ -f "$repo/package.json" ] && [ ! -f "$repo/pyproject.toml" ] && [ ! -f "$repo/setup.py" ]; then stack=node
+else stack=python; fi
 "$KIT/install.sh" --local --stack "$stack" --review none --make "${EVAL_MAKE:-auto}" "$repo" > "$out/install.log"
 grep -E '^(stack|gate) ' "$out/install.log" | sed 's/^/  /'
 

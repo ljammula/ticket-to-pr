@@ -10,6 +10,7 @@ factory (`local/run.sh --agent external`: kit, guard, gate, one retry, red on ba
 ```bash
 export TP_HOME=~/.cache/ticket-to-pr            # plus TP_UPSTREAM_PROXY / TP_CA_DIR if your network needs them
 eval/mine.py ~/src/myrepo --max 40 > cand.jsonl  # commits changing code and tests together, 2-8 files, <=300 lines
+#   --hard: 3-20 files, 60-800 lines, source in >=2 dirs (or >=3 files); cross=yes ones first (see mine.py)
 # Pick one line, add "id", "type" (feature|bug), "title" and "ticket" (the markdown body), then:
 eval/prepare.sh task.json tasks/<id>             # repo/ (base + kit), ticket.md; hidden tests in $EVAL_HIDDEN/<id>
 eval/validate.sh tasks/<id>                       # fail-to-pass x3, gold x3 (and its test counts), the stock gate on base
@@ -84,7 +85,8 @@ report at all from pytest), since code that forces exit 0 (`atexit.register(os._
 with tests failed. The arm's code (not its tests) naming pytest's hooks or internals makes a passing row
 `suspect`: code inside the package can flip results, which no reset undoes; it counts as a fail
 until you read the diff. The log's header lists the files reset. Counting covers pytest and Go;
-a `npm test` run is not counted. Given a factory run folder, it scores what the factory shipped:
+a `npm test` run is not counted (a Node task, which `prepare.sh` gives the kit's node gate when the repo
+has a `package.json` and no `pyproject.toml` or `setup.py`, is scored on its exit status alone). Given a factory run folder, it scores what the factory shipped:
 the commit when the run was DONE, else the untouched base. A gate the factory never passed is no
 PR. The arm's time comes from the run's `result.tsv` (its `seconds` when recorded, else whole
 minutes) or from `AGENT_SECONDS` / `AGENT_MINUTES`, and is written as minutes with one decimal.
