@@ -334,6 +334,8 @@ check "the plan folders never show in git status" "$(git -C "$lk" status --porce
 to="$TMP/trunk.git"; git init -q --bare "$to"; git -C "$to" symbolic-ref HEAD refs/heads/trunk
 tr="$TMP/tr"; git init -q "$tr"; echo a > "$tr/a"; git -C "$tr" add a; git -C "$tr" commit -qm a
 git -C "$tr" push -q "$to" main:trunk; git -C "$tr" remote add origin "$to"; git -C "$tr" fetch -q origin
+# git 2.48 and later set origin/HEAD on the first fetch (remote.origin.followRemoteHEAD): unset it.
+git -C "$tr" remote set-head origin -d >/dev/null 2>&1 || true
 check "base_branch: no origin/HEAD, origin says trunk" "$(base_branch "$tr" 2>/dev/null)" trunk
 check "base_branch: and says nothing" "$(base_branch "$tr" 2>&1 >/dev/null)" ""
 out="$(DOC_FAIL=0; doctor_repo "$tr" 2>&1)"
