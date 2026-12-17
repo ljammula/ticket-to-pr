@@ -623,8 +623,12 @@ rc1="$(BOX_CACHE=; repo_cache "$TMP/rc/a b"; echo "$BOX_CACHE")"; rc2="$(BOX_CAC
 rc3="$(BOX_CACHE=; repo_cache "$TMP/rc/c"; echo "$BOX_CACHE")"
 check "repo_cache: the same repo, the same volume" "$rc1" "$rc2"
 case "$rc1" in "$rc3") fail "repo_cache: two repos, two volumes" ;; *) ok "repo_cache: two repos, two volumes" ;; esac
-case "$rc1" in tp-cache-a-b-[0-9]*) ok "repo_cache: a name docker accepts" ;; *) fail "repo_cache: a name docker accepts ($rc1)" ;; esac
-check "repo_cache: live.sh's own volume stays" "$(BOX_CACHE=tp-live-cache; repo_cache "$TMP/rc/c"; echo "$BOX_CACHE")" tp-live-cache
+case "$rc1" in tp-cache-a-b-[0-9a-f]*) ok "repo_cache: a name docker accepts" ;; *) fail "repo_cache: a name docker accepts ($rc1)" ;; esac
+# A 64-bit hash of the path, not a 32-bit cksum (review found two paths with one cksum).
+mkdir -p "$TMP/rc/c"; ln -sfn "$TMP/rc/c" "$TMP/rc/c-link"
+check "repo_cache: 16 hex digits of the path's hash" "$(printf '%s' "$rc3" | grep -cE -- '-[0-9a-f]{16}$')" 1
+check "repo_cache: a symlink to the repo, the same volume" "$(BOX_CACHE=; repo_cache "$TMP/rc/c-link"; echo "$BOX_CACHE")" "$rc3"
+case "$(BOX_CACHE=; repo_cache "$TMP/rc/c" tp-live-cache; echo "$BOX_CACHE")" in tp-live-cache-c-*) ok "repo_cache: live.sh's volume is per repo too" ;; *) fail "repo_cache: live.sh's volume is per repo too" ;; esac
 
 # repo_memory: TP_BOX_MEMORY gets the same size check as the memory file (a fake docker on PATH: an 8 GB VM)
 mm="$TMP/mem"; mkdir -p "$mm" "$TMP/fake8g"

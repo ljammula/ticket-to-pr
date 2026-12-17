@@ -159,7 +159,7 @@ security add-generic-password -s ticket-to-pr -a <NAME> -w   # save each key onc
 
 It runs `scripts/check-live.sh` on the PR's code with the keys named in `.ticket-to-pr/secrets`, and posts the
 result to the PR. Use test keys with a spending cap: the PR's code runs with them. Its own cache volume
-(`tp-live-cache`) keeps the agent from leaving code that later runs with keys.
+(`tp-live-cache-<repo>-<hash>`) keeps the agent from leaving code that later runs with keys.
 
 ## Plan before code
 
@@ -236,7 +236,7 @@ Mac: go mod download with your sign-in     container: loads them into the     ag
 ```
 
 A private module the agent adds fails to download, and its name never goes to a public proxy: add it on the
-default branch first. Each repo has its own cache volume (`tp-cache-<repo>-<number>`), so an agent sees no
+default branch first. Each repo has its own cache volume (`tp-cache-<repo>-<hash>`), so an agent sees no
 other repo's private modules.
 
 ## Settings
