@@ -230,18 +230,30 @@ jobs:
           path: ${{ runner.temp }}/change
 
       - name: Apply the change and guard it
+        # The local runner's guard (local/lib/guard.sh), from this kit at kit-ref: one set of rules.
         shell: bash
         env:
           KIT_REF: ${{ inputs.kit-ref }}
+          BASE_SHA: ${{ needs.agent.outputs.base_sha }}
         run: |
           git apply --index --binary "$RUNNER_TEMP/change/change.patch"
-          git diff --cached --name-only
-          # The local runner's guard, fetched at the kit's ref: the checks live in one file.
+          git diff --cached --no-renames --name-status "$BASE_SHA"
           curl -fsSL "https://raw.githubusercontent.com/ljammula/ticket-to-pr/${KIT_REF}/local/lib/guard.sh" -o "$RUNNER_TEMP/guard.sh"
           say() { echo "::error::$*"; }
           # shellcheck source=/dev/null
           . "$RUNNER_TEMP/guard.sh"
-          guard . HEAD
+          if ! guard "$PWD" "$BASE_SHA"; then exit 1; fi
+          # What it lets through but a reviewer should see: for the PR body, with the diffs it names.
+          mkdir -p "$RUNNER_TEMP/guard"; : > "$RUNNER_TEMP/guard/show.txt"
+          TP_GUARD_SHOW="$RUNNER_TEMP/guard/show.txt" guard_warnings "$PWD" "$BASE_SHA" > "$RUNNER_TEMP/guard/warnings.txt" || true
+          while IFS= read -r f; do git diff --cached --no-renames "$BASE_SHA" -- "$f"; done < "$RUNNER_TEMP/guard/show.txt" \
+            | head -c 30000 > "$RUNNER_TEMP/guard/show.diff" || true   # head may cut a diff short
+          [ ! -s "$RUNNER_TEMP/guard/warnings.txt" ] || { echo "::warning::the guard names $(wc -l < "$RUNNER_TEMP/guard/warnings.txt") thing(s) to check"; cat "$RUNNER_TEMP/guard/warnings.txt"; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: guard
+          path: ${{ runner.temp }}/guard
+          if-no-files-found: ignore
 
       - uses: actions/setup-go@v7
         with:
@@ -319,11 +331,17 @@ jobs:
         with:
           name: complexity
           path: ${{ runner.temp }}/complexity
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: guard
+          path: ${{ runner.temp }}/guard
 
       - name: Commit, push, open the PR
         # Runs no code from the change: apply, commit (hooks off), push, open the PR.
         env:
           GH_TOKEN: ${{ secrets.TICKET_BOT_TOKEN }}
+          TP_PR_READY: ${{ vars.TP_PR_READY }}
         run: |
           git apply --index --binary "$RUNNER_TEMP/change/change.patch"
           sed -i -E 's/^status:[[:space:]]*ready/status: in-review/' "$TICKET"
@@ -333,9 +351,27 @@ jobs:
           git -c core.hooksPath=/dev/null push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
           summary="$RUNNER_TEMP/change/summary.md"
           {
+            # A draft (the repo variable TP_PR_READY=1: ready): the repo's CI with secrets runs the
+            # change's code only once a person has read it and marked the PR ready.
+            if [ "$TP_PR_READY" != 1 ]; then
+              echo "> [!NOTE]"
+              echo "> Opened as a draft by ticket-to-pr: a person marks it ready for review after reading the change. Until then, CI that holds secrets or reaches the open network should not run its code."
+              echo
+            fi
             echo "Ticket: \`${TICKET}\` · agent: ${AGENT}${MODEL:+ · model: ${MODEL}}"
             echo
             if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
+            # What the guard let through but a reviewer should check, then the diffs it names. They
+            # name the change's files: no HTML, no @mention, and the diffs as an indented code block.
+            gw="$RUNNER_TEMP/guard/warnings.txt"
+            if [ -s "$gw" ]; then
+              echo; echo "**Check these** (the guard let them through):"; echo
+              sed -e 's/</\&lt;/g' -e "s/@/@$(printf '\342\200\213')/g" -e 's/^/- /' "$gw"
+              if [ -s "$RUNNER_TEMP/guard/show.diff" ]; then
+                echo; echo "<details><summary>The diffs of those files</summary>"; echo
+                sed 's/^/    /' "$RUNNER_TEMP/guard/show.diff"; echo; echo "</details>"
+              fi
+            fi
             # The ticket's "How we'll know it worked" section: what to check after the merge.
             done_when="$(awk '/^## /{on = ($0 ~ /^## How we.ll know it worked/); next} on' "$TICKET" | sed '/./,$!d')"
             [ -z "$done_when" ] || { echo; echo "**How we'll know it worked** (check after merge):"; echo; echo "$done_when"; }
@@ -347,7 +383,8 @@ jobs:
             echo "---"
             echo "Gate \`scripts/check.sh\` passed before this PR was opened: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } > "$RUNNER_TEMP/body.md"
-          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+          draft=(--draft); [ "$TP_PR_READY" != 1 ] || draft=()
+          gh pr create "${draft[@]}" --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
             --title "${TID}: ${TITLE}" --body-file "$RUNNER_TEMP/body.md"
           # The gate job passed on this exact tree: mark the commit, so a PR check can skip a second full run.
           gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/$(git rev-parse HEAD)" -f state=success -f context=ticket-gate \

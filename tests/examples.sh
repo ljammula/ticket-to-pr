@@ -14,6 +14,8 @@
 #   docs: <dir>                          where the engineering standards go
 #   template: <path> | none              the PR template the runner finds (and fills, keeping every line)
 # Every key is required.
+# Natively, each example also gets old lint debt committed on its base: a change that touches the
+# indebted file must pass, and one that adds an issue of its own must fail.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,6 +33,26 @@ names=("$@")
 if [ "${#names[@]}" = 0 ]; then
   for d in "$ROOT"/examples/*/; do names+=("$(basename "$d")"); done
 fi
+
+# debt <name> <repo> <stack>: commit old lint debt on the base, then judge two changes to it.
+debt() {
+  local name="$1" repo="$2" f old good bad out st
+  case "$3" in
+    python) f=src/greet/__init__.py; old='import os\n'; good='\n\ndef extra() -> int:\n    return 1\n'; bad='import sys\n' ;;
+    go) f=greet/debt.go; old='package greet\nfunc  debt() int { return 1 }\n'; good='\nfunc Extra() int { return 2 }\n'; bad='\nfunc unusedNew() int { return 3 }\n' ;;
+    *) return 0 ;;
+  esac
+  git -C "$repo" stash -q -u 2>/dev/null; printf '%b' "$old" >> "$repo/$f"
+  git -C "$repo" add -A && git -C "$repo" commit -qm "old debt"
+  printf '%b' "$good" >> "$repo/$f"
+  out="$(cd "$repo" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
+  check "$name: old lint debt in a changed file is not judged" "$st" 0
+  [ "$st" = 0 ] || printf '%s\n' "$out" | tail -20
+  printf '%b' "$bad" >> "$repo/$f"
+  out="$(cd "$repo" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
+  check "$name: a new lint issue fails the gate" "$([ "$st" != 0 ] && echo failed)" failed
+  git -C "$repo" checkout -q -- "$f"; git -C "$repo" reset -q --hard HEAD~1
+}
 
 fails=0
 ok()   { printf 'ok   %s\n' "$1"; }
@@ -109,7 +131,8 @@ for name in "${names[@]}"; do
     native)
       gate="$(cd "$repo" && LINT_BASE="$root" ./scripts/check.sh 2>&1)"; st=$?
       check "$name: the gate passes" "$st" 0
-      [ "$st" = 0 ] || printf '%s\n' "$gate" | tail -20 ;;
+      [ "$st" = 0 ] || printf '%s\n' "$gate" | tail -20
+      debt "$name" "$repo" "$(sed -n 's/^stack: *//p' "$ex/expect")" ;;
     box)   # as installs run it: the box lints only uncommitted changes, so lint is checked natively
       "$ROOT/local/run.sh" --gate-only "$repo" >/dev/null 2>&1; st=$?
       check "$name: the gate passes in the box" "$st" 0 ;;

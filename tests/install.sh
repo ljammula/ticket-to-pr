@@ -14,6 +14,7 @@ ok()   { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1"; printf '  want: %s\n  got:  %s\n' "$3" "$2"; fi; }
 has()   { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to contain: %s\n  got: %s\n' "$3" "$2" ;; esac; }
+hasnt() { case "$2" in *"$3"*) fail "$1"; printf '  want it without: %s\n  got: %s\n' "$3" "$2" ;; *) ok "$1" ;; esac; }
 
 # repo <name> <makefile text> [stack file]: a fresh git repo
 repo() {
@@ -84,6 +85,47 @@ out="$("$d/scripts/check.sh" 2>&1)"; st=$?
 check "a failing target fails the gate" "$st" 2
 case "$out" in *"ALL CHECKS PASSED"*) fail "a failing target: no pass line" ;; *) ok "a failing target: no pass line" ;; esac
 
+# A target that already fails on the base is reported, not judged; one the change breaks fails.
+d="$(repo debt 'lint:\n\t@! grep -q debt old.txt\ntest:\n\t@! grep -q bad new.txt\n' go.mod)"; touch "$d/package.json"
+echo debt > "$d/old.txt"; echo fine > "$d/new.txt"; install "$d" >/dev/null
+git -C "$d" add -A && git -C "$d" commit -qm base
+out="$(cd "$d" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
+check "a target red on the base: the gate passes" "$st" 0
+has   "  and says it was not judged" "$out" "OLD FAILURE, NOT JUDGED: make lint fails on the base too"
+echo "more debt" >> "$d/old.txt"
+out="$(cd "$d" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
+check "a change to a target red on the base: still not judged" "$st" 0
+echo bad > "$d/new.txt"
+out="$(cd "$d" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
+check "a target the change breaks fails the gate" "$st" 2
+has   "  and says the base passes it" "$out" "make test passes on the base and fails with this change"
+
+# Dependency audits are advisory: one that cannot run (no network) never fails the gate.
+fake="$TMP/fakebin"; mkdir -p "$fake"
+# shellcheck disable=SC2016  # $1 is the fake go's own
+printf '#!/bin/sh\n[ "$1" = env ] && exit 0\necho "no network" >&2; exit 1\n' > "$fake/go"
+printf '#!/bin/sh\necho "audit: no network" >&2; exit 1\n' > "$fake/npm"; chmod +x "$fake/go" "$fake/npm"
+d="$(repo vuln 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; install "$d" >/dev/null
+out="$(cd "$d" && PATH="$fake:$PATH" ./scripts/check.sh 2>&1)"; st=$?
+check "govulncheck that cannot run: the make gate passes" "$st" 0
+has   "  and says it did not run" "$out" "ADVISORY NOT RUN: govulncheck could not run"
+d="$(repo audit 'check:\n\ttrue\ntest:\n\ttrue\n' package.json)"; install "$d" >/dev/null
+out="$(cd "$d" && PATH="$fake:$PATH" ./scripts/check.sh 2>&1)"; st=$?
+check "an npm audit that fails: the make gate passes" "$st" 0
+has   "  and reports it as advisory" "$out" "ADVISORY: the audit found vulnerabilities or could not run"
+
+# The repo's own golangci-lint config wins: the kit adds none beside it, and --update takes a
+# local kit's copy out (the runner copies the kit over the clone).
+d="$(repo ownlint '' go.mod)"; echo 'version: "2"' > "$d/.golangci.yaml"
+out="$("$ROOT/install.sh" --local --review none "$d" 2>&1)"
+check "the repo's .golangci.yaml: no kit .golangci.yml" "$([ -e "$d/.ticket-to-pr/kit/.golangci.yml" ] && echo there)" ""
+has   "  and says the repo's own is used" "$out" "kept      .golangci.yaml (the repo's own golangci-lint config"
+cp "$ROOT/template/.golangci.yml" "$d/.ticket-to-pr/kit/.golangci.yml"
+out="$("$ROOT/install.sh" --update --check "$d" 2>&1)"; st=$?
+check "  update --check: a kit copy beside it is stale" "$st" 1
+"$ROOT/install.sh" --update "$d" >/dev/null 2>&1
+check "  update removes the kit copy" "$([ -e "$d/.ticket-to-pr/kit/.golangci.yml" ] && echo there)" ""
+
 # --update leaves a make gate alone and does not call it stale.
 out="$("$ROOT/install.sh" --update --check "$TMP/sw" 2>&1)"
 case "$out" in *"differs   scripts/check.sh"*) fail "--update: a make gate is not reported as differing" ;; *) ok "--update: a make gate is not reported as differing" ;; esac
@@ -121,6 +163,46 @@ for f in docs/engineering-standards.md doc/engineering-standards.md doc/design-g
   check "guard protects $f" "$(echo "$f" | grep -cE "$PROTECTED")" 1
 done
 check "guard leaves doc/notes.md alone" "$(echo doc/notes.md | grep -cE "$PROTECTED")" 0
+
+# --- the Actions guard is local/lib/guard.sh itself (sec3 #5) -----------------------------------
+# The gate job's guard step from ticket.yml, run as Actions runs it (bash -eo pipefail), with this
+# checkout standing in for the kit at kit-ref: the cases only the local guard used to refuse.
+WF="$ROOT/.github/workflows/ticket.yml"
+check "ticket.yml keeps no copy of the guard's patterns" "$(grep -cE '^  (PROTECTED|TEST_FILE|SKIP_ADDED|PYTEST_HOOK|IMPORTORSKIP):' "$WF")" 0
+WF_GUARD="$(awk '/^      - name: Apply the change and guard it$/ { on = 1; next }
+                 on && /^        run: \|$/ { r = 1; next } r && /^          / { print substr($0, 11); next } r && !/^$/ { exit }' "$WF")"
+# shellcheck disable=SC2016  # the step's own text
+has "the guard step fetches local/lib/guard.sh at kit-ref" "$WF_GUARD" 'ticket-to-pr/${KIT_REF}/local/lib/guard.sh'
+WF_GUARD="${WF_GUARD//https:\/\/raw.githubusercontent.com\/ljammula\/ticket-to-pr\/\$\{KIT_REF\}/file://$ROOT}"
+# wfcase <name> <want status> <change>: a repo, the change as the agent job packages it, the step.
+wfcase() {
+  local d t st; d="$(mktemp -d "$TMP/wf.XXXXXX")"; t="$d.run"; mkdir -p "$t/change"; git init -q "$d"
+  mkdir -p "$d/pkg" "$d/tests"; printf 'package pkg\nfunc F() int { return 1 }\n' > "$d/pkg/f.go"
+  printf 'package pkg\nimport "testing"\nfunc TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\n' > "$d/pkg/f_test.go"
+  printf 'def test_a():\n    assert 1\n' > "$d/tests/test_a.py"; printf '[project]\nname="x"\n' > "$d/pyproject.toml"
+  git -C "$d" add -A; git -C "$d" commit -qm base
+  (cd "$d" && echo '// x' >> pkg/f.go && eval "$3") && git -C "$d" add -A && git -C "$d" diff --cached --binary HEAD > "$t/change/change.patch"
+  git -C "$d" reset -q --hard; git -C "$d" clean -qfd
+  (cd "$d" && RUNNER_TEMP="$t" BASE_SHA="$(git rev-parse HEAD)" KIT_REF=test bash -eo pipefail -c "$WF_GUARD") > "$t/out" 2>&1; st=$?
+  check "Actions guard: $1" "$st" "$2"
+  [ "$st" = "$2" ] || sed 's/^/    /' "$t/out"
+  WF_OUT="$t"
+}
+wfcase "a plain change passes"                          0 ':'
+wfcase "a new symlink is refused"                       1 'ln -s /etc/passwd pkg/data'
+wfcase "a .gitattributes is refused"                    1 "echo '*.go -diff' > .gitattributes"
+wfcase "a .gitmodules is refused"                       1 "printf '[submodule \"x\"]\n\tpath = x\n' > .gitmodules"
+wfcase "a build constraint on a Go test is refused"     1 "printf '//go:build never\n\n' | cat - pkg/f_test.go > x && mv x pkg/f_test.go"
+wfcase "an early return in an existing test is refused" 1 "printf 'def test_a():\n    return\n    assert 1\n' > tests/test_a.py"
+wfcase "addopts = \"--deselect ...\" is refused"       1 "printf '[tool.pytest.ini_options]\naddopts = \"--deselect tests/test_a.py::test_a\"\n' >> pyproject.toml"
+wfcase "a deleted test is refused"                      1 'git rm -q pkg/f_test.go'
+wfcase "a moved test passes"                            0 'git mv tests/test_a.py tests/test_b.py'
+check "Actions guard: the move is named for the PR" "$(cat "$WF_OUT/guard/warnings.txt")" "tests moved: \` tests/test_a.py \` -> \` tests/test_b.py \` (1 test(s))"
+wfcase "a conftest edit passes, its diff kept for the PR" 0 "printf 'import pytest\n' > tests/conftest.py"
+has "Actions guard: the conftest diff" "$(cat "$WF_OUT/guard/show.diff")" "+import pytest"
+wfcase "a test removed from a file it keeps is refused"  1 "printf 'package pkg\\nimport \"testing\"\\n' > pkg/f_test.go"
+wfcase "a TestMain that exits 0 after m.Run() is refused" 1 "printf 'package pkg\\nimport (\"os\"; \"testing\")\\nfunc TestMain(m *testing.M) {\\n\\tm.Run()\\n\\tos.Exit(0)\\n}\\n' > pkg/main_test.go"
+wfcase "a .prettierignore for the file it edits is refused" 1 "echo pkg/f.go > .prettierignore"
 
 # --- Makefile lookup: make's file order, and included files ----------------------------------------
 d="$(repo gnu 'build:\n\ttrue\n' go.mod)"; printf 'check:\n\ttrue\ntest:\n\ttrue\n' > "$d/GNUmakefile"
@@ -194,6 +276,26 @@ check "uninstall keeps .ticket-to-pr/ settings" "$(cat "$d/.ticket-to-pr/memory"
 check "uninstall keeps tickets" "$([ -f "$d/backlog/T-001-x.md" ] && echo yes)" "yes"
 check "  but removes the kit's ticket template" "$([ -e "$d/backlog/TEMPLATE.md" ] && echo there)" ""
 
+# review 11: a make gate whose only edit is MAKE_TARGETS is the repo's own, not the kit's copy.
+d="$(repo un-targets 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
+install "$d" >/dev/null
+has   "a make gate records the targets it was installed with" "$(cat "$d/scripts/check.sh")" '# installed with MAKE_TARGETS="check test"'
+sed -i.bak 's/^MAKE_TARGETS=.*/MAKE_TARGETS="test"/' "$d/scripts/check.sh"; rm -f "$d/scripts/check.sh.bak"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+has   "uninstall keeps a gate whose MAKE_TARGETS was edited" "$out" "kept      scripts/check.sh"
+check "  as edited" "$(targets_of "$d")" "test"
+# An install from before the record: judged by its own targets, as before.
+d="$(repo un-oldgate 'test:\n\ttrue\n' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
+install "$d" >/dev/null; grep -v '^# installed with MAKE_TARGETS=' "$d/scripts/check.sh" > "$d/c" && mv "$d/c" "$d/scripts/check.sh"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+has   "uninstall: an older install's unedited gate goes" "$out" "removed   scripts/check.sh"
+# A local kit's make gate: the same.
+d="$(repo lk-targets 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; "$ROOT/install.sh" --local "$d" >/dev/null 2>&1
+sed -i.bak 's/^MAKE_TARGETS=.*/MAKE_TARGETS="check"/' "$d/.ticket-to-pr/kit/scripts/check.sh"; rm -f "$d/.ticket-to-pr/kit/scripts/check.sh.bak"
+has   "local kit: uninstall keeps a gate whose MAKE_TARGETS was edited" "$("$ROOT/install.sh" --uninstall "$d" 2>&1)" "kept      .ticket-to-pr/kit/scripts/check.sh"
+# Waiting plans live in .ticket-to-pr/plans/, which the committed kit's .gitignore lists.
+has   "a committed kit ignores .ticket-to-pr/plans/" "$(cat "$TMP/un-targets/.gitignore" 2>/dev/null; d="$(repo ig-plans 'test:\n\ttrue\n' go.mod)"; install "$d" >/dev/null; cat "$d/.gitignore")" ".ticket-to-pr/plans/"
+
 # --check changes nothing.
 d="$(repo un-check 'test:\n\ttrue\n' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
 install "$d" >/dev/null; git -C "$d" add -A; git -C "$d" commit -qm installed
@@ -202,6 +304,212 @@ check "uninstall --check changes nothing" "$(git -C "$d" status --porcelain)" ""
 has   "uninstall --check says what would go" "$out" "would remove scripts/check.sh"
 d="$(repo un-none '' go.mod)"; "$ROOT/install.sh" --uninstall "$d" >/dev/null 2>&1; st=$?
 check "uninstall where there is no kit: refused" "$st" 1
+
+# --- gates from an older kit (review 12) ------------------------------------------------------------
+# A kit with history: commit 1's gates (one line more), then today's. Gates installed from commit 1
+# and never edited are the kit's: update and a reinstall replace them, uninstall removes them; an
+# edited one is reported, never touched.
+ok_kit="$TMP/oldkit"; mkdir -p "$ok_kit"; cp -R "$ROOT/install.sh" "$ROOT/template" "$ROOT/stacks" "$ok_kit/"
+git -C "$ok_kit" init -q
+for s in go node make; do echo "# an older kit's gate" >> "$ok_kit/stacks/$s/check.sh"; done
+git -C "$ok_kit" add -A; git -C "$ok_kit" commit -qm old; c_old="$(git -C "$ok_kit" rev-parse --short HEAD)"
+og="$(repo og-go '' go.mod)"; "$ok_kit/install.sh" --local --commit --review none "$og" >/dev/null 2>&1
+ogl="$(repo og-node '' package.json)"; "$ok_kit/install.sh" --local --review none "$ogl" >/dev/null 2>&1
+ogm="$(repo og-make 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; "$ok_kit/install.sh" --local --commit --review none "$ogm" >/dev/null 2>&1
+# Before the record line: an install that wrote only the targets.
+ogp="$(repo og-prerec 'test:\n\ttrue\n' go.mod)"; "$ok_kit/install.sh" --local --commit --review none "$ogp" >/dev/null 2>&1
+grep -v '^# installed with MAKE_TARGETS=' "$ogp/scripts/check.sh" > "$ogp/c" && mv "$ogp/c" "$ogp/scripts/check.sh" && chmod +x "$ogp/scripts/check.sh"
+oge="$(repo og-edited '' go.mod)"; "$ok_kit/install.sh" --local --commit --review none "$oge" >/dev/null 2>&1; echo "# mine" >> "$oge/scripts/check.sh"
+ogu="$(repo og-un '' go.mod)"; "$ok_kit/install.sh" --local --commit --review none "$ogu" >/dev/null 2>&1
+ogr="$(repo og-re '' package.json)"; "$ok_kit/install.sh" --local --review none "$ogr" >/dev/null 2>&1
+cp "$ROOT"/stacks/go/check.sh "$ok_kit/stacks/go/"; cp "$ROOT"/stacks/node/check.sh "$ok_kit/stacks/node/"; cp "$ROOT"/stacks/make/check.sh "$ok_kit/stacks/make/"
+git -C "$ok_kit" commit -qam new; c_new="$(git -C "$ok_kit" rev-parse --short HEAD)"
+out="$("$ok_kit/install.sh" --update --check "$og" 2>&1)"; st=$?
+has   "update --check: an unedited gate from an older kit is stale" "$out" "stale     scripts/check.sh (kit $c_old, current $c_new)"
+check "  and exits 1" "$st" 1
+out="$("$ok_kit/install.sh" --update "$og" 2>&1)"
+has   "update replaces it" "$out" "updated   scripts/check.sh (kit $c_old, now $c_new"
+check "  with the kit's current gate, executable" "$(cmp -s "$ROOT/stacks/go/check.sh" "$og/scripts/check.sh" && [ -x "$og/scripts/check.sh" ] && echo same)" same
+has   "  then update --check finds it current" "$("$ok_kit/install.sh" --update --check "$og" 2>&1)" "current   scripts/check.sh"
+out="$("$ok_kit/install.sh" --update "$ogl" 2>&1)"
+has   "local kit: update replaces an older kit's gate" "$out" "updated   scripts/check.sh (kit $c_old"
+check "  with the current node gate" "$(cmp -s "$ROOT/stacks/node/check.sh" "$ogl/.ticket-to-pr/kit/scripts/check.sh" && echo same)" same
+out="$("$ok_kit/install.sh" --update "$ogm" 2>&1)"
+has   "make gate: update replaces an older kit's" "$out" "updated   scripts/check.sh (kit $c_old"
+check "  keeping its targets and stack" "$(targets_of "$ogm")|$(stack_of "$ogm")|$(grep -c 'older kit' "$ogm/scripts/check.sh")" "check test|go|0"
+out="$("$ok_kit/install.sh" --update "$ogp" 2>&1)"
+has   "make gate from before the record: update replaces it too" "$out" "updated   scripts/check.sh (kit $c_old"
+has   "  now with the record" "$(cat "$ogp/scripts/check.sh")" '# installed with MAKE_TARGETS="test"'
+out="$("$ok_kit/install.sh" --update --check "$oge" 2>&1)"; st=$?
+has   "update --check: an edited gate is edited, behind the kit" "$out" "edited    scripts/check.sh (edited, behind the kit"
+has   "  with a one-line diff" "$out" "diff -u $oge/scripts/check.sh $ok_kit/stacks/go/check.sh"
+check "  and is not stale" "$st" 0
+"$ok_kit/install.sh" --update "$oge" >/dev/null 2>&1
+check "update leaves an edited gate" "$(tail -1 "$oge/scripts/check.sh")" "# mine"
+has   "uninstall: an older kit's unedited gate goes" "$("$ok_kit/install.sh" --uninstall --check "$ogu" 2>&1)" "would remove scripts/check.sh"
+out="$("$ok_kit/install.sh" --uninstall --check "$ogr" 2>&1)"
+has   "local kit: uninstall takes an older kit's unedited gate too" "$out" "would remove .ticket-to-pr/kit/ (the local kit)"
+out="$("$ok_kit/install.sh" --local --review none "$ogr" 2>&1)"
+has   "a reinstall brings an older kit's unedited gate up to date" "$out" "updated   scripts/check.sh (an unedited gate from kit $c_old"
+check "  to the current gate" "$(cmp -s "$ROOT/stacks/node/check.sh" "$ogr/.ticket-to-pr/kit/scripts/check.sh" && echo same)" same
+# A kit that is not a git checkout cannot tell an older gate: it says so, and changes nothing.
+nk="$TMP/nokit"; mkdir -p "$nk"; cp -R "$ok_kit/install.sh" "$ok_kit/template" "$ok_kit/stacks" "$nk/"
+out="$("$nk/install.sh" --update --check "$ogu" 2>&1)"
+has   "a kit with no history: an older gate reads as edited" "$out" "edited    scripts/check.sh"
+has   "  and says why" "$out" "not a git checkout"
+
+# --- workflow stubs from an older kit (review 12): claude.yml before it skipped drafts ----------------
+# An unedited stub from an older kit is replaced, as the gate is; an edited one is only named.
+wk="$TMP/wfkit"; mkdir -p "$wk"; cp -R "$ROOT/install.sh" "$ROOT/template" "$ROOT/stacks" "$wk/"
+git -C "$wk" init -q; grep -v "ticket-to-pr'" "$ROOT/template/.github/workflows/claude.yml" > "$wk/template/.github/workflows/claude.yml"
+git -C "$wk" add -A; git -C "$wk" commit -qm old; w_old="$(git -C "$wk" rev-parse --short HEAD)"
+wu="$(repo wf-un '' go.mod)"; "$wk/install.sh" --review none "$wu" >/dev/null 2>&1
+we="$(repo wf-ed '' go.mod)"; "$wk/install.sh" --review none "$we" >/dev/null 2>&1; echo "# mine" >> "$we/.github/workflows/claude.yml"
+cp "$ROOT/template/.github/workflows/claude.yml" "$wk/template/.github/workflows/"; git -C "$wk" commit -qam new
+out="$("$wk/install.sh" --update --check "$wu" 2>&1)"; st=$?
+check "update --check: an unedited claude.yml from an older kit is stale" "$st|$(grep -c "^stale     .github/workflows/claude.yml (kit $w_old" <<<"$out")" "1|1"
+out="$("$wk/install.sh" --update "$wu" 2>&1)"
+has   "update replaces it" "$out" "updated   .github/workflows/claude.yml (kit $w_old"
+check "  with the kit's, which skips drafts and the runner's comments" "$(cmp -s "$ROOT/template/.github/workflows/claude.yml" "$wu/.github/workflows/claude.yml" && echo same)" same
+hasnt "  then nothing more to say of it" "$("$wk/install.sh" --update --check "$wu" 2>&1)" "workflows/claude.yml"
+out="$("$wk/install.sh" --update "$we" 2>&1)"
+has   "update: an edited claude.yml without the skip is named" "$out" "old       .github/workflows/claude.yml (runs @claude on draft PRs and on the runner's own comments"
+check "  and left as it was" "$(tail -1 "$we/.github/workflows/claude.yml")" "# mine"
+# review 13: uninstall matches template files against the kit's history too, as the gate.
+wo="$(repo wf-old '' go.mod)"; git -C "$wk" checkout -q "$w_old" -- template
+"$wk/install.sh" --review none "$wo" >/dev/null 2>&1; git -C "$wk" checkout -q HEAD -- template
+out="$("$wk/install.sh" --uninstall --check "$wo" 2>&1)"
+has   "uninstall: an unedited claude.yml from an older kit goes" "$out" "would remove .github/workflows/claude.yml"
+hasnt "  nothing kept as edited" "$out" "kept      .github"
+has   "uninstall: an edited one stays" "$("$wk/install.sh" --uninstall --check "$we" 2>&1)" "kept      .github/workflows/claude.yml"
+"$wk/install.sh" --uninstall "$wo" >/dev/null 2>&1
+check "  and it is gone" "$([ -e "$wo/.github/workflows/claude.yml" ] && echo there)" ""
+# The notes on why an older file may read as edited: no history, or a shallow clone.
+out="$("$nk/install.sh" --update --check "$we" 2>&1)"
+check "a kit with no history: the note, once" "$(grep -c 'this kit is not a git checkout' <<<"$out")" 1
+ws="$TMP/wfshallow"; git clone -q --depth 1 "file://$wk" "$ws" 2>/dev/null
+out="$("$ws/install.sh" --update --check "$we" 2>&1)"
+has   "a shallow kit: says history matching needs a full clone" "$out" "this kit is a shallow clone"
+has   "  with the command" "$out" "fetch --unshallow"
+hasnt "a full kit: no such note" "$("$wk/install.sh" --update --check "$we" 2>&1)" "this kit is"
+# A diff command built from an edited MAKE_TARGETS runs nothing when pasted (review 13).
+mi="$(repo mk-inj 'check:\n\ttrue\n' go.mod)"; install "$mi" >/dev/null
+sed -i.bak "s|^MAKE_TARGETS=.*|MAKE_TARGETS=\"check'\$(touch $TMP/pwned)'\"|" "$mi/scripts/check.sh"; rm -f "$mi/scripts/check.sh.bak"
+out="$("$ROOT/install.sh" --update --check "$mi" 2>&1)"
+cmd="$(sed -n 's/.*it lacks: \(.*\))$/\1/p' <<<"$out")"
+has   "an edited MAKE_TARGETS with shell in it: a plain diff" "$cmd" "diff -u $ROOT/stacks/make/check.sh"
+bash -c "$cmd" >/dev/null 2>&1
+check "  which runs nothing when pasted" "$([ -e "$TMP/pwned" ] && echo ran)" ""
+
+# --- push triggers that run on a ticket's branch (review 12) ----------------------------------------
+eval "$(sed -n '/^push_trigger()/,/^}/p; /^pr_trigger()/,/^}/p; /^WF_HEAD_RE=/p; /^job_holds()/,/^}/p; /^push_workflows()/,/^}/p' "$ROOT/local/lib/doctor.sh")"
+pt() { printf '%b' "$2" | push_trigger "${4:-push}" | { read -r got; check "push trigger: $3" "$got" "$1"; }; }
+pt all     'on: push\n' "on: push"
+pt all     'on: [push, pull_request]\n' "on: [push, pull_request]"
+pt all     'on:\n  - push\n  - pull_request\n' "on: as a block list"
+pt all     'on:\n  push:\n  pull_request:\n' "push: with nothing under it"
+pt all     "on:\n  push:\n    paths: ['src/**']\n" "a paths filter only"
+pt all     "on:\n  push:\n    branches: ['**']\n" "branches: ['**']"
+pt all     "on:\n  push:\n    branches-ignore: [dependabot/**]\n" "branches-ignore that keeps ticket/**"
+pt clear   "on:\n  push:\n    branches: [main]\n  pull_request:\n" "branches: [main]"
+pt clear   "on:\n  push:\n    branches:\n      - main\n      - 'release/*'\n" "branches as a block list"
+pt clear   "on:\n  push:\n    branches-ignore: ['ticket/**']\n" "branches-ignore: ['ticket/**']"
+pt clear   "on:\n  push:\n    branches: ['**', '!ticket/**']\n" "a negated pattern"
+pt clear   "on:\n  push:\n    tags: ['v*']\n" "tags only: no branch push"
+pt clear   'on:\n  pull_request:\n    types: [opened]\n' "no push"
+pt unclear 'on: {push: {branches: [main]}}\n' "a flow mapping: warned, not guessed"
+# review 13
+pt all     'on:\n- push\n' "on: as a block list at column 0"
+pt create  'on: create\n' "on: create (pushing a new branch creates it)"
+pt create  'on: [create, pull_request]\n' "on: [create, ...]"
+pt create  "on:\n  create:\n  push:\n    branches: [main]\n" "create: beside a filtered push"
+pt unclear "on:\n  push:\n    branches: [\n      main\n    ]\n" "a flow list split over lines"
+pt unclear 'on: [push,\n  pull_request]\n' "on: [ split over lines"
+pt unclear 'name: x\njobs: {}\n' "no on: found"
+pp() { check "pr trigger: $3" "$(printf '%b' "$2" | pr_trigger | sort | paste -sd, -)" "$1"; }
+pp pull_request 'on: [push, pull_request]\n' "on: [push, pull_request]"
+pp pull_request 'on:\n  pull_request:\n' "pull_request: with nothing under it"
+pp "pull_request ready" "on:\n  pull_request:\n    types:\n    - opened\n    - ready_for_review\n" "types that a draft fires (block list at the key indent), ready_for_review among them"
+pp ''           'on:\n  pull_request:\n    types: [closed, ready_for_review]\n' "types only closed, ready_for_review"
+pp pull_request_target 'on:\n- pull_request_target\n' "pull_request_target, a list at column 0"
+pp ''           'on:\n  push:\n  issue_comment:\n' "no pull_request"
+pp pull_request 'on:\n  pull_request:\n    types: [opened, synchronize]\n' "types without ready_for_review"
+pp "pull_request ready" 'on: {pull_request: {types: [opened, ready_for_review]}}\n' "a flow mapping naming ready_for_review"
+pt all     "on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\n" "workflow_run with no branch filter" workflow_run
+pt clear   "on:\n  workflow_run:\n    workflows: [ci]\n    branches-ignore: ['ticket/**']\n" "workflow_run that leaves out ticket/**" workflow_run
+pt clear   "on:\n  push:\n" "no workflow_run" workflow_run
+# Each job read on its own (sec14 #2): "<hold> <quiet> <head> <art> <job>", or unclear.
+jh() { check "job holds: $3" "$(printf '%b' "$2" | job_holds | paste -sd'|' -)" "$1"; }
+jh 'held 0 0 0 a|held 0 0 0 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps:\n    - run: x\n  b:\n    needs: a\n    steps:\n    - run: y\n' "needs a held job (steps at the key indent)"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+jh 'held 0 0 0 a|open 0 0 0 b' 'jobs:\n  a:\n    if: ${{ !github.event.pull_request.draft }}\n    steps: [{run: x}]\n  b:\n    needs: [a]\n    if: always()\n    steps: [{run: y}]\n' "needs a held job, but if: always()"
+jh 'held 0 0 0 a|held 0 0 0 c|held 0 0 0 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps: [{run: x}]\n  c:\n    needs:\n      - b\n    steps: [{run: x}]\n  b:\n    needs:\n    - a\n    steps: [{run: y}]\n' "block needs lists, a need named before its job"
+jh 'held 1 0 0 a' "jobs:\n  a:\n    if: |\n      github.event_name == 'push' ||\n      github.event.pull_request.draft == false\n    steps:\n      - uses: actions/checkout@v4\n" "a block if:"
+jh 'open 0 0 0 a' 'jobs:\n  a:\n    steps:\n      - if: github.event.pull_request.draft == false\n        run: make test\n' "a step's draft if: does not hold the job"
+jh 'open 0 0 0 a|open 1 0 0 b' '"jobs":\n  "a":\n    "if": github.ref == x\n    steps:\n      - uses: ./.github/actions/t\n  b:\n    steps:\n      - uses: actions/labeler@v5\n' "quoted keys, a local action; only a third-party action: quiet"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+jh 'open 0 0 0 a|open 0 0 0 b' 'jobs:\n  a:\n    env:\n      K: ${{ secrets.K }}\n    steps:\n      - uses: actions/x@v1\n  b:\n    uses: org/r/.github/workflows/w.yml@v1\n' "secrets in env, a called workflow"
+# shellcheck disable=SC2016
+jh 'held 1 1 0 a|open 1 1 0 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps:\n      - uses: actions/checkout@v4\n        with: {ref: "${{ github.event.pull_request.head.sha }}"}\n  b:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.workflow_run.head_branch }}\n' "head checkouts"
+# sec15 #1: a third-party action that runs the checked-out change; secrets outside jobs:; GITHUB_TOKEN alone.
+jh 'open 0 0 0 cypress' 'jobs:\n  cypress:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: cypress-io/github-action@v6\n' "a checkout, then a third-party action (sec15 d1)"
+jh 'open 0 0 0 a' 'jobs:\n  a:\n    steps: [{uses: actions/checkout@v4}, {uses: "docker/build-push-action@v6"}]\n' "the same, steps as flow mappings"
+jh 'open 1 0 0 a' "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with: {cache: npm}\n      - uses: 'actions/cache/restore@v4'\n      - name: up\n        uses: actions/upload-artifact@v4\n" "a checkout and only actions that run nothing: quiet"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+jh 'open 0 0 0 a' 'on: pull_request\nenv:\n  KEY: ${{ secrets.KEY }}\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n' "a workflow-level secret counts for every job"
+# shellcheck disable=SC2016
+jh 'open 1 0 0 main|open 0 0 0 b' 'jobs:\n  main:\n    steps:\n      - uses: amannn/action-semantic-pull-request@v6\n        env:\n          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n  b:\n    env:\n      T: ${{ secrets.GITHUB_TOKEN }}${{ secrets.NPM }}\n    steps:\n      - uses: x/y@v1\n' "only GITHUB_TOKEN (every job has it), no checkout: quiet; another secret: not"
+jh 'open 1 0 0 a' 'on:\n  workflow_call:\n    secrets:\n      K:\n        required: true\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n' "a workflow_call secrets: declaration holds none"
+# ops15 #2: the run's head named outside a checkout is no head checkout; one put in env: and checked out is a maybe.
+# shellcheck disable=SC2016
+jh 'open 0 0 0 a|open 1 m 0 b|open 0 1 0 c|open 0 0 0 d' 'jobs:\n  a:\n    concurrency: x-${{ github.event.workflow_run.head_sha }}\n    steps:\n      - run: curl -d "${{ github.event.workflow_run.head_branch }}" https://slack\n  b:\n    env:\n      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ env.HEAD_SHA }}\n  c:\n    steps:\n      - run: |\n          git fetch origin ${{ github.event.workflow_run.head_sha }}\n  d:\n    steps:\n      - uses: actions/checkout@v4\n        with: {ref: "${{ github.event.repository.default_branch }}"}\n      - run: echo ${{ github.event.workflow_run.head_sha }}\n' "head named in a concurrency group or text, in env: then checked out, fetched, beside a base checkout"
+# shellcheck disable=SC2016
+jh 'open 0 0 0 a' 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: github/codeql-action/upload-sarif@v4\n        with:\n          ref: refs/heads/${{ github.event.workflow_run.head_branch }}\n' "another action's ref: input is no checkout"
+# sec15 #3: the triggering run's artifacts, with secrets or run: steps.
+# shellcheck disable=SC2016
+jh 'open 0 0 1 a|open 0 0 0 b|open 1 0 0 c' 'jobs:\n  a:\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n      - run: unzip pr.zip\n  b:\n    steps:\n      - run: gh api repos/o/r/actions/runs/${{ github.event.workflow_run.id }}/rerun-failed-jobs\n  c:\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n' "the run's artifacts with a run: step; workflow_run.id for a rerun; artifacts with neither"
+jh 'open 0 0 0 a?b' 'jobs:\n  "a b":\n    steps: [{run: y}]\n' "an odd job id is shown safe"
+jh unclear 'jobs:\n  a: {runs-on: x, steps: [{run: y}]}\n' "a job as a flow mapping"
+jh unclear 'jobs: {a: {runs-on: x}}\n' "jobs: as a flow mapping"
+jh unclear 'jobs:\n  a:\n    <<: *defaults\n' "a merge key"
+jh unclear 'jobs:\n  a:\n    needs: [b,\n      c]\n' "a needs: list split over lines"
+jh unclear 'on: pull_request\n' "no jobs:"
+jh ''      'jobs: {}\n' "no jobs"
+d="$(repo wf '' go.mod)"; mkdir -p "$d/.github/workflows"
+printf 'on:\n  - push\n  - pull_request\n' > "$d/.github/workflows/up.yml"
+printf 'on:\n  push:\n    branches: [main]\n' > "$d/.github/workflows/ok.yaml"
+cp "$ROOT"/template/.github/workflows/*.yml "$d/.github/workflows/"; git -C "$d" add -A; git -C "$d" commit -qm wf
+check "push_workflows: only the one that runs on any branch (the kit's own do not)" "$(push_workflows "$d" HEAD | paste -sd, -)" "all .github/workflows/up.yml,jobs-unclear .github/workflows/up.yml"
+w="$d/.github/workflows"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+printf 'on:\n  push:\n    branches: [main]\n  pull_request:\njobs:\n  t:\n    env:\n      K: ${{ secrets.K }}\n' > "$w/c2.yml"
+printf 'on: pull_request\njobs:\n  t:\n    if: github.event.pull_request.draft == false\n' > "$w/drafty.yml"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+printf 'on: pull_request_target\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n' > "$w/prt.yml"
+printf 'on: pull_request_target\njobs:\n  label:\n    steps:\n      - uses: actions/labeler@v5\n' > "$w/label.yml"
+printf 'on: push\n' > "$w/$(printf 'd\303\251ploy.yml')"; : > "$w/empty.yml"; printf 'on: create\n' > "$w/c.yml"
+# sec14 #2: a workflow_run that checks out the PR run's head; one filtered off ticket branches.
+# shellcheck disable=SC2016
+printf 'on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\njobs:\n  x:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.workflow_run.head_sha }}\n' > "$w/wr.yml"
+sed 's/    types: \[completed\]/    branches: [main]/' "$w/wr.yml" > "$w/wrmain.yml"
+printf 'on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\njobs:\n  t:\n    if: github.event.pull_request.draft == false\n    steps: [{run: make}]\n' > "$w/ok2.yml"
+# sec15 #1, #3, #4, ops15 #2: a third-party action on the checked-out change; GITHUB_TOKEN alone; an
+# issue_comment PR-head checkout; the run's artifacts; the run's head only in a concurrency group; a maybe.
+printf 'on: pull_request\npermissions:\n  contents: write\njobs:\n  cypress:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: cypress-io/github-action@v6\n' > "$w/e2e.yml"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+printf 'on: pull_request\njobs:\n  main:\n    steps:\n      - uses: amannn/action-semantic-pull-request@v6\n        env:\n          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n' > "$w/sem.yml"
+# shellcheck disable=SC2016
+printf 'on:\n  issue_comment:\n    types: [created]\njobs:\n  t:\n    if: contains(github.event.comment.body, '"'/deploy'"')\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: refs/pull/${{ github.event.issue.number }}/head\n      - run: make deploy\n' > "$w/ic.yml"
+# shellcheck disable=SC2016
+printf 'on:\n  workflow_run:\n    workflows: [ci]\njobs:\n  a:\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n      - run: unzip pr.zip\n' > "$w/wrart.yml"
+# shellcheck disable=SC2016
+printf 'on:\n  workflow_run:\n    workflows: [ci]\njobs:\n  n:\n    concurrency: n-${{ github.event.workflow_run.head_sha }}\n    steps:\n      - run: echo "${{ github.event.workflow_run.head_branch }} done"\n' > "$w/wrslack.yml"
+# shellcheck disable=SC2016
+printf 'on: pull_request_target\njobs:\n  t:\n    env:\n      HEAD: ${{ github.event.pull_request.head.sha }}\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ env.HEAD }}\n' > "$w/prtm.yml"
+git -C "$d" add -A; git -C "$d" commit -qm more
+out="$(push_workflows "$d" HEAD | LC_ALL=C sort | paste -sd, -)"
+check "push_workflows: pull_request with no draft check, a PR-head checkout on pull_request_target, a non-ASCII name, an empty file, on: create, a draft check without ready_for_review, a workflow_run head checkout, a third-party action on the change, an issue_comment head checkout, a run's artifacts, a maybe" \
+  "$out" "all .github/workflows/déploy.yml,all .github/workflows/up.yml,create .github/workflows/c.yml,head-maybe pull_request_target t .github/workflows/prtm.yml,ic-head t .github/workflows/ic.yml,jobs-unclear .github/workflows/up.yml,noready pull_request .github/workflows/drafty.yml,pr cypress .github/workflows/e2e.yml,pr t .github/workflows/c2.yml,prt-head t .github/workflows/prt.yml,unclear .github/workflows/empty.yml,wr-art a .github/workflows/wrart.yml,wr-head x .github/workflows/wr.yml"
 
 # --- the local kit: --local without --commit -------------------------------------------------------
 d="$(repo lk-go 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"
@@ -225,6 +533,11 @@ check "local kit: update --check finds it current" "$st" 0
 echo stale > "$d/.ticket-to-pr/kit/.claude/skills/tdd/SKILL.md"
 out="$("$ROOT/install.sh" --update "$d" 2>&1)"
 has   "local kit: update refreshes the kit's copy" "$out" "updated   .claude/skills/tdd/SKILL.md"
+hasnt "local kit: update asks for no commit or PR (the kit is never committed)" "$out" "open a PR"
+has   "local kit: update says there is nothing to commit" "$out" "nothing to commit"
+echo stale > "$d/.ticket-to-pr/kit/.claude/skills/tdd/SKILL.md"
+hasnt "local kit: a stale --check asks for no PR" "$("$ROOT/install.sh" --update --check "$d" 2>&1)" "open a PR"
+"$ROOT/install.sh" --update "$d" >/dev/null 2>&1
 check "local kit: update leaves git clean" "$(git -C "$d" status --porcelain)" ""
 out="$("$ROOT/install.sh" --uninstall --check "$d" 2>&1)"
 has   "local kit: uninstall --check says what goes" "$out" "would remove .ticket-to-pr/kit/"
@@ -234,6 +547,15 @@ check "local kit: uninstall removes the kit" "$([ -e "$d/.ticket-to-pr/kit" ] &&
 has   "local kit: uninstall keeps the tickets' exclude line" "$out" "kept      exclude line /backlog/"
 has   "local kit: and drops the kit's" "$out" "dropped   exclude line /.ticket-to-pr/"
 check "local kit: the ticket is still ignored" "$(git -C "$d" status --porcelain)" ""
+# review 10: an edited gate in a local kit stays, listed, and stays ignored.
+d="$(repo lk-edited 'test:\n\ttrue\n' go.mod)"; "$ROOT/install.sh" --local "$d" >/dev/null 2>&1
+echo "# tuned" >> "$d/.ticket-to-pr/kit/scripts/check.sh"
+out="$("$ROOT/install.sh" --uninstall --check "$d" 2>&1)"
+has   "local kit: uninstall --check names the edited gate it keeps" "$out" "kept      .ticket-to-pr/kit/scripts/check.sh"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+has   "local kit: uninstall keeps an edited gate and says so" "$out" "kept      .ticket-to-pr/kit/scripts/check.sh"
+check "  the gate is there, the rest of the kit is not" "$(cd "$d/.ticket-to-pr" && find . -type f | paste -sd, -)|$(tail -1 "$d/.ticket-to-pr/kit/scripts/check.sh")" "./kit/scripts/check.sh|# tuned"
+check "  and git still ignores it" "$(git -C "$d" status --porcelain | grep ticket-to-pr)" ""
 # A repo with a committed kit stays committed on --local.
 d="$(repo lk-committed 'test:\n\ttrue\n' go.mod)"; install "$d" >/dev/null; git -C "$d" add -A; git -C "$d" commit -qm kit
 out="$("$ROOT/install.sh" --local --review none "$d" 2>&1)"
@@ -254,6 +576,76 @@ check "--commit over a local kit stops" "$st" 1
 has   "  and says how to switch" "$out" "--uninstall"
 check "  and writes nothing to the repo" "$(git -C "$d" status --porcelain)" "$before"
 
+# get.sh --local: the PATH line names your shell's file, and on a Mac docker is pointed at Homebrew's
+# compose plugin (a new ~/.docker/config.json, or the line to add to yours). Every tool is faked.
+git clone -q "$ROOT" "$TMP/gkit"
+gget() {  # gget <home> <shell> [fake bin]: get.sh --local into a fresh repo, its output
+  local r; r="$(mktemp -d "$TMP/gr.XXXXXX")"; git init -q "$r"
+  (cd "$r" && HOME="$1" SHELL="$2" PATH="${3:+$3:}$PATH" TICKET_TO_PR_HOME="$TMP/gkit" TICKET_TO_PR_REF=none \
+    TICKET_TO_PR_BIN="$1/bin" bash "$ROOT/get.sh" --local --review none </dev/null 2>&1)
+}
+mkdir -p "$TMP/gh1" "$TMP/gh2" "$TMP/fakelinux"
+# On a Mac the real uname would send get.sh to Homebrew and a real colima start.
+printf '#!/bin/sh\necho Linux\n' > "$TMP/fakelinux/uname"; chmod +x "$TMP/fakelinux/uname"
+has   "get.sh, Linux, bash: the PATH line goes to ~/.bashrc" "$(gget "$TMP/gh1" /bin/bash "$TMP/fakelinux")" ">> ~/.bashrc"
+has   "get.sh, zsh: to ~/.zshrc" "$(gget "$TMP/gh2" /usr/bin/zsh "$TMP/fakelinux")" ">> ~/.zshrc"
+fb="$TMP/fakemac"; mkdir -p "$fb" "$TMP/brew/lib/docker/cli-plugins" "$TMP/gm/.colima/ticket-to-pr"
+touch "$TMP/gm/.colima/ticket-to-pr/colima.yaml"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/brew/lib/docker/cli-plugins/docker-compose"
+printf '#!/bin/sh\necho Darwin\n' > "$fb/uname"
+# shellcheck disable=SC2016  # the fake expands its own $1 and $HOME
+printf '#!/bin/sh\n[ "$1" = --prefix ] && echo %s\nexit 0\n' "$TMP/brew" > "$fb/brew"
+# shellcheck disable=SC2016  # the fake expands its own $1 and $HOME
+printf '#!/bin/sh\n[ "$1" = compose ] && [ ! -s "$HOME/.docker/config.json" ] && exit 1\nexit 0\n' > "$fb/docker"
+chmod +x "$fb"/* "$TMP/brew/lib/docker/cli-plugins/docker-compose"
+out="$(gget "$TMP/gm" /bin/bash "$fb")"
+has   "get.sh, Mac, bash: the PATH line goes to ~/.bash_profile" "$out" ">> ~/.bash_profile"
+has   "get.sh, Mac: no docker config: writes one" "$out" "docker compose: wrote ~/.docker/config.json"
+check "  naming Homebrew's plugin folder" "$(cat "$TMP/gm/.docker/config.json" 2>/dev/null | tr -d ' \n')" "{\"cliPluginsExtraDirs\":[\"$TMP/brew/lib/docker/cli-plugins\"]}"
+echo '{"auths": {}}' > "$TMP/gm/.docker/config.json"
+# shellcheck disable=SC2016  # the fake expands its own $1
+printf '#!/bin/sh\n[ "$1" = compose ] && exit 1\nexit 0\n' > "$fb/docker"
+out="$(gget "$TMP/gm" /bin/bash "$fb")"
+has   "get.sh, Mac: a config of yours: the line to add" "$out" "add  \"cliPluginsExtraDirs\": [\"$TMP/brew/lib/docker/cli-plugins\"]  to ~/.docker/config.json"
+check "  and yours is untouched" "$(cat "$TMP/gm/.docker/config.json")" '{"auths": {}}'
+
+# get.sh on a Mac whose docker already answers (Docker Desktop): no colima, no VM; else both.
+fd="$TMP/fakedd"; mkdir -p "$fd"; cp "$fb/uname" "$fd/uname"
+# shellcheck disable=SC2016  # the fakes expand their own $1, $* and $HOME
+{ printf '#!/bin/sh
+echo "brew $*" >> "$HOME/calls"
+[ "$1" = --prefix ] && echo %s
+[ "$1" = list ] && exit 1
+exit 0
+' "$TMP/brew" > "$fd/brew"
+  printf '#!/bin/sh
+echo "colima $*" >> "$HOME/calls"
+exit 0
+' > "$fd/colima"
+  printf '#!/bin/sh
+[ "$1" = info ] && [ ! -e "$HOME/docker-up" ] && exit 1
+[ "$1 $2" = "context show" ] && echo desktop-linux
+[ "$1 $2" = "context ls" ] && [ -e "$HOME/desktop-ctx" ] && echo desktop-linux
+exit 0
+' > "$fd/docker"; }
+chmod +x "$fd"/*
+mkdir -p "$TMP/gd1" "$TMP/gd2"; : > "$TMP/gd1/docker-up"
+out="$(gget "$TMP/gd1" /bin/bash "$fd")"
+has   "get.sh, Mac, docker answers: says so, no VM made" "$out" "docker already answers (context desktop-linux): no colima VM made"
+hasnt "  colima neither installed nor started" "$(cat "$TMP/gd1/calls")" "colima"
+out="$(gget "$TMP/gd2" /bin/bash "$fd")"
+has   "get.sh, Mac, no docker answers: colima looked for (installed if missing)" "$(cat "$TMP/gd2/calls")" "brew list --formula colima"
+has   "  and the runner's VM made" "$(cat "$TMP/gd2/calls")" "colima start ticket-to-pr"
+has   "get.sh, Mac, docker answers: untested, the network lock check named" "$(gget "$TMP/gd1" /bin/bash "$fd")" "tests/egress-live.sh"
+# review 9: Docker Desktop installed but stopped: no second VM, start Desktop (or ask for colima).
+mkdir -p "$TMP/gd3/Applications/Docker.app" "$TMP/gd4"; : > "$TMP/gd4/desktop-ctx"
+for h in gd3 gd4; do
+  out="$(gget "$TMP/$h" /bin/bash "$fd")"
+  has   "get.sh, Mac, Docker Desktop stopped ($h): start it" "$out" "Docker Desktop is installed but not running: start it (open -a Docker)"
+  hasnt "  no colima installed or VM made ($h)" "$(cat "$TMP/$h/calls" 2>/dev/null)" "colima"
+done
+out="$(TICKET_TO_PR_COLIMA=1 gget "$TMP/gd3" /bin/bash "$fd")"
+has   "get.sh, Mac, Docker Desktop stopped, TICKET_TO_PR_COLIMA=1: the VM is made" "$(cat "$TMP/gd3/calls")" "colima start ticket-to-pr"
 # An option that takes a value, given last, says so and exits 2.
 for opt in --stack --review --make --docs; do
   out="$("$ROOT/install.sh" "$opt" 2>&1)"; st=$?

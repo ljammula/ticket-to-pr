@@ -29,10 +29,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/sc.tgz" -C "$RUNNER_TEMP"
           export PATH="$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}:$PATH"
           shellcheck --version
-          bash -n get.sh install.sh local/*.sh stacks/*/check.sh tests/*.sh
-          shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh tests/*.sh
+          bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
+          shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
       - name: runner tests
-        run: bash tests/local.sh && bash tests/install.sh
+        run: bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/stacks.sh && bash tests/eval.sh && python3 tests/egress.py
 
   examples:
     # Installs the kit into each example repo (examples/) and runs the gate it installs.
@@ -44,5 +44,15 @@ jobs:
         with:
           go-version: '1.27'   # the minor pinned (patches float): govulncheck@v1.11.0 builds with it
       - uses: astral-sh/setup-uv@v7
+      - name: golangci-lint (the box image's pin, for the Go example's stand-in lint)
+        env:
+          GOLANGCI_LINT_VERSION: '2.14.0'
+          GOLANGCI_LINT_SHA256: ab90aeb7b066f92a33415b638a50fe5344bbb75a0d32ad30cc248d88f81032ab
+        run: |
+          d="golangci-lint-${GOLANGCI_LINT_VERSION}-linux-amd64"
+          curl -fsSL -o "$RUNNER_TEMP/gl.tgz" "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/$d.tar.gz"
+          echo "$GOLANGCI_LINT_SHA256  $RUNNER_TEMP/gl.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$d" >> "$GITHUB_PATH"
       - name: examples
         run: bash tests/examples.sh

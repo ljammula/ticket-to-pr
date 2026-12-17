@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# Red on base: do the change's tests fail without the change? A test that passes on the base
+# commit does not test what the ticket asked for (or the agent wrote a test of nothing). This is
+# buildgate's "a new test must fail on base" rule, the one executed check its evals credited.
+# Sourced by run.sh, never run.
+#
+#   TP_RED_ON_BASE=warn (default) | block | off
+#     warn: the PR opens with a warning at the top; block: the ticket fails instead.
+#     Only feature and bug tickets are judged; a chore may add tests that pass on base.
+#   .ticket-to-pr/test-cmd   the command that runs given test files (default by stack, below);
+#                            it gets the changed test files as arguments
+
+RED_ON_BASE="${TP_RED_ON_BASE:-warn}"
+
+# changed_tests <work> <base> <tree>: test files the change adds or modifies, as the guard names
+# them (is_test_file, local/lib/guard.sh: a helper named like ava's test-utils.js is no test, unless
+# the base runs ava).
+changed_tests() {
+  local TP_AVA; TP_AVA="$(ava_repo "$1" "$2")"
+  gitn -C "$1" diff --no-renames --name-only --diff-filter=AM "$2" "$3" | test_files
+}
+
+# Files a test may read that the change adds (data, fixtures, snapshots) go into the base tree too:
+# without them a test fails on base for want of its own fixture, not of the change. Not these:
+# the stack's code and build files, and the runner's own settings.
+CODE_FILE='\.(go|py|pyi|pyx|pxd|[cm]?[jt]sx?|java|kt|kts|scala|groovy|rs|rb|php|c|h|cc|cpp|hpp|cs|swift|vue|svelte|sh)$|(^|/)(go\.(mod|sum|work)|package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-(lock|workspace)\.yaml|bun\.lockb?|pyproject\.toml|setup\.cfg|requirements[^/]*\.txt|uv\.lock|poetry\.lock|Pipfile(\.lock)?|Cargo\.(toml|lock)|tsconfig[^/]*\.json|\.babelrc|babel\.config\.[^/]*|[^/]*\.config\.[cm]?[jt]s|pytest\.ini|tox\.ini|\.npmrc|\.yarnrc(\.yml)?|\.(python|node)-version|\.nvmrc|\.tool-versions)$|^\.ticket-to-pr/'
+
+# red_tree <work> <base> <tree> <dir> <test files>: the base commit in <dir>, with the change's test
+# files, the non-code files it adds, and the test infrastructure it adds or changes: conftest.py
+# and code in a test folder (tests/helpers.py; test_kind, local/lib/guard.sh). Never the code
+# under test: without a new fixture, a new test fails on base for want of the fixture.
+red_tree() {
+  local work="$1" base="$2" tree="$3" dir="$4" files="$5" f
+  git -C "$work" archive "$base" | tar -x -C "$dir"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    mkdir -p "$dir/$(dirname "$f")"; git -C "$work" show "$tree:$f" > "$dir/$f"
+  done < <(printf '%s\n' "$files"; gitn -C "$work" diff --no-renames --name-only --diff-filter=A "$base" "$tree" | grep -vE "$TEST_FILE|$CODE_FILE"
+           gitn -C "$work" diff --no-renames --name-only --diff-filter=AM "$base" "$tree" | while IFS= read -r f; do
+             case "$f" in (conftest.py|*/conftest.py) echo "$f" ;; (*) [ "$(test_kind "$f")" != helper ] || echo "$f" ;; esac; done)
+}
+
+# go_test_cmd <dir> <red: 0|1> <files...>: go test on the files' packages, run from each file's
+# nearest go.mod (a nested module is not a package of the root one). With red=1: -json, and only
+# the tests the files define. Fails unless every file is Go and inside a module.
+go_test_cmd() {
+  local dir="$1" red="$2" f d m rel pairs="" cmd all="" n=0 names pkgs flags; shift 2
+  [ "$#" -gt 0 ] || return 1   # no test file: no command (a do-nothing run would read as a pass)
+  for f in "$@"; do
+    case "$f" in *.go) ;; *) return 1 ;; esac
+    m="$(dirname "$f")"
+    while [ "$m" != . ] && [ ! -f "$dir/$m/go.mod" ]; do m="$(dirname "$m")"; done
+    [ -f "$dir/$m/go.mod" ] || return 1
+    pairs="$pairs$m	$f
+"
+  done
+  while IFS= read -r m; do
+    pkgs="" names="" flags=""
+    while IFS= read -r f; do
+      d="$(dirname "$f")"
+      if [ "$m" = . ]; then rel="$d"; else rel="${d#"$m"}"; rel="${rel#/}"; fi
+      pkgs="$pkgs./${rel:-.}
+"
+      [ "$red" = 0 ] || names="$names$(grep -oE '^func (Test|Example|Fuzz)[A-Za-z0-9_]*' "$dir/$f" | sed 's/^func //')
+"
+    done < <(printf '%s' "$pairs" | awk -F'\t' -v m="$m" '$1 == m { print $2 }')
+    pkgs="$(printf '%s' "$pkgs" | sort -u | tr '\n' ' ')"
+    names="$(printf '%s' "$names" | grep -vx -e '' -e TestMain | sort -u | paste -sd'|' -)"
+    # shellcheck disable=SC2016  # quoted for the box's shell
+    [ "$red" = 0 ] || flags="-json ${names:+-run '^($names)\$' }"
+    cmd="go test -count=1 $flags$pkgs"
+    [ "$m" = . ] || cmd="(cd $(printf '%q' "$m") && $cmd)"
+    all="$all$cmd || s=1; "; n=$((n + 1))
+  done < <(printf '%s' "$pairs" | cut -f1 | sort -u)
+  # One module: its command alone. Several: each runs, and the whole fails if any did.
+  # shellcheck disable=SC2016  # $s is the box's
+  if [ "$n" = 1 ]; then printf '%s' "$cmd"; else printf 's=0; %s(exit $s)' "$all"; fi
+}
+
+# py_install <dir>: the Python gate's install (stacks/python/check.sh), as a shell string: uv.lock,
+# else every requirements*.txt, the project with its test extras, and pyproject's dependency groups
+# (a pytest-cov that tox.ini's addopts need comes from one of these).
+py_install() {
+  local gs=""
+  [ ! -f "$1/pyproject.toml" ] || gs="$(awk '/^[ \t]*\[/ { on = ($0 ~ /^[ \t]*\[dependency-groups\][ \t]*(#.*)?$/); next }
+    on && /^[ \t]*["'"'"']?[A-Za-z0-9][A-Za-z0-9._-]*["'"'"']?[ \t]*=/ { sub(/^[ \t]*/, ""); sub(/[ \t]*=.*/, ""); gsub(/["'"'"']/, ""); printf " --group %s", $0 }' "$1/pyproject.toml")"
+  # shellcheck disable=SC2016  # the box's $f
+  printf 'if [ -f uv.lock ]; then uv sync -q --frozen --all-extras --all-groups; else uv venv -q --allow-existing .venv && { for f in requirements*.txt; do [ ! -f "$f" ] || uv pip install -q -r "$f"; done; [ ! -f pyproject.toml ] && [ ! -f setup.py ] || uv pip install -q -e ".[dev,test,tests,testing]" || uv pip install -q -e .; %s}; fi; ' \
+    "${gs:+uv pip install -q$gs || true; }"
+}
+
+# test_cmd <dir> <files...>: the command that runs these test files in <dir>, as a shell string.
+test_cmd() {
+  local dir="$1"; shift
+  if [ -f "$dir/.ticket-to-pr/test-cmd" ]; then printf '%s %s' "$(head -1 "$dir/.ticket-to-pr/test-cmd")" "$*"; return; fi
+  go_test_cmd "$dir" 0 "$@" && return
+  if [ -f "$dir/pyproject.toml" ] || [ -f "$dir/setup.py" ] || ls "$dir"/requirements*.txt >/dev/null 2>&1; then
+    printf '%s. .venv/bin/activate; python -c "import pytest" 2>/dev/null || uv pip install -q pytest; python -m pytest -q -p no:cacheprovider %s' "$(py_install "$dir")" "$*"; return
+  fi
+  if [ -f "$dir/package.json" ]; then node_test_cmd "$dir" "$*"; return; fi
+  return 1
+}
+
+# node_test_cmd <dir> <files>: install with the repo's package manager (its lockfile says which;
+# pnpm and yarn through the image's corepack), then its test script on the files.
+node_test_cmd() {
+  local pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '
+  if [ -f "$1/pnpm-lock.yaml" ]; then
+    printf '%spnpm install --frozen-lockfile --ignore-scripts && pnpm test %s' "$pre" "$2"
+  elif [ -f "$1/yarn.lock" ]; then
+    # Yarn 1 and Yarn 2+ spell a frozen install and no scripts differently.
+    printf '%sif yarn --version | grep -q "^1\\."; then yarn install --frozen-lockfile --ignore-scripts; else YARN_ENABLE_SCRIPTS=false yarn install --immutable; fi && yarn test %s' "$pre" "$2"
+  elif [ -f "$1/package-lock.json" ] || [ -f "$1/npm-shrinkwrap.json" ]; then
+    printf 'npm ci --ignore-scripts -s && npm test -s -- %s' "$2"
+  else
+    printf 'npm install --ignore-scripts --no-audit --no-fund -s && npm test -s -- %s' "$2"
+  fi
+}
+
+# red_on_base <work> <base> <tree> <run> <net> [docker args...]: prints one line:
+#   red            a changed test runs and fails on the base commit (what we want)
+#   red (new API)  the tests fail to build or import on base only for names the change adds
+#   green          they pass on the base commit: they do not test the change
+#   none           the change touches no test file
+#   unknown (why)  no test command, or the run failed some other way (a build or environment
+#                  error, no test result): not judged; red_note says so on the PR
+red_on_base() {
+  local work="$1" base="$2" tree="$3" run="$4" net="$5"; shift 5
+  local files dir="$run/redbase" cmd status=0 TP_AVA
+  # shellcheck disable=SC2034  # read by test_kind (guard.sh) in red_tree
+  TP_AVA="$(ava_repo "$work" "$base")"
+  files="$(changed_tests "$work" "$base" "$tree")"
+  [ -n "$files" ] || { echo none; return; }
+  rm -rf "$dir" "$run/redbase-junit.xml"; mkdir -p "$dir"
+  red_tree "$work" "$base" "$tree" "$dir" "$files"
+  # shellcheck disable=SC2086  # one test path per word: the repo's own file names
+  if [ -f "$dir/.ticket-to-pr/test-cmd" ] || ! cmd="$(go_test_cmd "$dir" 1 $files)"; then
+    cmd="$(test_cmd "$dir" $files)" || { rm -rf "$dir"; echo "unknown (no test command)"; return; }
+  fi
+  git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local -c commit.gpgsign=false commit -qm base
+  mkdir -p "$run/redbase-home"
+  # pytest, however the command starts it, writes a JUnit report: where a failure reads as a test's.
+  # shellcheck disable=SC2016  # expanded in the box
+  box "tp-red-$(basename "$run")" "$dir" "$run/redbase-home" "$net" "$GATE_TIMEOUT" "$@" -- \
+    bash -c 'mkdir -p .tp-red; export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} --junitxml=$PWD/.tp-red/junit.xml"; '"$cmd" \
+    > "$run/redbase.log" 2>&1 || status=$?
+  # The box wrote .tp-red: a link there (junit.xml -> a file of this Mac) is not followed out of it.
+  if [ -L "$dir/.tp-red" ] || [ -L "$dir/.tp-red/junit.xml" ]; then say "warning: red on base: the test run left a link as its JUnit report: not read"
+  elif [ -f "$dir/.tp-red/junit.xml" ]; then cp "$dir/.tp-red/junit.xml" "$run/redbase-junit.xml"; fi
+  rm -rf "$dir"
+  if [ "$status" = 0 ]; then echo green; else red_judge "$run/redbase.log" "$run/redbase-junit.xml" "$work" "$base" "$tree"; fi
+}
+
+# no_ansi: stdin without the colour and cursor codes a test runner prints (vitest's "Tests  1 failed"
+# is bold red even in the box), which would hide a result from the patterns that read the log.
+no_ansi() { LC_ALL=C sed $'s/\x1b\\[[0-9;?]*[ -/]*[@-~]//g'; }
+
+# red_judge <log> <junit> <work> <base> <tree>: what a failed run on base means: red, red (new
+# API) or unknown (...).
+red_judge() {
+  local plain="$1.plain" v
+  no_ansi < "$1" > "$plain" 2>/dev/null || cp "$1" "$plain"
+  v="$(red_judged "$plain" "$2" "$3" "$4" "$5")"; rm -f "$plain"; printf '%s\n' "$v"
+}
+red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
+  local log="$1" junit="$2" work="$3" base="$4" tree="$5" names n failed="" added="" code
+  # Names the base lacks: Go's build errors, Python's import, attribute and name errors, JS's
+  # "X is not a function / not defined", missing ES exports and TypeScript's missing names, and
+  # modules (Python's, and JS's by path: "Cannot find module './x'"; a package's is the box's setup).
+  names="$( { grep -oE 'undefined: [A-Za-z_][A-Za-z0-9_.]*|has no field or method [A-Za-z_][A-Za-z0-9_]*' "$log" | sed -E 's/.* //; s/.*\.//'
+              grep -oE "(has no attribute|cannot import name|NameError: name) '[A-Za-z_][A-Za-z0-9_]*'" "$log" | sed -E "s/.* '//; s/'\$//"
+              grep -oE "No module named '[A-Za-z_][A-Za-z0-9_.]*'" "$log" | sed -E "s/.* '//; s/'\$//; s/^/module:/"
+              grep -oE '[A-Za-z0-9_$.]+\)? is not (a function|a constructor|defined)' "$log" | sed -E 's/\)? is not .*//; s/.*\.//'
+              grep -oE "(does not provide an export named|has no exported member( named)?|Cannot find name) '[A-Za-z_][A-Za-z0-9_]*'" "$log" | sed -E "s/.* '//; s/'\$//"
+              grep -oE "Cannot find module '[./][^']*'|Failed to resolve import \"[./][^\"]*\"" "$log" | sed -E "s/^[^'\"]*['\"]//; s/['\"]\$//; s/^/jsmod:/"
+            } | sort -u)"
+  # A test that ran and failed: go test (text or -json), pytest's report, jest, vitest, mocha,
+  # node:test's summary and TAP ("ℹ fail 1", "# fail 1", "not ok 1"), ava's ("1 test failed").
+  if grep -qE '"Action":"fail"[^}]*"Test":"|^[[:space:]]*--- FAIL: |Tests:?[[:space:]]+[0-9]+ failed|[0-9]+ failing|^[[:space:]]*[1-9][0-9]* tests? failed|^(ℹ|#) fail [1-9]|^[[:space:]]*not ok [0-9]' "$log" \
+     || { [ -f "$junit" ] && grep -q '<failure' "$junit"; }; then failed=1; fi
+  if [ -n "$names" ]; then
+    # The change's code: every file but its tests (a test helper is code its tests lean on).
+    code="$(gitn -C "$work" diff --no-renames --name-only "$base" "$tree" | grep -vxF -f <(changed_tests "$work" "$base" "$tree"; echo /) || true)"
+    # shellcheck disable=SC2086  # one path per word: the repo's own file names
+    [ -z "$code" ] || added="$(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "$base" "$tree" -- $code | grep -E '^\+' | grep -vE '^\+\+\+ ')"
+    # Every missing name must be one the change's code (not its tests) defines.
+    while IFS= read -r n; do
+      case "$n" in
+        module:*) n="$(printf '%s' "${n#module:}" | tr . /)"
+                  printf '%s\n' "$code" | grep -qE "(^|/)$n(\.py|/__init__\.py)\$" || { names=""; break; } ;;
+        jsmod:*) js_module_added "${n#jsmod:}" "$code" || { names=""; break; } ;;
+        *[!A-Za-z0-9_]*|'') names=""; break ;;
+        # A definition: Go, Python, JS (function, method, export list, exports.n =) and the like.
+        *) grep -qE "^\+.*\b(func|def|class|type|var|const|interface|struct|enum|fn|let|val|function\*?)[[:space:]]+(\([^)]*\)[[:space:]]*)?${n}\b|^\+[[:space:]]*${n}[[:space:]]*(:?=|:|[[:space:]]+[A-Za-z*([])|^\+[[:space:]]*((static|async|get|set|public|private|protected)[[:space:]]+)*${n}[[:space:]]*\([^)]*\)[[:space:]]*(:[^{]*)?\{|^\+.*\.${n}[[:space:]]*=[^=]|^\+.*\b(export|exports)\b.*[{,][[:space:]]*([A-Za-z_][A-Za-z0-9_]*[[:space:]]+as[[:space:]]+)?${n}[[:space:]]*[,}]" <<<"$added" \
+             || { names=""; break; } ;;
+      esac
+    done <<< "$names"
+    [ -z "$names" ] || { echo "red (new API)"; return; }
+  fi
+  if [ -n "$failed" ]; then echo red; else echo "unknown (no test failed: a build or environment error)"; fi
+}
+
+# js_module_added <specifier> <changed code paths>: whether a relative or absolute JS module path
+# ("./lib/x", "/work/src/x.js") is a file among the paths: a package name never is.
+js_module_added() {
+  local m="$1" p q
+  case "$m" in .*|/*) ;; *) return 1 ;; esac
+  while :; do case "$m" in ./*) m="${m#./}" ;; ../*) m="${m#../}" ;; /*) m="${m#/}" ;; *) break ;; esac; done
+  m="${m%.[cm][jt]s}"; m="${m%.[jt]sx}"; m="${m%.[jt]s}"
+  while IFS= read -r p; do
+    case "$p" in *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) ;; *) continue ;; esac
+    q="${p%.*}"; q="${q%/index}"
+    [ -n "$m" ] && { [ "$q" = "$m" ] || [ "${q%/"$m"}" != "$q" ] || [ "${m%/"$q"}" != "$m" ]; } && return 0
+  done <<<"$2"
+  return 1
+}
+
+# red_verdict <result> <ticket type>: ok | warn | block, by TP_RED_ON_BASE and the ticket's type.
+# unknown is never a block, and ok here: red_note gives it its own line on the PR.
+red_verdict() {
+  [ "$RED_ON_BASE" != off ] || { echo ok; return; }
+  case "$2" in chore|docs|refactor) echo ok; return ;; esac
+  case "$1" in red*|unknown*) echo ok ;; *) [ "$RED_ON_BASE" = block ] && echo block || echo warn ;; esac
+}
+
+# red_note <result> <ticket type>: the warning for the top of the PR, or nothing.
+red_note() {
+  case "$2" in chore|docs|refactor) return 0 ;; esac
+  [ "$RED_ON_BASE" != off ] || { echo "Red on base was off for this run (TP_RED_ON_BASE=off): check by hand that the changed tests fail without the change."; return 0; }
+  local why
+  case "$1" in
+    red*) ;;
+    none) echo "No test file changed for this $2 ticket: check how the change is tested." ;;
+    green) echo "The changed tests also pass on the base commit, without the change: they may not test it." ;;
+    *) why="${1#unknown}"; why="${why# (}"; why="${why%)}"
+       echo "Red on base was not judged (${why:-no result}): check by hand that the changed tests fail without the change." ;;
+  esac
+}

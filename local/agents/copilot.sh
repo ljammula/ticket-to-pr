@@ -6,7 +6,8 @@
 # code. A classic or OAuth token (ghp_, gho_, as gh and copilot login make) can reach your repos,
 # so it is refused.
 # 1. A GitHub App user token (ghu_), where personal access tokens are not allowed: an app with no
-#    permissions and Device Flow on, not installed anywhere, then in your own terminal
+#    permissions and Device Flow on, not installed anywhere (agent_check refuses one that is, or
+#    one GitHub lets read your SSH keys), then in your own terminal
 #      ticket-to-pr login --agent copilot <client id>
 #    Step by step: local/README.md, "Copilot through a GitHub App".
 #    This keeps the client id, an 8-hour token and a refresh token in the keychain. Each ticket
@@ -15,8 +16,12 @@
 #    batch can renew it under the first one's ticket). Sign in again after 6 months unused.
 # 2. A fine-grained personal access token with only the account permission "Copilot Requests"
 #    (github.com/settings/personal-access-tokens/new, Repository access: "Public repositories",
-#    no repository permissions). Store it once; it wins over 1:
+#    no repository permissions; agent_check refuses one GitHub lets read your SSH keys). Store it once; it wins over 1:
 #      security add-generic-password -s ticket-to-pr -a COPILOT_GITHUB_TOKEN -w
+#    (Linux: export it from a file only you can read; see secret_hint. Sign-in 1 needs the macOS keychain.)
+# Either way only the token goes into the box (AGENT_ENV), with the network lock's Copilot hosts
+# (AGENT_HOSTS). Sign-in 1's client id and refresh token stay in the keychain: the refresh and the
+# device flow (github.com/login/...) run on this Mac, never in the box, and the box cannot reach github.com.
 # Quota: every prompt and every autopilot continuation spends premium requests (the free plan has
 # about 50 a month). run.sh --model picks the model (Copilot Free has no model picker and refuses
 # every name but auto, so leave it empty there); TP_COPILOT_CONTINUES caps continuations (default 5). On the free plan, use "plan: skip" tickets: one session per ticket instead of two.
@@ -24,7 +29,12 @@
 agent_check() {
   : "${COPILOT_GITHUB_TOKEN:=$(keychain COPILOT_GITHUB_TOKEN || true)}"
   [ -n "$COPILOT_GITHUB_TOKEN" ] || copilot_app_token
-  [ -n "$COPILOT_GITHUB_TOKEN" ] || die "no Copilot sign-in: ticket-to-pr login --agent copilot <client id of your GitHub App>, or a fine-grained token with only Copilot Requests (both: local/agents/copilot.sh)"
+  if [ -z "$COPILOT_GITHUB_TOKEN" ]; then
+    local how; how="create a fine-grained token with only the Copilot Requests permission, then $(secret_hint COPILOT_GITHUB_TOKEN)"
+    # The app sign-in keeps its tokens in the macOS keychain: offered only where there is one.
+    ! command -v security >/dev/null 2>&1 || how="ticket-to-pr login --agent copilot <client id of your GitHub App>, or $how"
+    die "no Copilot sign-in: $how (local/agents/copilot.sh)"
+  fi
   case "$COPILOT_GITHUB_TOKEN" in
     github_pat_*|ghu_*) ;;
     *) die "COPILOT_GITHUB_TOKEN must be a GitHub App user token (ghu_...) or a fine-grained token (github_pat_...) with only Copilot Requests: a classic or OAuth token can reach your repos from the box" ;;
@@ -44,8 +54,31 @@ agent_check() {
     error) die "GitHub refused COPILOT_GITHUB_TOKEN (expired or revoked?): $([ -n "${COPILOT_FROM_APP:-}" ] && echo "sign in again: ticket-to-pr login --agent copilot <client id>" || echo "make a new one") (local/agents/copilot.sh)" ;;
     *) die "COPILOT_GITHUB_TOKEN can see private repos: it would reach them from the box. Use an app with no permissions, or a token with Repository access \"Public repositories\" and only Copilot Requests" ;;
   esac
+  # Seeing no private repo is not enough. An account permission (Git SSH keys) could add a key that
+  # pushes to every repo you can: GitHub must refuse the token your keys (403). An app installed
+  # somewhere acts on those repos with its permissions: the app must be installed nowhere.
+  local code
+  code="$(printf 'Authorization: Bearer %s\n' "$COPILOT_GITHUB_TOKEN" | curl -sS -o /dev/null -w '%{http_code}' -H @- \
+    -H "Accept: application/vnd.github+json" https://api.github.com/user/keys 2>/dev/null)" || code=error
+  [ "$code" = 403 ] || die "GitHub did not refuse COPILOT_GITHUB_TOKEN your SSH keys (HTTP $code): it may be able to add one and push to your repos from the box. Use an app or a token with no permission but Copilot Requests (local/agents/copilot.sh)"
+  case "$COPILOT_GITHUB_TOKEN" in ghu_*)
+    seen=error
+    if body="$(printf 'Authorization: Bearer %s\n' "$COPILOT_GITHUB_TOKEN" | curl -fsS -H @- -H "Accept: application/vnd.github+json" \
+         "https://api.github.com/user/installations?per_page=1" 2>/dev/null)"; then
+      seen="$(printf '%s' "$body" | jq -e '.total_count | numbers' 2>/dev/null)" || seen=error
+    fi
+    case "$seen" in
+      0) ;;
+      error) die "could not ask GitHub where the Copilot app is installed (local/agents/copilot.sh)" ;;
+      *) die "the GitHub App behind COPILOT_GITHUB_TOKEN is installed on an account or organization: from the box it could act on those repos. Uninstall it (github.com/settings/installations); the sign-in needs no installation" ;;
+    esac ;;
+  esac
   export COPILOT_GITHUB_TOKEN
 }
+
+# agent_secrets: the token the box gets, for run.sh's leak check (printed there only, never logged).
+# The app's refresh token never enters the box.
+agent_secrets() { [ -z "${COPILOT_GITHUB_TOKEN:-}" ] || printf '%s\n' "$COPILOT_GITHUB_TOKEN"; }
 
 # copilot_app_token: set COPILOT_GITHUB_TOKEN from the app sign-in ticket-to-pr login kept. A
 # refresh retires the old token at once (tested: 401 straight after), so the kept token is reused
@@ -119,6 +152,7 @@ copilot_put() {
 agent_login() {
   [ $# = 1 ] || die "usage: ticket-to-pr login --agent copilot <client id of your GitHub App> (setup: local/agents/copilot.sh)"
   local id="$1" r dc wait=5 i
+  command -v security >/dev/null 2>&1 || die "this sign-in keeps its tokens in the macOS keychain: on this machine use a fine-grained token with only Copilot Requests, then $(secret_hint COPILOT_GITHUB_TOKEN)"
   case "$id" in ''|*[!A-Za-z0-9.]*) die "a client id is letters, digits and dots, such as Iv23li... or Iv1.8a61...: copy it from the app's settings page" ;; esac
   r="$(printf 'client_id=%s' "$id" | curl -fsS -X POST -H 'Accept: application/json' -d @- https://github.com/login/device/code)" \
     || die "could not reach GitHub"
@@ -147,6 +181,12 @@ agent_prepare() {  # agent_prepare <home> <run>
   [ -z "${COPILOT_FROM_APP:-}" ] || copilot_app_token
   export COPILOT_AUTO_UPDATE=false
   AGENT_ENV=(COPILOT_GITHUB_TOKEN COPILOT_AUTO_UPDATE)
+  # Copilot's API (api.githubcopilot.com, or api.<plan>.githubcopilot.com), and api.github.com, where
+  # the CLI checks the token before anything else (seen in the egress log: with a token in the
+  # environment it asks nothing of github.com, whose sign-in pages only /login needs). An app's user
+  # token (ghu_) needs no other host: it is renewed on this Mac (copilot_app_token), not in the box.
+  # api.github.com accepts uploads with any token, so it is a way out too (local/README.md, The network lock).
+  AGENT_HOSTS=(api.githubcopilot.com .githubcopilot.com api.github.com)
 }
 
 agent_command() {  # agent_command <prompt>
@@ -154,11 +194,35 @@ agent_command() {  # agent_command <prompt>
   # plugins). No GitHub MCP server, no questions, no self-update. No deny rules for git or gh: a
   # shell gets around them, and the box has no git credentials and no gh to begin with.
   AGENT_CMD=(copilot -p "$1" --allow-all-tools --no-ask-user --disable-builtin-mcps --no-auto-update
-    --autopilot --max-autopilot-continues "${TP_COPILOT_CONTINUES:-5}")
+    --autopilot --max-autopilot-continues "${TP_COPILOT_CONTINUES:-5}"
+    --usage-output-file "/home/agent/$COPILOT_USAGE")   # the box's $HOME (local/lib/box.sh), for agent_usage
   # --model, not COPILOT_MODEL: the CLI ignores the variable silently but refuses a bad flag.
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
 }
 
+COPILOT_USAGE=.tp-copilot-usage.json
+
+# agent_usage <log> [<home>]: the tokens in the usage file copilot writes when the session ends
+# (<home>/$COPILOT_USAGE, read once and removed, never through a link; with no <home>, <log> is such
+# a file), summed over its models, for local/lib/spend.sh. Its inputTokens count the cached ones:
+# input is the rest. Copilot bills in premium requests or AI credits: no dollars.
+agent_usage() {
+  local f="$1"
+  if [ -n "${2:-}" ]; then
+    f="$2/$COPILOT_USAGE"
+    # The box wrote it: a plain file reached through no link, and small.
+    box_path_ok "$2" "$COPILOT_USAGE" && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -lt 1000000 ] \
+      || { box_rm "$2" "$COPILOT_USAGE" || true; return 1; }
+  fi
+  jq -n -r '[inputs | objects | .modelMetrics | objects | .[] | objects | .usage | objects] | select(length > 0)
+    | def n(f): [.[] | try f catch empty | numbers | select(. >= 0)] | if length > 0 then add else "-" end;
+    n(.inputTokens) as $in | n(.cacheReadTokens) as $r | n(.cacheWriteTokens) as $w
+    | [(if $in == "-" then $in else ([$in - ([$r, $w] | map(numbers) | add // 0), 0] | max) end), n(.outputTokens), $r, $w, "-"]
+    | @tsv' "$f"
+  [ -z "${2:-}" ] || box_rm "$2" "$COPILOT_USAGE" || true
+}
+
 agent_finish() {  # agent_finish <home> <run>
-  rm -rf "$1/.copilot"
+  box_rm "$1" .copilot || true   # never through a link the box planted (local/lib/egress.sh)
+  box_rm "$1" "$COPILOT_USAGE" || true
 }

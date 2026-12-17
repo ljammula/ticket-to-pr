@@ -10,6 +10,12 @@
 set -euo pipefail
 # shellcheck source=local/lib/box.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"
+# shellcheck source=local/lib/egress.sh
+. "$HERE/lib/egress.sh"   # compose_up: the services get the same checks as a ticket's
+# shellcheck source=local/lib/guard.sh
+. "$HERE/lib/guard.sh"    # secret_in: no log with a key's value reaches the PR
+# shellcheck source=local/lib/prbody.sh
+. "$HERE/lib/prbody.sh"   # inert: the log in a fence nothing in it can close
 
 main_live() {
   local yes=0 comment=1
@@ -38,21 +44,23 @@ main_live() {
   git -C "$repo" cat-file -e "$sha:scripts/check-live.sh" 2>/dev/null || die "PR #$pr has no scripts/check-live.sh"
 
   say "PR #$pr at ${sha:0:12}: these commits will run with keys $(echo "$names" | tr '\n' ' ')"
-  git -C "$repo" log --oneline "origin/$default..$sha" >&2
+  # The subjects are the PR author's text: no escape code may redraw what you are about to approve.
+  git -C "$repo" --no-pager log --format='%h %s' "origin/$default..$sha" | term_text >&2
   git -C "$repo" diff --stat "origin/$default...$sha" | tail -1 >&2
   if [ "$yes" != 1 ]; then
     printf 'Have you reviewed exactly this code? Run it with the keys [y/N] ' >&2
     local answer; read -r answer; [ "$answer" = y ] || die "not run"
   fi
 
-  local n env_args=()
+  local n v env_args=() SECRETS=() SECRET_FROM=()
   for n in $names; do
     if [ -z "${!n:-}" ]; then
-      local v; v="$(keychain "$n" || true)"
+      v="$(keychain "$n" || true)"
       [ -n "$v" ] || die "no value for $n: export it or security add-generic-password -s ticket-to-pr -a $n -w"
       export "$n=$v"
     fi
     env_args+=(-e "$n")
+    v="${!n}"; [ "${#v}" -lt 12 ] || { SECRETS+=("$v"); SECRET_FROM+=("$n"); }   # as secrets_add (run.sh)
   done
 
   # Its own tool cache: the agent's box shares the repo's cache, so an agent could leave a binary or a built
@@ -61,30 +69,51 @@ main_live() {
   local stamp run work net=bridge proj="" status=0
   stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-live-pr$pr"; work="$run/work"
   mkdir -p "$run/home"; chmod 700 "$run"
+  # The box's settings (.ticket-to-pr/env, no secrets), as runs read them: from the default branch.
   if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/env" 2>/dev/null; then
     git -C "$repo" show "origin/$default:.ticket-to-pr/env" > "$run/box.env"; env_args+=(--env-file "$run/box.env")
   fi
-  git clone -q --no-hardlinks "$repo" "$work"
-  git -C "$work" fetch -q "$repo" "+refs/remotes/origin/*:refs/remotes/origin/*"
+  # The box holds keys on the open network: its copy of the repo is the PR's history and the default
+  # branch's only (base_fetch, box.sh), never your other branches, stash or dropped commits.
+  git init -q "$work"
+  if ! { base_fetch "$work" "$repo" "refs/remotes/origin/pr/$pr" "refs/remotes/origin/pr/$pr" "$sha" &&
+         git -C "$work" fetch -q --no-tags "$repo" "+refs/remotes/origin/$default:refs/remotes/origin/$default"; }; then
+    die "could not copy PR #$pr and origin/$default from $repo"
+  fi
   git -C "$work" checkout -q --detach "$sha"
   if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/compose.yml" 2>/dev/null; then
     git -C "$repo" show "origin/$default:.ticket-to-pr/compose.yml" > "$run/compose.yml"
-    proj="tp-live-$stamp"; net="$(services_up "$run/compose.yml" "$proj")" || die "the repo's services did not start (above)"
+    # Checked like a ticket's (compose_up refuses a build, host paths, .git, other volumes); on the
+    # open network, as the live tests need it, but the services get no keys.
+    proj="tp-live-$stamp"
+    net="$(compose_up "$run/compose.yml" "$proj" "$work")" \
+      || { services_down "$run/compose.yml" "$proj"; die "the services in .ticket-to-pr/compose.yml were refused or did not start (see above)"; }
   fi
   box "tp-live-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${env_args[@]}" -- \
     ./scripts/check-live.sh > "$run/live.log" 2>&1 || status=$?
   [ -z "$proj" ] || services_down "$run/compose.yml" "$proj"
+  # The PR's code ran in this copy (it could plant git hooks or config there): none of it stays.
+  { chmod -R u+rwx "$work" 2>/dev/null; rm -rf "$work"; } || say "could not remove $work: delete it yourself"
 
   local verdict=passed; [ "$status" = 0 ] || verdict="failed (exit $status)"
   say "live tests $verdict on ${sha:0:12}; log $run/live.log"
   if [ "$comment" = 1 ]; then
+    # A key's value (12 characters or more) anywhere in the log: no log on the PR, only the verdict.
+    local hit=""; hit="$(secret_in "$run/live.log")" || hit=""
     {
+      # The runner's marker first: claude.yml's fix job and plan feedback skip the runner's own comments.
+      echo "<!-- ticket-to-pr live -->"
       echo "[live] $verdict on \`${sha:0:12}\`: \`scripts/check-live.sh\` with keys $(echo "$names" | tr '\n' ' '), run after review."
-      echo; echo '<details><summary>Log (end)</summary>'; echo; echo '```'; tail -40 "$run/live.log"; echo '```'; echo '</details>'
+      if [ -n "$hit" ]; then echo; echo "The log is not posted: it holds the value of a key."
+      else
+        tail -40 "$run/live.log" > "$run/live-end.log"
+        echo; echo '<details><summary>Log (end)</summary>'; echo; inert "$run/live-end.log"; echo '</details>'
+      fi
     } > "$run/comment.md"
+    [ -z "$hit" ] || say "the log holds the value of ${hit#*$'\t'}: the PR comment says only $verdict (revoke that key if the log went anywhere)"
     (cd "$repo" && gh pr comment "$pr" --body-file "$run/comment.md" >/dev/null)
   fi
   [ "$status" = 0 ]
 }
 
-main_live "$@"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main_live "$@"; fi   # sourced by tests

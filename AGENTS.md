@@ -20,26 +20,62 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `stacks/<stack>/check.sh` | The gate per stack (`go`, `python`, `node`), copied to the repo's `scripts/check.sh`; `stacks/make/` is the gate for a repo with a Makefile: its make targets, then the stack's audit | `install.sh --stack`, `--make` |
 | `skills/ticket-to-pr/SKILL.md` | The skill an agent in a person's terminal uses to start runs and report them; it never does the work | `get.sh --local` links it |
 | `get.sh` | One-command install: fetches the kit to `~/.ticket-to-pr`; with `--local` on a Mac brews the runner's tools, makes its VM, then runs `install.sh` on the current folder | `curl ... \| bash` |
-| `install.sh` | Install (`--local`, `--commit`, `--stack`), refresh (`--update`), health check (`--update --check`), removal (`--uninstall`) | people and agents |
+| `install.sh` | Install (`--local`, `--commit`, `--stack`), refresh (`--update`: kit files, and a gate still as an older kit wrote it), health check (`--update --check`), removal (`--uninstall`) | people and agents |
 | `local/run.sh`, `local/live.sh` | The local runner (the Mac is the main runner) and tests that need keys; `local/vendor/rpi/` is HumanLayer's [rpi](https://github.com/humanlayer/skills) skill (MIT, pinned in `SOURCE`), which the agent plans with | people |
 | `local/lib/box.sh`, `guard.sh`, `kit.sh`, `prbody.sh`, `doctor.sh` | The container and its settings; what a change may not do; the local kit (the repo's ignored `.ticket-to-pr/kit/`, copied into each clone, kept out of the commit); PR bodies poured into the repo's PR template; `ticket-to-pr doctor` | `run.sh` |
-| `local/lib/plan.sh` | Planning: when a ticket gets a plan, where it waits, the coworker's draft PR | `run.sh` |
+| `local/lib/plan.sh` | Planning: when a ticket gets a plan, where it waits (`.ticket-to-pr/plans/<id>/`, with its spend), the agent's file list kept to plain paths, the coworker's draft PR | `run.sh` |
 | `local/lib/gomod.sh` | Private Go modules: the Mac downloads what the default branch's `go.mod` needs and the container loads it into its cache; no credential enters the container | `run.sh` |
 | `local/lib/complexity.py` | Complexity of the Go and Python files a change touched, before and after, for the PR body | `run.sh`, `ticket.yml` |
 | `local/agents/<name>.sh` | One file per agent; the contract is in [`local/agents/README.md`](local/agents/README.md) | `run.sh --agent` |
-| `local/Dockerfile` | The container image. A change bumps the tag in `local/lib/box.sh`; before merge, run `ticket-to-pr --gate-only` with the new image in each repo that uses the runner and list the results in the PR | `run.sh` |
-| `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions and of install.sh's gate choice | `lint.yml`, you |
+| `local/Dockerfile` | The container image. A change bumps the tag in `local/lib/box.sh` (every Mac then builds it on its next run); before merge, run `ticket-to-pr --gate-only` with the new image in each repo that uses the runner and list the results in the PR | `run.sh` |
+| `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions, of install.sh's gate choice and of the Actions guard step | `lint.yml`, you |
+| `tests/gates.sh` | The guard's refusals and warnings and red on base, on throwaway repos (`--live`: red on base in the container) | `lint.yml`, you |
+| `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `lint.yml`, you |
+| `local/lib/redbase.sh` | Red on base: the change's tests must fail on the base commit | `run.sh` |
+| `local/lib/spend.sh` | Model spend per run: each agent session's tokens and dollars where the CLI reports them, in `cost.tsv`, `result.tsv` and the PR's details (a reviewed plan's sessions included, marked `saved:`); why a session has none; tracked, never limited | `run.sh`, `eval/score.sh` |
+| `eval/` | Factory against a bare agent on tasks mined from a repo's history, scored on the commit's hidden tests | you |
 | `examples/<name>/`, `tests/examples.sh` | Tiny example repos, one per shape the kit must handle, each with an `expect` file; the test installs the kit into a copy of each, checks `expect`, runs the gate (`--box`: in the runner's container) | `lint.yml`, you |
 
 ### Rules
 
 - Repos call the workflows at `@v2`; `v1` is frozen. A change reaches every repo when the `v2`
   tag moves, so nothing moves `v2` without the proof below.
-- The guard (protected paths, test files, skip markers, modes) lives once, in `local/lib/guard.sh`;
-  `ticket.yml`'s gate fetches it at `kit-ref`, so it reaches Actions when `v2` moves.
+- There is one guard: `local/lib/guard.sh`. The local runner sources it; the gate job of
+  `.github/workflows/ticket.yml` fetches it at `kit-ref` and runs the same `guard` and
+  `guard_warnings`, and `tests/install.sh` runs that step on refusal cases; a change to it reaches
+  Actions when `v2` moves. It refuses protected
+  paths, `.gitattributes`, `.gitmodules`, symlinks and gitlinks, a dropped executable bit (`100755` to
+  `100644`; the local runner puts the bit back first, `keep_exec`), and folders git takes for a bare
+  repository (`HEAD`, `refs`, `objects` in any case, no `.git`); a test file or code in a test folder
+  deleted, or a Go, Python or JS test taken out of a file it keeps (unless moved to another changed
+  test file by name, or renamed: 80% of its body in a new test); unconditional skips and focused
+  tests (also by a module alias: `@ut.skip`; Go's `b.Skip` and a suite's `T().Skip`, JS's `.skip.each`); runner settings and pytest hooks or plugins that drop or
+  relabel tests, and the Vitest or Jest settings that choose test files (`include`, `exclude`, `roots`,
+  `testMatch`... in a vite, vitest or jest config or package.json); `importorskip`
+  outside a new test file; build constraints on existing Go tests; an existing test made to return
+  first; an existing JS test put under more conditions than it had (`if`, `else`, `switch`, `while`,
+  `do`, a `for` or `describe.each`/`.for` not over a literal array, `?`, `&&`, a
+  `describe.skipIf`/`runIf` or a `{ skip }` option, or a call through another name than
+  `it`/`test`/`describe`, around it; headers over several lines and Allman braces count; a condition
+  edited in place does not) or given a `ctx.skip()`/`this.skip()`/`t.skip()`; a test function bound
+  in a test file to what may be a no-op (`const it = c ? global.it : () => {}`, `skip as it`) or
+  assigned on `global`/`globalThis`; a TestMain that no longer runs the tests or exits 0 after `m.Run()`; a formatter or linter
+  ignore added for a file the change edits. `guard_warnings` names the rest for the PR:
+  conditional skips in new tests or blocks, moved, renamed or changed test lines, TestMain, conftest and other
+  test setup, test helpers, changed expected output (golden, snapshot, test data), formatter and
+  linter settings (`.prettierignore`, `[tool.ruff]` and the like), lockfiles, dev-tool files that run
+  commands on a reviewer's machine, coding-agent settings and instructions (`.mcp.json`, a nested
+  `AGENTS.md`, `CLAUDE.md` or `.claude/`, `.cursor/`, `opencode.json`, `.gemini/`, `.codex/`, `.zed/`; a
+  top-level `.claude/`, `AGENTS.md` or `CLAUDE.md` stays refused), Go code outside the tests that imports `testing` or sets a `test.` flag; the files
+  a reviewer should read go to `TP_GUARD_SHOW` and their diffs onto the PR. A refusal is not final
+  locally: the agent gets one retry with the guard's reasons in `.ticket-gate.log`, as for a gate failure.
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and
   only `publish` holds `TICKET_BOT_TOKEN`; locally the container holds only the agent's own sign-in.
   Keep it that way.
+- The workflows in `template/.github/workflows/` run a ticket's code only on a PR that is ready for
+  review: every `pull_request` job checks `github.event.pull_request.draft == false`, and no `push`
+  trigger takes `ticket/**`. `doctor.sh`'s `push_warnings` names a repo's workflows that do otherwise
+  (`doctor`, `--gate-only`); `tests/install.sh` checks the templates pass it.
 - Keep the kit small. Before adding a feature, check whether the agent, the repo's own gate or
   GitHub already does it.
 - The review rules live in `template/AGENTS-ticket-section.md` (Code Review Rules; Copilot, Codex
@@ -52,9 +88,11 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 
 ```bash
 actionlint .github/workflows/*.yml template/.github/workflows/*.yml
-bash -n get.sh install.sh local/*.sh stacks/*/check.sh tests/*.sh
-shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh stacks/*/check.sh tests/*.sh
-bash tests/local.sh && bash tests/install.sh   # offline: no docker, no agent
+bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
+shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
+bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh   # offline: no docker, no agent
+python3 tests/egress.py                        # the egress proxy's host rules, offline
+bash tests/egress-live.sh                      # the network lock, live: needs docker and the image
 bash tests/examples.sh   # each example: install, expect, gate (needs go and uv; --no-gate skips the gate)
 ```
 
@@ -76,6 +114,11 @@ third-party dependencies, so the gate's audit does not go stale. Then prove it o
 
 Merge the PR (squash), then `git tag -f v2 && git push -f origin v2`. Repos whose stub lacks a new
 input need it added by hand; `install.sh --update --check <repo>` tells you which.
+
+A gate change reaches repos already onboarded through `update`: `install.sh` recognises an unedited gate
+from an older kit by its content, against every version of `stacks/<stack>/check.sh` in the kit's git
+history (a make gate rendered with the targets it records), and replaces it; an edited gate is only
+reported. So never rewrite a released `stacks/*/check.sh` commit, and keep the kit a full clone (get.sh's).
 
 ## Writing
 

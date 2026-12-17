@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
 # The planning phase: before code, an agent writes a plan with HumanLayer's rpi skill (vendored in
 # local/vendor/rpi). Every ticket gets one unless it says "plan: skip", and every plan waits in the
-# repo's backlog/plans/<ticket id>/ (uncommitted, gitignored) for the person at this Mac:
+# repo's .ticket-to-pr/plans/<ticket id>/ (uncommitted, gitignored) for the person at this Mac:
 # run.sh --approve builds it. With --plan-pr it waits in a draft PR until someone adds the
 # plan-approved label. A ticket that says "plan: auto" is built straight away, unless its plan
 # touches a path listed in the repo's .ticket-to-pr/plan-paths.
 # The agent reads and writes the plan in .agents/artifacts/<id> (plan_dir); the runner moves it
-# to backlog/plans/<id> (PLANS) in your checkout and in a plan PR, so agents never write under
-# backlog/, which stays protected. A build never commits a plan: it stays in backlog/plans/<id>/,
+# to .ticket-to-pr/plans/<id> (PLANS) in your checkout and in a plan PR, so agents never write
+# there (.ticket-to-pr/ is protected). A dot folder: pytest, go test, jest and vitest skip it by
+# default, but a pytest whose norecursedirs drops the ".*" default collects it; so every saved plan's
+# doctest prompts (>>> and ...) carry a zero-width space (plan_defuse), and pytest --doctest-glob='*.md'
+# finds no example to run there. A build never commits a plan: it stays in .ticket-to-pr/plans/<id>/,
 # gitignored, with built.md saying where the code went.
 # Sourced by run.sh, never run.
+
+# repo_shaped and repo_names (plain_tree's check) are guard.sh's, term_text box.sh's: run.sh has sourced both.
+# shellcheck source=local/lib/guard.sh
+declare -F repo_shaped >/dev/null || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/guard.sh"
+# shellcheck source=local/lib/box.sh
+declare -F term_text >/dev/null || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/box.sh"   # term_text
 
 PLAN_LABEL=plan-approved
 PLAN_MARK='<!-- ticket-to-pr'   # starts the runner's own comments, so they are never read as feedback
@@ -38,16 +47,132 @@ risky_files() {
   done
 }
 
-PLANS=backlog/plans   # where plans live in a repo: one folder per ticket id
+PLANS=.ticket-to-pr/plans   # where plans live in a repo: one folder per ticket id
+OLD_PLANS=backlog/plans     # where they lived before: one waiting there moves (plan_move)
+PLAN_LIST=plan-files.md     # in a plan PR's folder: the plan's file list (plan_list), checked before its build
 
-# plan_waiting <repo> <tid>: a plan is waiting for review in the checkout (there, not committed, not built).
-plan_waiting() {
-  [ -d "$1/$PLANS/$2" ] && [ ! -f "$1/$PLANS/$2/built.md" ] &&
-    [ -z "$(git -C "$1" ls-files -- "$PLANS/$2" 2>/dev/null)" ]
+# plan_path_ok <top> <rel>...: each <rel> under <top> holds no link, in any of its folders that exist,
+# and stays inside <top>. A repo can commit .ticket-to-pr/plans (or .ticket-to-pr, backlog/plans) as a
+# link, and the runner writes, moves and rm -rf's there: through a link, outside the repo (~/Documents).
+plan_path_ok() {
+  local top rel rest c p real
+  [ -e "$1" ] || return 0   # none yet: mkdir -p makes plain folders
+  top="$(cd "$1" 2>/dev/null && pwd -P)" || { say "$1 is not a folder"; return 1; }
+  shift
+  for rel in "$@"; do
+    rest="$rel"; p="$top"
+    while [ -n "$rest" ]; do
+      c="${rest%%/*}"; if [ "$c" = "$rest" ]; then rest=""; else rest="${rest#*/}"; fi
+      p="$p/$c"
+      [ ! -L "$p" ] || { say "${p#"$top"/} in $top is a link: the runner writes and deletes under $rel, so it would reach outside the repo. Remove the link (git rm, if it is committed) and run again"; return 1; }
+      [ -d "$p" ] || break
+    done
+    [ -d "$p" ] || p="$(dirname "$p")"
+    real="$(cd "$p" 2>/dev/null && pwd -P)" || real=""
+    case "$real" in "$top"|"$top"/*) ;; *) say "$rel in $top leads outside it: the run stops"; return 1 ;; esac
+  done
 }
 
-# plan_protected <files list>: the files in the plan's list that the guard protects (guard.sh's PROTECTED).
-plan_protected() { [ ! -s "$1" ] || grep -E "$PROTECTED" "$1" || true; }
+# plan_plain <top> <rel>: what the runner keeps in your checkout's <rel> (a saved plan folder) is its
+# own: no entry in it is a link or anything but a plain file or folder (the runner writes cost.tsv and
+# more there), and none is tracked by git (a committed plan folder is the repo's, not the runner's).
+plan_plain() {
+  local d="$1/$2" odd
+  [ -e "$d" ] || [ -L "$d" ] || return 0
+  odd="$(find "$d" ! -type f ! -type d -print 2>/dev/null | head -1)"
+  [ -z "$odd" ] || { say "$2 in $1 holds a link or special file ($(printf '%s\n' "${odd#"$d"/}" | term_text)): the runner writes there, so it would write through it. Remove it and run again"; return 1; }
+  [ -z "$(git -C "$1" ls-files -- "$2" 2>/dev/null | head -1)" ] \
+    || { say "$2 in $1 is committed to the repo: the runner keeps its own (uncommitted) plans there. Check out your default branch, or git rm -r --cached it, and run again"; return 1; }
+}
+
+# plan_dest_ok <dest>: plan_path_ok and plan_plain for a plan's folder in a checkout, <top>/.ticket-to-pr/plans/<tid>.
+plan_dest_ok() {
+  local top="${1%/"$PLANS"/*}"
+  [ "$top" != "$1" ] || top="$(dirname "$1")"
+  plan_path_ok "$top" "${1#"$top"/}" && plan_plain "$top" "${1#"$top"/}"
+}
+
+# plan_put <src> <dest>: <src> (a file the runner made in <dest>'s folder) becomes <dest>. Whatever was
+# at <dest> goes first: > or cp onto a link writes where it points, and mv onto a link to a folder moves into it.
+plan_put() { rm -rf "$2" && mv "$1" "$2"; }
+
+# plan_ignored <repo>: a repo onboarded before plans moved to .ticket-to-pr/plans/ may not ignore it,
+# and a waiting plan would show in git status (and could be committed): add it to the repo's own
+# .git/info/exclude (never a tracked file) when no ignore rule covers it.
+plan_ignored() {
+  local ex
+  ! git -C "$1" check-ignore -q --no-index -- "$PLANS/x/plan.md" 2>/dev/null || return 0
+  ex="$(git -C "$1" rev-parse --git-path info/exclude 2>/dev/null)" || return 0
+  case "$ex" in /*) ;; *) ex="$1/$ex" ;; esac
+  mkdir -p "$(dirname "$ex")" && printf '/%s/\n' "$PLANS" >> "$ex" &&
+    say "added /$PLANS/ to $ex: no ignore rule of this repo covered the plans waiting there"
+}
+
+# plan_defuse <folder>: every ">>>" in the plan's markdown, and a "..." that starts a line, gets a
+# zero-width space before its last character: it reads the same, but no doctest prompt is left to run
+# (Python reads a lone carriage return as a line break, so ">>>" is broken wherever it stands).
+plan_defuse() {
+  local f t
+  [ -d "$1" ] || return 0
+  find "$1" -type f -iname '*.md' | while IFS= read -r f; do
+    LC_ALL=C grep -qE '>>>|^[[:space:]]*\.\.\.' "$f" || continue
+    t="$(mktemp "$f.XXXXXX")" || continue
+    LC_ALL=C awk -v z="$(printf '\342\200\213')" '{ gsub(/>>>/, ">>" z ">") }
+      match($0, /^[ \t]*\.\.\./) { $0 = substr($0, 1, RLENGTH - 1) z substr($0, RLENGTH) } 1' "$f" > "$t" && chmod 644 "$t" && plan_put "$t" "$f"
+  done
+}
+
+# plan_waiting <repo> <tid> [<dir>]: a plan is waiting for review in the checkout (there, a markdown
+# file in it, not committed, not built). A folder holding only cost.tsv is a plan PR's spend.
+plan_waiting() {
+  local d="${3:-$PLANS}/$2"
+  [ -d "$1/$d" ] && [ ! -f "$1/$d/built.md" ] && [ -n "$(find "$1/$d" -name '*.md' 2>/dev/null | head -1)" ] &&
+    [ -z "$(git -C "$1" ls-files -- "$d" 2>/dev/null)" ]
+}
+
+# plan_move <repo> <tid>: a plan waiting in the old backlog/plans/<tid> moves to .ticket-to-pr/plans/<tid>,
+# where a test runner never collects it.
+plan_move() {
+  # Only when there is one: a repo's own backlog/ may be a link, and that is no reason to stop.
+  [ -e "$1/$OLD_PLANS/$2" ] || [ -L "$1/$OLD_PLANS/$2" ] || return 0
+  { plan_path_ok "$1" "$PLANS/$2" "$OLD_PLANS/$2" && plan_plain "$1" "$OLD_PLANS/$2"; } \
+    || { say "the plan in $OLD_PLANS/$2 was not moved (see above)"; return 1; }
+  if plan_waiting "$1" "$2" "$OLD_PLANS" && ! plan_waiting "$1" "$2"; then
+    mkdir -p "$1/$PLANS" && rm -rf "${1:?}/$PLANS/$2" && mv "$1/$OLD_PLANS/$2" "$1/$PLANS/$2" &&
+      plan_defuse "$1/$PLANS/$2" && say "moved the plan waiting in $OLD_PLANS/$2 to $PLANS/$2 (a test runner that reads markdown skips it there)"
+    rmdir "$1/$OLD_PLANS" 2>/dev/null || true
+  fi
+}
+
+# plan_files <list> <out>: the agent's list of the files its plan touches (.ticket-plan-files), keeping
+# only lines that are plain repository paths (letters, digits, . _ / + @ -; no leading - or /, no ..),
+# at most 300 characters, into <out>; prints how many other lines it dropped. Its names reach your
+# terminal and the plan PR, where an escape sequence or "<!--" could act. A path is written as git
+# names it (./scripts/check.sh as scripts/check.sh), so the protected and risky patterns match it.
+plan_files() {
+  : > "$2"
+  LC_ALL=C awk -v out="$2" '{ sub(/\r$/, ""); gsub(/\/\/+/, "/"); while (sub(/\/\.\//, "/")) ; while (sub(/^\.\//, "")) ; } !NF { next }
+    /^[A-Za-z0-9._+@][A-Za-z0-9._\/+@-]*$/ && length($0) <= 300 && $0 !~ /(^|\/)\.\.(\/|$)/ { print > out; next }
+    { odd++ } END { close(out); print odd + 0 }' "$1"
+}
+
+# plan_protected <files list>: the files in the plan's list that the guard refuses outright (guard.sh's
+# PROTECTED and GIT_META), from its plain paths only (plan_files: the names reach your terminal), in
+# any letter case (on macOS .GITHUB/x is .github/x).
+plan_protected() {
+  local ok
+  [ -s "$1" ] || return 0
+  ok="$(mktemp)"; plan_files "$1" "$ok" >/dev/null
+  grep -iE "$PROTECTED|$GIT_META" "$ok" || true
+  rm -f "$ok"
+}
+
+# plan_list <list> <plan folder>: the list's plain paths (plan_files) into the folder as PLAN_LIST,
+# which a plan PR carries; no list leaves the folder's own.
+plan_list() {
+  [ -s "$1" ] || return 0
+  rm -f "$2/$PLAN_LIST"; plan_files "$1" "$2/$PLAN_LIST" >/dev/null
+}
 
 # plan_protected_stop <tid> <protected files> <dir>: the line that ends a run whose plan needs a person.
 plan_protected_stop() {
@@ -55,39 +180,118 @@ plan_protected_stop() {
     "$1" "$(printf '%s\n' "$2" | paste -sd, - | sed 's/,/, /g')" "$3"
 }
 
-# drop_links <dir>: the symlinks in a copy of the agent's plan folder go: read later on this Mac,
-# one would lead to a file outside the plan.
-drop_links() { find "$1" -type l -exec rm -f {} +; }
-
-save_plan() {  # save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout
-  rm -rf "$4"; mkdir -p "$(dirname "$4")"; cp -R "$1/$2" "$4"; drop_links "$4"
-  if [ -s "$3/plan-files" ]; then cp "$3/plan-files" "$4/plan-files"; fi
-  if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$4/summary.md"; fi
+# plain_tree <work> <plan dir>: the agent wrote the plan folder, so before the host copies, reads or
+# writes into it: only plain files and folders stay (a link could aim a later copy or cat at
+# ~/.ssh), no .git in any case (a planted repo or gitfile copied into your checkout would run its
+# hooks or fsmonitor there on your next git command), and the folder must really be inside <work>.
+# Fails when it is not, or when a folder in it (the plan folder too) is one git may take for a
+# repository (repo_shaped: HEAD with refs, objects or commondir), which a plan never needs (it is removed).
+# Then plan_md_only keeps only markdown.
+plain_tree() {
+  local d="$1/$2" real top bad
+  [ -e "$d" ] || [ -L "$d" ] || return 0
+  real="$(cd "$d" 2>/dev/null && pwd -P)" && top="$(cd "$1" && pwd -P)" || real=""
+  # Exactly <work>/<plan dir>: a link on the way (the folder or one above it) could lead elsewhere,
+  # even inside the work tree, where the removals below would act on the repo's own files.
+  [ -n "$real" ] && [ "$real" = "$top/${2%/}" ] || { say "the plan folder $2 leads outside the work tree"; return 1; }
+  # Pre-order (\;): a folder the agent locked (chmod 000) is opened before find goes into it.
+  find "$d" -type d -exec chmod 755 {} \;
+  find "$d" ! -type f ! -type d -exec rm -f {} +
+  find "$d" -mindepth 1 -iname .git -prune -exec rm -rf {} +
+  # A name with a newline would split into other names in every list below (repo_shaped's too).
+  LC_ALL=C find "$d" -mindepth 1 -name "$(printf '*[\001-\037\177]*')" -prune -exec rm -rf {} +
+  [ -z "$(find "$d" -mindepth 1 \( -iname .git -o ! -type f ! -type d \) -print | head -1)" ] \
+    || { say "the plan folder $2 still holds a link or a .git"; return 1; }
+  bad="$(repo_names "$1" "$2" | repo_shaped)"
+  if [ -n "$bad" ]; then
+    printf '%s\n' "$bad" | while IFS= read -r real; do [ -z "$real" ] || rm -rf "${1:?}/$real"; done
+    say "the plan folder $2 held a folder git takes for a repository (HEAD with refs, objects or commondir): $(printf '%s\n' "$bad" | head -1 | term_text)"; return 1
+  fi
+  plan_md_only "$d" "$2"
 }
 
-# plan_out <work> <tid> <plan dir>: move the agent's plan to backlog/plans/<tid> and stage it there.
+# plan_md_only <folder> <name>: a plan is markdown, and it lands in your checkout (and a plan PR),
+# where your own go test ./..., pytest or jest would run a notes_test.go, conftest.py or x.test.js
+# the agent put there. So only plain *.md files stay (any case), never a dotfile or dot-folder, nor an
+# agent's instruction file (CLAUDE.md, AGENTS.md, GEMINI.md, and *.local.md and *.override.md such
+# as CLAUDE.local.md and AGENTS.override.md: your own agent would obey one there), none executable. What goes is named on the terminal and in $PLAN_DROPPED (run.sh: the run folder).
+plan_md_only() {
+  local gone
+  gone="$(cd "$1" && find . -mindepth 1 \( -name '.*' -o ! -type d \( ! -iname '*.md' -o -iname claude.md \
+    -o -iname agents.md -o -iname agent.md -o -iname gemini.md -o -iname '*.local.md' -o -iname '*.override.md' \) \) -prune -print -exec rm -rf {} + | cut -c3- | term_text)"
+  find "$1" -type f -exec chmod 644 {} +
+  plan_defuse "$1"
+  [ -n "$gone" ] || return 0
+  say "the plan folder $2 held files that are not plain markdown, removed (your tests could run them): $(printf '%s\n' "$gone" | head -10 | paste -sd, - | sed 's/,/, /g')"
+  [ -z "${PLAN_DROPPED:-}" ] || printf '%s\n' "$gone" >> "$PLAN_DROPPED"
+}
+
+# save_plan <work> <plan dir> <run> <dest>: the agent's plan, into the checkout, with what planning
+# has cost so far (plan_cost) and its file list (plan-files, its plain paths only), which --approve
+# checks for protected paths (plan_protected).
+save_plan() {
+  local keep
+  plan_dest_ok "$4" || return 1
+  plain_tree "$1" "$2" || return 1
+  keep="$(mktemp -d)"; plan_cost "$4" "$3" "$keep/cost.tsv"
+  rm -rf "$4"; mkdir -p "$(dirname "$4")"; cp -R "$1/$2" "$4"
+  if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$keep/summary.md" && plan_put "$keep/summary.md" "$4/summary.md"; fi
+  if [ -s "$3/plan-files" ]; then plan_files "$3/plan-files" "$keep/plan-files" >/dev/null && plan_put "$keep/plan-files" "$4/plan-files"; fi
+  [ ! -f "$keep/cost.tsv" ] || plan_put "$keep/cost.tsv" "$4/cost.tsv"; rm -rf "$keep"
+}
+
+# plan_cost <saved> <run> [<out>]: the planning sessions' spend (local/lib/spend.sh): <saved>/cost.tsv's
+# sessions (an earlier plan or revision, unless that plan was built) and then <run>'s, into <out>
+# (default <saved>/cost.tsv). A build of the plan starts its own cost.tsv from it (spend_seed).
+plan_cost() {
+  local out="${3:-$1/cost.tsv}" old=()
+  # The earlier spend is read from a copy outside the plan folder, and a link is never read.
+  [ -f "$1/built.md" ] || [ ! -f "$1/cost.tsv" ] || [ -L "$1/cost.tsv" ] || { old=("$(mktemp)"); cp "$1/cost.tsv" "${old[0]}"; }
+  mkdir -p "$(dirname "$out")"
+  [ -z "$(spend_sessions ${old[@]+"${old[@]}"} "$2/cost.tsv")" ] || spend_keep "$out" ${old[@]+"${old[@]}"} "$2/cost.tsv"
+  rm -f ${old[@]+"${old[@]}"}
+}
+
+# plan_ledger <run> <saved>: after each build session of a saved plan, the ticket's spend so far (the
+# plan's, earlier attempts' and this run's) goes back to <saved>/cost.tsv, so a rerun after NOT DONE
+# starts from all of it (spend_seed), not from the plan's alone.
+plan_ledger() {
+  local t
+  [ -f "$1/cost.tsv" ] || return 0
+  mkdir -p "$2" && t="$(mktemp "$2/cost.tsv.XXXXXX")" && cp "$1/cost.tsv" "$t" && chmod 644 "$t" && plan_put "$t" "$2/cost.tsv"
+}
+
+# plan_out <work> <tid> <plan dir>: move the agent's plan to .ticket-to-pr/plans/<tid> and stage it there.
 plan_out() {
+  plan_path_ok "$1" "$PLANS/$2" "$3" || return 1
+  plain_tree "$1" "$3" || return 1
   [ -d "$1/$3" ] || return 0
   git -C "$1" rm -rq --cached --ignore-unmatch -- "$3" >/dev/null
-  rm -rf "${1:?}/$PLANS/$2"; mkdir -p "$1/$PLANS"; mv "$1/$3" "$1/$PLANS/$2"; drop_links "$1/$PLANS/$2"
-  git -C "$1" add -f -- "$PLANS/$2"   # -f: backlog/plans is gitignored for waiting plans
+  rm -rf "${1:?}/$PLANS/$2"; mkdir -p "$1/$PLANS"; mv "$1/$3" "$1/$PLANS/$2"
+  git -C "$1" add -f -- "$PLANS/$2"   # -f: the plans folder is gitignored for waiting plans
 }
 
 # plan_keep <work> <tid> <plan dir>: keep the plan out of the build's commit (a plan PR's copy
 # comes off its branch too).
 plan_keep() { git -C "$1" rm -rq --cached --ignore-unmatch -- "$3" "$PLANS/$2" >/dev/null; }
 
-# plan_built <work> <plan dir> <dest> <where>: the plan as built, into the checkout's
-# backlog/plans/<id> (gitignored), keeping your feedback and the summary, with built.md naming
-# where the code went, so the plan no longer counts as waiting.
+# plan_built <work> <plan dir> <dest> <where> [<cost.tsv>]: the plan as built, into the checkout's
+# .ticket-to-pr/plans/<id> (gitignored), keeping your feedback and the summary, with built.md naming
+# where the code went, so the plan no longer counts as waiting; cost.tsv: the ticket's spend.
 plan_built() {
-  local tmp f; tmp="$(mktemp -d)"
-  # The build agent had the plan folder: take it only while no symlink leads it out of the work tree.
-  if [ "$(cd "$1/$2" 2>/dev/null && pwd -P)" = "$(cd "$1" && pwd -P)/$2" ]; then cp -R "$1/$2" "$tmp/plan"; drop_links "$tmp/plan"
-  else say "the plan folder $2 leads out of the work tree: not kept"; mkdir "$tmp/plan"; fi
-  for f in "$3"/feedback*.md "$3/summary.md"; do [ ! -f "$f" ] || [ -L "$f" ] || cp "$f" "$tmp/plan/"; done
+  local tmp f
+  plan_dest_ok "$3" || { say "the built plan was not saved in $3"; return 0; }
+  tmp="$(mktemp -d)"
+  # A plan folder plain_tree refuses (it leads out of the work tree, or holds a repository) is not
+  # kept, but the checkout still records where the code went, so the plan no longer waits.
+  if plain_tree "$1" "$2"; then
+    if [ -d "$1/$2" ]; then cp -R "$1/$2" "$tmp/plan"; else mkdir "$tmp/plan"; fi
+  else say "the plan folder $2 was not kept (above); $3 records the build only"; mkdir "$tmp/plan"; fi
+  for f in "$3"/feedback*.md "$3/summary.md" "${5:-}"; do
+    [ ! -f "$f" ] || [ -L "$f" ] || { rm -rf "$tmp/plan/${f##*/}"; cp "$f" "$tmp/plan/"; }
+  done
+  rm -rf "$tmp/plan/built.md"; printf 'Built: %s\n' "$4" > "$tmp/plan/built.md"
   rm -rf "$3"; mkdir -p "$(dirname "$3")"; mv "$tmp/plan" "$3"; rmdir "$tmp"
-  printf 'Built: %s\n' "$4" > "$3/built.md"
 }
 
 plan_note() {  # plan_note <plan pr> <reviewed>: the build PR's line about its plan
@@ -98,6 +302,7 @@ plan_note() {  # plan_note <plan pr> <reviewed>: the build PR's line about its p
 
 # plan_in <work> <tid> <plan dir>: a plan PR's plan back where the agent reads it.
 plan_in() {
+  plan_path_ok "$1" "$PLANS/$2" "$3" || return 1
   [ -d "$1/$PLANS/$2" ] || return 0
   mkdir -p "$(dirname "$1/$3")"; rm -rf "${1:?}/$3"; mv "$1/$PLANS/$2" "$1/$3"
 }
@@ -111,7 +316,7 @@ plan_next() {
     dir="${1#"$2"/}/"; me="ticket-to-pr"
     t="$3"; [ "$(find_ticket "$2" "$4" 2>/dev/null)" != "$3" ] || t="$4"
   fi
-  [ ! -s "$1/summary.md" ] || { echo; cat "$1/summary.md"; } >&2
+  [ ! -s "$1/summary.md" ] || { echo; term_text < "$1/summary.md"; } >&2
   cat >&2 <<EOF
 
 Read and edit the plan: $dir
@@ -141,28 +346,56 @@ build_with_plan() {  # build_with_plan <plan dir>: added to the build prompt whe
 # plan_only <work> <base> <plan dir>: the planning session changed nothing outside the plan.
 plan_only() {
   local bad
-  bad="$(git -C "$1" add -A && git -C "$1" diff --cached --name-only "$2" | grep -v "^$3/" || true)"
+  plain_tree "$1" "$3" || return 1
+  # Before git reads the tree: an attribute the agent wrote could run a filter from your git config.
+  bad="$(attrs_changed "$1" "$2" "$3")"
+  [ -z "$bad" ] || { say "the planning session changed files outside $3: $(printf '%s\n' "$bad" | head -3 | paste -sd, - | term_text)"; return 1; }
+  # A failed add must fail the step: an empty list would read as "nothing outside the plan".
+  if ! bad="$(git -C "$1" add -A 2>&1)" || ! bad="$(git -C "$1" diff --cached --name-only "$2")"; then
+    git -C "$1" reset -q 2>/dev/null
+    say "the planning session left the work tree so that git cannot stage it: $(printf '%s\n' "$bad" | tail -1 | term_text)"; return 1
+  fi
+  bad="$(printf '%s\n' "$bad" | grep -v "^$3/" | grep . || true)"
   git -C "$1" reset -q
-  [ -z "$bad" ] || { say "the planning session changed files outside $3: $bad"; return 1; }
+  [ -z "$bad" ] || { say "the planning session changed files outside $3: $(printf '%s' "$bad" | term_text)"; return 1; }
   [ -n "$(find "$1/$3" -name '*structure-outline*.md' 2>/dev/null)" ] || { say "the planning session wrote no outline in $3"; return 1; }
 }
 
 # The open plan PR for a branch in this repo (never a fork's), as
 # "number<TAB>url<TAB>approved(0|1)<TAB>built(0|1)", or nothing. A plan PR's title starts with
-# "Plan: " until its code is pushed; then it is built.
+# "Plan: " until its code is pushed; then it is built. Approved: the label is on, and whoever added
+# it last can write to the repo (anyone who can triage could add it).
 plan_pr() {  # plan_pr <work> <branch>
-  (cd "$1" && gh pr list --head "$2" --state open --json number,url,labels,title,isCrossRepository \
+  local row n url lab built repo who
+  row="$(cd "$1" && gh pr list --head "$2" --state open --json number,url,labels,title,isCrossRepository \
      --jq "[.[] | select(.isCrossRepository | not)][0] | select(.) | [.number, .url,
            ([.labels[].name] | index(\"$PLAN_LABEL\") != null | if . then 1 else 0 end),
-           (.title | startswith(\"Plan: \") | if . then 0 else 1 end)] | @tsv")
+           (.title | startswith(\"Plan: \") | if . then 0 else 1 end)] | @tsv")" || return 1
+  [ -n "$row" ] || return 0
+  IFS=$'\t' read -r n url lab built <<< "$row"
+  if [ "$lab" = 1 ]; then
+    repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)"
+    who="$(gh api --paginate "repos/$repo/issues/$n/events" \
+      --jq ".[] | select(.event == \"labeled\" and .label.name == \"$PLAN_LABEL\") | .actor.login" 2>/dev/null | tail -1)"
+    if [ -z "$who" ] || [ -z "$(plan_writers "$repo" "$who")" ]; then
+      lab=0; say "the $PLAN_LABEL label on $url was added by ${who:-someone unknown}, who cannot write to the repo: not counted"
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$n" "$url" "$lab" "$built"
 }
 
-# plan_seen <work> <pr>: when the runner last read the PR's comments (its "seen" marker), or 1970.
+# plan_seen <work> <pr>: when the runner last read the PR's comments (its "seen" marker, in a
+# comment by someone who can write to the repo: anyone else's could skip comments), or 1970.
 plan_seen() {
-  local repo; repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)"
-  gh api --paginate "repos/$repo/issues/$2/comments" \
-    --jq '.[] | .body | capture("<!-- ticket-to-pr seen=(?<t>[0-9TZ:-]+) -->")? | .t' 2>/dev/null \
-    | sort | tail -1 | grep . || echo 1970-01-01T00:00:00Z
+  local repo all writers="" u t
+  repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)"
+  all="$(gh api --paginate "repos/$repo/issues/$2/comments" \
+    --jq '.[] | {u: .user.login, t: (.body | capture("<!-- ticket-to-pr seen=(?<t>[0-9TZ:-]+) -->")? | .t)} | "\(.u)\t\(.t)"' 2>/dev/null)"
+  # shellcheck disable=SC2046  # one login per word
+  [ -z "$all" ] || writers="$(plan_writers "$repo" $(printf '%s\n' "$all" | cut -f1 | sort -u))"
+  printf '%s\n' "$all" | while IFS=$'\t' read -r u t; do
+    [ -z "$u" ] || ! printf '%s\n' "$writers" | grep -qxF -- "$u" || printf '%s\n' "$t"
+  done | sort | tail -1 | grep . || echo 1970-01-01T00:00:00Z
 }
 
 now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -207,6 +440,7 @@ ensure_plan_label() {  # ensure_plan_label <work>
 plan_parts() {  # plan_parts <parts dir> <ticket> <in_repo> <tid> <summary> <agent> <risky>: see prbody.sh
   local d="$1" ticket="$2" in_repo="$3" tid="$4" summary="$5" agent="$6" risky="$7"
   mkdir -p "$d"
+  pr_draft_note > "$d/lead"
   if [ -n "$in_repo" ]; then echo "Plan for \`$in_repo\` · agent: $agent"
   else echo "Plan for a ticket not in the repo · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi > "$d/ticket"
   {
@@ -218,5 +452,10 @@ plan_parts() {  # plan_parts <parts dir> <ticket> <in_repo> <tid> <summary> <age
     echo "- To build it: add the \`$PLAN_LABEL\` label, then run the ticket again. The code lands on this PR."
   } > "$d/summary"
   closes "$ticket" > "$d/closes"
-  [ -z "$risky" ] || echo "Needs review because: $(echo "$risky" | paste -sd, - | sed 's/,/, /g')." > "$d/note"
+  {
+    # Paths the agent listed: each as inline code (code_list, prbody.sh), so none is HTML or a mention.
+    [ -z "$risky" ] || echo "Needs review because: $(printf '%s\n' "$risky" | code_list words)."
+    [ ! -s "${PLAN_DROPPED:-}" ] || echo "Removed from the plan folder, as not plain markdown: $(head -10 "$PLAN_DROPPED" | code_list)."
+  } > "$d/note"
+  [ -s "$d/note" ] || rm -f "$d/note"
 }

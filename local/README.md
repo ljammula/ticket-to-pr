@@ -13,6 +13,10 @@ brew install colima docker docker-compose jq gh
 colima start ticket-to-pr --cpu 4 --memory 4 --disk 60   # run.sh restarts this VM after a reboot
 ```
 
+Homebrew's `docker-compose` is a CLI plugin: if `docker compose version` fails, add
+`"cliPluginsExtraDirs": ["$(brew --prefix)/lib/docker/cli-plugins"]` to `~/.docker/config.json` (doctor checks it).
+Sign in with `gh auth login` unless you only run `--no-pr`; a run checks both at the start.
+
 **Behind a TLS-inspecting proxy** (Zscaler, Netskope) the image build fails with `curl: (60) SSL certificate
 problem`. Put the proxy's root certificate (PEM, ending `.crt`) in `~/.cache/ticket-to-pr/ca/`; the next run
 rebuilds the image to trust it, with TLS checks on. For Zscaler the first run finds its root in the keychain and
@@ -33,7 +37,7 @@ Copilot a token (`ghu_...`) that can use Copilot and nothing else: it cannot rea
 create anything. It is not a personal access token, and Copilot still signs in normally, so your org's
 Copilot policies apply. Takes about five minutes, once per Mac.
 
-**1. Register the app** (do not install it anywhere afterwards).
+**1. Register the app** (do not install it anywhere afterwards). The runner refuses a token from an app installed on any account or organization, and any Copilot token GitHub lets read your SSH keys: either could act on your repos from the box.
 
 | Whose app | Open | Who can |
 |---|---|---|
@@ -87,6 +91,14 @@ remove it: `security delete-generic-password -s ticket-to-pr -a COPILOT_GITHUB_T
 - For your security team: a GitHub App user token from an app with no permissions, no installation
   and an 8-hour expiry; the runner refuses it if it can see any private repo.
 - Local runner only. On Actions use a fine-grained token ([INSTALL.md](../INSTALL.md)).
+- What enters the box: only the 8-hour token, as `COPILOT_GITHUB_TOKEN`, as with a fine-grained token.
+  The refresh token and client id stay in the keychain; the renewal and the device flow
+  (`github.com/login/...`) run on this Mac. The box's network lock lets the agent reach only
+  `api.githubcopilot.com`, `*.githubcopilot.com` and `api.github.com` (`AGENT_HOSTS` in `agents/copilot.sh`),
+  the same hosts as a token: never `github.com`.
+- macOS only: the sign-in keeps its tokens in the keychain (`login` refuses elsewhere). On Linux use a
+  fine-grained token with only **Copilot Requests** as `COPILOT_GITHUB_TOKEN` (steps: top of `agents/copilot.sh`);
+  `doctor` names only that way there.
 
 | You see | Do |
 |---|---|
@@ -101,52 +113,109 @@ remove it: `security delete-generic-password -s ticket-to-pr -a COPILOT_GITHUB_T
 ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, default model
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
 ticket-to-pr --gate-only                 # just the gate
-ticket-to-pr prune --days 30 [--check]   # remove run folders older than 30 days
-ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App, not a token (below)
+ticket-to-pr clean --older-than 14d      # remove run folders not changed for 14 days (the default; 0d: all), and Docker leftovers of ended runs
+ticket-to-pr prune --days 30 [--check]   # run folders only, older than 30 days, naming each (--check: only list them)
+ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App, not a token (above)
 ```
 
-A ticket is its id or its file: markdown with `status: ready`. `ticket-to-pr doctor` checks the Mac and the repo
+A ticket is its id or its file: markdown with `status: ready`. A run needs `jq`, and `gh` (signed in) unless
+`--no-pr`: it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo
 and changes nothing, except renewing a Copilot app sign-in that has expired. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
 
 | Option | What it does |
 |---|---|
-| `--agent claude\|codex\|copilot` | Default `TP_AGENT`, else `claude`. Add one: [agents/README.md](agents/README.md). |
+| `--agent claude\|codex\|copilot\|opencode\|external` | Default `TP_AGENT`, else `claude`. `opencode` drives a model you serve yourself; `external`, an agent outside the box (see below). Add one: [agents/README.md](agents/README.md). |
 | `--model <name>` | Default `TP_MODEL`, else the agent's own. A name the agent does not offer fails the ticket. |
 | `--no-pr` | Stop after the commit; no push. |
+| `--no-base-gate` | Skip the base gate (below; or `TP_BASE_GATE=off`): for a ticket that makes a red default branch pass. A `TP-NOTE` line and a note in each PR's warnings say so; each ticket's own gate still runs. |
+| `TP_PR_READY=1` | Open PRs ready for review rather than as drafts (see [CI and drafts](#ci-and-drafts)). |
 | `--approve` | Build a plan you reviewed. |
 | `--plan-pr` | Put the plan in a draft PR for a coworker. |
 | `--rebuild` | Rebuild the container image, after a kit update. |
 | `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
 | `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
-| `--gate-only` | Run the gate on the working tree as it is, with the repo's services. Separate from the base gate below. |
+| `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. Separate from the base gate below. |
 
 A run works on the default branch as origin has it, not your checkout; its logs and clone stay in
-`~/.cache/ticket-to-pr/runs/`. Each ticket ends with one line:
+`~/.cache/ticket-to-pr/runs/`. The clone holds that branch's history and the tags in it (for a repo that versions
+from git tags) only: no other branch or tag, stash or commit a reset dropped from your checkout reaches the box.
+`--gate-only` builds its checkout the same way, from your checkout's `HEAD`, so it proves what tickets will see. Each ticket ends with one line:
 
 ```text
 PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto)
-DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42
+DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42 (a draft: read it, then mark it ready with gh pr ready 42 or its Ready for review button)
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
+NOT DONE T-001 after 9 min: the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory ...
+NO CHANGE T-001 after 2 min: the agent changed no file, so there is no PR. Its summary (perhaps the answer to a question):
 ```
 
+A ticket that is really a question ends in `NO CHANGE`, with the agent's summary printed under it. When the
+guard refuses a change or the gate fails it, the agent gets the reasons (the guard's, or the end of the gate's
+log) and one more attempt. A gate that ran past `TP_GATE_TIMEOUT` (124), had a process killed for memory (the
+box's own count, whatever the exit code) or hit a host the network lock refused is not the agent's to fix: the
+run stops there, names the cause, and spends no second attempt. A host your own `TP_UPSTREAM_PROXY` refused
+(the lock allowed it) is named apart, as your proxy's refusal: `allow-hosts` will not help there. A refused host does not excuse a failure the
+gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
+is the change's. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
+`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. It also records model spend where the agent's CLI reports it (`cost_usd`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_sessions` as "k of n" sessions reported, else `not reported`); `cost.tsv` holds one row per agent session (plan, build attempts) and the PR's details section has one "Model spend" line. A plan you reviewed was made in an earlier run: its sessions (and its revisions') are kept in the plan folder's `cost.tsv` and start the build's, marked `saved:`, so the ticket's figures cover its planning; each build session of that plan is added there too, so a build that ends `NOT DONE` and is run again still counts every attempt; the run's last line counts only the sessions it ran. A session with no figures says why: stopped at its time limit or killed before the CLI printed them (`ended`), a CLI that printed none (`no`), or an agent whose plug-in reads none, such as `external` (`none`: not recorded). It is bookkeeping only: there is no spend limit, and the box writes the figures, so treat them as the agent's own report. Ctrl-C, a closed terminal or `kill` stops a
+run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is removed from the
+box's home (nothing the box wrote is ever copied back to this Mac: if Codex refreshed its sign-in inside the
+box, the run says so, and `codex login` signs this Mac in again), and the work folder stays. A nested `.git` the
+box left in the work folder (where your `git status` would run its config) is removed after each box, even from a
+folder it made read-only; if one cannot be removed, the ticket stops, nothing is pushed, and the work folder goes.
+So does a folder git may take for a repository with no `.git` at all (`HEAD` with `refs`, `objects`,
+`commondir` or `gitdir` beside it, any case: `commondir` names another folder holding the rest), unless
+it is the repo's own, unchanged; a plan folder holding one is not copied to `.ticket-to-pr/plans/`.
+
+**What the gate judges.** Each gate run, and red on base, gets a fresh checkout of exactly the tree the PR will
+commit (HEAD at the base commit, so lint judges only the change; the index holds the change, as if staged, so a
+repo check that lists files with `git ls-files` sees the files it adds), a fresh home and a fresh cache volume. Files
+git ignores in the agent's folder (a `.venv`, a module under an ignored `build/`) never reach the gate, and a
+nested git repo the agent adds loses its `.git` before this Mac's git looks: its files are plain files of the
+change, guarded and gated like any other (a submodule's folder stays as the base has it). Of a local kit, only the gate's
+files (`scripts/`, `.golangci.*`) are added, never the agent's (`AGENTS.md`, skills, `backlog/`, the standards),
+so a repo-wide check such as `prettier --check` judges the repo and the change; `--gate-only` judges the repo
+as it is the same way. The services from `compose.yml` start fresh (`down -v`, then up) for each box that uses
+them, the agent's, each gate attempt's and red on base's, so no database state an earlier box left can pass a
+gate; none runs between boxes. Their files (a bind such as `../db:/seed`) come from a fresh copy of the default
+branch's tree, never the agent's folder.
+
 **Base gate.** Before the first ticket, the runner runs the gate in the box on the commit tickets start
-from (origin's default branch), with the repo's services. If it fails, no agent starts: one line says the
+from (origin's default branch), as `--gate-only` runs it (a fresh checkout,
+the network lock's gate list, the repo's services, the kit's gate). If it fails, no agent starts: one line says the
 gate fails on the base, not because of a ticket, names the log, and the run exits 1. That points at the base
 or the box (an image change, a dependency). A pass is remembered in `~/.cache/ticket-to-pr/base-gate/` for
-that commit, image and gate file, so the next run on the same ones skips it; a failure is not remembered.
+that commit, image, network lock (the registries, the repo's and your `allow-hosts`, `TP_UPSTREAM_PROXY`), box
+settings (`TP_BOX_MEMORY` or `.ticket-to-pr/memory`, `TP_GATE_TIMEOUT`, `TP_GATE_CACHE`, `GOPRIVATE`) and gate
+files (`scripts/`, `.golangci.*`, a local kit's included, `compose.yml`, `allow-hosts`), so the next run on the
+same ones skips it; a failure is not remembered. On a red default branch, the ticket that fixes it runs with
+`--no-base-gate` (or `TP_BASE_GATE=off`): the run prints a `TP-NOTE: base gate skipped` line and each PR's
+warnings say so.
 
 **Local or committed kit.** A local kit (default with `--local`) is the repo's ignored `.ticket-to-pr/kit/`.
 Each run copies it into its clone and commits none of it: the kit's `AGENTS.md` goes after the repo's own, and
-`compose.yml`, `env` and `plan-paths` come from your checkout unless the default branch tracks them. Tracked files are put back before the guard reads the
-change, and the gate is copied in fresh before it runs, so the agent cannot weaken it. A committed kit
+`compose.yml`, `env`, `plan-paths` and `allow-hosts` come from your checkout unless the default branch tracks them. Tracked files are put back before the guard reads the
+change (a kit folder the agent swapped for a link stops the run, nothing followed), and the gate is copied in fresh before it runs, so the agent cannot weaken it. A committed kit
 (`--commit`, or Actions) is read from the default branch; if it is not merged there, the run stops before any
 agent starts and names the missing files. There, a ticket merged in `backlog/` is set to `in-review` by its PR.
 
-**PR bodies.** If the default branch has a PR template (`.github/`, the root or `docs/`), the body uses it with
-its HTML comments dropped and no checkbox ticked: the agent's summary (at most 8 lines) under the heading about
+**PR bodies.** The runner's facts come first: warnings (red on base, what the guard let through, each
+`TP-NOTE:` line the stack's gate printed), the diffs of the files the guard asks a reviewer to read (test data,
+golden files, test setup, dev-tool files that run commands on your machine when you open or check out the branch:
+`.vscode/`, `.idea/`, `.devcontainer/`, `.husky/`, `.mvn/`, `.envrc`, `.pre-commit-config.yaml`, `mise.toml`,
+`.tool-versions`, `.npmrc`, `.yarnrc*`, `.cargo/config*`, `.gitpod.yml`; coding-agent settings and instructions that
+an agent run in the branch obeys: `.mcp.json`, a nested `AGENTS.md`, `CLAUDE.md` or `.claude/`, `GEMINI.md`, `.cursor/`,
+`.cursorrules`, `opencode.json`, `.opencode/`, `.gemini/`, `.codex/`, `.zed/` (a top-level `.claude/`, `AGENTS.md` or
+`CLAUDE.md` stays refused); Go code outside the tests that imports `testing`;
+collapsed and cut to size), then the gate's result and the hosts the network lock let through and
+refused, by name. The agent's summary follows as quoted text in a code block, so nothing in it (an HTML comment,
+`Fixes #N`, an @mention) can hide the rest or act; the gate log's end is shown the same way. If the default
+branch has a PR template (`.github/`, the root or `docs/`), the body uses it with
+its HTML comments dropped and no checkbox ticked, after the runner's facts: the agent's summary under the heading about
 a summary or description, the ticket and `Closes #N` under the issue or context, the gate's result and the
 ticket's outcome under testing or verification, the rest in a `## ticket-to-pr` section. With no template the
-body is the runner's own layout.
+body is the runner's own layout. Complexity is not measured here (its tools are fetched when it runs, and the
+box has no network then); the Actions workflow measures it.
 
 ### Tests that need keys
 
@@ -159,7 +228,9 @@ security add-generic-password -s ticket-to-pr -a <NAME> -w   # save each key onc
 
 It runs `scripts/check-live.sh` on the PR's code with the keys named in `.ticket-to-pr/secrets`, and posts the
 result to the PR. Use test keys with a spending cap: the PR's code runs with them. Its own cache volume
-(`tp-live-cache-<repo>-<hash>`) keeps the agent from leaving code that later runs with keys.
+(`tp-live-cache-<repo>-<hash>`) keeps the agent from leaving code that later runs with keys. This box holds the keys on an open network
+(no egress lock), so it gets a copy of the repo with only the PR's history and the default branch's: never your
+other branches, stash or tags the PR does not hold.
 
 ## Plan before code
 
@@ -167,7 +238,7 @@ Every ticket gets a plan first, unless it says `plan: skip`. The agent writes on
 discussion with open questions, an outline of testable phases.
 
 ```text
-ticket --> plan --> waits in backlog/plans/<id>/   (your checkout, gitignored; edit it freely)
+ticket --> plan --> waits in .ticket-to-pr/plans/<id>/   (your checkout, gitignored; edit it freely)
                     |
    +----------------+--------------------+-----------------------------------+
    | --approve      | feedback.md        | --plan-pr: draft PR for a coworker
@@ -176,11 +247,25 @@ ticket --> plan --> waits in backlog/plans/<id>/   (your checkout, gitignored; e
    v                                                                       |
  build <-------------------------------------------------------------------+
    v
- guard --> gate --> PR (code only); backlog/plans/<id>/built.md names it
+ guard --> gate --> draft PR (code only); .ticket-to-pr/plans/<id>/built.md names it
 ```
 
 `--approve` builds your edited plan and any `feedback.md`; the PR says the plan was reviewed. After a build the
 folder holds the plan, your feedback and `built.md`; running the ticket again plans it afresh.
+A plan folder holds only plain `*.md` files: before it reaches your checkout or a plan PR, the runner removes
+anything else the agent left there (a `conftest.py` or `notes_test.go` that your own tests would run, dotfiles, an
+agent instruction file such as `CLAUDE.md` or `CLAUDE.local.md`) and says what it removed. The folder is a dot folder
+that `go test ./...` and pytest's default `norecursedirs` skip. A pytest config that sets its own `norecursedirs`
+drops that default, so every saved plan's doctest prompts (`>>>`, and `...` at a line's start) carry a zero-width
+space: they read the same, and `--doctest-glob='*.md'` finds nothing to run in them. Fenced code is left as it is,
+so with `--markdown-docs` keep `.*` in `norecursedirs`. Jest and Vitest do look in dot folders, but only at test
+files, never markdown. A plan still waiting in `backlog/plans/<id>/`, where plans waited before, moves there on the
+next run. A repo whose ignore rules miss `.ticket-to-pr/plans/` (one onboarded before plans moved there) gets that
+line in its own `.git/info/exclude`, never in a tracked file, and the run says so. If `.ticket-to-pr`,
+`.ticket-to-pr/plans`, `backlog/plans` or a plan's own folder is a link (a repo can commit one), the run stops before
+anything is written or deleted there: through a link, the plan's writes and its clean-up would reach outside the repo.
+The file list the planning agent writes (which paths its plan touches) keeps only plain repository paths: a line
+with anything else (an escape sequence, `<!--`, a space, `..`) is dropped and the plan waits for your review.
 
 | `plan:` in the ticket | What happens |
 |---|---|
@@ -190,21 +275,75 @@ folder holds the plan, your feedback and `built.md`; running the ticket again pl
 
 `plan-paths`: one glob per line (`migrations/*`, `*.proto`); `*` also matches `/`.
 
-Whatever the mode, a plan whose file list names a protected path (see `local/lib/guard.sh`) is not built, and `--approve` does not build it either: the run ends `NOT DONE`, exit 1, with the plan saved in `backlog/plans/<id>/`. A person makes that change.
+Whatever the mode, a plan whose file list names a protected path (see `local/lib/guard.sh`) is not built, and `--approve` does not build it either: the run ends `NOT DONE`, exit 1, with the plan (and its file list, `plan-files`) saved in `.ticket-to-pr/plans/<id>/`. A person makes that change. A plan PR is checked the same way, from the file list it carries: after `plan-approved`, before its build; before a revision is pushed; and before `--plan-pr` of a saved plan.
 
 On a plan PR, rerun the ticket (without `--plan-pr`):
 
 | On the draft PR | The next run |
 |---|---|
-| New comments | Revises the plan, pushes it, comments. |
-| Label `plan-approved` | Builds on the same branch, takes the plan files off it (the merge brings only code), counts the comments as decisions, marks the PR ready. |
+| New comments (from people who can write to the repo) | Revises the plan, pushes it, comments. |
+| Label `plan-approved`, added last by someone who can write to the repo | Builds on the same branch, takes the plan files off it (the merge brings only code), counts the comments as decisions. The PR stays a draft for a person to mark ready (`TP_PR_READY=1`: the run marks it); one someone already marked ready goes back to a draft before the code is pushed, and the run says so. |
 | Nothing new | Says the plan is waiting, stops. |
 | Code already there | Says so, stops. Merge or close the PR first. |
 
-Only comments from people with write access reach the agent. Private repos on GitHub Free have no draft PRs: the
-plan PR is then a normal PR. A PR that changes a risky path without a reviewed plan opens with a warning to read
+Only comments from people with write access reach the agent. Private repos on GitHub Free have no draft PRs: there
+the run stops at the PR and says so; `TP_PR_READY=1` opens ready PRs instead. A PR that changes a risky path without a reviewed plan opens with a warning to read
 the code. Copilot's free plan has about 50 premium requests a month and planning doubles them per ticket: use
 `plan: skip` on small tickets.
+
+## CI and drafts
+
+Every PR the runner opens (a build's and a plan's) is a draft, and its first line says a person marks it ready
+for review after reading the change; the run never marks it ready. The Actions path does the same (the repo
+variable `TP_PR_READY` set to `1` opens ready PRs there). The point is the repo's own CI: a `pull_request` job
+on a same-repo branch runs the agent's code on GitHub's open network, with the repo's secrets when the job has
+them (`secrets: inherit`, an API key in `env:`), before anyone has read it. A draft holds back only the jobs
+that check for drafts: GitHub runs every other `pull_request` job on a draft as on any PR. Make such jobs skip
+drafts:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+jobs:
+  test:
+    if: github.event.pull_request.draft == false
+```
+
+The kit's own workflows (`ci.yml`'s gate, `claude-review.yml`) already do. A `pull_request_target` job that
+checks out the PR's head is worse: it runs the change with the repo's secrets and a token that can write, so it
+needs the same check. A `workflow_run` job that checks out the run's head (`github.event.workflow_run.head_sha`)
+runs the change after CI on the draft, with the repo's secrets, and no draft check holds it (the event carries no
+PR): filter it with `branches-ignore: ['ticket/**']` under `workflow_run:`. Without `ready_for_review` in the
+types, marking the PR ready runs nothing, and a required check that `if:` skipped reads as passed. A job with no
+secrets that you are happy to run on any change (a linter, a secret scan) can stay as it is; doctor still names
+one with a `run:` step, or one that checks out the change and hands it to a third-party action (anything but
+`actions/checkout`, `setup-*` actions (except `setup-python` with `pip-install`), `cache`, `upload-artifact`, `download-artifact` and the kit's trufflehog). `TP_PR_READY=1` opens PRs ready, as
+before: only for a repo whose CI holds no secrets and runs nothing on the open network.
+
+A draft holds back nothing that runs on a push. The run pushes a branch (`ticket/<slug>-<agent>-<stamp>`, and
+`ticket/<slug>-plan` for a plan PR) before it opens the PR, so a workflow `on: push` with no branch filter (or
+`on: create`, which runs when the branch is made) runs the agent's code on that branch, with whatever secrets
+the job has, draft or not. Filter such jobs to the branches people push:
+
+```yaml
+on:
+  push:
+    branches: [main]        # or: branches-ignore: ['ticket/**']
+```
+
+The kit's `ci.yml` runs on a push to `main` only. `ticket-to-pr doctor` and `--gate-only` name the workflows on
+the default branch that a ticket's push or draft PR runs, job by job: a `pull_request` job with secrets or a
+`run:` step, a local action or a called workflow, and a `pull_request_target` job that checks out the PR's head,
+whose `if:` does not mention `draft` (nor `needs:` a job whose does); a `workflow_run` job that checks out the
+run's head, unless the branch filter leaves out `ticket/**`; a draft check without `ready_for_review` in the
+types; and a file it cannot read (a flow mapping, an anchor). The reading is loose (any `if:` that mentions
+`draft` counts as checking): read a warned file, and one that passes, by hand. Comment-triggered jobs need the
+same care: the kit's `claude.yml` (an
+`@claude` comment asks Claude to push a fix) runs only on a PR that is ready for review, and never on a comment the
+runner posted (they start with `<!-- ticket-to-pr`). The runner's comments and PR bodies quote the agent's words
+with each `@`, `#N` and `://` broken by a zero-width space, so they read the same but trigger no mention, issue
+link or workflow that searches a comment for `@claude`.
 
 ## What the agent can reach
 
@@ -215,15 +354,82 @@ no sign-in either.
   inside the container                 cannot reach
 +-------------------------------+
 | the ticket's clone            |      your keys, /Users, host environment
-| a throwaway .git              |      the clone's real .git
+| a throwaway .git (no tokens)  |      the clone's git directory
 | the agent's own sign-in       |      the docker socket
 | services from compose.yml     |      Go and Git credentials
 +---------------+---------------+
-                | network: the agent's API and package registries,
-                v          and anything listening on your Mac
+                | network: an internal Docker network; the only way out is
+                v          the egress proxy, which allows a short list of hosts
 ```
 
-Keys reach a container only through `live.sh`, after you read the diff.
+Keys reach a container only through `live.sh`, after you read the diff. The clone's git directory is kept in the
+run folder, outside the work folder the box and the repo's services see; the work folder holds only a gitfile,
+which the runner writes again after each box (removing any `.git` the box made deeper in the folder, such as
+a nested repo at a submodule's path), and the host's git runs with hooks, `core.fsmonitor`, the untracked
+cache and submodule status off, and uses a bare repository only when named (`safe.bareRepository=explicit`).
+Set that in your own git too: `git config --global safe.bareRepository explicit` (INSTALL.md). A remote URL's `user:token@` never reaches the box's copy.
+
+### The network lock
+
+Each run makes an internal Docker network (`tp-int-<run>`, no route out, no outside DNS, and no address of this
+machine on it: no gateway) and one proxy container on it and on the normal network (`local/egress/egress.py`,
+about 200 lines of Python). Every box gets `HTTPS_PROXY=http://egress:3128`; nothing else leaves. The repo's
+services from `compose.yml` are moved onto the internal network and off every other one, so a database that can
+run programs cannot get out either; a service with `network_mode: host` stops the run. Services must use published images (no `build:`), may bind only folders inside the repo that hold no `.git`, and get no named or external volumes, extra capabilities or host entries: see README.md, Services.
+
+| Phase | Allowed hosts (port 443 only) |
+|---|---|
+| agent | package registries, `.ticket-to-pr/allow-hosts`, the agent's own API (`AGENT_HOSTS` in its file) |
+| gate | package registries, `.ticket-to-pr/allow-hosts` |
+
+Both phases, and eval scoring's gate, also get your own `$TP_HOME/allow-hosts`, its private `host:port` entries
+included.
+
+The proxy refuses IP literals, odd names and private addresses, and logs every connection to
+`<run>/egress/log.jsonl`; the PR body sums it up. `.ticket-to-pr/allow-hosts` is read from the default branch
+(with a local kit, from your checkout), never from the agent's change: one public host per line, `.example.com` for its subdomains. A `host:port` entry
+lets the box reach a private host (a model server on your LAN or this Mac, such as `host.docker.internal:8080`),
+the only case where a private address or plain HTTP is allowed, so it counts only in your own
+`~/.cache/ticket-to-pr/allow-hosts` (`$TP_HOME/allow-hosts`, same format, both phases); the repo's file may not
+add one, and the run says so when it drops one. `ticket-to-pr doctor` lists each phase's hosts. Behind a
+corporate proxy, set `TP_UPSTREAM_PROXY=host:port`; a listed host that proxy refuses is logged as `upstream
+refused` and the box gets `502 Upstream Proxy Refused`, never counted as the lock's refusal. Prove it on your machine: `bash tests/egress-live.sh` (escape and
+reach checks, this machine's listening ports, the real host behind Docker Desktop or Colima and a compose service
+included; its last line must start `0 failed`, and probes that don't exist on this machine are listed as n/a). `TP_EGRESS=off` brings
+back the old open network, and the PR says so. With `--agent external` the agent works outside the box, so only
+the gates are locked, and the PR says that.
+
+What the lock does not stop: the agent's own sign-in (its token or `auth.json`) is in the agent box, so code the
+agent runs there (its tests, a package's install hooks) could send it, or the code, out through an allowed host
+that accepts uploads: a package registry (npm, PyPI, `storage.googleapis.com` are multi-tenant), `api.github.com`
+for Copilot, or the model API itself. The lock narrows where it can go and logs every host; it does not make that
+impossible. The fix is a proxy that adds the credential on the way out, so the box never holds it (planned).
+Until then the review and the log are the check, and each agent's sign-in should be the narrowest it offers.
+One leak the runner does stop: before it commits and before it pushes, it looks for the agent's own credentials
+(what its plug-in's `agent_secrets` prints, and any value of 12 characters or more passed into the box under a
+name ending `_KEY`, `_TOKEN` or `_SECRET`) in the change's diff, the agent's summary and the PR body. A match
+stops the ticket (`result` `fail:secret`, no retry, nothing pushed) and tells you to revoke that credential; the
+value is never printed or logged. It matches the literal value only: an encoded (base64, hex, URL-escaped),
+split or otherwise transformed copy passes, so it catches mistakes, not an agent that hides one.
+
+### Red on base
+
+After the gate passes, the change's test files run against the base commit. They should fail there: a test that
+passes without the change does not test it. The result is one of:
+
+- `red`: a changed test ran and failed (a Go test-level failure, a pytest failure in the JUnit report);
+- `red (new API)`: it fails to build or import only because of a name that the change's code adds (in JS also "is not a function", a missing export, or a relative module the change adds);
+- `green`: it passes without the change. `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
+  top; `block` fails the ticket instead; `off` skips the step, and the PR says so at the top;
+- `unknown (why)`: a build, import or environment error that is not the change's new name, or no runner. Never
+  a block: the PR says it was not judged.
+
+Chore, docs and refactor tickets are not judged. `red (new API)` shows the test needs the new code, not that it
+asserts anything. The base tree gets the change's test files, any data files it adds (fixtures, snapshots) and its added or
+changed `conftest.py` and test-folder helpers, so a test that only reads its own new fixture comes out `green`, not `red`; code and build files stay at base.
+Go runs from the nearest `go.mod`, with only the tests the changed files define; Python runs `pytest` on the
+files; Node runs the repo's package manager (from its lockfile; `npm install` with none) and `npm test`; or
+`.ticket-to-pr/test-cmd` (the test files are appended as arguments).
 
 ### Private Go modules
 
@@ -232,12 +438,13 @@ its root:
 
 ```text
 Mac: go mod download with your sign-in     container: loads them into the     agent and gate run
-(what the default branch's go.mod needs) -> the repo's module cache        -> with GOPRIVATE set
+(what the default branch's go.mod needs) -> the run's cache volumes        -> with GOPRIVATE set
 ```
 
 A private module the agent adds fails to download, and its name never goes to a public proxy: add it on the
-default branch first. Each repo has its own cache volume (`tp-cache-<repo>-<hash>`), so an agent sees no
-other repo's private modules.
+default branch first. Each gate run starts from a copy of what was loaded, nothing a gate wrote. A run's
+volumes are its own; shared ones (`TP_AGENT_CACHE` / `TP_GATE_CACHE=shared`) are one per repo
+(`tp-cache-<repo>-<hash>`, `tp-gate-cache-<repo>-<hash>`), so an agent sees no other repo's private modules.
 
 ## Settings
 
@@ -246,12 +453,26 @@ Environment variables, all optional:
 | Variable | Default | Sets |
 |---|---|---|
 | `TP_HOME` | `~/.cache/ticket-to-pr` | where runs and logs go |
-| `TP_IMAGE` | `ticket-to-pr-agent:7` | the image; for another system tool build `FROM` it and point this at yours |
+| `TP_IMAGE` | `ticket-to-pr-agent:8` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_AGENT_TIMEOUT` | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | `1800` | seconds for the gate |
-| `TP_BOX_MEMORY` | `3g` | memory for one run, a size in GB such as `6g`; overrides `.ticket-to-pr/memory` |
+| `TP_BOX_MEMORY` | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; overrides `.ticket-to-pr/memory` |
 | `TP_CA_DIR` | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
+| `TP_EGRESS` | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
+| `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
+| `TP_BASE_GATE` | `on` | `off`: skip the base gate, as `--no-base-gate` does (for a red default branch; see Base gate above) |
+| `TP_RED_ON_BASE` | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
+| `TP_AGENT_CACHE` | `run` | the agent box's cache: `run`, the run's own volume, dropped at its end; `shared`, one volume per repo (`tp-cache-<repo>-<hash>`) for its runs: faster, but each agent then runs what earlier tickets' agents in that repo left in it (a hostile ticket could plant code there) |
+| `TP_GATE_CACHE` | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume per repo (`tp-gate-cache-<repo>-<hash>`) for its runs: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |
 
 Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner restarts the VM with that plus 1 GB
-for services (about a minute). It never shrinks it; to shrink, run `colima stop ticket-to-pr`, then
-`colima start ticket-to-pr --memory 4`. A gate killed for memory exits 137.
+for services (about a minute), unless another run is going: then it stops and says to run again when none is,
+or to set a smaller `TP_BOX_MEMORY`. It never shrinks it; to shrink, run `colima stop ticket-to-pr`, then
+`colima start ticket-to-pr --memory 4`. When the kernel kills a process in the gate's box for memory, the run
+says so and names `TP_BOX_MEMORY`, whatever exit code the gate passed on.
+
+**What fresh caches cost.** With `TP_GATE_CACHE=run` every gate attempt and red on base download the
+repo's dependencies again: on uber-go/zap about 490 MB and 85 s per gate run, against 5 s with a warm cache.
+`TP_GATE_CACHE=shared` (and `TP_AGENT_CACHE=shared` for the agent) buys that time back, but then each run
+trusts whatever earlier runs' tests or agents left in the volume: one hostile ticket can plant code that later
+tickets, in any repo, run. Keep `run` unless every ticket and repo on this Mac is trusted.

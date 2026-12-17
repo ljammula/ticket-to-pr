@@ -12,11 +12,11 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ss
     REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
     GIT_SSL_CAINFO=/etc/ssl/certs/ca-certificates.crt UV_NATIVE_TLS=1
 
-ARG GOLANGCI_LINT_VERSION=v2.14.0
-
+# python3-dev and build-essential: a Python package with a C extension and no wheel for this
+# platform builds from source (its headers and a compiler), in the agent's box and in the gate.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git jq ca-certificates curl make python3 python3-venv \
-      postgresql-client \
+      python3-dev build-essential postgresql-client \
  && rm -rf /var/lib/apt/lists/*
 
 # Go: pinned, and checked against go.dev's SHA-256. 1.27.3 matches the work repos; govulncheck
@@ -40,17 +40,27 @@ RUN set -eu; arch="$(dpkg --print-architecture)"; \
     curl -fsSL -o /tmp/sc.tgz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${a}.tar.gz"; \
     echo "$sum  /tmp/sc.tgz" | sha256sum -c -; tar -xzf /tmp/sc.tgz -C /tmp; mv "/tmp/shellcheck-${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/; rm -rf /tmp/sc.tgz "/tmp/shellcheck-${SHELLCHECK_VERSION}"
 
-# Python: uv brings any Python version a repo asks for. Pinned by digest: its binary runs in every
-# box, live.sh's with keys included. Bump on purpose, with the image tag in lib/box.sh.
+# Python: uv brings any Python version a repo asks for. Pinned by tag and digest (the tag's image
+# index on ghcr.io); bump both together.
 COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /uvx /usr/local/bin/
 
-# The install script of the same release, which checks the binary against the release's checksums.
-RUN curl -sSfL "https://raw.githubusercontent.com/golangci/golangci-lint/${GOLANGCI_LINT_VERSION}/install.sh" \
-      | sh -s -- -b /usr/local/bin "${GOLANGCI_LINT_VERSION}"
+# golangci-lint: the release archive, pinned and checked against the release's checksums.txt (no
+# install script from a branch). Bump the version and both sums together.
+ARG GOLANGCI_LINT_VERSION=2.14.0
+ARG GOLANGCI_LINT_SHA256_AMD64=ab90aeb7b066f92a33415b638a50fe5344bbb75a0d32ad30cc248d88f81032ab
+ARG GOLANGCI_LINT_SHA256_ARM64=ee7ec5f3453d15ddf106fae5a4d6c71737712348a979d1fe9cd52ec7ea299bae
+RUN set -eu; arch="$(dpkg --print-architecture)"; \
+    case "$arch" in arm64) sum="$GOLANGCI_LINT_SHA256_ARM64" ;; amd64) sum="$GOLANGCI_LINT_SHA256_AMD64" ;; *) echo "no golangci-lint sum for $arch" >&2; exit 1 ;; esac; \
+    v="$GOLANGCI_LINT_VERSION"; d="golangci-lint-$v-linux-$arch"; \
+    curl -fsSL -o /tmp/gl.tgz "https://github.com/golangci/golangci-lint/releases/download/v$v/$d.tar.gz"; \
+    echo "$sum  /tmp/gl.tgz" | sha256sum -c -; tar -C /tmp -xzf /tmp/gl.tgz; \
+    install -m 0755 "/tmp/$d/golangci-lint" /usr/local/bin/golangci-lint; rm -rf /tmp/gl.tgz "/tmp/$d"
 
 # Agents (one file each in agents/), plus pnpm and yarn through corepack. Adding an agent: add its
-# npm package here, or its own RUN line, and see agents/README.md.
-ARG AGENT_PACKAGES="@anthropic-ai/claude-code @openai/codex @github/copilot"
+# npm package here, or its own RUN line, and see agents/README.md. Pinned: a new CLI version may
+# reach new hosts (the network lock refuses them) or behave differently; bump on purpose, with the
+# image tag in lib/box.sh.
+ARG AGENT_PACKAGES="@anthropic-ai/claude-code@2.1.348 @openai/codex@0.178.0 @github/copilot@1.0.127 opencode-ai@1.19.6"
 RUN npm install -g ${AGENT_PACKAGES} && corepack enable
 
 # Caches live in a volume mounted at /cache; HOME is a fresh folder per run.

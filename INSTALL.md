@@ -16,6 +16,18 @@ the files in the repo to merge and share; a repo that has a committed kit keeps 
 Needs a clean git checkout you can push a branch to, and a Mac with [Homebrew](https://brew.sh) (Go, Python,
 Node) or Actions (Go, Python; also do step 6).
 
+**Your own git.** On every Mac that runs tickets or checks out their branches, run
+`git config --global safe.bareRepository explicit` (git 2.38 or later; before 2.45, such as Apple's 2.39,
+it also stops git commands you run inside a `.git` folder, which the runner never does): git then never takes
+a folder for a repository of its own unless you name it (`--git-dir`). A folder holding `HEAD` with `refs` and
+`objects`, or with a `commondir` file naming a folder that holds them, is one to git even with no `.git`, and
+its config can run a program (`core.fsmonitor`) on your next `git status` there.
+The guard refuses such folders in a change; this setting covers a branch that reached you some other way.
+
+The scripts are written for the bash macOS ships (3.2). Not yet run on a Mac: under bash 3.2.57 on Linux, the
+runner's test suites (`tests/local.sh`, `install.sh`, `gates.sh`, `stacks.sh` with `STACKS_WHERE=host ... --live`, the
+gates on the host as a pre-push hook runs them, and `eval.sh`), `ticket-to-pr --gate-only` and a ticket run passed.
+
 ## 1. Add the kit
 
 ```bash
@@ -34,27 +46,113 @@ It never overwrites a file that exists. It:
 
 - puts the kit in `~/.ticket-to-pr` (`TICKET_TO_PR_HOME` picks another folder), or updates it;
 - with `--local` on a Mac: installs colima, docker, docker-compose, jq and gh if missing, creates the
-  VM (`colima start ticket-to-pr`), adds the command `ticket-to-pr`, and links the `ticket-to-pr`
+  VM (`colima start ticket-to-pr`; neither colima nor the VM when a docker such as Docker Desktop
+  already answers: the runner uses that, untested, so run `tests/egress-live.sh` once; when Docker Desktop
+  is installed but stopped, it stops and asks you to start it, or set `TICKET_TO_PR_COLIMA=1` to make the
+  VM anyway), adds the command `ticket-to-pr`, and links the `ticket-to-pr`
   skill into `~/.claude/skills`, `~/.codex/skills` and `~/.copilot/skills` for the agents present
   (never replacing a folder of that name);
 - adds `scripts/check.sh` (the gate), `AGENTS.md`, `CLAUDE.md` (on Actions or with Claude as reviewer),
   `docs/engineering-standards.md`, the `tdd` and `before-done` skills in `.claude/`, `backlog/` with
-  the ticket template, and `.gitignore` lines (scratch files, `backlog/plans/`).
+  the ticket template, and `.gitignore` lines (scratch files, `.ticket-to-pr/plans/` where plans wait, and
+  `backlog/plans/`, where they waited before). A make gate's `scripts/check.sh` records the targets it was installed
+  with, so uninstall keeps one whose `MAKE_TARGETS` you edited. Installing again over an unedited gate from an
+  older kit brings it up to date (as `update` does); anything else that exists is kept.
+
+The runner (and the Actions path) opens its PRs as drafts, for a person to mark ready after reading the change.
+A draft holds back only the jobs that check for drafts: GitHub runs any other `pull_request` job on it. Make
+the repo's CI jobs that hold secrets or run the change's code on the open network skip drafts
+(`if: github.event.pull_request.draft == false`, with `ready_for_review` among the `pull_request` types; see
+[local/README.md](local/README.md#ci-and-drafts)). The kit's `ci.yml` gate and `claude-review.yml` already do, and
+its `claude.yml` (`@claude` fixes, which can push with the repo's secrets) runs on neither a draft nor a comment
+the runner posted (those start with `<!-- ticket-to-pr` and may quote the agent's words); `install.sh --update`
+names an older `claude.yml` that still does, and replaces it where you never edited it.
+`TP_PR_READY=1` (on Actions, the repo variable `TP_PR_READY`) opens them ready instead: only for a repo whose CI
+holds no secrets and runs nothing on the open network.
+
+A draft holds back nothing that runs on a push. A workflow with `on: push` (or `on: [push, pull_request]`) and no
+branch filter runs as soon as the runner pushes a ticket's `ticket/...` branch, before any PR, with the repo's
+secrets: give each such trigger `branches: [main]` (or `branches-ignore: ['ticket/**']`); `on: create` runs then
+too. A `workflow_run` workflow that checks out the run's head (`github.event.workflow_run.head_sha`) runs the
+change after CI on the draft, with the repo's secrets, and no draft check holds it (the event carries no PR):
+give it `branches-ignore: ['ticket/**']` under `workflow_run:`. `ticket-to-pr doctor` reads the workflows on the
+default branch and names: each whose push trigger lets `ticket/**` through; each `pull_request` job whose own
+`if:` does not mention `draft` (nor `needs:` a job whose does) and that holds secrets (in the job or at the
+workflow's top level, as an `env:`; `GITHUB_TOKEN`, which every job has, aside) or runs the change's code: a
+`run:` step, a local action, a called workflow, or, after a checkout, any action but `actions/checkout`,
+`setup-*` actions (except `setup-python` with `pip-install`), `cache`, `upload-artifact`, `download-artifact` and the kit's trufflehog (`cypress-io/github-action`,
+`docker/build-push-action` and the like run the change); each `pull_request_target` job without that check that
+checks out the PR's head; each `workflow_run` job, when the branch filter lets `ticket/**` through, that checks
+out the run's head or takes its artifacts (`workflow_run.id`) with secrets or a `run:` step; each
+`issue_comment` job that checks out a PR's head (the runner's comments go out as you; it breaks a `/` that
+starts a line, so start such a workflow only on a command that begins the comment, `startsWith`); a head
+checkout it can only suspect (a head sha put in `env:` and a checkout of a computed `ref:`); each file with a
+draft check whose `pull_request` types leave out `ready_for_review`; and each it cannot read for sure (a flow
+mapping such as `on: {push: ...}` or a job written as one, an anchor): check those by hand. A head named only
+elsewhere (a concurrency group, a message) is no checkout. Its reading is loose (an `if:` that mentions `draft`
+anywhere counts as the check), so read each job that holds secrets.
+`--gate-only` (step 3) warns of them too. The kit's own workflows already filter their push triggers and check
+for drafts.
 
 ## 2. Make `scripts/check.sh` the repo's real gate
 
 Every ticket must pass `scripts/check.sh` before its PR opens. It runs in a container with no keys. The kit's
-gate per stack:
+gate per stack, and what each check judges ("new" means compared with the base, line numbers aside, so moved code
+is not new):
 
-| Stack | `check.sh` runs |
-|---|---|
-| Go | `go mod tidy`, gofmt, go vet, golangci-lint on new code, build, tests with race and coverage, govulncheck (advisory) |
-| Python | uv, ruff on changed files, mypy if configured, pytest, pip-audit |
-| Node | the repo's lint, typecheck, build and test scripts, then the package manager's audit |
+| Stack | Check | Judges |
+|---|---|---|
+| Go | modules | the root module, every module holding a file the change touches (nearest `go.mod`), and every module that builds against one whose Go code the change touches (its `go.mod` `replace`s it with a local path, or a `go.work` uses both); each runs the checks below, and a `TP-NOTE` names the modules left out. With nothing changed, every module (one with no Go files of its own is skipped) |
+| | `go mod tidy -diff` | fails only if the base passes it |
+| | `go vet ./...` | whole module: fails on a finding the base lacks, or if only the base passes |
+| | gofmt | the changed files; a file already unformatted on the base is not judged |
+| | golangci-lint | issues on the lines the change edits (`--new-from-rev`) |
+| | unused code | `unused` on the whole packages the change touches: a helper whose last caller it removed fails, though its line is unchanged |
+| | build, tests | `go build`, `go test -race` with coverage (`COVERAGE_MIN` per module): everything, old failures included; a test `go test -json` reports failed fails the gate even when `go test` exits 0 (a `TestMain` that calls `os.Exit(0)` after `m.Run`). In a package whose test files the change touched, or whose test build imports a package the change touched (a shared `TestMain` or precondition helper), every `TestXxx` its files define (for this build, on the base or with the change) must have run: a `TestMain` that skips `m.Run`, or a build tag, fails the gate unless those tests did not run on the base either. Tests in files tagged `//go:build !race`, which the race run leaves out, run once without `-race` and must pass. A test or subtest that passes on the base and is skipped with the change (`t.Skip`, or a helper's `tb.Skip`) fails the gate, and so does a test the change adds that is skipped, or that is in a test file the gate's build leaves out (a `//go:build` tag it never sets), while a test the base ran in that package has no result (a renamed test that skips itself or hides behind a tag). A failing `go test` is rerun up to `GO_TEST_RERUNS` times (default 2; 0 turns reruns off); a pass on rerun passes the gate, with a `FLAKY` `TP-NOTE`, only when no failed test is in a test file the change added or edited and each also fails on the base in one of 3 runs. Never rerun: a build failure, a race the detector reported, a `go test` timeout. Tests a person set aside in `.ticket-to-pr/flaky-tests` (read from the base, never the change; see step 3): when every failed test, or every test running when a crash that names it killed the package, is listed there and in no test file the change added or edited, the failed packages rerun once without them (`go test -skip`, Go 1.20+), which must pass, with a `QUARANTINED` `TP-NOTE`; a race, a build failure or any other failing test is never excused, and nothing is set aside with no base. The repo's own `make test` is never rerun |
+| | govulncheck | advisory: never fails |
+| Python | ruff, ruff format | the changed files: only issues the base lacked fail (F811's "from line N" moves with the code). ruff and pip-audit are pinned (`RUFF_VERSION`, `PIP_AUDIT_VERSION` override them). A change that adds a package source (`uv.toml`, `[tool.uv]` sources, a `--find-links` or index line) fails; an edited `uv.lock` installs with `--locked`; mypy settings come from the base |
+| | mypy | if configured (a mypy config, or a pre-commit `mypy` hook): on the config's `files`, else the hook's files and args, else the package (`src/<pkg>` or a top-level one) and the test folder, never `.`; fails on an error the base lacks, or if it passes on the base. If mypy stops before checking anything (exit 2, "errors prevented further checking") on the base too, a `TP-NOTE` says it checked nothing; if only with the change, it fails |
+| | Pythons | one: the box's. A `TP-NOTE` names a tox or nox matrix or a `requires-python` range the gate did not run |
+| | pip-audit, pytest | pip-audit: advisory, run right after the install so the log ends with the tests. pytest: everything, and every test the base collects whose file and `def` the change keeps must run (a `conftest.py` that deselects it fails); a test that runs on the base and is skipped or xfailed with the change fails, however the skip is spelled, and so does a test the change adds that is skipped, or a new module skipped whole (`pytest.skip(..., allow_module_level=True)`), while a test the base ran in that folder is gone (a module the base skips too, unedited, is left out). A base test missing by name counts as ran only through a test of the same name in the same file under a class the base lacks (a renamed class), or, when its file no longer defines it, one of the same name and class that ran in another file of its folder (a moved test), one for one. If the gone tests cannot be rerun on the base, each counts as one the base runs. A failure or error in the JUnit report fails the gate even when pytest exits 0 (a hook that forces exit 0) |
+| Node | lint script | whole repo; if it fails on the base too, ESLint judges only new errors in the changed files. The lint, format and typecheck scripts come from the base's `package.json`: a change that edits them, adds a pre/post script, or edits `.npmrc`, `.yarnrc*`, `.pnpmfile.cjs`, `pnpm-workspace.yaml` or `.yarn/` fails; edits to the build or test scripts or `tsconfig` get a `TP-NOTE` |
+| | format | the format check script (`format:check` and the like, or one running `prettier --check`), else the `format` script: fails if it fails or rewrites a file (put back after), unless the base fails it too; then only a file it rewrites that the base leaves alone fails |
+| | typecheck | the `typecheck` script, else `tsc --noEmit`: fails on a `TSnnnn` error the base lacks (path, code and message compared), or if only the base passes |
+| | build, test, audit | the scripts as they are; the audit is advisory and runs before the tests. With vitest, jest, `node --test` or mocha, the test script's command runs again with a JSON report on the change and on the base (for `node --test` and mocha through the gate's own reporter, put in place of the script's; on the base copy the base's own `prepare`, `build` and `pretest` scripts and the commands its test script runs before the test command run first): a test that passes on the base and now is skipped, or did not run while its file still has it, or still has its file unedited while no test data changed (both fail as "did not run"), fails the gate (a config `exclude` or `roots`, a mocha spec, an `if` or a no-op `describe` around it), and so does any test that fails with the change unless the base fails that same test, even when the script exits 0. A test regrouped under a `describe` is matched by file and title, and one whose title holds a date, a time, a long number or an id (`new Date()`, `Date.now()`) by its title with those masked; in an unedited file that ran at least as many tests as on the base, none failing and its new titles all passing, other titles that differ are taken as built at run time, with one `TP-NOTE` for the file. A test gone from its file may be paired, one for one, with a new test that ran and passed in a file the change added or edited and matches it (a renamed or moved test, named in a `TP-NOTE`): the same title, or a like title (one contains the other) in the same file or a file of the same base name, in every round; a skipped stand-in fails. A gone test with no stand-in fails when the change adds a skipped or todo test, or an edited test file has a new test with no result (one the runner never runs there), where a renamed copy could hide (a spec of another runner the run does not collect, one that imports Playwright,
+Cypress or, under another runner, `node:test` at the start of a line, or a `.cy.*` file in a repo with a Cypress config, is not counted and is
+named in a `TP-NOTE`), or when such a spec holds a stand-in for it (a test with the same or a like title, or 80% of
+its body's lines): it moved where the gate does not run it; otherwise it is taken as deleted, with a `TP-NOTE`. A base run that ran no test, had a test file fail, or had tests fail that pass with the change gets a `TP-NOTE` that the base was not fully compared. Non-test code that adds `expect.extend`, `vi.mock`, `jest.mock` or reads `VITEST`/`JEST_WORKER_ID` gets a `TP-NOTE`. Under `node --test`, a test file the change adds or edits that defines tests and gives a result for none of them (a hook that calls `process.exit`) fails. Other runners (a wrapper script, `tsx --test`, ava) get a `TP-NOTE` that the tests were not compared with the base |
+| | Node version | one: the box's. A `TP-NOTE` names an `.nvmrc`, `.node-version` or `engines.node` it does not meet |
+
+Every check that is skipped or downgraded (an old failure not judged, a stand-in, a missing tool, an advisory that
+failed or did not run, make targets with no lint target) prints one line starting `TP-NOTE: `, which the runner copies into the PR's top warning.
+
+Before the gate, the runner's guard refuses what no gate run can judge (the full list is in
+[AGENTS.md](AGENTS.md#rules)), among it: a test taken out, skipped or focused (in JS also by an option,
+`{ skip | only | todo | fails }`, and `.serial`, `.failing`, `.skipIf`, `.runIf`; an existing test put under more
+conditions than it had (`if`, `else`, `switch`, `while`, `do`, a `for` or `describe.each`/`.for` not over a literal
+array, `?`, `&&`, `describe.skipIf`/`runIf`, a `{ skip }` option, or a call through another name than
+`it`/`test`/`describe`; a condition edited in place is not a new one), or given a `ctx.skip()`, `this.skip()` or
+`t.skip()`; a test function pointed elsewhere: `it`, `test` or `describe` bound in a test file to what may be a no-op
+(`c ? global.it : () => {}`, `skip as it`), or assigned on `global`/`globalThis` anywhere); a `return` added to an
+existing test (one after an assertion passes only inside a branch that asserts, `if`/`elif`/`else`/`switch`/`case`/`except`/
+`catch`, never in the test's own body, a loop, or a `with`/`try`/`finally` block alone); and file names with a
+control character, a C1 control, a bidi mark or override, a line separator, a quote or a backslash. A bare `test.js` or `test-*.js` counts as a test file only at the top or in `test/`, `tests/` or
+`__tests__/`, or by ava's own patterns in a repo that uses ava.
+
+Known gaps: golangci-lint judges only edited lines, so a linter other than `unused` (or `go vet`) that flags an
+unchanged line because of the change is missed; ruff, ESLint and gofmt look only at the changed files; a new file
+that repeats an error the base already has elsewhere (a new test in a repo whose typecheck lacks `@types/node`)
+counts as new.
+
+**What `--gate-only` proves.** On an untouched tree there is no change: build, tests, `go vet`, mypy and the
+repo's own scripts and make targets run whole, and one red on the base is reported as an old failure, not judged.
+Lint and format have nothing to judge, so they count the whole repo's issues instead and report the count in a
+`TP-NOTE` (Go: golangci-lint and gofmt; Python: ruff and ruff format). A gate that passes here can still fail a
+ticket on the issues it adds.
 
 | The repo | Do |
 |---|---|
-| has a Makefile | `check.sh` already runs `check` (or `lint`) and `test`, else `verify` or `ci`, then the stack's audit; the install prints them. If they are not the full lint and unit tests, edit `MAKE_TARGETS` or rerun with `--make "<targets>"`. A target that starts containers (`docker compose up`) cannot run in the container: give it services or leave it out. |
+| has a Makefile | `check.sh` already runs `check` (or `lint`) and `test`, else `verify` or `ci`, then the stack's audit (advisory); the install prints them. A target already red on the base is reported as an old failure and replaced: on Go and Python by the stack's own lint (new issues in the changed code) or tests (`go test -race` in each judged module, or pytest); on Node or no stack, a red test target's failing tests are compared with the base's (TAP, node --test, Jest, Vitest, go test, pytest, cargo names, else the failure count) and a new failing test fails the gate, as does output naming neither (on Go and Python too a new failing test name in the red target fails the gate, though the stand-in passes); a red lint target has no stand-in there, so nothing lints the change. If they are not the full lint and unit tests, edit `MAKE_TARGETS` or rerun with `--make "<targets>"`; with no lint target among them (`lint*`, `vet*`, `fmt*`, `format*`, `style*`, `check*`, `verify*`, `ci`, `static*`), a `TP-NOTE` says nothing lints the change. On Go, the packages the change touched, and each whose test build imports one (a shared test helper), run `go test -json` once more after the targets, even when they pass (or the stand-in's run is read): no test may fail, even with `go test` exiting 0 (a `TestMain` that calls `os.Exit(0)` after `m.Run`), every test their test files define must run (a `TestMain` that skips `m.Run` passes `make test`), none that passes on the base may be skipped, and a test the change adds that is skipped or left out by a build tag, while a base test of its package is gone, fails; the stand-in's `go test` reruns, and sets aside `.ticket-to-pr/flaky-tests`, as the Go gate's does (`GO_TEST_RERUNS`), the targets themselves never. The targets run, here and on the base, with `GOFLAGS=-skip=^(<the listed tests>)$`, so a listed test never makes a target red (a `QUARANTINED` `TP-NOTE` says so; a Makefile that sets its own `GOFLAGS` or `-skip` overrides it). On Python, each pytest the targets run (and the stand-in's) records what it ran through a plugin the gate adds with `PYTEST_ADDOPTS`: a test the same targets collect on the base that the change keeps must run, and one that runs on the base must not be skipped or xfailed (a pytest the plugin cannot reach, such as inside tox, is named in a `TP-NOTE`, not compared). A test the report shows failed fails the gate even when the target exits 0, unless the base fails that same test (a new test the base lacks counts as new). Tests run by `python -m unittest` are recorded the same way, through a `sitecustomize` the gate puts first on `PYTHONPATH`, and the same targets run on the base: a test that ran there and is now skipped or missing, while its file still defines it, fails the gate (a test missing by name counts as ran only through a test of the same name in the same file under a class the base lacks, one for one, so a renamed `TestCase` counts as ran but one that stops being a `TestCase` does not; a test the change adds that is skipped while a base test in its folder is gone fails, under pytest as in the Python gate: a moved test that runs is not gone, a new module skipped whole counts). The recorders read where to write when they load, so a test that clears the environment is still recorded. The Python install follows the Python gate's: `uv sync` with all extras and groups from `uv.lock`, else the `dev`, `test`, `tests` and `testing` extras and the dependency groups. When nothing at all is recorded with the change, the targets run on the base with recording on, and tests that ran there and the change keeps fail the gate. A target red on the base is run there in a git checkout of the base, so one that calls git (`git diff --exit-code`) behaves as on the change (every gate's base copy also gets the files only `.git/info/exclude` hides, such as the kit's gate, and the gate's `node_modules` and `.venv`, so the two trees differ only by the change); but a target red on the base for any reason (a network check such as `govulncheck`) hides every other check inside it: split such a target out of `MAKE_TARGETS`. A target that starts containers (`docker compose up`) cannot run in the container: give it services or leave it out. |
 | has a full check elsewhere (a CI job) | Replace the body of `check.sh` with the same commands, then add the stack's audit (`govulncheck`, `pip-audit`, `npm audit`). Do not weaken or duplicate the repo's checks. |
 | has no check | Keep the kit's `check.sh`; point its `cd` at the code. Go: set `COVERAGE_MIN` to today's coverage. |
 | needs a database or broker | Add `.ticket-to-pr/compose.yml` with the services, no secrets. The container reaches each by service name (`db:5432`), not `localhost`. `ticket-to-pr doctor` warns when the repo has a compose file and the box none; a failed gate whose log shows refused connections says so. |
@@ -79,13 +177,26 @@ fi
 ```
 
 The container has `psql` and the Postgres client tools; for other system tools build an image `FROM
-ticket-to-pr-agent:7` and set `TP_IMAGE`.
+ticket-to-pr-agent:8` and set `TP_IMAGE`.
 
 ## 3. Prove the gate passes
 
-Run `ticket-to-pr --gate-only` until it prints `GATE PASSED`. If it fails on the default branch as it is, do not
+Run `ticket-to-pr --gate-only` until it prints `GATE PASSED`, and read its `TP-NOTE` lines in the log: they list
+what the gate did not judge (step 2 says what `--gate-only` proves). If it fails on the default branch as it is, do not
 hide it: bump a dependency with a new advisory in this PR; anything bigger becomes the first ticket, "make the
-gate pass on main".
+gate pass on main". Run that ticket with `--no-base-gate` (or `TP_BASE_GATE=off`): the base gate would otherwise
+stop every ticket on a red default branch before any agent starts (`BASE GATE FAILED`). A `TP-NOTE` line, and a
+note in the PR's warnings, say it was skipped; the ticket's own gate still has to pass. Drop the flag once it is merged.
+
+A Go test that fails here under load and passes alone (a 100 ms timeout under `-race`) is fixed, or set aside on
+the default branch in `.ticket-to-pr/flaky-tests`: one top-level test per line (or an `Example`, `Fuzz` or
+`Benchmark` name), `TestName` or `<import path> TestName`, `#` for comments, with a line on why and a ticket to
+fix it. Commit it (`git add -f` where `.ticket-to-pr/` is ignored, as with a local kit): the gate reads the base
+commit's copy only, and the agent cannot edit it (`.ticket-to-pr/` is protected); each PR where a listed test
+failed and was skipped says so in a `QUARANTINED` `TP-NOTE`. A listed test is skipped, not judged: if it would
+have caught a real regression in a change, that change ships anyway, with only the `QUARANTINED` note to say the
+test did not count (`make` targets never run it at all). The list is a trade a person makes in writing: keep it
+short, give each line a ticket, and delete the line when the test is fixed.
 
 ## 4. Describe the repo in `AGENTS.md`
 
@@ -141,22 +252,32 @@ Done when: `GATE PASSED` on the branch you open; no file you added holds a secre
 
 ```bash
 ticket-to-pr doctor           # is this Mac and repo ready? each problem comes with its fix
-ticket-to-pr update --check   # what is out of date?
+ticket-to-pr update --check   # what is out of date? (with the kit behind: against the new kit)
 ticket-to-pr update           # update the kit, then this repo's kit files
 ```
 
 Only `update` changes anything. Without the command: `git -C ~/.ticket-to-pr pull`, then
-`~/.ticket-to-pr/install.sh --update [--check] <repo>` (`--check` exits 1 if stale). It touches only shared
-files (standards, skills, ticket template), never `scripts/check.sh` or `AGENTS.md`. For `stale` or `missing`:
-run `update`, review the diff, open a PR. `differs` on `check.sh`, `.golangci.yml` or `.claude/settings.json`
-needs nothing: the repo tunes those.
+`~/.ticket-to-pr/install.sh --update [--check] <repo>` (`--check` exits 1 if stale). It touches shared files
+(standards, skills, ticket template, the `AGENTS.md` block) and `scripts/check.sh` only while nobody edited it.
+A gate is unedited when it equals a version of the kit's gate from the kit's git history (a make gate with the
+`MAKE_TARGETS` it records): `stale     scripts/check.sh (kit <old>, current <new>)`, which `update` replaces,
+keeping its targets; `doctor` warns about it too, since tickets are judged by the older gate until then. An
+edited gate shows as `edited    scripts/check.sh (edited, behind the kit: ...)` with a `diff` command that
+shows what the kit's current gate has: port what you want by hand; `update` never overwrites it. A committed
+gate reaches tickets once merged: `doctor` says when the default branch's differs from your checkout's. For
+`stale` or `missing`: run `update`, review the diff, open a PR (a local kit has nothing to commit: `update` is all). `differs` on
+`.golangci.yml` or `.claude/settings.json` is information: the repo tunes those; compare by hand when you want
+the kit's changes. Matching older versions needs the kit's history: a kit copied without git, or a shallow clone
+(`git -C ~/.ticket-to-pr fetch --unshallow`), may read an unedited older file as edited, and `update` and
+`doctor` say so.
 
 On Actions, workflows update through the `@v2` tag. A repo on `@v1` changes `@v1` to `@v2` in
 `.github/workflows/ticket.yml` and copies the `agent` and `model` inputs from [the
 template](template/.github/workflows/ticket.yml).
 
 **Uninstall from a repo:** `ticket-to-pr uninstall --check`, then `ticket-to-pr uninstall` (or
-`~/.ticket-to-pr/install.sh --uninstall [--check] <repo>`). It removes the unedited files the kit added, its
+`~/.ticket-to-pr/install.sh --uninstall [--check] <repo>`). It removes the unedited files the kit added (as this
+kit version or an older one in its history wrote them), its
 `AGENTS.md` block (and the file if only the stub is left), a one-line `CLAUDE.md`, its `.gitignore` lines and
 pre-push hook. Edited files stay and are listed, as do tickets, plans and `.ticket-to-pr/` settings. Nothing is
 committed: review the diff, open a PR.
@@ -164,11 +285,13 @@ committed: review the diff, open a PR.
 **Uninstall from the Mac**, when no repo uses it (the brew tools stay):
 
 ```bash
-docker rmi ticket-to-pr-agent:7 ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; docker volume rm $(docker volume ls -q --filter name=tp-cache --filter name=tp-live-cache)
+docker rmi ticket-to-pr-agent:8 ticket-to-pr-agent:7 ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; ticket-to-pr clean; docker volume ls -q --filter name=tp-cache --filter name=tp-gate-cache --filter name=tp-live-cache | xargs -r docker volume rm
 colima delete ticket-to-pr
 rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr ~/.local/bin/ticket-to-pr   # runs, certificates, kit, command
 rm -f ~/.claude/skills/ticket-to-pr ~/.codex/skills/ticket-to-pr ~/.copilot/skills/ticket-to-pr
 security delete-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN   # once per saved key
+# Copilot through a GitHub App kept three: COPILOT_APP_CLIENT_ID, COPILOT_APP_REFRESH_TOKEN, COPILOT_APP_TOKEN
+for k in COPILOT_APP_CLIENT_ID COPILOT_APP_REFRESH_TOKEN COPILOT_APP_TOKEN; do security delete-generic-password -s ticket-to-pr -a "$k"; done
 ```
 
 When one mistake shows in two PRs, fix the system (a lint rule, a `check.sh` check, an `AGENTS.md` rule) and

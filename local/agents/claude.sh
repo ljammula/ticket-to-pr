@@ -1,27 +1,48 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034  # AGENT_ENV and AGENT_CMD are read by run.sh, which sources this file
-# Claude Code. Sign-in: a token from `claude setup-token`, kept in the keychain
-# (security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w) or the environment.
+# Claude Code. Sign-in: a token from `claude setup-token`, kept in the macOS keychain
+# (security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w) or the environment
+# (on Linux: export CLAUDE_CODE_OAUTH_TOKEN from a file only you can read; see secret_hint).
 # The contract every agent file meets is in local/agents/README.md.
 
 agent_check() {
   : "${CLAUDE_CODE_OAUTH_TOKEN:=$(keychain CLAUDE_CODE_OAUTH_TOKEN || true)}"
-  [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || die "no Claude token: run claude setup-token, then security add-generic-password -s ticket-to-pr -a CLAUDE_CODE_OAUTH_TOKEN -w"
+  [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || die "no Claude token: run claude setup-token, then $(secret_hint CLAUDE_CODE_OAUTH_TOKEN)"
   export CLAUDE_CODE_OAUTH_TOKEN
 }
 
+# agent_secrets: the token the box gets, for run.sh's leak check (printed there only, never logged).
+agent_secrets() { [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || printf '%s\n' "$CLAUDE_CODE_OAUTH_TOKEN"; }
+
 agent_prepare() {  # agent_prepare <home> <run>
+  box_path_ok "$1" .claude.json || die "$1/.claude.json leads through a link: not written"
   jq -n '{projects: {"/work": {hasTrustDialogAccepted: true}}}' > "$1/.claude.json"
   AGENT_ENV=(CLAUDE_CODE_OAUTH_TOKEN)
+  # The hosts its box may reach (local/lib/egress.sh): the API, and the sign-in's token refresh.
+  AGENT_HOSTS=(api.anthropic.com platform.claude.com)
 }
 
 agent_command() {  # agent_command <prompt>
-  AGENT_CMD=(claude -p "$1" --max-turns 150 --permission-mode bypassPermissions)
+  # --output-format json: the log is the result as JSON (its text in .result), with the spend in it.
+  AGENT_CMD=(claude -p "$1" --output-format json --max-turns 150 --permission-mode bypassPermissions)
   # Before --disallowedTools: that flag takes a list and would swallow what follows.
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
   AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
 }
 
+# agent_usage <log>: the spend in claude -p --output-format json's result line (usage and
+# total_cost_usd; summed if the log holds several), for local/lib/spend.sh. Numbers only. The box
+# wrote the log, of any size: only its last GiB is read, in lines of at most 8 MiB, only those that
+# can hold a result reach jq, and jq sums as it reads (the result line ends the log).
+agent_usage() {
+  tail -c 1073741824 "$1" | LC_ALL=C cut -b 1-8388608 | LC_ALL=C grep -aF '"result"' | jq -R -n -r \
+   'def v(f): [(try f catch empty) | numbers | select(. >= 0)] | add;
+    def plus($a; $b): if $b == null then $a elif $a == "-" then $b else $a + $b end;
+    def sum(f): reduce f as $x (null; [(. // [$x[] | "-"]), $x] | transpose | map(plus(.[0]; .[1])));
+    sum(inputs | fromjson? | objects | select(.type == "result") | [v(.usage.input_tokens), v(.usage.output_tokens),
+      v(.usage.cache_read_input_tokens), v(.usage.cache_creation_input_tokens), v(.total_cost_usd)]) | values | @tsv'
+}
+
 agent_finish() {  # agent_finish <home> <run>
-  rm -f "$1/.claude.json"
+  box_rm "$1" .claude.json || true   # never through a link the box planted (local/lib/egress.sh)
 }

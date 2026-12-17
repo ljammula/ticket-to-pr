@@ -7,9 +7,12 @@
 LOCAL_KIT=.ticket-to-pr/kit
 # Scratch files the runner makes in a clone. A committed kit lists them in .gitignore; a local
 # kit lists them in the clone's .git/info/exclude.
-SCRATCH=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out backlog/plans/)
+SCRATCH=(.ticket-summary.md .ticket-gate.log .ticket.md coverage.out .ticket-to-pr/plans/ backlog/plans/ .ticket-prompt.md .ticket-done)
 # The repo's runner settings: committed with a committed kit, else this checkout's copy.
-SETTINGS=(.ticket-to-pr/compose.yml .ticket-to-pr/plan-paths .ticket-to-pr/env)
+SETTINGS=(.ticket-to-pr/compose.yml .ticket-to-pr/plan-paths .ticket-to-pr/allow-hosts .ticket-to-pr/env)
+# The kit files a gate needs (the rest, AGENTS.md, skills, the ticket template, the standards, are
+# for the agent): a repo-wide check such as prettier would judge them as the change's files.
+GATE_KIT='^(scripts/|\.golangci\.)'
 
 kit_dir() { [ -d "$1/$LOCAL_KIT" ] && printf '%s' "$1/$LOCAL_KIT"; }  # kit_dir <repo>: the local kit, or nothing
 
@@ -50,34 +53,42 @@ clear_path() {
   mkdir -p "$p"
 }
 
-# kit_in <kit> <repo> <work> <base>: put the kit into a clone, fresh, over anything there.
+# kit_in <kit> <repo> <work> <base> [gate]: put the kit into a clone, fresh, over anything there.
 # AGENTS.md: the repo's own (from <base>), then the kit's. A CLAUDE.md the repo has is kept.
 # What the repo does not track goes into the clone's exclude list, so git add never stages it.
+# With "gate": only the files the gate needs (GATE_KIT), and no settings: the gate's checkout is the
+# commit's tree plus its gate, nothing an agent reads.
 kit_in() {
-  local kit="$1" repo="$2" work="$3" base="$4" rel ex
+  local kit="$1" repo="$2" work="$3" base="$4" only="${5:-}" rel ex
   ex="$(git -C "$work" rev-parse --git-path info/exclude)"; case "$ex" in /*) ;; *) ex="$work/$ex" ;; esac
   mkdir -p "$(dirname "$ex")"; touch "$ex"
   add_ex() { grep -qxF "$1" "$ex" || echo "$1" >> "$ex"; }
   for rel in "${SCRATCH[@]}"; do add_ex "/$rel"; done
   while IFS= read -r rel; do
+    [ -z "$only" ] || printf '%s\n' "$rel" | grep -qE "$GATE_KIT" || continue
     if [ "$rel" = AGENTS.md ] && tracked "$work" "$base" AGENTS.md; then
       clear_path "$work" AGENTS.md
       { base_agents "$work" "$base"; echo; grep -v -e '^# AGENTS\.md$' -e '^Describe the repo, its layout and its commands here\.$' "$kit/AGENTS.md"; } > "$work/AGENTS.md"
       continue
     fi
     [ "$rel" != CLAUDE.md ] || ! tracked "$work" "$base" CLAUDE.md || continue
+    # The repo's own lint settings win over the kit's (any name golangci-lint reads).
+    case "$rel" in .golangci.*) ! git -C "$work" ls-tree --name-only "$base" | grep -q '^\.golangci\.' || continue ;; esac
     clear_path "$work" "$rel"; cp -p "$kit/$rel" "$work/$rel"
     tracked "$work" "$base" "$rel" || add_ex "/$rel"
   done < <(kit_list "$kit")
+  [ -z "$only" ] || return 0
   for rel in "${SETTINGS[@]}"; do
-    tracked "$work" "$base" "$rel" || [ ! -f "$repo/$rel" ] || { clear_path "$work" "$rel"; cp "$repo/$rel" "$work/$rel"; add_ex "/$rel"; }
+    tracked "$work" "$base" "$rel" || [ -L "$repo/$rel" ] || [ ! -f "$repo/$rel" ] || { clear_path "$work" "$rel"; cp "$repo/$rel" "$work/$rel"; add_ex "/$rel"; }
   done
 }
 
 # kit_out <kit> <work> <base>: what the repo tracks back as <base> has it, before the guard reads
 # the change: kit files the repo tracks, and folders on their way that the repo tracks as symlinks
 # (.claude -> .agents), which kit_in replaced with real folders. (Untracked kit files are excluded;
-# kit_in rewrites them before the gate.)
+# kit_in rewrites them before the gate.) Fails, touching nothing more, when a folder on a kit path is
+# a link the base does not have: the agent planted it, and an rm or a checkout through it would act
+# on whatever it points to (a folder of this Mac's).
 kit_out() {
   local rel p part rest
   while IFS= read -r rel; do
@@ -85,18 +96,20 @@ kit_out() {
     while [ "${rest#*/}" != "$rest" ]; do
       part="${rest%%/*}"; rest="${rest#*/}"; p="${p:+$p/}$part"
       if [ "$(git -C "$2" ls-tree "$3" -- "$p" | awk '{print $1}')" = 120000 ]; then
-        rm -rf "${2:?}/$p"; git -C "$2" checkout -q "$3" -- "$p"; break
+        rm -rf "${2:?}/$p"; git -C "$2" checkout -q "$3" -- "$p"; break   # folders above it: checked already
       fi
+      if [ -L "$2/$p" ]; then say "the agent replaced the folder $p with a link: the run stops (nothing followed)"; return 1; fi
     done
     if tracked "$2" "$3" "$rel"; then git -C "$2" checkout -q "$3" -- "$rel"; fi
   done < <(kit_list "$1")
 }
 
-# kit_copy <kit> <dir>: the kit into a plain copy of the checkout (the gate-only run).
+# kit_copy <kit> <dir>: the kit's gate (GATE_KIT) into a plain copy of the checkout (the gate-only
+# run): the repo as it is, plus its gate, never the agent's files (AGENTS.md, skills, templates).
 kit_copy() {
   local rel
   while IFS= read -r rel; do
-    [ "$rel" != AGENTS.md ] && [ "$rel" != CLAUDE.md ] || continue   # the gate does not read them
+    printf '%s\n' "$rel" | grep -qE "$GATE_KIT" || continue
     clear_path "$2" "$rel"; cp -p "$1/$rel" "$2/$rel"
   done < <(kit_list "$1")
 }
