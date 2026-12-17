@@ -69,7 +69,7 @@ main_live() {
   git -C "$work" checkout -q --detach "$sha"
   if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/compose.yml" 2>/dev/null; then
     git -C "$repo" show "origin/$default:.ticket-to-pr/compose.yml" > "$run/compose.yml"
-    proj="tp-live-$stamp"; net="$(services_up "$run/compose.yml" "$proj")"
+    proj="tp-live-$stamp"; net="$(services_up "$run/compose.yml" "$proj")" || die "the repo's services did not start (above)"
   fi
   box "tp-live-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${env_args[@]}" -- \
     ./scripts/check-live.sh > "$run/live.log" 2>&1 || status=$?

@@ -149,8 +149,19 @@ keychain() { security find-generic-password -s ticket-to-pr -a "$1" -w 2>/dev/nu
 
 # services_up <compose file> <project>: start the repo's services (no keys) and print the network
 # the boxes join. services_down <compose file> <project> removes them and their volumes.
+# A failed start is tried once more (a slow first start, an emulated image, a migration racing its
+# database), and shows the services' last log lines; compose's platform warnings are always shown.
 services_up() {
-  docker compose -p "$2" -f "$1" up -d --wait >/dev/null
-  printf '%s_default' "$2"
+  local out try
+  for try in 1 2; do
+    if out="$(docker compose -p "$2" -f "$1" up -d --wait 2>&1)"; then
+      printf '%s\n' "$out" | grep -i 'platform' >&2 || true
+      printf '%s_default' "$2"; return 0
+    fi
+    say "the repo's services did not start (attempt $try of 2):"
+    printf '%s\n' "$out" | tail -n 20 >&2
+    docker compose -p "$2" -f "$1" logs --no-color --tail 20 >&2 2>&1 || true
+  done
+  services_down "$1" "$2"; return 1
 }
 services_down() { docker compose -p "$2" -f "$1" down -v >/dev/null 2>&1 || true; }
