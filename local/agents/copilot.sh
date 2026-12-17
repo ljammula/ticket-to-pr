@@ -10,9 +10,9 @@
 #    no callback URL, Webhook off, "Enable Device Flow" on, no repository, organization or account
 #    permissions; do not install it. Then, in your own terminal, with the app's Client ID:
 #      ticket-to-pr login --agent copilot <client id>
-#    This keeps the client id and a refresh token in the keychain; each run trades the refresh
-#    token for a fresh 8-hour token (and a new refresh token). Sign in again after 6 months unused,
-#    or if two runs refreshed at once.
+#    This keeps the client id, an 8-hour token and a refresh token in the keychain. A run reuses
+#    the token while it has 4 hours left, then trades the refresh token for a new pair, so a batch
+#    gets at least 4 hours. Sign in again after 6 months unused.
 # 2. A fine-grained personal access token with only the account permission "Copilot Requests"
 #    (github.com/settings/personal-access-tokens/new, Repository access: "Public repositories",
 #    no repository permissions). Store it once; it wins over 1:
@@ -45,26 +45,50 @@ agent_check() {
   export COPILOT_GITHUB_TOKEN
 }
 
-# copilot_app_token: set COPILOT_GITHUB_TOKEN from the refresh token ticket-to-pr login kept, and
-# keep the new refresh token (GitHub retires the old one as it answers). Nothing kept: no change.
+# copilot_app_token: set COPILOT_GITHUB_TOKEN from the app sign-in ticket-to-pr login kept.
+# The kept token is reused while it has 4 hours left, so a run (or doctor) started meanwhile does
+# not refresh it: a refresh retires the old token, and would cut off a run still using it. Nearer
+# its expiry, the refresh token buys a new 8-hour token and a new refresh token. Nothing kept: no
+# change.
 copilot_app_token() {
-  local id rt r
+  local id rt r kept now
   id="$(keychain COPILOT_APP_CLIENT_ID)" && rt="$(keychain COPILOT_APP_REFRESH_TOKEN)" || return 0
+  now="$(date +%s)"
+  kept="$(keychain COPILOT_APP_TOKEN || true)"   # <expiry, epoch seconds>:<ghu_ token>
+  case "$kept" in
+    *[!0-9]*:ghu_*) ;;
+    [0-9]*:ghu_*) [ "${kept%%:*}" -le $((now + 4 * 3600)) ] || { COPILOT_GITHUB_TOKEN="${kept#*:}"; return 0; } ;;
+  esac
   r="$(printf 'client_id=%s&grant_type=refresh_token&refresh_token=%s' "$id" "$rt" \
     | curl -fsS -X POST -H 'Accept: application/json' -d @- https://github.com/login/oauth/access_token)" \
     || die "could not reach GitHub to refresh the Copilot sign-in"
-  copilot_keep "$r" || die "the Copilot sign-in has expired or was used by another run: ticket-to-pr login --agent copilot $id"
-  COPILOT_GITHUB_TOKEN="$(printf '%s' "$r" | jq -r .access_token)"
+  copilot_store "$r" "$now" \
+    || die "GitHub did not refresh the Copilot sign-in ($(printf '%s' "$r" | jq -r '.error // "no token in its answer"' 2>/dev/null)): ticket-to-pr login --agent copilot $id"
 }
 
-# copilot_keep <token response>: keep its refresh token in the keychain (-i reads the command from
-# stdin, so the token is not in any process's arguments). Fails on a response without one.
-copilot_keep() {
-  local rt
+# copilot_store <token response> <now>: keep its refresh token and its access token (with the
+# access token's expiry) in the keychain, and set COPILOT_GITHUB_TOKEN. Fails on a response without
+# both.
+copilot_store() {
+  local rt at ttl
   rt="$(printf '%s' "$1" | jq -r '.refresh_token // empty' 2>/dev/null)"
-  case "$rt" in ''|*[!A-Za-z0-9_]*) return 1 ;; esac
-  printf 'add-generic-password -U -s ticket-to-pr -a COPILOT_APP_REFRESH_TOKEN -w %s\n' "$rt" | security -i >/dev/null \
+  at="$(printf '%s' "$1" | jq -r '.access_token // empty' 2>/dev/null)"
+  ttl="$(printf '%s' "$1" | jq -r '.expires_in // 28800' 2>/dev/null)"
+  case "$rt$at" in *[!A-Za-z0-9_]*) return 1 ;; ghr_*ghu_*) ;; *) return 1 ;; esac
+  case "$ttl" in ''|*[!0-9]*) ttl=28800 ;; esac
+  copilot_put COPILOT_APP_REFRESH_TOKEN "$rt" \
     || die "could not save the new Copilot refresh token in the keychain; the old one no longer works: ticket-to-pr login --agent copilot <client id>"
+  copilot_put COPILOT_APP_TOKEN "$(( $2 + ttl )):$at" || die "could not save the Copilot token in the keychain"
+  COPILOT_GITHUB_TOKEN="$at"
+}
+
+# copilot_put <name> <value>: write a value of the expected shape to the keychain, then read it back
+# (security -i can report success on a failed write). -i reads the command from stdin, so the value
+# is in no process's arguments.
+copilot_put() {
+  case "$2" in ''|*[!A-Za-z0-9_.:]*) return 1 ;; esac
+  printf 'add-generic-password -U -s ticket-to-pr -a %s -w %s\n' "$1" "$2" | security -i >/dev/null 2>&1
+  [ "$(keychain "$1")" = "$2" ]
 }
 
 # agent_login <client id>: ticket-to-pr login --agent copilot. GitHub's device flow for the app;
@@ -72,7 +96,7 @@ copilot_keep() {
 agent_login() {
   [ $# = 1 ] || die "usage: ticket-to-pr login --agent copilot <client id of your GitHub App> (setup: local/agents/copilot.sh)"
   local id="$1" r dc wait=5 i
-  case "$id" in ''|*[!A-Za-z0-9]*) die "a client id is letters and digits, such as Iv23li...: copy it from the app's settings page" ;; esac
+  case "$id" in ''|*[!A-Za-z0-9.]*) die "a client id is letters, digits and dots, such as Iv23li... or Iv1.8a61...: copy it from the app's settings page" ;; esac
   r="$(printf 'client_id=%s' "$id" | curl -fsS -X POST -H 'Accept: application/json' -d @- https://github.com/login/device/code)" \
     || die "could not reach GitHub"
   dc="$(printf '%s' "$r" | jq -r '.device_code // empty')"
@@ -90,8 +114,8 @@ agent_login() {
     esac
   done
   [ "$(printf '%s' "$r" | jq -r '.error // "none"')" = none ] || die "sign-in timed out after $i tries: run it again"
-  copilot_keep "$r" || die "GitHub sent no refresh token: turn on \"Expire user authorization tokens\" in the app's settings, then sign in again"
-  printf 'add-generic-password -U -s ticket-to-pr -a COPILOT_APP_CLIENT_ID -w %s\n' "$id" | security -i >/dev/null || die "could not save the client id in the keychain"
+  copilot_store "$r" "$(date +%s)" || die "GitHub sent no refresh token: turn on \"Expire user authorization tokens\" in the app's settings, then sign in again"
+  copilot_put COPILOT_APP_CLIENT_ID "$id" || die "could not save the client id in the keychain"
   say "signed in: each run now gets a fresh Copilot token from this app (ticket-to-pr doctor checks it)"
 }
 
