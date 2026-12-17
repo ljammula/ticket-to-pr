@@ -307,6 +307,21 @@ has   "doctor: stale kit files point to update" "$(doctor_repo "$dr")" "ticket-t
 nk="$TMP/no-kit"; git init -q "$nk"; echo x > "$nk/a"; git -C "$nk" add -A; git -C "$nk" commit -qm init
 out="$(DOC_FAIL=0; doctor_repo "$nk" 2>&1; echo "fails=$DOC_FAIL")"
 has   "doctor: a repo with no kit is a blocker" "$out" "fails=1"
+# #93: a repo whose tests need services the box does not have.
+echo 'services: {db: {image: postgres}}' > "$dr/docker-compose.yml"
+has   "doctor: a compose file with none for the box is a warning" "$(doctor_repo "$dr")" "⚠️  docker-compose.yml is here but .ticket-to-pr/compose.yml is not"
+mkdir -p "$dr/.ticket-to-pr"; echo 'services: {}' > "$dr/.ticket-to-pr/compose.yml"
+case "$(doctor_repo "$dr")" in *"is here but"*) fail "doctor: no warning once the box has services" ;; *) ok "doctor: no warning once the box has services" ;; esac
+rm -rf "$dr/docker-compose.yml" "$dr/.ticket-to-pr/compose.yml"
+sh93="$TMP/sh93"; mkdir -p "$sh93/work"
+printf -- '--- FAIL: TestRepo\n    repo_test.go:20: dial tcp 127.0.0.1:5432: connect: connection refused\n' > "$sh93/gate.log"
+out="$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)"
+has   "services_hint: a refused connection is named" "$out" "dial tcp 127.0.0.1:5432: connect: connection refused"
+has   "services_hint: no services for the box: says to add them" "$out" "list the services the tests need in .ticket-to-pr/compose.yml"
+mkdir -p "$sh93/work/.ticket-to-pr"; : > "$sh93/work/.ticket-to-pr/compose.yml"
+has   "services_hint: services there: says to use service names" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" "by its name (db:5432), not localhost"
+printf -- '--- FAIL: TestSum\n    sum_test.go:9: got 3, want 4\n' > "$sh93/gate.log"
+check "services_hint: an ordinary failure gets no hint" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" ""
 
 # In an agent's sandbox (Codex workspace-write) the runner's socket refuses with "permission denied",
 # the keychain reads as empty and GitHub is unreachable: doctor names the sandbox and stops there.

@@ -494,6 +494,19 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   echo "$url"
 }
 
+# services_hint <gate log> <work>: when a failed gate's log reads like tests that could not reach a
+# service (a database, cache or broker), what to do about it; nothing otherwise.
+services_hint() {
+  local hit
+  hit="$(grep -m1 -iE 'connection refused|dial tcp|no such host|i/o timeout|could not translate host name|name or service not known|ECONNREFUSED' "$1" 2>/dev/null)" || return 0
+  say "The log reads like tests that could not reach a service: $(printf '%s' "$hit" | cut -c1-160)"
+  if [ -f "$2/.ticket-to-pr/compose.yml" ]; then
+    say "  .ticket-to-pr/compose.yml is there: the box reaches each service by its name (db:5432), not localhost."
+  else
+    say "  The box has none: list the services the tests need in .ticket-to-pr/compose.yml (no secrets; INSTALL.md, \"needs a database or broker\"), then ticket-to-pr --gate-only."
+  fi
+}
+
 # gate_run <work> <run> <stamp>: scripts/check.sh in the box on <work>, with the repo's services and
 # private Go modules; the log is <run>/gate.log. Returns the gate's status.
 gate_run() {
@@ -530,7 +543,7 @@ gate_only() {  # gate_only <repo>
   gate_run "$run/work" "$run" "$stamp" || status=$?
   tail -25 "$run/gate.log" >&2
   if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm -rf "$run/work"
-  else say "GATE FAILED in the box (exit $status). Log and copy kept in $run"; fi
+  else say "GATE FAILED in the box (exit $status). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
   return "$status"
 }
 
@@ -562,6 +575,7 @@ base_gate() {
     mkdir -p "$TP_HOME/base-gate"; touch "$mark"; rm -rf "$run"; return 0
   fi
   say "BASE GATE FAILED: the gate fails on ${sha:0:9} without any ticket (the base or the box, not a ticket's work). No agent was run. Log: $run/gate.log"
+  services_hint "$run/gate.log" "$work"
   return 1
 }
 

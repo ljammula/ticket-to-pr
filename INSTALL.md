@@ -57,7 +57,7 @@ gate per stack:
 | has a Makefile | `check.sh` already runs `check` (or `lint`) and `test`, else `verify` or `ci`, then the stack's audit; the install prints them. If they are not the full lint and unit tests, edit `MAKE_TARGETS` or rerun with `--make "<targets>"`. A target that starts containers (`docker compose up`) cannot run in the container: give it services or leave it out. |
 | has a full check elsewhere (a CI job) | Replace the body of `check.sh` with the same commands, then add the stack's audit (`govulncheck`, `pip-audit`, `npm audit`). Do not weaken or duplicate the repo's checks. |
 | has no check | Keep the kit's `check.sh`; point its `cd` at the code. Go: set `COVERAGE_MIN` to today's coverage. |
-| needs a database or broker | Add `.ticket-to-pr/compose.yml` with the services, no secrets. The container reaches each by service name (`db:5432`), not `localhost`. |
+| needs a database or broker | Add `.ticket-to-pr/compose.yml` with the services, no secrets. The container reaches each by service name (`db:5432`), not `localhost`. `ticket-to-pr doctor` warns when the repo has a compose file and the box none; a failed gate whose log shows refused connections says so. |
 | needs real keys | Keep them out of `check.sh`. Put them in `scripts/check-live.sh` and the key names in `.ticket-to-pr/secrets`; they run only through [`live.sh`](local/README.md#tests-that-need-keys) after a person reviews the PR. |
 | is big | If step 3 fails with exit 137 (out of memory), put the memory in `.ticket-to-pr/memory`, such as `6g`. |
 | has risky paths (schema, migrations, protos, money, auth) | List them in `.ticket-to-pr/plan-paths`, one glob per line: a `plan: auto` ticket touching them waits for review. |

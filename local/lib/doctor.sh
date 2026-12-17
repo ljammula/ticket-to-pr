@@ -120,6 +120,14 @@ doctor_repo() {
     warn "kit files are out of date: $(printf '%s\n' "$out" | grep -E '^(missing|stale) ' | awk '{ f = ($2 == ".gitignore" || $2 == "exclude") ? "ignore lines" : $2; if (!seen[f]++) print f }' | paste -sd, - | sed 's/,/, /g')"
     hint "ticket-to-pr update$([ -n "$kit" ] || echo ', then commit on a branch and open a PR')"
   else good "kit files are current"; fi
+  # The repo runs services for its tests, and the box gets none.
+  local rc
+  for rc in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+    [ -f "$repo/$rc" ] && [ ! -f "$repo/.ticket-to-pr/compose.yml" ] || continue
+    warn "$rc is here but .ticket-to-pr/compose.yml is not: if the tests need its services, they fail in the box"
+    hint "ticket-to-pr --gate-only tells: if it fails, copy the services the tests need into .ticket-to-pr/compose.yml (no secrets, no ports; reached by service name)"
+    break
+  done
   # The gate tickets get: does it lint?
   case "$gate_src" in
     '') return 0 ;;
