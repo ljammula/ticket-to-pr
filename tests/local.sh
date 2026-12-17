@@ -1425,7 +1425,7 @@ check "gate-only: each push-triggered workflow warned, the fix once" \
 git -C "$lr" reset -q --keep HEAD~1; git -C "$lr" update-ref refs/remotes/origin/main "$lo"
 out="$( (EGRESS=off; gate_only "$lr") 2>&1)"
 check "gate-only: no such workflow, no warning" "$(grep -c -e '^warning: ' -e 'fix: under' <<<"$out")" 0
-rm -f "$lr/.env"; unset -f compose_up
+rm -f "$lr/.env"; unset -f compose_up; eval "$real_svc"
 unset -f docker box agent_check agent_prepare agent_finish agent_command
 
 # --- review 2: ticket-to-pr clean removes old run folders ------------------------------------------
@@ -1749,6 +1749,24 @@ has   "  shows compose's platform warning" "$(cat "$sv/err")" "does not match th
 out="$(SV="$sv" SV_FAILS=2 PATH="$sv:$PATH" services_up c.yml p 2>"$sv/err")"; st=$?
 check "services_up: two failed starts fail" "$st" 1
 has   "  and say which container" "$(cat "$sv/err")" "p-migrate-1 exited (1)"
+has   "  and remove what they started" "$(cat "$sv/calls" 2>/dev/null)" "down -v"
+# compose_up (the locked start runs and gates use) takes the same two tries (services_try).
+cu="$TMP/cuup"; mkdir -p "$cu/repo/.ticket-to-pr" "$cu/bin"; printf 'services:\n  db:\n    image: postgres\n' > "$cu/repo/.ticket-to-pr/compose.yml"
+# compose_env runs docker with an empty environment: this fake reads its paths from its own text.
+cat > "$cu/bin/docker" <<EOF
+#!/bin/sh
+case "\$*" in *" config "*) echo '{"services":{"db":{"image":"postgres"}}}'; exit 0 ;; esac
+SV="$sv" SV_FAILS="\$(cat "$sv/fails")" exec "$sv/docker" "\$@"
+EOF
+chmod +x "$cu/bin/docker"
+: > "$sv/count"; : > "$sv/calls"; echo 1 > "$sv/fails"
+out="$(SV="$sv" PATH="$cu/bin:$PATH" compose_up "$cu/repo/.ticket-to-pr/compose.yml" p "$cu/repo" 2>"$sv/err")"; st=$?
+check "compose_up: a start that fails once is tried again" "$st $out" "0 p_default"
+has   "  shows why the first one failed" "$(cat "$sv/err")" "connect: connection refused"
+: > "$sv/count"; : > "$sv/calls"; echo 2 > "$sv/fails"
+out="$(SV="$sv" PATH="$cu/bin:$PATH" compose_up "$cu/repo/.ticket-to-pr/compose.yml" p "$cu/repo" 2>"$sv/err")"; st=$?
+check "compose_up: two failed starts fail" "$st" 1
+has   "  and say why" "$(cat "$sv/err")" "p-migrate-1 exited (1)"
 has   "  and remove what they started" "$(cat "$sv/calls" 2>/dev/null)" "down -v"
 
 # repo_cache: one volume per repo, stable for the same repo, and a name docker accepts.
