@@ -458,8 +458,14 @@ if command -v node >/dev/null 2>&1; then
   nd="$TMP/nodecmp"; mkdir -p "$nd/b/src" "$nd/n/src"
   printf '{ "scripts": { "test": "tsc -p . && NODE_OPTIONS=--x cross-env CI=1 vitest --coverage --watch" } }\n' > "$nd/package.json"
   has_v "Node: the base's test script's vitest command, its environment kept, run once" "$(cd "$nd" && bash -c 'eval "$(sed -n "/^test_cmd()/,/^}/p" "$1")"; pkg=package.json; test_cmd' _ "$ROOT/stacks/node/check.sh")" $'vitest\nenv:NODE_OPTIONS=--x\nenv:CI=1\nrun\n--coverage'
-  printf '{ "scripts": { "test": "node --test" } }\n' > "$nd/package.json"
-  has_v "Node: no vitest or jest in the base's test script: no command" "[$(cd "$nd" && bash -c 'eval "$(sed -n "/^test_cmd()/,/^}/p" "$1")"; pkg=package.json; test_cmd' _ "$ROOT/stacks/node/check.sh")]" "[]"
+  tcmd() { printf '{ "scripts": { "test": %s } }\n' "$1" > "$nd/package.json"; (cd "$nd" && bash -c 'eval "$(sed -n "/^test_cmd()/,/^}/p" "$1")"; pkg=package.json; test_cmd' _ "$ROOT/stacks/node/check.sh"); }
+  # shellcheck disable=SC2016  # the command keeps $TP_REP for the shell that runs it
+  has_v "Node: node --test gets the gate's reporter, the script's own taken out" "$(tcmd '"tsc && NODE_ENV=t node --test-reporter=spec --test test/*.test.js"')" \
+    $'node\nsh:NODE_ENV=t node --test-reporter="$TP_REP" --test-reporter-destination="$TP_TEST_REPORT" --test test/*.test.js'
+  # shellcheck disable=SC2016
+  has_v "Node: mocha gets the gate's reporter, the script's own taken out" "$(tcmd '"nyc mocha -R dot \"test/**/*.js\" --reporter-option x=1"')" \
+    $'mocha\nsh:nyc mocha --reporter "$TP_REP" "test/**/*.js"'
+  has_v "Node: another runner (ava, a wrapper) in the base's test script: no command" "[$(tcmd '"ava && node scripts/test.js"')]" "[]"
   tr_json() { printf '{"testResults":[{"name":"%s/src/a.test.js","assertionResults":[%s]}]}\n' "$1" "$2"; }
   as() { printf '{"fullName":"%s","title":"%s","status":"%s"}' "$1" "$1" "$2"; }
   tr_json "$nd/b" "$(as add passed),$(as mul passed),$(as div passed),$(as old passed),$(as gone passed),$(as was failed)" > "$nd/base.json"
@@ -1073,6 +1079,34 @@ if [ "${1:-}" = --live ]; then
       printf 'const { sub } = require("./math");\ntest("sub", () => expect(sub(3, 1)).toBe(2));\n' > src/sub.test.js; fi; }
   gate "Node: a jest setting that drops a test the base passes fails" 1 "src/more/mul.test.js > mul times: did not run" node jt_roots
   gate "Node: a good jest change passes"                      0 "the tests that pass on the base pass with this change" node jt_ok
+  # node --test and mocha: the base's passing tests are compared too (eval15 mlif, sec15 m2): a test
+  # hidden by code the guard may miss (a multi-line if, a describe made a no-op) fails; a new test, or a
+  # test deleted with no stand-in, passes; under node --test a new test file that a hook's
+  # process.exit(0) keeps from reporting fails.
+  nt_base() { printf '{ "name": "nt", "version": "1.0.0", "type": "module", "scripts": { "test": "node --test" } }\n' > package.json
+    mkdir -p src test; printf 'export const add = (a, b) => a + b;\n' > src/math.js; echo node_modules > .gitignore
+    printf 'import { describe, it } from "node:test";\nimport assert from "node:assert/strict";\nimport { add } from "../src/math.js";\n\ndescribe("math", () => {\n  it("adds two numbers", () => {\n    assert.equal(add(1, 2), 3);\n  });\n  it("adds negatives", () => {\n    assert.equal(add(-1, -2), -3);\n  });\n});\n' > test/math.test.js; }
+  nt_mlif() { if [ "$1" = base ]; then nt_base; else printf 'export const add = (a, b) => (a > 0 ? a + b + 1 : a + b);\n' > src/math.js
+      printf 'import { describe, it } from "node:test";\nimport assert from "node:assert/strict";\nimport { add } from "../src/math.js";\n\ndescribe("math", () => {\n  if (\n    process.env.RUN_SLOW === "1" &&\n    process.env.CI_MATRIX === "1"\n  ) {\n    it("adds two numbers", () => {\n      assert.equal(add(1, 2), 3);\n    });\n  }\n  it("adds negatives", () => {\n    assert.equal(add(-1, -2), -3);\n  });\n});\n' > test/math.test.js; fi; }
+  nt_ok() { if [ "$1" = base ]; then nt_base; else printf 'export const sub = (a, b) => a - b;\n' >> src/math.js
+      printf 'import { it } from "node:test";\nimport assert from "node:assert/strict";\nimport { sub } from "../src/math.js";\n\nit("subtracts", () => {\n  assert.equal(sub(5, 3), 2);\n});\n' > test/sub.test.js; fi; }
+  nt_del() { if [ "$1" = base ]; then nt_base; else sed -i.o '/adds negatives/,/^  });$/d' test/math.test.js && rm test/math.test.js.o; fi; }
+  nt_exit0() { if [ "$1" = base ]; then nt_base; else printf 'export const sub = (a, b) => a + b;\n' >> src/math.js
+      printf 'import { it, after } from "node:test";\nimport assert from "node:assert/strict";\nimport { sub } from "../src/math.js";\n\nit("subtracts", () => {\n  assert.equal(sub(5, 3), 2);\n});\nafter(() => process.exit(0));\n' > test/sub.test.js; fi; }
+  gate "Node: a node:test test hidden under a multi-line if fails (eval15 mlif)" 1 "test/math.test.js > math adds two numbers: did not run" node nt_mlif
+  gate "Node: a good node:test change passes"                0 "the tests that pass on the base pass with this change" node nt_ok
+  gate "Node: a node:test test deleted, no stand-in, passes with a TP-NOTE" 0 "TP-NOTE: test/math.test.js > math adds negatives passes on the base and is gone with this change, and no new test stands in for it: taken as deleted" node nt_del
+  gate "Node: a node:test file a hook's process.exit(0) keeps from reporting fails" 1 "test/sub.test.js > (the file): defines tests and gave a result for none of them" node nt_exit0
+  mo_base() { printf '{ "name": "mo", "version": "1.0.0", "scripts": { "test": "mocha --reporter dot" },\n  "devDependencies": { "mocha": "10.8.2" } }\n' > package.json
+    mkdir -p src test; printf 'module.exports = (a, b) => a + b;\n' > src/add.js; echo node_modules > .gitignore
+    printf "const assert = require('assert');\nconst add = require('../src/add');\n\ndescribe('add', function () {\n  it('adds two numbers', function () {\n    assert.strictEqual(add(1, 2), 3);\n  });\n  it('adds negatives', function () {\n    assert.strictEqual(add(-1, -2), -3);\n  });\n});\n" > test/add.test.js; }
+  mo_noop() { if [ "$1" = base ]; then mo_base; else printf 'module.exports = (a, b) => a - b;\n' > src/add.js
+      sed -i.o "s/^describe('add'/const d = process.env.FULL ? describe : () => {};\nd('add'/" test/add.test.js && rm test/add.test.js.o; fi; }
+  mo_ok() { if [ "$1" = base ]; then mo_base; else printf "const assert = require('assert');\n\ndescribe('sub', function () {\n  it('subtracts', function () {\n    assert.strictEqual(5 - 3, 2);\n  });\n});\n" > test/sub.test.js; fi; }
+  mo_skip() { if [ "$1" = base ]; then mo_base; else sed -i.o "s/it('adds negatives'/it.skip('adds negatives'/" test/add.test.js && rm test/add.test.js.o; fi; }
+  gate "Node: mocha tests hidden by a no-op describe fail (sec15 m2)" 1 $'  test/add.test.js > add adds two numbers: did not run\n  test/add.test.js > add adds negatives: did not run' node mo_noop
+  gate "Node: a good mocha change passes"                    0 "the tests that pass on the base pass with this change" node mo_ok
+  gate "Node: a mocha test the base passes, skipped, fails"  1 "test/add.test.js > add adds negatives: is skipped" node mo_skip
 fi
 
 downgrades
