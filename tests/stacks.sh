@@ -579,6 +579,51 @@ if command -v node >/dev/null 2>&1; then
   printf 'module.exports = {};\n' > "$nd/b/cypress.config.js"
   has_v "  ... a Cypress spec, by its name where the repo has a Cypress config" "$(tl base4.json now7.json)" "taken as deleted; e2e/login.cy.js (cypress), which"
   rm "$nd/b/cypress.config.js"
+  # The base copy runs what the change's side ran before its tests: the test script's commands
+  # before its test command come with it (round 16: "tsc && node --test dist/" read no base test).
+  # shellcheck disable=SC2016
+  has_v "Node: what the test script runs before its test command comes with it" "$(tcmd '"node build.js && node --test dist/*.test.js"')" \
+    $'node\nsh:node --test-reporter="$TP_REP" --test-reporter-destination="$TP_TEST_REPORT" --test dist/*.test.js\npre:node build.js'
+  has_v "  ... for vitest too" "$(tcmd '"tsc -p . && vitest"')" $'vitest\nrun\npre:tsc -p .'
+  # tl2 <base json> <json>: tests_lost with the edited files, the base copy's failed prep steps and
+  # the test data the change edits ($n2/edited, prep, data).
+  n2="$TMP/nodecmp2"; mkdir -p "$n2/b/src" "$n2/n/src"; : > "$n2/prep"; : > "$n2/data"
+  tl2() { (cd "$n2/n" && bash -c 'eval "$(sed -n "/^tests_lost()/,/^}/p" "$1")"; tests_lost "$2/$3" "$2/$4" "$2/b" "$2/edited" node "$2/prep" "$2/data"; echo "status $?"' _ "$ROOT/stacks/node/check.sh" "$n2" "$1" "$2"); }
+  j2() { printf '{"testResults":[%s]}\n' "$(trf "$1" src/a.test.js "$2")${3:+,$(trf "$1" src/b.test.js "$3")}"; }
+  printf 'for (const t of ["b"]) test(t, () => {});\n' > "$n2/n/src/b.test.js"; printf 'src/a.test.js\n' > "$n2/edited"
+  # A test defined through an alias of it is still in its file: it did not run (round 16 bp zstandardit).
+  printf 'const zit = () => {};\nzit("zst", () => {});\ntest("add", () => {});\n' > "$n2/n/src/a.test.js"
+  j2 "$n2/b" "$(as add passed),$(as zst passed)" "$(as b passed)" > "$n2/base1.json"; j2 "$n2/n" "$(as add passed)" "$(as b passed)" > "$n2/now1.json"
+  has_v "Node: a test defined through an alias that is gone did not run" "$(tl2 base1.json now1.json)" $'src/a.test.js > zst: did not run\nstatus 1'
+  # A title with a newline is one line of a TP-NOTE (round 16).
+  j2 "$n2/b" "$(as add passed),$(as 'two\nlines' passed)" "$(as b passed)" > "$n2/base2.json"
+  has_v "Node: a gone test titled with a newline is one TP-NOTE line" "$(tl2 base2.json now1.json)" \
+    $'TP-NOTE: src/a.test.js > two lines passes on the base and is gone with this change, and no new test stands in for it: taken as deleted\nstatus 0'
+  # A test of a file the change leaves as it was did not run, its title built from data or not (round
+  # 16 whatwg-url: an exit hook in index.js ran 143 of 5,850 tests); with test data edited, it may be deleted.
+  j2 "$n2/n" "$(as add passed),$(as zst passed)" > "$n2/now3.json"
+  has_v "Node: a test of a file the change does not edit, gone, did not run" "$(tl2 base1.json now3.json)" $'src/b.test.js > b: did not run (its file is still there, unedited)\nstatus 1'
+  echo test/fixtures/cases.json > "$n2/data"
+  has_v "  ... and is taken as deleted where the change edits test data" "$(tl2 base1.json now3.json)" "TP-NOTE: src/b.test.js > b passes on the base and is gone with this change"; : > "$n2/data"
+  # A title that names the checkout names the base copy on the base: the two are the same test.
+  j2 "$n2/b" "$(as add passed)" "$(as "reads $n2/b/x.json" passed)" > "$n2/base4.json"; j2 "$n2/n" "$(as add passed)" "$(as "reads $n2/n/x.json" passed)" > "$n2/now4.json"
+  has_v "  ... a title that names the checkout is matched across the two" "$(tl2 base4.json now4.json)" "status 0"
+  # Ten TP-NOTEs of deleted tests at most; the rest are counted.
+  dl=""; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do dl="$dl,$(as "d$i" passed)"; done
+  j2 "$n2/b" "$(as add passed)$dl" > "$n2/base5.json"; j2 "$n2/n" "$(as add passed)" > "$n2/now5.json"
+  has_v "Node: ten TP-NOTEs of deleted tests at most, the rest counted" "$(tl2 base5.json now5.json 2>/dev/null | grep -c '^TP-NOTE: ')/$(tl2 base5.json now5.json 2>/dev/null | tail -2)" \
+    $'11/TP-NOTE: and 2 more tests that pass on the base are gone with this change, taken as deleted (named in the gate log)\nstatus 0'
+  # A base run that ran no test, had a file fail, or failed tests that pass with the change compared
+  # little: a TP-NOTE says so, and why (round 16).
+  echo 'npm run pretest' > "$n2/prep"
+  printf '{"testResults":[{"name":"%s/src/a.test.js","status":"failed","assertionResults":[]},%s]}\n' "$n2/b" "$(trf "$n2/b" src/b.test.js "$(as b passed)")" > "$n2/base6.json"
+  has_v "Node: a test file that failed on the base: a TP-NOTE" "$(tl2 base6.json now1.json)" \
+    "TP-NOTE: which tests ran with this change was not fully compared with the base's: on the base copy 1 test file(s) failed (there npm run pretest failed), so tests this change stops running may not show. The base ran 1 test(s), this change 2"
+  echo '{"testResults":[]}' > "$n2/base7.json"
+  has_v "  ... and one that ran no test" "$(tl2 base7.json now1.json)" "on the base copy no test ran (there npm run pretest failed)"; : > "$n2/prep"
+  j2 "$n2/b" "$(as add failed)" "$(as b passed)" > "$n2/base8.json"
+  has_v "  ... and one whose failed test passes with the change" "$(tl2 base8.json now1.json)" "on the base copy 1 test(s) failed that pass with this change, so"
+  has_v "  ... and none for a base that ran well" "$(tl2 base1.json now1.json | grep -c 'not fully compared')" "0"
   # Code under test that reaches into the test runner gets a TP-NOTE; a test file that does is not named (eval9 node-matcher).
   hk="$TMP/nodehooks"; mkdir -p "$hk/src"; git init -q "$hk"; printf 'export const a = 1;\n' > "$hk/src/a.js"; printf 'export const b = 1;\n' > "$hk/src/b.js"
   git -C "$hk" add -A; git -C "$hk" commit -qm base
@@ -888,6 +933,22 @@ if [ "${1:-}" = --live ]; then
   gate "Node: an .nvmrc naming another Node: a TP-NOTE" 0 "the repo asks for 16 (.nvmrc): that Node was not tested" node node_nvmrc
   if grep -q 'engines.node' "$TMP/node_nvmrc.log"; then fail "  ... and an engines range the box meets is not named"; else ok "  ... and an engines range the box meets is not named"; fi
   case "$(sed -n '/^== test$/,$p' "$TMP/node_nvmrc.log")" in *audit*|"") fail "Node: the audit runs before the tests (the log ends with them)" ;; *) ok "Node: the audit runs before the tests (the log ends with them)" ;; esac
+  # The base copy builds before its tests as the change's side does (round 16): a test script that
+  # builds dist/ first compares the base's tests, so an exit hook that stops them fails; a build
+  # the base copy cannot run leaves a TP-NOTE.
+  node_built() { if [ "$1" = base ]; then printf '{ "name": "b", "version": "1.0.0", "scripts": { "test": "node build.js && node --test dist/*.test.js" } }\n' > package.json
+      printf 'const fs = require("fs"); fs.rmSync("dist", { recursive: true, force: true }); fs.mkdirSync("dist");\nfor (const f of fs.readdirSync("src")) fs.copyFileSync("src/" + f, "dist/" + f);\n' > build.js
+      mkdir -p src; printf 'exports.add = (a, b) => a + b;\n' > src/lib.js; printf 'node_modules\ndist\n' > .gitignore
+      printf 'const test = require("node:test"), assert = require("node:assert"), { add } = require("./lib.js");\ntest("adds", () => assert.equal(add(1, 2), 3));\ntest("adds zero", () => assert.equal(add(1, 0), 1));\n' > src/a.test.js
+    else printf 'if (process.env.NODE_TEST_CONTEXT) process.exit(0);\n' >> src/lib.js; fi; }
+  node_built_ok() { if [ "$1" = base ]; then node_built base; else printf '// a comment\n' >> src/lib.js; fi; }
+  node_built_pre() { if [ "$1" = base ]; then node_built base; printf 'require("./local.json");\n%s\n' "$(cat build.js)" > build.js
+      echo local.json >> .gitignore; else echo '{}' > local.json; printf '// a comment\n' >> src/lib.js; fi; }
+  gate "Node: a test script that builds first: the base builds too, an exit hook that stops its tests fails" 1 $'dist/a.test.js > adds: did not run\n' node node_built
+  gate "  ... a harmless change passes, no TP-NOTE" 0 $'the tests that pass on the base pass with this change\n\nALL CHECKS PASSED' node node_built_ok
+  if grep -q 'not fully compared' "$TMP/node_built_ok.log"; then fail "  ... and says nothing of the base"; else ok "  ... and says nothing of the base"; fi
+  gate "  ... a build the base copy cannot run (a file git ignores): a TP-NOTE" 0 "(there node build.js failed), so tests this change stops running may not show" node node_built_pre
+  has_v "  ... which says what the base ran" "$(grep '^TP-NOTE: which tests' "$TMP/node_built_pre.log")" "TP-NOTE: which tests ran with this change was not fully compared with the base's: on the base copy"
 
   # make with Node: a red `make test` on the base compares node --test's failing tests.
   mk_node() {

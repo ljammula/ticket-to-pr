@@ -193,27 +193,29 @@ script_edits() {
 # line: for vitest or jest, the tool, its environment (env:NAME=value), then its arguments; for
 # `node --test` or mocha, "node" or "mocha" then "sh:" and that part as shell text, its own reporter
 # options taken out and the gate's reporter put after the command word ($TP_REP, which writes
-# $TP_TEST_REPORT); nothing for another runner (a wrapper script, tsx --test, ava).
+# $TP_TEST_REPORT); then, when the script runs something before it, "pre:" and that text; nothing
+# for another runner (a wrapper script, tsx --test, ava).
 test_cmd() {
   # shellcheck disable=SC2016  # JavaScript, and $TP_REP for the shell that runs the part
   node -e 'const s = (JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).scripts || {}).test || ""
-    const name = x => x.replace(/^.*\//, "")
-    for (const part of s.split(/&&|\|\||;|\|/)) {
+    const name = x => x.replace(/^.*\//, ""), bits = s.split(/(&&|\|\||;|\|)/)
+    for (let i = 0; i < bits.length; i += 2) {
+      const part = bits[i], pre = bits.slice(0, Math.max(i - 1, 0)).join("").trim()   // what runs before it
       const w = part.trim().split(/\s+/).filter(Boolean).map(x => x.replace(/^(["\x27])(.*)\1$/, "$2")), env = []
       if (w.some(x => name(x) === "node") && w.includes("--test")) {
         console.log("node\nsh:" + part.replace(/(^|\s)--test-reporter(-destination)?(=\S+|\s+\S+)/g, "")
-          .replace(/(^|\s)((\S*\/)?node)(?=\s|$)/, "$1$2 --test-reporter=\"$TP_REP\" --test-reporter-destination=\"$TP_TEST_REPORT\"").trim()); break
+          .replace(/(^|\s)((\S*\/)?node)(?=\s|$)/, "$1$2 --test-reporter=\"$TP_REP\" --test-reporter-destination=\"$TP_TEST_REPORT\"").trim() + (pre ? "\npre:" + pre : "")); break
       }
       if (w.some(x => ["mocha", "_mocha"].includes(name(x)))) {
         console.log("mocha\nsh:" + part.replace(/(^|\s)(--reporter-options?|--reporter|-R|-O)(=\S+|\s+\S+)/g, "")
-          .replace(/(^|\s)((\S*\/)?_?mocha)(?=\s|$)/, "$1$2 --reporter \"$TP_REP\"").trim()); break
+          .replace(/(^|\s)((\S*\/)?_?mocha)(?=\s|$)/, "$1$2 --reporter \"$TP_REP\"").trim() + (pre ? "\npre:" + pre : "")); break
       }
       while (w.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]) || ["npx", "cross-env", "exec", "pnpm", "yarn", "--"].includes(w[0])))
         { const x = w.shift(); if (x.includes("=")) env.push("env:" + x) }
       if (w[0] !== "vitest" && w[0] !== "jest") continue
       const tool = w.shift(), args = w.filter(a => !/^--watch(All)?(=.*)?$/.test(a))
       if (tool === "vitest" && !["run", "related"].includes(args[0])) { if (["watch", "dev"].includes(args[0])) args.shift(); args.unshift("run") }
-      console.log([tool, ...env, ...args].join("\n")); break
+      console.log([tool, ...env, ...args, ...(pre ? ["pre:" + pre] : [])].join("\n")); break
     }' "$pkg"
 }
 # The gate's reporters for node:test and mocha: each writes what vitest and jest write with a JSON
@@ -254,14 +256,27 @@ module.exports = function (runner) {
 }
 JS
 }
-# test_report <dir> <json file>: the base's test command (test_cmd) run in <dir> with a JSON report
-# of each test's outcome, its own exit status aside.
+# base_prep <commands>: in the base copy, what ran here before the tests, the base's own: the
+# install's prepare, the build, the pretest, and the test script's <commands> before its test command
+# (generated files, a dist/ the tests read). Without them the base's run can fail or run few tests,
+# and the change has nothing to lose. Each step that fails is one line of $tmp/base-prep.
+base_prep() {
+  local s; : > "$tmp/base-prep"
+  for s in prepare build pretest; do
+    has_script "$s" "$tmp/base/package.json" || continue
+    (cd "$tmp/base" && $pm run "$s") >> "$tmp/base-prep.log" 2>&1 || echo "$pm run $s" >> "$tmp/base-prep"
+  done
+  [ -z "$1" ] || (cd "$tmp/base" && PATH="$PWD/node_modules/.bin:$PATH" sh -c "$1") >> "$tmp/base-prep.log" 2>&1 || echo "$1" >> "$tmp/base-prep"
+}
+# test_report <dir> <json file> [prep]: the base's test command (test_cmd) run in <dir> with a JSON
+# report of each test's outcome, its own exit status aside; with prep, base_prep first (the base copy).
 test_report() {
-  local d="$1" out="$2" tool l cmd="" envs=() args=()
+  local d="$1" out="$2" tool l cmd="" pre="" envs=() args=()
   while IFS= read -r l; do
-    if [ -z "${tool:-}" ]; then tool="$l"; else case "$l" in env:*) envs+=("${l#env:}") ;; sh:*) cmd="${l#sh:}" ;; *) args+=("$l") ;; esac; fi
+    if [ -z "${tool:-}" ]; then tool="$l"; else case "$l" in env:*) envs+=("${l#env:}") ;; sh:*) cmd="${l#sh:}" ;; pre:*) pre="${l#pre:}" ;; *) args+=("$l") ;; esac; fi
   done <<< "$(test_cmd)"
   rm -f "$out"
+  [ -z "${3:-}" ] || base_prep "$pre"
   case "$tool" in
     vitest) args+=(--reporter=json "--outputFile=$out") ;; jest) args+=(--ci --json "--outputFile=$out") ;;
     node) reporters; (cd "$d" && PATH="$PWD/node_modules/.bin:$PATH" TP_REP="$tmp/tp-reporter.mjs" TP_TEST_REPORT="$out" sh -c "$cmd") > "$out.log" 2>&1 || true; return ;;
@@ -269,9 +284,10 @@ test_report() {
   esac
   (cd "$d" && env ${envs[@]+"${envs[@]}"} "node_modules/.bin/$tool" ${args[@]+"${args[@]}"}) > "$out.log" 2>&1 || true
 }
-# tests_lost <base json> <json> <base dir> <changed files> <runner>: the tests that pass on the base
-# and, with this change, fail, are skipped (skip, todo), or did not run at all though their file is still there with their title in
-# it; and the tests (or test files) that fail with this change and do not fail on the base, a new test
+# tests_lost <base json> <json> <base dir> <changed files> <runner> [<base prep fails> <test data>]: the
+# tests that pass on the base and, with this change, fail, are skipped (skip, todo), or did not run at all
+# though their file is still there with their title in it (any callee's quoted first argument: an alias of
+# it), or still there unedited while no test data (<test data>, one a line) changed; and the tests (or test files) that fail with this change and do not fail on the base, a new test
 # included: a forced exit status 0 (process.exit(0) in a teardown) passes with them failed. One
 # "<file> > <test>: <what>" a line; status 1 when there is one. Status 2: no report with this change.
 # A test missing by its full name is matched by file and title under any describe (a regrouped test).
@@ -284,20 +300,23 @@ test_report() {
 # or a changed file defines a test new there that gave no result (the runner never runs it), unless it
 # is another runner's file the run did not collect (a Playwright or Cypress spec, node:test under
 # another runner; the runner is the 5th argument). Otherwise
-# it was deleted, which is not owed, with a TP-NOTE that names such files.
+# it was deleted, which is not owed, with a TP-NOTE that names such files (ten at most). A base run
+# that ran no test, had a file fail, or failed tests that pass here gets a TP-NOTE: it compared little.
 tests_lost() {
   # shellcheck disable=SC2016  # JavaScript
   node -e 'const fs = require("fs"), path = require("path")
     function read(f, root) {   // vitest and jest write the same shape
       const r = new Map(), real = p => { try { return fs.realpathSync(p) } catch (e) { return p } }; let j
       try { j = JSON.parse(fs.readFileSync(f, "utf8")) } catch (e) { return null }
+      // a title that names the checkout (a fixture path) names the base copy on the base: read it as here
+      const at = s => [real(root), root].reduce((x, r) => x.split(r).join(process.cwd()), String(s || ""))
       for (const t of j.testResults || []) {
         const file = path.relative(real(root), real(t.name))
         // a file that failed with no test failed (it did not load): the file itself failed
         if (t.status === "failed" && !(t.assertionResults || []).some(a => a.status === "failed"))
           r.set(file + " > (the file)", { file, title: "(the file)", status: "failed" })
-        for (const a of t.assertionResults || [])
-          r.set(file + " > " + (a.fullName || [...(a.ancestorTitles || []), a.title].join(" ")), { file, title: a.title, status: a.status })
+        for (const a of t.assertionResults || [])   // a key is one line: a title with a newline would split a TP-NOTE
+          r.set((file + " > " + at(a.fullName || [...(a.ancestorTitles || []), a.title].join(" "))).replace(/[\r\n\u2028\u2029]+/g, " ").replace(/[\x00-\x1f\x7f]/g, c => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0")), { file, title: at(a.title), status: a.status })
       }
       return r
     }
@@ -310,7 +329,7 @@ tests_lost() {
     }
     const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     const defines = (f, title) => { let src = ""; try { src = fs.readFileSync(f, "utf8") } catch (e) {}
-      return new RegExp("(^|[^\\w$.])(test|it)(\\.\\w+)*\\s*\\(\\s*([\"\\x27`])" + esc(title) + "\\4").test(src) }
+      return new RegExp("(^|[^\\w$.])[A-Za-z_$][\\w$]*(\\.[\\w$]+)*\\s*\\(\\s*([\"\\x27`])" + esc(title) + "\\3").test(src) }   // any callee: an alias of it or test
     let edited = new Set(); try { edited = new Set(fs.readFileSync(process.argv[4], "utf8").split("\n").filter(Boolean)) } catch (e) {}
     // the stand-ins: tests new here, unmatched above, in a test file the change added or edited
     const fresh = [...now].filter(([nk, n]) => !was.has(nk) && !rpair.has(nk) && edited.has(n.file)), used = new Set(), moved = new Map()
@@ -374,13 +393,18 @@ tests_lost() {
       }
       if (best) { used.add(best[0]); moved.set(k, best) }
     }
-    let bad = 0
+    // a test file the change leaves as it was (no edit, and no data file edited or deleted, argv[7]) defines
+    // the same tests: one of them gone (a title built from data, or an alias of it) did not run
+    let data = []; try { data = fs.readFileSync(process.argv[7], "utf8").split("\n").filter(Boolean) } catch (e) {}
+    const kept = t => process.argv[4] && !edited.has(t.file) && fs.existsSync(t.file) && !data.length
+    let bad = 0; const dels = []
     for (const [k, t] of was) {
       if (t.status !== "passed") continue
       const n = now.get(k) || now.get(pair.get(k)); let what
       const gn = !n && gone.some(([g]) => g === k), hid = gn && (!moved.has(k) || moved.get(k)[1].title !== t.title) ? hidden(t) : null
       const some = (l, one, many) => l.slice(0, 3).join(", ") + (l.length > 3 ? " and " + (l.length - 3) + " more" : "") + (l.length > 1 ? many : one)
       if (hid) what = "is gone, and " + hid + ", which the change adds or edits and which looks like where it moved, gave no test result for it: the test runner does not run it there"
+      else if (gn && kept(t)) what = "did not run (its file is still there, unedited)"
       else if (!n && moved.has(k)) { const [nk, m] = moved.get(k)
         if (m.status === "passed") console.log("TP-NOTE: " + k + " passes on the base and is gone with this change: taken as renamed or moved to " + nk + ", new, which passes")
         else what = "is gone, and " + nk + ", new with the change, which could stand in for it, is " + m.status }
@@ -388,13 +412,16 @@ tests_lost() {
       // unpaired, it counts as deleted only where no renamed copy of it could be hiding
       else if (gn && skipped.length) what = "is gone, no new passing test stands in for it by title or file name, and " + some(skipped, ", new with the change, is skipped (skip or todo)", ", new with the change, are skipped (skip or todo)") + ": a renamed test can hide behind a skip"
       else if (gn && unrun.length) what = "is gone, no new passing test stands in for it by title or file name, and " + some(unrun, ", which the change adds or edits, gives", ", which the change adds or edits, give") + " no test result for a test it adds: the test runner does not run it there, where a renamed test can hide"
-      else if (gn) console.log("TP-NOTE: " + k + " passes on the base and is gone with this change, and no new test stands in for it: taken as deleted"
+      else if (gn) dels.push(k + " passes on the base and is gone with this change, and no new test stands in for it: taken as deleted"
         + (others.length ? "; " + some(others, ", which the change adds or edits, is a test file of another runner", ", which the change adds or edits, are test files of another runner") + " that the gate does not run: read it for the test" : ""))
       else if (!n) { if (defines(t.file, t.title)) what = "did not run" }
       else if (n.status === "failed") what = "fails"
       else if (n.status !== "passed") what = "is " + n.status
       if (what) { console.log(k + ": " + what); bad++ }
     }
+    // one TP-NOTE a deleted test, ten at most: the rest go to the log
+    for (const d of dels.slice(0, 10)) console.log("TP-NOTE: " + d)
+    if (dels.length > 10) { console.log("TP-NOTE: and " + (dels.length - 10) + " more tests that pass on the base are gone with this change, taken as deleted (named in the gate log)"); for (const d of dels.slice(10)) console.error("deleted: " + d) }
     for (const [k, n] of now) {
       const w = was.get(k) || was.get(rpair.get(k))
       if (n.status !== "failed" || (w && (w.status === "failed" || w.status === "passed"))) continue   // old, or told above
@@ -403,6 +430,18 @@ tests_lost() {
     // node:test: a test file the change adds or edits that defines tests and ran none of them
     for (const [k, n] of now) if (n.title === "(the file)" && n.status === "passed" && edited.has(n.file) && titles(n.file).length
       && ![...now.values()].some(x => x.file === n.file && x !== n)) { console.log(k + ": defines tests and gave a result for none of them (a hook that calls process.exit, or code that keeps them from running)"); bad++ }
+    // The base is the yardstick: a run there that ran no test, had a file fail, or failed tests that pass
+    // here (a build, a download or generated files its copy lacked) hides what this change stops running.
+    const wt = [...was].filter(([, t]) => t.title !== "(the file)"), why = []
+    if (!wt.length) why.push("no test ran")
+    const lf = [...was.values()].filter(t => t.title === "(the file)" && t.status === "failed").length
+    if (lf) why.push(lf + " test file(s) failed")
+    const fx = wt.filter(([k, t]) => t.status === "failed" && ((now.get(k) || now.get(pair.get(k)) || {}).status === "passed")).length
+    if (fx) why.push(fx + " test(s) failed that pass with this change")
+    let prep = []; try { prep = fs.readFileSync(process.argv[6], "utf8").split("\n").filter(Boolean) } catch (e) {}
+    if (why.length) console.log("TP-NOTE: which tests ran with this change was not fully compared with the base\x27s: on the base copy " + why.join(", ")
+      + (prep.length ? " (there " + prep.join(", ") + " failed)" : "") + ", so tests this change stops running may not show. The base ran "
+      + wt.length + " test(s), this change " + [...now.values()].filter(t => t.title !== "(the file)").length)
     process.exit(bad ? 1 : 0)' "$@"
 }
 # runner_hooks: a TP-NOTE for each source file (not a test file) to which the change adds a line that
@@ -511,7 +550,8 @@ $pm test
 
 # The tests that ran: a config the change edits (a vitest exclude, jest roots, a mocha spec) passes
 # with tests dropped, and a test hidden by code (an if, a describe swapped for a no-op) passes too. The
-# base's vitest, jest, node --test or mocha command runs here and on the base with a JSON report; a
+# base's vitest, jest, node --test or mocha command runs here and on the base (after the base's own
+# prepare, build, pretest and what its test script runs first: base_prep) with a JSON report; a
 # test that passes on the base must pass here too, not be skipped, and not go missing while its file
 # has it (renamed or moved, a new passing test stands in: a TP-NOTE; gone beside a new skip or a new
 # test that never ran, it is lost); a test that fails here must fail on the base too (`$pm test` may
@@ -523,16 +563,19 @@ if [ -n "$base" ] && ! is_base; then
   elif [ "$tool" != node ] && [ ! -x "node_modules/.bin/$tool" ]; then note "no node_modules/.bin/$tool: which tests ran with this change was not compared with the base's"
   elif ! base_tree; then note "no copy of the base: which tests ran with this change was not compared with the base's"
   else
-    test_report "$tmp/base" "$tmp/tests-base.json"
+    # here first: the base's build and pretest could write into the node_modules the two share
+    test_report . "$tmp/tests-now.json"; test_report "$tmp/base" "$tmp/tests-base.json" prep
     if [ ! -s "$tmp/tests-base.json" ]; then note "$tool wrote no JSON report on the base: which tests ran with this change was not compared with the base's"
     else
-      test_report . "$tmp/tests-now.json"; lst=0
+      lst=0
       { git diff --name-only --relative --diff-filter=ACMR "$base"; git ls-files --others --exclude-standard; } > "$tmp/edited"
-      tests_lost "$tmp/tests-base.json" "$tmp/tests-now.json" "$tmp/base" "$tmp/edited" "$tool" > "$tmp/tests-out" || lst=$?
-      grep '^TP-NOTE: ' "$tmp/tests-out" || true; grep -v '^TP-NOTE: ' "$tmp/tests-out" > "$tmp/tests-lost" || true
+      # files that are not code, docs, package files or dotfiles (test data) edited or deleted
+      { git diff --name-only --relative --diff-filter=MDR "$base"; } | { grep -vE '(^|/)\.|\.([cm]?[jt]sx?|md)$|(^|/)(package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml)$' || true; } > "$tmp/data"
+      tests_lost "$tmp/tests-base.json" "$tmp/tests-now.json" "$tmp/base" "$tmp/edited" "$tool" "$tmp/base-prep" "$tmp/data" > "$tmp/tests-out" || lst=$?
+      grep -a '^TP-NOTE: ' "$tmp/tests-out" || true; grep -av '^TP-NOTE: ' "$tmp/tests-out" > "$tmp/tests-lost" || true
       if [ "$lst" = 2 ] || [ ! -s "$tmp/tests-now.json" ]; then tail -20 "$tmp/tests-now.json.log"; echo "$tool wrote a JSON report on the base and none with this change: the gate cannot tell which tests ran"; exit 1
       elif [ "$lst" != 0 ]; then
-        echo "$(grep -c . "$tmp/tests-lost") test(s) fail with this change and not on the base, or pass on the base and do not pass with it:"; head -20 "$tmp/tests-lost" | sed 's/^/  /'
+        echo "$(grep -ac . "$tmp/tests-lost") test(s) fail with this change and not on the base, or pass on the base and do not pass with it:"; head -20 "$tmp/tests-lost" | sed 's/^/  /'
         echo "  $pm test passed without them: a config that excludes them (vitest exclude, jest roots or testPathIgnorePatterns, a mocha spec), code that hides them (an if, a describe made a no-op), a file the runner does not collect, a skip, a test that now fails, or a forced exit status 0."; exit 1
       fi
       echo "the tests that pass on the base pass with this change"
