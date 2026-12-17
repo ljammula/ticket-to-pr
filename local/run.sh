@@ -230,6 +230,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   fi
   # The risky paths as the base or the local kit has them: the agent can rewrite the clone's copy.
   [ ! -f "$work/.ticket-to-pr/plan-paths" ] || cp "$work/.ticket-to-pr/plan-paths" "$run/plan-paths"
+  # The boxes' environment (service URLs, no secrets), the same way.
+  [ ! -f "$work/.ticket-to-pr/env" ] || cp "$work/.ticket-to-pr/env" "$run/box.env"
 
   # The ticket: the committed backlog file if it is one, else a copy the change leaves out.
   local in_repo="" rel
@@ -261,6 +263,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   agent_prepare "$home" "$run"
   for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$n"); done
   [ -z "$gp" ] || { env_args+=(-e "GOPRIVATE=$gp"); gate_env+=(-e "GOPRIVATE=$gp"); }
+  [ ! -f "$run/box.env" ] || { env_args+=(--env-file "$run/box.env"); gate_env+=(--env-file "$run/box.env"); }
 
   # session <log name> <prompt>: one agent run in the box (rpi copied in when there is a plan).
   session() {
@@ -517,6 +520,7 @@ gate_run() {
   fi
   local gp gate_env=(-e LINT_BASE=HEAD); gp="$(go_private)"
   [ -z "$gp" ] || gate_env+=(-e "GOPRIVATE=$gp")
+  [ ! -f "$work/.ticket-to-pr/env" ] || gate_env+=(--env-file "$work/.ticket-to-pr/env")
   if gomod_load "$work" "$run" "$net" "tp-gomod-$stamp"; then
     box "tp-gate-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
       ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?

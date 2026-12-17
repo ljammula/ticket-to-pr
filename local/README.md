@@ -22,7 +22,7 @@ does this itself. To export another:
 mkdir -p ~/.cache/ticket-to-pr/ca && security find-certificate -a -c "<the root's name>" -p > ~/.cache/ticket-to-pr/ca/proxy-root.crt
 ```
 
-Optional repo files (`.ticket-to-pr/compose.yml`, `memory`, `plan-paths`, `secrets`, and
+Optional repo files (`.ticket-to-pr/compose.yml`, `env`, `memory`, `plan-paths`, `secrets`, and
 `scripts/check-live.sh`) are described in
 [INSTALL.md](../INSTALL.md#2-make-scriptschecksh-the-repos-real-gate). The agent cannot change them.
 
@@ -137,7 +137,7 @@ that commit, image and gate file, so the next run on the same ones skips it; a f
 
 **Local or committed kit.** A local kit (default with `--local`) is the repo's ignored `.ticket-to-pr/kit/`.
 Each run copies it into its clone and commits none of it: the kit's `AGENTS.md` goes after the repo's own, and
-`compose.yml` and `plan-paths` come from your checkout. Tracked files are put back before the guard reads the
+`compose.yml`, `env` and `plan-paths` come from your checkout unless the default branch tracks them. Tracked files are put back before the guard reads the
 change, and the gate is copied in fresh before it runs, so the agent cannot weaken it. A committed kit
 (`--commit`, or Actions) is read from the default branch; if it is not merged there, the run stops before any
 agent starts and names the missing files. There, a ticket merged in `backlog/` is set to `in-review` by its PR.
