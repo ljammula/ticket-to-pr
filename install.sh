@@ -358,7 +358,8 @@ if [ "$update" = 1 ]; then
     elif [ "$rel" = .github/workflows/claude.yml ] && ! grep -qF "'<!-- ticket-to-pr'" "$w"; then
       echo "old       $rel (runs @claude on draft PRs and on the runner's own comments, with the repo's secrets; copy its ready job from template/$rel by hand)"
     else continue; fi
-    [ -n "$noted" ] || { noted=1; hist_note; }
+    # Only a file matched to no kit version may be one a shallow kit could not see.
+    [ -n "$c" ] || [ -n "$noted" ] || { noted=1; hist_note; }
   done
   if [ "$check" = 1 ]; then
     if [ "$changed" = 1 ]; then echo; echo "Stale: run install.sh --update $target, then review and open a PR."; exit 1; fi
