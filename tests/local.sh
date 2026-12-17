@@ -333,7 +333,7 @@ rm "$sr/backlog/T-001-again.md"
 stub_main() {  # stub_main <dir to run in> <args...>: prints agent|repo|tickets
   local dir="$1"; shift
   ( cd "$dir" || exit 9
-    load_agent() { :; }; agent_check() { :; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
+    load_agent() { :; }; agent_check() { :; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }; gh_signed_in() { :; }
     work_ticket() { printf '%s|%s|%s\n' "$1" "$2" "${3#"$2"/}"; }
     gate_only() { printf 'gate|%s\n' "$1"; }
     main "$@" 2>&1 | grep -v 'tickets done' )
@@ -447,7 +447,7 @@ count_run() {  # count_run <exit status per ticket...>: main's summary line and 
   ( cd "$cr" || exit 9
     # shellcheck disable=SC2329  # called by main
     {
-      load_agent() { :; }; agent_check() { :; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
+      load_agent() { :; }; agent_check() { :; }; need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }; gh_signed_in() { :; }
       work_ticket() { local c; c="${codes%% *}"; codes="${codes#* }"; return "$c"; }
     }
     main T-001 T-002 T-003 2>&1; echo "exit=$?" )
