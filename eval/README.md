@@ -24,7 +24,8 @@ EVAL_MODEL=<model> AGENT_SECONDS=<wall time> eval/score.sh tasks/<id> ~/arms/<id
 #   (with the agent's own output: AGENT_LOG=<file> EVAL_AGENT=claude also records its spend; see Model spend)
 eval/barecheck.sh tasks/<id> ~/arms/<id>-bare-1 bare#1   # the guard and the gate on the bare arm's tree
 # ...trials #2 and #3 the same way, then (margin fixed before the run):
-eval/touch.sh factory <id> review 12             # each human touch, per arm (see Human minutes)
+eval/touch.sh factory <id> ticket 20             # each human touch, per arm (see Human minutes):
+eval/touch.sh 'factory#1' <id> review 12         #   ticket and plan on the arm, the rest on the trial
 eval/compare.py --margin 0.10 --runs $TP_HOME/runs --confirmed-catches confirmed-catches.tsv \
   --false-blocks false-blocks.tsv tasks/*/
 ```
@@ -142,21 +143,38 @@ for each touch and log it when it ends, one command per touch:
 `eval/touch.sh <arm> <task-or-PR> <type> <minutes> [note]`, `type` one of `ticket` (writing it),
 `plan` (reading or fixing the plan), `steer` (answering or redirecting the agent mid-run), `review`
 (reading the PR), `fix` (changing its code yourself); e.g. `eval/touch.sh factory lo-795f6b97 review 12`.
+**Ticket and plan touches** come before any trial: log them once per task on the bare arm label
+(`eval/touch.sh factory lo-795f6b97 ticket 20`), and each trial's later touches and merged row on its
+trial label (`factory#1`). When the arm has trials of that task, a bare-label `ticket` or `plan` touch
+with no merged row of its own is the task's, not an attempt: its minutes are spread evenly over the
+task's merged trials (in the median of each merged PR's own touches; still in the mean when none
+merged). Logged alone (no trial), the bare label is the attempt, and needs its own merged row. On a
+real ticket, log them on the PR (`<owner/repo>#<n>`, or a `t ticket 20` comment on it) once it is
+open: a ticket id and its PR are two tasks to `compare.py`.
 The arm is one word (`factory`, `bare`, `interactive`...; a trial label `factory#2` counts for
 `factory`, as its own attempt), the task an eval task's id or a PR (`<owner/repo>#<n>`, or its
 `https://github.com/...` URL, logged as `<owner/repo>#<n>` so both name one PR); minutes a positive
-number; control characters and bidi marks are dropped from what is logged. When it is settled,
+number; control characters and bidi marks are dropped from what is logged. Each row ends with its
+source, `cli` (this command) or `gh` (`--from-gh`). When it is settled,
 `eval/touch.sh <arm> <task> merged yes|no` (per attempt: the latest row of that label and task
 counts, so `factory#1` merged and `factory#2` not is one merged PR, and three merged trials are
 three). On a real PR a dev can instead comment one line per touch, `t review 12` (or `t fix 5 the
 null case`), in the PR's conversation or a review's summary; `eval/touch.sh --from-gh <owner/repo>
-<PR> [arm]` (arm default `factory`) reads them with `gh api`, from owners, members and collaborators
-only, never a bot account, never a comment that starts with the runner's marker `<!-- ticket-to-pr`
-(run.sh's plan comments and live.sh's test logs, which your own gh posts as you) and never a line
-inside a code fence. Rerun it freely, for any arm: it makes that arm's rows for the PR match the
-comments as they are now (an edited comment's rows are replaced, a deleted one's dropped). Once the
+<PR> [arm] [--trust <login>]...` (arm default `factory`) reads them with `gh api`, from owners,
+members and collaborators, and the logins given with `--trust` (repeat it; any case), never a bot
+account, never a comment that starts with the runner's marker `<!-- ticket-to-pr` (run.sh's plan
+comments and live.sh's test logs, which your own gh posts as you) and never a line inside a code
+fence, an indented code block (4 spaces or a tab before it: such a line never counts) or an HTML
+comment (`<!-- ... -->`). It prints the touch lines it skipped for their author, by role and login:
+a private org's member can read as `CONTRIBUTOR` with some tokens; `--trust` that login to count
+them. Rerun it freely, for any arm: it makes that arm's `gh` rows for the PR match the comments as
+they are now (an edited comment's rows are replaced, a deleted one's dropped); a row you logged by
+hand is never replaced, whatever its note. A log from before the source column still works: its
+six-column rows whose note is a comment's key (`gh:c101.1 @dev`) are taken as `gh` rows, and its PR
+ids are read as `pr_id` writes them (lower case, a URL as `<owner/repo>#<n>`), so a rerun neither
+doubles them nor leaves them beside their replacement. Once the
 PR is closed it records GitHub's merged state (an open PR gets no merged row). Rows go to
-`$EVAL_TOUCHES`, default `$TP_HOME/touches.tsv` (time, arm, task, type, minutes, note; one log for
+`$EVAL_TOUCHES`, default `$TP_HOME/touches.tsv` (time, arm, task, type, minutes, note, source; one log for
 eval tasks and real tickets). `compare.py` prints, after the spend, each arm's minutes by type, its
 tickets, attempts and merged PRs, and two figures per merged PR: the **mean**, all the arm's touches
 (on attempts that never merged too) over its merged PRs, which a failed attempt raises; and the
