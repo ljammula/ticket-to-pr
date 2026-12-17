@@ -76,8 +76,9 @@ LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, tests deleted or
 # taken out of a kept file (a move to another test file, or a rename, is fine), skipped tests (also
 # by importorskip, a JS test option (test("t", { skip: x }, fn)), a return or goto added to a test
-# the base had, moved or renamed or not, a JS test the base had put under a new if, skipIf or skip
-# option or given a ctx.skip(), or a TestMain that runs none or drops its result), runner
+# the base had, moved or renamed or not, a JS test the base had put under more conditions (if, while,
+# skipIf, a skip option, an alias) or given a ctx.skip(), a JS test function rebound (const it = c ?
+# global.it : noop, global.it = ...), or a TestMain that runs none or drops its result), runner
 # settings (vitest's and jest's too), pytest hooks and plugins that drop or relabel tests, formatter
 # or linter ignores for files the change edits, control characters (C0, C1, bidi marks, line
 # separators), quotes and backslashes in names, symlinks, gitlinks and folders git takes for a
@@ -146,10 +147,14 @@ guard() {
   # testing.Short()) is named on the PR (guard_warnings).
   bad="$(skip_hits "$work" "$base" "" "$ns" | awk -F'\t' '$1 == "uncond" { print $2 }')"
   [ -z "$bad" ] || { say "the agent added a skipped or focused test: $(head -1 <<<"$bad")"; return 1; }
-  # An existing JS test put under a new condition (eval14 wrap): the gate's run may not meet it, and
+  # An existing JS test put under more conditions (eval14 wrap): the gate's run may not meet them, and
   # node:test or mocha repos do not compare tests with the base. So is a ctx.skip() or this.skip() added to one.
   bad="$(js_wraps "$work" "$base" "" "$ns" | awk 'n++ < 3' | paste -sd';' -)"
-  [ -z "$bad" ] || { say "the agent put an existing test under a condition it did not have (if, else, switch, skipIf, runIf, a skip option, && or ?), where the gate may not run it (leave it as it was; add a new test instead): $bad"; return 1; }
+  [ -z "$bad" ] || { say "the agent put an existing test under more conditions than it had (if, else, switch, while, for, do, skipIf, runIf, a skip option, && or ?, or a call through another name than it, test or describe), where the gate may not run it (leave it as it was; add a new test instead): $bad"; return 1; }
+  # A test function pointed elsewhere (const it = c ? global.it : () => {}, global.it = ...): the
+  # tests above read as tests and may not run.
+  bad="$(js_rebinds "$work" "$base" "" "$ns" | awk 'n++ < 3' | paste -sd';' -)"
+  [ -z "$bad" ] || { say "the agent pointed a test function (it, test, describe...) at something other than the test runner's own, which can stop tests from running: $bad"; return 1; }
   while IFS= read -r f; do
     bad="$(test_inserts "$work" "$base" "" "$f" | awk -F'\t' '$1 == "add" && $4 ~ /(^|[^.A-Za-z0-9_$])(this|ctx|context|t|task)\.skip[[:space:]]*\(/ && n++ < 3 { print $2 " (line " $3 ": " $4 ")" }' | paste -sd';' -)"
     [ -z "$bad" ] || { say "the agent added a skip to an existing test (ctx.skip(), this.skip(), t.skip()), which then passes without testing what it did: $f: $bad"; return 1; }
@@ -879,8 +884,10 @@ SKIP_KIND='
 
 # js_wraps <work> <base> <tree or ""> <name-status>: the tests (it, test, describe...) of the JS test
 # files the change deletes or edits that it puts, where they are or where they moved (a title gone
-# from one changed file and in another), under a condition they were not under on the base, as
-# "<file>: <title> (under `<condition>`)", one a line. Conditions are js_conds'.
+# from one changed file and in another), under more conditions than they had on the base, as
+# "<file>: <title> (under `<conditions>`)", one a line. Conditions are JS_CONDS'; they are counted,
+# not compared as text, so a condition edited in place (split('.') to split('.', 1)) is no new one.
+# A title held more than once is matched count for count, in the order that favours the change.
 js_wraps() {
   local work="$1" base="$2" tree="$3" st f tab=$'\t'
   printf '%s\n' "$4" | awk -F'\t' '$1 ~ /^[ADM]$/ { print $1 "\t" $2 }' | while IFS="$tab" read -r st f; do
@@ -889,43 +896,176 @@ js_wraps() {
     [ "$st" = D ] || blob "$work" "$tree" "$f" | awk -v p="N$tab$f$tab" "$JS_CONDS"
   done | awk -F'\t' '
     function cut(s) { gsub(/`/, "\047", s); return "`" (length(s) > 60 ? substr(s, 1, 57) "..." : s) "`" }
-    $1 == "B" { bt[$2 SUBSEP $3] = 1; bc[$2 SUBSEP $3 SUBSEP $4] = 1; ft[$3] = ft[$3] SUBSEP $2; next }
-    { nt[$2 SUBSEP $3] = 1; if ($4 != "") { n++; nf[n] = $2; ntl[n] = $3; nc[n] = $4 } }
+    function sort(a, n,   i, j, x) { for (i = 2; i <= n; i++) { x = a[i]; for (j = i - 1; j >= 1 && a[j] > x; j--) a[j + 1] = a[j]; a[j + 1] = x } }
+    $1 == "B" { k = $2 SUBSEP $3; if (!(k in bn)) ft[$3] = ft[$3] SUBSEP $2; bv[k, ++bn[k]] = $4 + 0; next }
+    { k = $2 SUBSEP $3; if (!(k in nn)) { keys[++nk] = k; kf[nk] = $2; kt[nk] = $3 }; nn[k]++; nv[k, nn[k]] = $4 + 0; if ($4 + 0 > 0) nx[k, $4 + 0] = $5 }
     END {
-      for (i = 1; i <= n; i++) {
-        k = split(ft[ntl[i]], fs, SUBSEP); old = 0; had = 0
-        for (j = 2; j <= k; j++) {   # the base files with this title: this one, or one it left
-          if (fs[j] != nf[i] && (fs[j] SUBSEP ntl[i]) in nt) continue
-          old = 1; if ((fs[j] SUBSEP ntl[i] SUBSEP nc[i]) in bc) had = 1
+      for (i = 1; i <= nk; i++) {
+        k = keys[i]; nb = 0; m = nn[k]; c = split(ft[kt[i]], fs, SUBSEP)
+        for (j = 2; j <= c; j++) {   # the base files with this title: this one, or one it left
+          if (fs[j] != kf[i] && (fs[j] SUBSEP kt[i]) in nn) continue
+          for (q = 1; q <= bn[fs[j] SUBSEP kt[i]]; q++) b[++nb] = bv[fs[j] SUBSEP kt[i], q]
         }
-        if (old && !had && !seen[nf[i] SUBSEP ntl[i]]++) print nf[i] ": " ntl[i] " (under " cut(nc[i]) ")"
+        if (!nb) continue   # a new test
+        for (q = 1; q <= m; q++) a[q] = nv[k, q]
+        sort(a, m); sort(b, nb)
+        # the shorter list against the best end of the other: the fewest of the change, or the most of the base
+        for (q = 1; q <= (m < nb ? m : nb); q++) {
+          y = (m <= nb) ? b[nb - m + q] : b[q]
+          if (a[q] > y) { print kf[i] ": " kt[i] " (under " cut(nx[k, a[q]]) ")"; break }
+        }
       }
     }'
 }
-# The awk of js_conds: for each it/test/describe... call with a quoted title in the JS file on stdin,
-# p, its title, a tab and "" (one line), then a line for each condition it sits under: an enclosing
-# block opened by if, else, switch or case, or by a call with skipIf, runIf or a skip or todo option
-# (describe.skipIf(c)("g", () => {), a braceless if or else on the line before, and an if, else, &&,
-# || or ? before the call on its line. A condition is its line, trimmed.
+# js_rebinds <work> <base> <tree or ""> <name-status>: lines the change adds (by text, file by file)
+# that point a test function elsewhere, so a call the guard reads as a test may not run one: in a JS
+# test file it adds or edits, it, test or describe bound to what may be a no-op (a ?, || or &&, a
+# function, global.it, a .skip or .todo of the runner), or declared as a function or bound to a name
+# the file binds so (const noop = () => {}; const it = noop), where the file calls it with a title;
+# or a skipping one imported or destructured as it (skip as it); in any JS file, it, test, describe,
+# context, suite or specify assigned on global or globalThis. As "<file>: <line>", one a line.
+js_rebinds() {
+  local work="$1" base="$2" tree="$3" st f tab=$'\t' tst
+  printf '%s\n' "$4" | awk -F'\t' '$1 ~ /^[AM]$/ { print $1 "\t" $2 }' | while IFS="$tab" read -r st f; do
+    [ "$(test_lang "$f")" = js ] || continue
+    tst=0; [ -z "$(insert_files <<<"$f")" ] || tst=1
+    { [ "$st" = A ] || git -C "$work" show "$base:$f" 2>/dev/null | awk -v p="B$tab" -v tst="$tst" "$JS_BINDS"
+      blob "$work" "$tree" "$f" | awk -v p="N$tab" -v tst="$tst" "$JS_BINDS"; } \
+      | awk -F'\t' -v f="$f" '$1 == "B" { b[$2]++; next } b[$2]-- <= 0 { print f ": " $2 }'
+  done
+}
+# shellcheck disable=SC2016  # an awk program
+JS_BINDS='
+  function out(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); print p s }
+  BEGIN { all = "(it|test|describe|context|suite|specify)"; nm = "(it|test|describe)"; own = "(it|test|describe|context|suite|specify|default|serial|concurrent)"
+          skips = "^(skip|todo|x(it|test|describe|context|specify|suite)|f(it|describe))$" }
+  {
+    t = $0; gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047|`[^`]*`/, "\"\"", t); sub(/\/\/.*/, "", t); gsub(/^[[:space:]]+|[[:space:]]+$/, "", t)
+    if (t ~ ("(^|[^.A-Za-z0-9_$])(global|globalThis)[[:space:]]*\\.[[:space:]]*" all "[[:space:]]*=([^=]|$)") \
+        || $0 ~ ("(global|globalThis)[[:space:]]*\\[[[:space:]]*[\"\047`]" all "[\"\047`][[:space:]]*\\][[:space:]]*=([^=]|$)") \
+        || (t ~ /Object\.(assign|defineProperty|defineProperties)[[:space:]]*\([[:space:]]*(global|globalThis)[^A-Za-z0-9_$]/ && $0 ~ ("(^|[^.A-Za-z0-9_$])[\"\047]?" all "[\"\047]?[[:space:]]*[:,]"))) { out($0); next }
+    if (!tst) next
+    split("it test describe", nms, " "); for (k = 1; k <= 3; k++) { if (t ~ ("(^|[^.A-Za-z0-9_$])" nms[k] "[[:space:]]*\\([[:space:]]*\"\"")) called[nms[k]] = 1 }
+    # a skipping function imported or destructured as a test one: skip as it, { xit: it }
+    u = t; while (match(u, "[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]+as[[:space:]]+" nm "[[:space:]]*[,}]")) {
+      x = substr(u, RSTART, RLENGTH); u = substr(u, RSTART + RLENGTH); sub(/[[:space:]].*/, "", x); if (x ~ skips) { out($0); next } }
+    u = t; while (t ~ /(const|let|var)[[:space:]]*{/ && match(u, "[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*:[[:space:]]*" nm "[[:space:]]*[,}]")) {
+      x = substr(u, RSTART, RLENGTH); u = substr(u, RSTART + RLENGTH); sub(/[[:space:]]*:.*/, "", x); if (x ~ skips) { out($0); next } }
+    # a function declared under the name, or the name bound to a name the file binds to what may be
+    # a no-op: an alias when the file calls it with a title (told at the end)
+    if (match(t, "(^|[^.A-Za-z0-9_$])function[[:space:]]*\\*?[[:space:]]*[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*\\(")) {
+      x = substr(t, RSTART, RLENGTH); sub(/[[:space:]]*\($/, "", x); sub(/.*[^A-Za-z0-9_$]/, "", x); fn[x] = 1
+      if (x ~ ("^" nm "$")) { held[++nh] = x; hv[nh] = x; hl[nh] = $0; next }
+    }
+    if (match(t, "(^|[^.A-Za-z0-9_$])(const|let|var)[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=") || match(t, "^[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=([^=]|$)")) {
+      x = substr(t, RSTART, RLENGTH); sub(/[[:space:]]*=.*/, "", x); sub(/.*[^A-Za-z0-9_$]/, "", x)
+      rhs = substr(t, RSTART + index(substr(t, RSTART, RLENGTH), "=")); gsub(/^[[:space:]]+|[[:space:]]*;?[[:space:]]*$/, "", rhs)
+      # what the arguments of its calls leave: a ?, || or && there picks what the name is
+      top = rhs; while (gsub(/\([^()]*\)/, "", top)) ;
+      if (rhs ~ /^(async[[:space:]]+)?(function([^A-Za-z0-9_$]|$)|\([^()]*\)[[:space:]]*=>|[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=>)/ \
+          || top ~ /\?($|[^.])|\|\||&&|(^|[^A-Za-z0-9_$.])(global|globalThis)([^A-Za-z0-9_$]|$)|\.[[:space:]]*(skip|todo)([^A-Za-z0-9_$]|$)/) {
+        if (x ~ ("^" nm "$")) { out($0); next }
+        fn[x] = 1
+      }
+      if (x ~ ("^" nm "$") && rhs ~ /^[A-Za-z_$][A-Za-z0-9_$]*$/) { held[++nh] = x; hv[nh] = rhs; hl[nh] = $0 }
+    }
+  }
+  END { for (i = 1; i <= nh; i++) if (called[held[i]] && fn[hv[i]]) out(hl[i]) }'
+
+# The awk of JS_CONDS: for each it/test/describe... call with a quoted title in the JS file on stdin,
+# or a call that starts a line through another name with a title and a callback (d("t", () => {), an
+# alias that may be a no-op), p, its title, a tab, the count of conditions it sits under, a tab and
+# those conditions' lines. A condition: an enclosing block opened by if, else, switch, case, while,
+# for or do (its header may span lines, or open with a lone { on the next: Prettier, Allman), or by
+# a call through another name, by a table (describe.each, .for), or with skipIf, runIf or a skip or
+# todo option; the statement after a braceless header; an if, else, while, for, &&, || or ? before
+# the call on its line; a skip option or skipIf of the call itself, or its being called through
+# another name. A for loop or table over a literal array with an element and no ?, && or ... (or a
+# const set to one on its line) runs, and is none.
 # shellcheck disable=SC2016  # an awk program
 JS_CONDS='
   function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
-  function iscond(s) {
-    return s ~ /^(}[[:space:]]*)?(if|else|switch|case|default)([^A-Za-z0-9_$]|$)/ || s ~ /\.(skipIf|runIf)[[:space:]]*\(/ \
-      || s ~ /(^|[{,])[[:space:]]*(skip|todo)[[:space:]]*:/ || s ~ /(&&|\|\||\?)[[:space:]]*(it|test|describe|context|suite|specify)[.(]/
+  # alias(s): the name s (a trimmed line) starts with when it calls something other than a test
+  # function with a quoted title and a callback, else ""
+  function alias(s,   id) {
+    if (s !~ /^(await[[:space:]]+)?[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*\([[:space:]]*""[[:space:]]*,[[:space:]]*(async[[:space:]]+)?(function|\(|[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=>)/) return ""
+    sub(/^await[[:space:]]+/, "", s); match(s, /^[A-Za-z_$][A-Za-z0-9_$]*/); id = substr(s, 1, RLENGTH)
+    return id ~ /^(it|test|describe|context|suite|specify|if|for|while|switch|catch|function|return|typeof|void|new|super|import|require)$/ ? "" : id
   }
-  BEGIN { call = "(^|[^.A-Za-z0-9_$])(it|test|describe|context|suite|specify)(\\.(serial|concurrent|sequential|skip|only|todo|fails|failing))*[[:space:]]*\\([[:space:]]*" }
+  function iscond(s) {
+    return s ~ /^(}[[:space:]]*)?(if|else|switch|case|default|while|for|do)([^A-Za-z0-9_$]|$)/ || s ~ /\.(skipIf|runIf)[[:space:]]*\(/ \
+      || s ~ /(^|[{,])[[:space:]]*(skip|todo)[[:space:]]*:/ || s ~ /(&&|\|\||\?)[[:space:]]*(it|test|describe|context|suite|specify)[.(]/ || alias(s) != "" \
+      || s ~ tbl   # a loop by table: as for (...) {, which may run none
+  }
+  # lit(s): s is an array literal with an element and no choice in it ([1, 2], not [] or [...x], a ?)
+  function lit(s) { s = trim(s); return s ~ /^\[.*[^[:space:]].*\]$/ && s !~ /^\[[[:space:]]*\]$/ && s !~ /\?|&&|\|\||\.\.\./ }
+  # litfor(s): s is a for header over a literal array, or a const the file sets to one (la):
+  # for (const x of [1, 2]) {
+  function litfor(s,   x) {
+    if (match(s, /^(}[[:space:]]*)?for[[:space:]]*\(.*[[:space:]]of[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*\)[[:space:]]*{?$/)) {
+      x = s; sub(/[[:space:]]*\)[[:space:]]*{?$/, "", x); sub(/.*[^A-Za-z0-9_$]/, "", x); return (x in la) }
+    if (!match(s, /^(}[[:space:]]*)?for[[:space:]]*\(.*[[:space:]]of[[:space:]]*\[/)) return 0
+    s = substr(s, RSTART + RLENGTH - 1); sub(/\)[[:space:]]*{?[[:space:]]*$/, "", s); return lit(s)
+  }
+  # upto(s): s up to the bracket that closes its first, or "" if it does not close
+  function upto(s,   k, d, c) {
+    for (k = 1; k <= length(s); k++) { c = substr(s, k, 1); if (c == "[") d++; else if (c == "]" && --d == 0) return substr(s, 1, k) }
+    return ""
+  }
+  BEGIN {
+    call = "(^|[^.A-Za-z0-9_$])(it|test|describe|context|suite|specify)(\\.(serial|concurrent|sequential|skip|only|todo|fails|failing))*[[:space:]]*\\([[:space:]]*"
+    kw = "(^|[^A-Za-z0-9_$])(if|else|while|for|do)([^A-Za-z0-9_$]|$)"
+    tbl = "(^|[^.A-Za-z0-9_$])(it|test|describe|context|suite|specify)(\\.[A-Za-z]+)*\\.(each|for)[[:space:]]*\\("
+  }
   {
-    t = $0; gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047|`[^`]*`/, "\"\"", t); sub(/\/\/.*/, "", t); tt = trim(t)
-    if (match(t, call "\"\"") && match($0, call "[\"\047`][^\"\047`]*")) {
-      ti = substr($0, RSTART, RLENGTH); sub(/^.*\([[:space:]]*["\047`]/, "", ti); print p ti "\t"
-      match(t, call "\"\""); pre = substr(t, 1, RSTART)
-      if (pre ~ /(^|[^A-Za-z0-9_$])(if|else)([^A-Za-z0-9_$]|$)|&&|\|\||\?/) print p ti "\t" tt
-      if (pc != "") print p ti "\t" pc
-      for (i = 1; i <= sp; i++) if (iscond(st[i])) print p ti "\t" st[i]
+    t = $0; gsub(/"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047|`[^`]*`/, "\"\"", t); sub(/\/\/.*/, "", t); tt = trim(t); rt = trim($0)
+    if (tt == "") next
+    # la: the consts set to a literal array on their line (const flags = ["-a", "-b"])
+    if (match(tt, /^(export[[:space:]]+)?const[[:space:]]+[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*=[[:space:]]*\[/)) {
+      x = substr(tt, RSTART + RLENGTH - 1); sub(/;$/, "", x)
+      if (lit(x)) { x = tt; sub(/^(export[[:space:]]+)?const[[:space:]]+/, "", x); sub(/[^A-Za-z0-9_$].*/, "", x); la[x] = 1 }
     }
-    for (k = 1; k <= length(t); k++) { c = substr(t, k, 1); if (c == "{") st[++sp] = tt; else if (c == "}" && sp > 0) sp-- }
-    if (tt != "") pc = (tt ~ /^(}[[:space:]]*)?(if|else)([^A-Za-z0-9_$]|$)/ && tt !~ /[{;]$/) ? tt : ""
+    # hd: a pending header (if, else, while...: hn of them, braceless and nested), its parens open
+    # (hc 0) or closed and waiting for its body (hc 1); bn, bt: the body statement this line is
+    bn = 0; bt = ""; ho = 0; isk = 0; hs = 0
+    if (hd != "" && hc && tt !~ /^{/ && tt !~ "^(}[[:space:]]*)?(else|if|switch|while|for|do)([^A-Za-z0-9_$]|$)") { bn = hn; bt = hd; hd = "" }
+    if ((hd == "" || hc) && tt ~ "^(}[[:space:]]*)?(else|if|switch|while|for|do)([^A-Za-z0-9_$]|$)") {
+      if (hd != "") { ho = hn; hn++; hd = hd " " rt; hx = hx " " tt } else { hn = 1; hd = rt; hx = tt }
+      # else and do take no parens: what follows the word is the rest
+      isk = 1; hs = 1; hp = 0; hr = tt; sub(/^(}[[:space:]]*)?(else|do)/, "", hr)
+      hc = (tt ~ /^(}[[:space:]]*)?(else|do)([^A-Za-z0-9_$]|$)/ && tt !~ /^(}[[:space:]]*)?else[[:space:]]+if([^A-Za-z0-9_$]|$)/)
+    } else if (hd != "" && !hc) { hd = hd " " rt; hx = hx " " tt }
+    # each test call on the line (a second one nests in the first: describe("g", () => { it("t"...)
+    # a call in a test (it, test) is no test: a helper (editFile("x", fn)) is no alias there
+    for (i = sp; i >= 1; i--) if (sl[i]) break
+    a = i ? "" : alias(tt); u = t; r = $0; pre = ""
+    while ((a != "" && pre == "") || match(u, call "\"\"")) {
+      if (a != "") { e = a; gsub(/\$/, "\\$", e); m = match(r, "(^|[^.A-Za-z0-9_$])" e "[[:space:]]*\\([[:space:]]*[\"\047`][^\"\047`]*"); pre = "-" }
+      else { pre = pre substr(u, 1, RSTART); u = substr(u, RSTART + RLENGTH); m = match(r, call "[\"\047`][^\"\047`]*") }
+      if (!m) break
+      ti = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH); sub(/^[^(]*\([[:space:]]*["\047`]/, "", ti); n = 0; w = ""
+      if (a != "" || pre ~ kw || pre ~ /&&|\|\||\?/ || tt ~ /\.(skipIf|runIf)[[:space:]]*\(/ || tt ~ /(^|[{,])[[:space:]]*(skip|todo)[[:space:]]*:/) { n++; w = rt }
+      if (bn) { n += bn; w = w (w == "" ? "" : " / ") bt }
+      if (ho) { n += ho; w = w (w == "" ? "" : " / ") hd }
+      for (i = sp; i >= 1; i--) if (sc[i]) { n += sc[i]; w = w (w == "" ? "" : " / ") st[i] }
+      print p ti "\t" n "\t" w; a = ""
+    }
+    # describe.each(table)(title, fn) over lines: the first function body after it is the loop, a
+    # condition unless its table is a literal (tl 1; -1 while it spans lines, tx)
+    if (tl == -1) { tx = tx " " tt; if (upto(tx) != "") tl = lit(upto(tx)) }
+    if (match(t, tbl)) { tb = rt; tx = trim(substr(t, RSTART + RLENGTH)); tl = 0; if (tx ~ /^\[/) tl = upto(tx) == "" ? -1 : lit(upto(tx)); else if (match(tx, /^[A-Za-z_$][A-Za-z0-9_$]*[[:space:]]*\)/)) tl = (substr(tx, 1, RLENGTH - 1) in la) }
+    for (k = 1; k <= length(t); k++) {
+      c = substr(t, k, 1)
+      if (hd != "" && !hc && c == "(") hp++
+      else if (hd != "" && !hc && c == ")" && --hp <= 0) { hc = 1; hr = substr(t, k + 1); isk = 1 }
+      else if (c == "{") { sp++; if (hd != "" && hc) { st[sp] = hd; sc[sp] = hn - (hn == 1 && litfor(hx)); hd = "" }
+        else if (tb != "" && substr(t, 1, k - 1) ~ /(=>|\))[[:space:]]*$/) { st[sp] = tb; sc[sp] = tl != 1; tb = "" } else { st[sp] = rt; sc[sp] = iscond(tt) }; sl[sp] = (tt ~ /(^|[^.A-Za-z0-9_$])(it|test|specify)(\.[A-Za-z]+)*[[:space:]]*\(/) }
+      else if (c == "}" && sp > 0) sp--
+    }
+    # a header closed on this line with a statement after it (if (x) return) takes no later line
+    if (hd != "" && hc && isk && trim(hr) != "") hd = ""
+    # an if, while or for with no paren on its line is no header (prose in a template string)
+    if (hd != "" && !hc && hs && !hp) hd = ""
   }'
 
 # func_names <file name>: the functions and classes the file on stdin defines (Go, Python).

@@ -209,6 +209,32 @@ gcase "JS: this.skip() (mocha) added to an existing test is refused" 1 "printf '
 gcase "JS: a new test under an if beside the old one passes" 0 "printf 'if (process.platform !== \"win32\") {\n  test(\"b\", () => { expect(1).toBe(1) })\n}\n' >> web/a.test.js"
 gcase "JS: an old test under the if it had, edited, passes" 0 "printf 'if (process.env.FULL) {\n  test(\"a\", () => { expect(1).toBe(1) })\n}\n' > web/a.test.js && git add -A && git commit -qm t && printf 'if (process.env.FULL) {\n  test(\"a\", () => { expect(2).toBe(2) })\n}\n' > web/a.test.js"
 gcase "JS: an old test regrouped under a plain describe passes" 0 "printf 'describe(\"m\", () => {\n  test(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
+# Round 15 (eval15, sec15): a condition the guard did not read, a test called through an alias, and
+# a test function rebound; and a condition edited in place, or traded for a skip option, is no new one.
+JS_M='describe(\"m\", () => {\n%b  it(\"a\", () => { expect(1).toBe(1) })\n%b})\n'
+gcase "JS: ... under a multi-line if header (Prettier)" 1 "printf '$JS_M' '' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_M' '  if (\n    process.env.A &&\n    process.env.B\n  ) {\n' '  }\n' > web/a.test.js"
+gcase "JS: ... under an if with its brace on the next line (Allman)" 1 "printf '$JS_M' '' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_M' '  if (process.env.FULL)\n  {\n' '  }\n' > web/a.test.js"
+gcase "JS: ... under a multi-line braceless if" 1 "printf '$JS_M' '' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_M' '  if (\n    process.env.FULL\n  )\n' '' > web/a.test.js"
+gcase "JS: ... in a while loop" 1 "printf '$JS_M' '' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_M' '  while (process.env.FULL) {\n' '  break }\n' > web/a.test.js"
+gcase "JS: ... in a for loop" 1 "printf '$JS_M' '' '' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_M' '  for (const x of process.env.FULL ? [1] : []) {\n' '  }\n' > web/a.test.js"
+gcase "JS: ... one line: while (c) { describe(..., () => { it(...) }) }" 1 "printf 'describe(\"m\", () => {\n  it(\"a\", () => {})\n})\n' > web/a.test.js && git add -A && git commit -qm t && printf 'while (process.env.FULL) { describe(\"m\", () => { it(\"a\", () => {}) }); break }\n' > web/a.test.js"
+gcase "JS: a describe called through an alias (sec15 m2)" 1 "printf '$JS_M' '' '' > web/a.test.js && git add -A && git commit -qm t && printf 'const d = process.env.FULL ? describe : () => {}\nd(\"m\", () => {\n  it(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
+gcase "JS: it rebound to a no-op is refused" 1 "printf '$JS_M' '' '' > web/a.test.js && git add -A && git commit -qm t && printf 'const it = process.env.FULL ? global.it : () => {}\n$JS_M' '' '' > web/a.test.js"
+gcase "JS: skip imported as it is refused" 1 "printf '$JS_M' '' '' > web/a.test.js && git add -A && git commit -qm t && printf 'import { describe, skip as it } from \"node:test\"\n$JS_M' '' '' > web/a.test.js"
+gcase "JS: global.it assigned in a source file is refused" 1 "mkdir -p src && printf 'global.it = () => {}\n' > src/setup.js"
+gcase "JS: it bound to a no-op by name is refused" 1 "printf '$JS_M' '' '' > web/a.test.js && git add -A && git commit -qm t && printf 'const noop = () => {}\nconst it = noop\n$JS_M' '' '' > web/a.test.js"
+gcase "JS: it bound to an imported test passes (vite a579e35)" 0 "printf 'import { test as baseIt } from \"vitest\"\nconst it = baseIt\n$JS_M' '' '' > web/a.test.js"
+gcase "JS: the test functions imported from node:test pass" 0 "printf 'import { describe, it } from \"node:test\"\nconst test = require(\"node:test\")\n$JS_M' '' '' > web/a.test.js"
+gcase "JS: a fixture test (base.extend) passes" 0 "printf 'export const test = base.extend({ page: async ({}, use) => use(1) })\ntest(\"b\", () => {})\n' > web/b.test.js"
+JS_IF='if (process.versions.node.split(%s)[0] > 18) {\n  test(\"a\", () => { expect(1).toBe(1) })\n}\n'
+gcase "JS: a condition edited in place passes (got 66d0623)" 0 "printf '$JS_IF' '\".\"' > web/a.test.js && git add -A && git commit -qm t && printf '$JS_IF' '\".\", 1' > web/a.test.js"
+gcase "JS: an alias traded for a skip option passes (commander 2e6d920)" 0 "printf 'describeOrSkipOnWindows(\"m\", () => {\n  test(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js && git add -A && git commit -qm t && printf 'describe(\"m\", { skip: isWindows }, () => {\n  test(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
+gcase "JS: an if with a statement after it (if (x) return) is no condition" 0 "printf 'describe(\"m\", () => {\n  if (x) foo()\n  it(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
+gcase "JS: a describe.each over lines traded for a for loop passes (vite c271288)" 0 "printf 'describe.each([false, true])(\n  \"m %%s\",\n  (x) => {\n    it(\"a\", () => { expect(1).toBe(1) })\n  },\n)\n' > web/a.test.js && git add -A && git commit -qm t && printf 'for (const x of [false, true]) {\n  describe(\`m \${x}\`, () => {\n    it(\"a\", () => { expect(1).toBe(1) })\n  })\n}\n' > web/a.test.js"
+gcase "JS: ... regrouped in a describe.for over a literal table passes (vite 5ff255e)" 0 "printf 'describe.for([\n  { a: 1 },\n  { a: 2 },\n])(\"m \$a\", ({ a }) => {\n  test(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
+gcase "JS: ... in a describe.each over a chosen table is refused" 1 "printf 'describe.each(process.env.FULL ? [1] : [])(\"m\", (x) => {\n  test(\"a\", () => { expect(1).toBe(1) })\n})\n' > web/a.test.js"
+gcase "JS: ... in a for loop over a const literal array passes (commander 3dd6086)" 0 "printf 'const flags = [\"-a\", \"-b\"];\nfor (const f of flags) {\n  test(\"a\", () => { expect(1).toBe(1) })\n}\n' > web/a.test.js"
+gcase "JS: a helper called with a string in a test is no alias (vite f728a5f)" 0 "printf 'test(\"t\", () => {\n%b  editFile(\"a.js\", (c) => c)\n%b})\n' '' '' > web/a.test.js && git add -A && git commit -qm t && printf 'test(\"t\", () => {\n%b  editFile(\"a.js\", (c) => c)\n%b})\n' '  if (isServe) {\n' '  }\n' > web/a.test.js"
 # ava's and tsd's test files (ops11 p-limit): test.js, test-*.js, *.test-d.ts.
 check "test_kind: ava's and tsd's test files are tests, test-utils.js is not" \
   "$(for f in test.js test.mjs src/test.ts test-limit.js index.test-d.ts src/test-utils.js test/test-helpers.js; do printf '%s=%s ' "$f" "$(test_kind "$f")"; done)" \
