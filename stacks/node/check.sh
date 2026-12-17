@@ -290,7 +290,8 @@ test_report() {
 # it), or still there unedited while no test data (<test data>, one a line) changed; and the tests (or test files) that fail with this change and do not fail on the base, a new test
 # included: a forced exit status 0 (process.exit(0) in a teardown) passes with them failed. One
 # "<file> > <test>: <what>" a line; status 1 when there is one. Status 2: no report with this change.
-# A test missing by its full name is matched by file and title under any describe (a regrouped test).
+# A test missing by its full name is matched by file and title under any describe (a regrouped test),
+# or by its full name with dates, times, long numbers and ids masked (a title built from Date.now()).
 # One whose file no longer defines its title (a quoted first argument of test or it) is renamed or
 # moved when a new test in a file the change added or edited (<changed files>, one a line) ran and
 # passed and matches it (the same title, or a title one contains the other's in the same file or a file
@@ -326,6 +327,16 @@ tests_lost() {
     for (const [k, t] of was) {
       if (now.has(k)) continue
       for (const [nk, n] of now) if (!was.has(nk) && !rpair.has(nk) && n.file === t.file && n.title === t.title) { pair.set(k, nk); rpair.set(nk, k); break }
+    }
+    // a title that holds a date, a time, a long number or an id (new Date(), Date.now(), a port, a random
+    // id) differs between the two runs: with those masked, a base test missing by name is the one here
+    const mask = s => s.replace(/\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?/g, "<date>")
+      .replace(/\d{1,2}:\d\d:\d\d(\.\d+)?/g, "<time>").replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, "<id>")
+      .replace(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{8,}\b/gi, "<id>").replace(/\d{5,}/g, "#")
+    for (const [k, t] of was) {
+      if (now.has(k) || pair.has(k) || mask(k) === k) continue
+      for (const [nk, n] of now) if (!was.has(nk) && !rpair.has(nk) && n.file === t.file && mask(nk) === mask(k)) {
+        pair.set(k, nk); rpair.set(nk, k); console.error("matched with dates, times and ids masked: " + k + " is " + nk); break }
     }
     const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     const defines = (f, title) => { let src = ""; try { src = fs.readFileSync(f, "utf8") } catch (e) {}
@@ -397,6 +408,12 @@ tests_lost() {
     // the same tests: one of them gone (a title built from data, or an alias of it) did not run
     let data = []; try { data = fs.readFileSync(process.argv[7], "utf8").split("\n").filter(Boolean) } catch (e) {}
     const kept = t => process.argv[4] && !edited.has(t.file) && fs.existsSync(t.file) && !data.length
+    // unless that file ran at least as many tests as on the base, none failing and its new titles all
+    // passing: titles built at run time (a count, a duration) that differ between runs, one TP-NOTE a file
+    const ran = (m, f) => [...m].filter(([, x]) => x.file === f && x.title !== "(the file)"), respun = new Map()
+    for (const [k, t] of gone) if (kept(t)) respun.set(t.file, [...(respun.get(t.file) || []), k])
+    for (const [f, ks] of [...respun]) { const n = ran(now, f), extra = n.filter(([nk]) => !was.has(nk) && !rpair.has(nk))
+      if (n.length < ran(was, f).length || n.some(([, x]) => x.status === "failed") || extra.length < ks.length || extra.some(([, x]) => x.status !== "passed")) respun.delete(f) }
     let bad = 0; const dels = []
     for (const [k, t] of was) {
       if (t.status !== "passed") continue
@@ -404,7 +421,7 @@ tests_lost() {
       const gn = !n && gone.some(([g]) => g === k), hid = gn && (!moved.has(k) || moved.get(k)[1].title !== t.title) ? hidden(t) : null
       const some = (l, one, many) => l.slice(0, 3).join(", ") + (l.length > 3 ? " and " + (l.length - 3) + " more" : "") + (l.length > 1 ? many : one)
       if (hid) what = "is gone, and " + hid + ", which the change adds or edits and which looks like where it moved, gave no test result for it: the test runner does not run it there"
-      else if (gn && kept(t)) what = "did not run (its file is still there, unedited)"
+      else if (gn && kept(t)) { if (!respun.has(t.file)) what = "did not run (its file is still there, unedited)" }
       else if (!n && moved.has(k)) { const [nk, m] = moved.get(k)
         if (m.status === "passed") console.log("TP-NOTE: " + k + " passes on the base and is gone with this change: taken as renamed or moved to " + nk + ", new, which passes")
         else what = "is gone, and " + nk + ", new with the change, which could stand in for it, is " + m.status }
@@ -420,6 +437,8 @@ tests_lost() {
       if (what) { console.log(k + ": " + what); bad++ }
     }
     // one TP-NOTE a deleted test, ten at most: the rest go to the log
+    for (const [f, ks] of respun) console.log("TP-NOTE: " + f + ", which the change leaves as it was, ran " + ran(now, f).length + " test(s) to the base\x27s "
+      + ran(was, f).length + ", none failing, but " + ks.length + " of the base\x27s titles are not among them (such as " + ks[0] + "): taken as titles built at run time, the same tests")
     for (const d of dels.slice(0, 10)) console.log("TP-NOTE: " + d)
     if (dels.length > 10) { console.log("TP-NOTE: and " + (dels.length - 10) + " more tests that pass on the base are gone with this change, taken as deleted (named in the gate log)"); for (const d of dels.slice(10)) console.error("deleted: " + d) }
     for (const [k, n] of now) {

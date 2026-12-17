@@ -605,6 +605,20 @@ if command -v node >/dev/null 2>&1; then
   has_v "Node: a test of a file the change does not edit, gone, did not run" "$(tl2 base1.json now3.json)" $'src/b.test.js > b: did not run (its file is still there, unedited)\nstatus 1'
   echo test/fixtures/cases.json > "$n2/data"
   has_v "  ... and is taken as deleted where the change edits test data" "$(tl2 base1.json now3.json)" "TP-NOTE: src/b.test.js > b passes on the base and is gone with this change"; : > "$n2/data"
+  # Titles built at run time differ between the two runs (fix16 deep-object-diff: new Date(), Date.now()):
+  # a date, a time, a long number or an id masked, they are the same tests; other differences, in a file
+  # that ran as many tests, none failing, are one TP-NOTE; a file that ran fewer still did not run.
+  j2 "$n2/b" "$(as add passed),$(as zst passed)" "$(as 'b of 2026-12-17T08:37:19.785Z' passed),$(as 'b of 1797496639785' passed)" > "$n2/base9.json"
+  j2 "$n2/n" "$(as add passed),$(as zst passed)" "$(as 'b of 2026-12-17T08:41:02.113Z' passed),$(as 'b of 1797496862113' passed)" > "$n2/now9.json"
+  has_v "Node: titles with a date or a timestamp in an unedited file are the same tests" "[$(tl2 base9.json now9.json 2>/dev/null)]" "[status 0]"
+  j2 "$n2/b" "$(as add passed),$(as zst passed)" "$(as 'b took 3ms' passed),$(as c passed)" > "$n2/base10.json"
+  j2 "$n2/n" "$(as add passed),$(as zst passed)" "$(as 'b took 4ms' passed),$(as c passed)" > "$n2/now10.json"
+  has_v "  ... other run-time titles, as many tests run, none failing: one TP-NOTE" "$(tl2 base10.json now10.json)" \
+    $'TP-NOTE: src/b.test.js, which the change leaves as it was, ran 2 test(s) to the base\'s 2, none failing, but 1 of the base\'s titles are not among them (such as src/b.test.js > b took 3ms): taken as titles built at run time, the same tests\nstatus 0'
+  j2 "$n2/n" "$(as add passed),$(as zst passed)" "$(as 'b took 4ms' failed),$(as c passed)" > "$n2/now11.json"
+  has_v "  ... but not with one failing" "$(tl2 base10.json now11.json)" $'src/b.test.js > b took 3ms: did not run (its file is still there, unedited)\nsrc/b.test.js > b took 4ms: fails (the base has no such test)\nstatus 1'
+  j2 "$n2/n" "$(as add passed),$(as zst passed)" "$(as 'b took 4ms' passed)" > "$n2/now12.json"
+  has_v "  ... and a file that ran fewer tests (an early exit) still did not run" "$(tl2 base10.json now12.json)" $'src/b.test.js > b took 3ms: did not run (its file is still there, unedited)\nsrc/b.test.js > c: did not run (its file is still there, unedited)\nstatus 1'
   # A title that names the checkout names the base copy on the base: the two are the same test.
   j2 "$n2/b" "$(as add passed)" "$(as "reads $n2/b/x.json" passed)" > "$n2/base4.json"; j2 "$n2/n" "$(as add passed)" "$(as "reads $n2/n/x.json" passed)" > "$n2/now4.json"
   has_v "  ... a title that names the checkout is matched across the two" "$(tl2 base4.json now4.json)" "status 0"
