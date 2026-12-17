@@ -165,7 +165,7 @@ row() {  # row <status> <hidden> <full> <files> <lines>
   echo "$line" >> "$scores"; echo "$line"
 }
 
-if [ ! -d "$src" ] || { [ ! -f "$src/go.mod" ] && [ ! -f "$src/pyproject.toml" ] && [ ! -f "$src/setup.py" ]; }; then
+if [ ! -d "$src" ] || { [ ! -f "$src/go.mod" ] && [ ! -f "$src/pyproject.toml" ] && [ ! -f "$src/setup.py" ] && [ ! -f "$src/package.json" ]; }; then
   row apply_fail - - 0 0; exit 0
 fi
 rsync -a --delete --exclude .git --exclude .venv --exclude node_modules --exclude __pycache__ \
