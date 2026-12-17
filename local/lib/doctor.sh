@@ -404,22 +404,31 @@ pr_trigger() {
   '
 }
 
-# What checks out the change's head in a job that runs in the base branch's context: a PR's head
-# (pull_request_target) or a finished run's (workflow_run).
+# What names the change's head in a job that runs in the base branch's context: a PR's head
+# (pull_request_target, issue_comment) or a finished run's (workflow_run).
 WF_HEAD_RE='pull_request[.]head[.](sha|ref)|github[.]head_ref|refs/pull/|gh pr checkout|workflow_run[.](head_sha|head_branch|head_commit|pull_requests)'
-
 # job_holds: reads one workflow file on stdin and prints, for each job under jobs:, "<hold> <quiet>
-# <head> <job>": hold is held when its if: mentions draft, or it needs a held job and its if: has no
-# always(), failure() or cancelled() (a skipped need skips it), else open; quiet is 1 when it holds no
-# secrets and runs nothing of the change's (no run:, no local action, no called workflow); head is 1
-# when it checks out a head (WF_HEAD_RE). Prints only "unclear" when this line reading cannot follow
-# the jobs (no jobs:, a flow mapping, an anchor or merge key, a needs: list split over lines).
+# <head> <art> <job>". hold is held when its if: mentions draft, or it needs a held job and its if: has
+# no always(), failure() or cancelled() (a skipped need skips it), else open. quiet is 1 when it holds no
+# secrets (in the job, or outside jobs: as a workflow-level env:; GITHUB_TOKEN, which every job has,
+# aside) and runs nothing of the change's: no run:, no local action, no called workflow, and, once it
+# checks out code or downloads an artifact, no action but actions/checkout, setup-*, cache,
+# upload-artifact, download-artifact and the kit's secret scan, trufflehog (they read or store files,
+# and run none of them). head is 1 when it checks out a
+# head (WF_HEAD_RE on a ref: line, a git fetch/checkout line or gh pr checkout), m when it mentions
+# one elsewhere (or a head sha or ref, as HEAD_SHA or pr.head.ref) and checks out a computed ref
+# (${{ }} or $VAR: what the head went into?), else 0.
+# art is 1 when it takes a workflow_run's artifacts (workflow_run.id, and an artifact download) and
+# holds secrets or runs code. Prints only
+# "unclear" when this line reading cannot follow the jobs (no jobs:, a flow mapping, an anchor or merge
+# key, a needs: list split over lines).
 job_holds() {
   awk -v hre="$WF_HEAD_RE" '
-    BEGIN { q = sprintf("%c", 39); la = "uses[ \t]*:[ \t]*[\"" q "]?[.]/" }
+    BEGIN { q = sprintf("%c", 39); inert = "^(actions/(checkout|setup-[a-z0-9-]+|cache(/restore|/save)?|upload-artifact|download-artifact)|trufflesecurity/trufflehog)(@|$)"; la = "uses[ \t]*:[ \t]*[\"" q "]?[.]/"; gitco = "(^|[^A-Za-z0-9_./-])git[ \t][^|;&]*(fetch|checkout|switch|pull|clone)" }
     function ind(s) { match(s, /^ */); return RLENGTH }
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function unq(s) { s = trim(s); if (s ~ /^".*"$/ || s ~ ("^" q ".*" q "$")) s = substr(s, 2, length(s) - 2); return s }
+    function secret(s) { gsub(/secrets[.]GITHUB_TOKEN/, "", s); return s ~ /secrets/ }
     function addneeds(v,   n, i, w) {
       v = trim(v); if (v ~ /^\[/ && v !~ /\]$/) { bad = 1; return }
       gsub(/[\[\],"]/, " ", v); gsub(q, " ", v); n = split(v, w, " "); for (i = 1; i <= n; i++) needs[cj] = needs[cj] " " w[i]
@@ -433,16 +442,16 @@ job_holds() {
         found = 1; v = line; sub(/^[^:]*:/, "", v); v = trim(v)
         if (v == "") { injobs = 1; ji = -1 } else if (v != "{}") bad = 1   # {}: no jobs
       }
-      next
+      if (injobs) next
     }
-    !injobs { next }
+    !injobs { if (line ~ /secrets([^:A-Za-z_]|$)/ && secret(line)) wsec = 1; next }   # not workflow_call: secrets:
     {
       i = ind(line); t = trim(line)
       if (ji < 0) ji = i
       if (i <= ji) {   # a job: its id, then a block mapping
         k = t; sub(/[ \t]*:.*$/, "", k); v = t; sub(/^[^:]*:/, "", v)
         if (i < ji || t ~ /^-/ || t !~ /:/ || trim(v) != "") { bad = 1; next }
-        cj = unq(k); jobs[++nj] = cj; jki = -1; key = ""; next
+        cj = unq(k); jobs[++nj] = cj; jki = -1; key = ""; act = ""; next
       }
       if (jki < 0) jki = i
       if (i == jki && t !~ /^-/) {   # a key of the job
@@ -453,9 +462,20 @@ job_holds() {
         else if (key == "uses") code[cj] = 1   # a called workflow
       } else if (key == "if") ifv[cj] = ifv[cj] " " t   # a block or folded if:
       else if (key == "needs" && t ~ /^- /) addneeds(substr(t, 3))
-      if (t ~ /secrets/) sec[cj] = 1
+      if (t ~ /^- /) act = ""   # a new step
+      if (!(i == jki && key == "uses")) for (r = t; match(r, /(^|[{,][ \t]*|- )uses[ \t]*:[ \t]*[^],} \t]+/); r = substr(r, RSTART + RLENGTH)) {
+        a = substr(r, RSTART, RLENGTH); sub(/^.*uses[ \t]*:/, "", a); a = unq(a); act = a   # a step action
+        if (a ~ /^actions\/(checkout|download-artifact)(@|$)/) has[cj] = 1
+        if (a !~ inert) other[cj] = 1
+      }
+      if (secret(t)) sec[cj] = 1
       if (t ~ /(^|[^A-Za-z0-9_-])run[ \t]*:/ || t ~ la) code[cj] = 1
-      if (t ~ hre) head[cj] = 1
+      rf = (t ~ /(^|- |[{,][ \t]*)ref[ \t]*:/ && act ~ /^(actions\/checkout(@|$)|$)/)   # a checkout ref:, not another action input
+      if (t ~ hre) { if (rf || t ~ gitco || t ~ /gh pr checkout/) head[cj] = 1; else hm[cj] = 1 }
+      else if (t ~ /[Hh][Ee][Aa][Dd][._-]?([Ss][Hh][Aa]|[Rr][Ee][Ff])/) hm[cj] = 1   # HEAD_SHA, pr.head.ref
+      if ((rf && t ~ /[$][{][{]/ && t !~ /default_branch|base_ref|base[.](sha|ref)/) || (t ~ gitco && t ~ /[$]/)) co[cj] = 1   # a checkout of a computed ref
+      if (t ~ /workflow_run[.]id/) wid[cj] = 1
+      if (t ~ /[Aa]rtifact|gh run download/) dl[cj] = 1
     }
     END {
       if (bad || !found) { print "unclear"; exit }
@@ -468,8 +488,8 @@ job_holds() {
         }
       }
       for (n = 1; n <= nj; n++) {
-        j = jobs[n]; id = j; gsub(/[^A-Za-z0-9_.-]/, "?", id)
-        print (held[j] ? "held" : "open"), ((sec[j] || code[j]) ? 0 : 1), (head[j] ? 1 : 0), id
+        j = jobs[n]; id = j; gsub(/[^A-Za-z0-9_.-]/, "?", id); s = sec[j] || wsec
+        print (held[j] ? "held" : "open"), ((s || code[j] || (has[j] && other[j])) ? 0 : 1), (head[j] ? 1 : (hm[j] && co[j]) ? "m" : 0), ((wid[j] && dl[j] && (s || code[j])) ? 1 : 0), id
       }
     }
   '
@@ -481,10 +501,12 @@ job_holds() {
 # pull_request, and jobs, comma-separated, have no draft check and hold secrets or run the change's
 # code), prt-head (on: pull_request_target, and jobs with no draft check check out the PR's head),
 # wr-head (on: workflow_run, its branches let a ticket's through, and jobs check out the run's head: a
-# draft check cannot hold these, the event has no PR), noready (a draft check, but pull_request or
-# pull_request_target types without ready_for_review: marking it ready runs nothing), jobs-unclear (a
-# PR event, and jobs: this reading cannot follow). The draft check is read loosely: a job's if:
-# mentions draft, as the kit's own workflows' do, or the job needs one that does.
+# draft check cannot hold these, the event has no PR), wr-art (the same, and jobs take the run's
+# artifacts with secrets or code), ic-head (on: issue_comment, and jobs check out a PR's head),
+# head-maybe <event> (jobs mention the head and check something out: by hand), noready (a draft check,
+# but pull_request or pull_request_target types without ready_for_review: marking it ready runs
+# nothing), jobs-unclear (a PR event, and jobs: this reading cannot follow). The draft check is read
+# loosely: a job's if: mentions draft, as the kit's own workflows' do, or the job needs one that does.
 push_workflows() {
   local f how body e r jobs held ids said
   # -z: a name with non-ASCII or odd characters comes as it is, not quoted (then unreadable).
@@ -504,30 +526,45 @@ push_workflows() {
         if [ -z "$said" ] && { [ "$e" = pull_request ] || grep -qE "$WF_HEAD_RE" <<<"$body"; }; then echo "jobs-unclear $f"; said=1; fi
         continue
       fi
-      if [ "$e" = pull_request ]; then ids="$(awk '$1 == "open" && $2 == 0 { print $4 }' <<<"$jobs" | paste -sd, -)"; how="pr"
-      else ids="$(awk '$1 == "open" && $3 == 1 { print $4 }' <<<"$jobs" | paste -sd, -)"; how="prt-head"; fi
+      if [ "$e" = pull_request ]; then ids="$(awk '$1 == "open" && $2 == 0 { print $5 }' <<<"$jobs" | paste -sd, -)"; how="pr"
+      else
+        ids="$(awk '$1 == "open" && $3 == "m" { print $5 }' <<<"$jobs" | paste -sd, -)"
+        [ -z "$ids" ] || echo "head-maybe $e $ids $f"
+        ids="$(awk '$1 == "open" && $3 == 1 { print $5 }' <<<"$jobs" | paste -sd, -)"; how="prt-head"
+      fi
       [ -z "$ids" ] || echo "$how $ids $f"
       [ -z "$held" ] || [ "$r" = ready ] || echo "noready $e $f"
     done < <(printf '%s\n' "$body" | pr_trigger)
-    # workflow_run runs in the default branch's context after the PR's CI, draft or not.
-    grep -q workflow_run <<<"$body" || continue
-    case "$(printf '%s\n' "$body" | push_trigger workflow_run)" in all|unclear) ;; *) continue ;; esac
-    if [ "$jobs" = unclear ]; then
-      [ -n "$said" ] || ! grep -qE "$WF_HEAD_RE" <<<"$body" || echo "jobs-unclear $f"
-    else
-      ids="$(awk '$3 == 1 { print $4 }' <<<"$jobs" | paste -sd, -)"
-      [ -z "$ids" ] || echo "wr-head $ids $f"
-    fi
+    # workflow_run runs in the default branch's context after the PR's CI, draft or not; issue_comment
+    # on any comment, the runner's (posted as you) too.
+    for e in workflow_run issue_comment; do
+      grep -q "$e" <<<"$body" || continue
+      case "$(printf '%s\n' "$body" | push_trigger "$e")" in all|unclear) ;; *) continue ;; esac
+      if [ "$jobs" = unclear ]; then
+        [ -n "$said" ] || ! grep -qE "$WF_HEAD_RE" <<<"$body" || { echo "jobs-unclear $f"; said=1; }
+        continue
+      fi
+      how=wr; [ "$e" = workflow_run ] || how=ic
+      ids="$(awk '$3 == 1 { print $5 }' <<<"$jobs" | paste -sd, -)"
+      [ -z "$ids" ] || echo "$how-head $ids $f"
+      ids="$(awk '$3 == "m" { print $5 }' <<<"$jobs" | paste -sd, -)"
+      [ -z "$ids" ] || echo "head-maybe $e $ids $f"
+      [ "$how" = wr ] || continue
+      ids="$(awk '$4 == 1 { print $5 }' <<<"$jobs" | paste -sd, -)"
+      [ -z "$ids" ] || echo "wr-art $ids $f"
+    done
   done
 }
 
 # push_warnings <repo>: one line per workflow push_workflows names, on the branch tickets start from.
 push_warnings() {
-  local rev f how ids js s
+  local rev f how ids js s e
   rev="origin/$(base_branch "$1" 2>/dev/null)"
   git -C "$1" rev-parse -q --verify "$rev^{commit}" >/dev/null 2>&1 || rev=HEAD
   push_workflows "$1" "$rev" | while read -r how f; do
-    ids=""; case "$how" in pr|prt-head|wr-head|noready) ids="${f%% *}"; f="${f#* }" ;; esac
+    ids=""; e=""
+    case "$how" in head-maybe) e="${f%% *}"; f="${f#* }" ;; esac
+    case "$how" in pr|prt-head|wr-head|wr-art|ic-head|head-maybe|noready) ids="${f%% *}"; f="${f#* }" ;; esac
     case "$ids" in *,*) js="jobs ${ids//,/, }" s="" ;; *) js="job $ids" s=s ;; esac   # s: the verb's
     case "$how" in
       all) echo "$f runs on a push to any branch: a ticket's branch runs it, with the repo's secrets, before anyone reads the change (a draft PR holds back only jobs that check for drafts)" ;;
@@ -535,6 +572,9 @@ push_warnings() {
       pr) echo "$f runs on pull_request and its $js, holding secrets or running the change's code, do${s/s/es}n't check for drafts: a ticket's draft PR runs it, with the repo's secrets, before anyone reads the change (a draft holds back only jobs that check for drafts)" ;;
       prt-head) echo "$f runs on pull_request_target and its $js check$s out the PR's head with no draft check: the agent's code runs with the repo's secrets and a token that can write as soon as the draft PR opens" ;;
       wr-head) echo "$f runs on workflow_run and its $js check$s out the run's head: after CI on a ticket's draft PR, the agent's code runs with the repo's secrets and a token that can write (a draft check cannot hold it; filter its branches)" ;;
+      wr-art) echo "$f runs on workflow_run and its $js take$s the triggering run's artifacts (workflow_run.id) with secrets or run: steps: a ticket's draft PR's CI made them, so they are the agent's to shape (artifact poisoning); filter its branches" ;;
+      ic-head) echo "$f runs on issue_comment and its $js check$s out a PR's head: a comment on a ticket's PR, yours or one the runner posts as you, can start the agent's code with the repo's secrets and a token that can write; check which comments start it (the runner breaks a / at the start of a line it posts, not one mid-line)" ;;
+      head-maybe) echo "$f runs on $e and its $js check$s out code and mention$s the head (the PR's or the run's) on another line: check by hand that no checkout there takes the head, the agent's code, with the repo's secrets and a token that can write" ;;
       noready) echo "$f checks for drafts but its $ids types leave out ready_for_review: marking the draft ready starts nothing, so its draft-checked jobs never run on the PR (a required check skipped by if: reads as passed)" ;;
       jobs-unclear) echo "$f runs on a pull request's events and doctor cannot read its jobs: (a flow mapping, an anchor, no jobs:): check by hand that each job holding secrets or running the change's code checks for drafts" ;;
       *) echo "$f: cannot tell which branches its push trigger takes, or the file reads as empty: check that it leaves out ticket/** and checks for drafts" ;;
@@ -543,7 +583,7 @@ push_warnings() {
 }
 
 # The fix for what push_warnings names, said once after its lines (doctor, --gate-only).
-PUSH_FIX="under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); in a pull_request or pull_request_target workflow, give each job if: github.event.pull_request.draft == false and add ready_for_review to the event's types (types: [opened, synchronize, reopened, ready_for_review]); under on: workflow_run:, add branches-ignore: ['ticket/**']; see INSTALL.md, step 1 (drafts)"
+PUSH_FIX="under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); in a pull_request or pull_request_target workflow, give each job if: github.event.pull_request.draft == false and add ready_for_review to the event's types (types: [opened, synchronize, reopened, ready_for_review]); under on: workflow_run:, add branches-ignore: ['ticket/**']; have an issue_comment workflow that checks out a PR's head start only on a command that begins the comment (startsWith), which the runner's comments never do; see INSTALL.md, step 1 (drafts)"
 
 # doctor_workflows <repo>: push_warnings, with the fix.
 doctor_workflows() {

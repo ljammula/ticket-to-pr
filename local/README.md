@@ -221,7 +221,8 @@ runs the change after CI on the draft, with the repo's secrets, and no draft che
 PR): filter it with `branches-ignore: ['ticket/**']` under `workflow_run:`. Without `ready_for_review` in the
 types, marking the PR ready runs nothing, and a required check that `if:` skipped reads as passed. A job with no
 secrets that you are happy to run on any change (a linter, a secret scan) can stay as it is; doctor still names
-one with a `run:` step. `TP_PR_READY=1` opens PRs ready, as
+one with a `run:` step, or one that checks out the change and hands it to a third-party action (anything but
+`actions/checkout`, `setup-*`, `cache`, `upload-artifact`, `download-artifact` and the kit's trufflehog). `TP_PR_READY=1` opens PRs ready, as
 before: only for a repo whose CI holds no secrets and runs nothing on the open network.
 
 A draft holds back nothing that runs on a push. The run pushes a branch (`ticket/<slug>-<agent>-<stamp>`, and

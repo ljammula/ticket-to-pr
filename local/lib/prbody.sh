@@ -6,9 +6,10 @@
 # (complexity), closes, note, verify (what has not run, the gate's log).
 #
 # Text the change or the agent wrote (its summary, the gate's log, file names) goes in as text that
-# cannot hide what follows it or act: no HTML comment, no @mention, no fence it can close. Its @, #N
-# and :// carry a zero-width space (quiet_refs), so a workflow that greps a comment for "@claude"
-# (or a bot that reads mentions in raw text) never fires on what the agent wrote.
+# cannot hide what follows it or act: no HTML comment, no @mention, no fence it can close. Its @, #N,
+# :// and a / that starts a line carry a zero-width space (quiet_refs), so a workflow that greps a
+# comment for "@claude" or "/deploy" at its start (or a bot that reads mentions in raw text) never
+# fires on what the agent wrote.
 
 # pr_template <work> <rev>: the repo's PR template at <rev>, as GitHub picks it: .github/, then the
 # root, then docs/. Templates in a PULL_REQUEST_TEMPLATE/ folder are chosen by URL, so not here.
@@ -25,10 +26,12 @@ template_at() {
   [ -z "$f" ] || git -C "$1" show "$2:$f"
 }
 
-# quiet_refs: stdin with "<!--" broken and a zero-width space after each @ and in each #N and ://, so
-# no mention, issue reference or link (nor a workflow's contains(body, '@claude')) reads it; it looks the same.
+# quiet_refs: stdin with "<!--" broken and a zero-width space after each @, in each #N and ://, and
+# after a / that starts a line, so no mention, issue reference, link or slash command (nor a workflow's
+# contains(body, '@claude') or startsWith(body, '/deploy')) reads it; it looks the same.
 quiet_refs() {
   LC_ALL=C awk -v z="$(printf '\342\200\213')" '{ gsub(/<!--/, "<! --"); gsub(/@/, "@" z); o = ""
+    if (match($0, /^[ \t]*\//)) $0 = substr($0, 1, RLENGTH) z substr($0, RLENGTH + 1)
     while (match($0, /#[0-9]|:\/\//)) { o = o substr($0, 1, RSTART) z; $0 = substr($0, RSTART + 1) }
     print o $0 }'
 }

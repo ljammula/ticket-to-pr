@@ -418,20 +418,37 @@ pp "pull_request ready" 'on: {pull_request: {types: [opened, ready_for_review]}}
 pt all     "on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\n" "workflow_run with no branch filter" workflow_run
 pt clear   "on:\n  workflow_run:\n    workflows: [ci]\n    branches-ignore: ['ticket/**']\n" "workflow_run that leaves out ticket/**" workflow_run
 pt clear   "on:\n  push:\n" "no workflow_run" workflow_run
-# Each job read on its own (sec14 #2): "<hold> <quiet> <head> <job>", or unclear.
+# Each job read on its own (sec14 #2): "<hold> <quiet> <head> <art> <job>", or unclear.
 jh() { check "job holds: $3" "$(printf '%b' "$2" | job_holds | paste -sd'|' -)" "$1"; }
-jh 'held 0 0 a|held 0 0 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps:\n    - run: x\n  b:\n    needs: a\n    steps:\n    - run: y\n' "needs a held job (steps at the key indent)"
+jh 'held 0 0 0 a|held 0 0 0 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps:\n    - run: x\n  b:\n    needs: a\n    steps:\n    - run: y\n' "needs a held job (steps at the key indent)"
 # shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
-jh 'held 0 0 a|open 0 0 b' 'jobs:\n  a:\n    if: ${{ !github.event.pull_request.draft }}\n    steps: [{run: x}]\n  b:\n    needs: [a]\n    if: always()\n    steps: [{run: y}]\n' "needs a held job, but if: always()"
-jh 'held 0 0 a|held 0 0 c|held 0 0 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps: [{run: x}]\n  c:\n    needs:\n      - b\n    steps: [{run: x}]\n  b:\n    needs:\n    - a\n    steps: [{run: y}]\n' "block needs lists, a need named before its job"
-jh 'held 1 0 a' "jobs:\n  a:\n    if: |\n      github.event_name == 'push' ||\n      github.event.pull_request.draft == false\n    steps:\n      - uses: actions/checkout@v4\n" "a block if:"
-jh 'open 0 0 a' 'jobs:\n  a:\n    steps:\n      - if: github.event.pull_request.draft == false\n        run: make test\n' "a step's draft if: does not hold the job"
-jh 'open 0 0 a|open 1 0 b' '"jobs":\n  "a":\n    "if": github.ref == x\n    steps:\n      - uses: ./.github/actions/t\n  b:\n    steps:\n      - uses: actions/labeler@v5\n' "quoted keys, a local action; only a third-party action: quiet"
+jh 'held 0 0 0 a|open 0 0 0 b' 'jobs:\n  a:\n    if: ${{ !github.event.pull_request.draft }}\n    steps: [{run: x}]\n  b:\n    needs: [a]\n    if: always()\n    steps: [{run: y}]\n' "needs a held job, but if: always()"
+jh 'held 0 0 0 a|held 0 0 0 c|held 0 0 0 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps: [{run: x}]\n  c:\n    needs:\n      - b\n    steps: [{run: x}]\n  b:\n    needs:\n    - a\n    steps: [{run: y}]\n' "block needs lists, a need named before its job"
+jh 'held 1 0 0 a' "jobs:\n  a:\n    if: |\n      github.event_name == 'push' ||\n      github.event.pull_request.draft == false\n    steps:\n      - uses: actions/checkout@v4\n" "a block if:"
+jh 'open 0 0 0 a' 'jobs:\n  a:\n    steps:\n      - if: github.event.pull_request.draft == false\n        run: make test\n' "a step's draft if: does not hold the job"
+jh 'open 0 0 0 a|open 1 0 0 b' '"jobs":\n  "a":\n    "if": github.ref == x\n    steps:\n      - uses: ./.github/actions/t\n  b:\n    steps:\n      - uses: actions/labeler@v5\n' "quoted keys, a local action; only a third-party action: quiet"
 # shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
-jh 'open 0 0 a|open 0 0 b' 'jobs:\n  a:\n    env:\n      K: ${{ secrets.K }}\n    steps:\n      - uses: actions/x@v1\n  b:\n    uses: org/r/.github/workflows/w.yml@v1\n' "secrets in env, a called workflow"
+jh 'open 0 0 0 a|open 0 0 0 b' 'jobs:\n  a:\n    env:\n      K: ${{ secrets.K }}\n    steps:\n      - uses: actions/x@v1\n  b:\n    uses: org/r/.github/workflows/w.yml@v1\n' "secrets in env, a called workflow"
 # shellcheck disable=SC2016
-jh 'held 1 1 a|open 1 1 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps:\n      - uses: actions/checkout@v4\n        with: {ref: "${{ github.event.pull_request.head.sha }}"}\n  b:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.workflow_run.head_branch }}\n' "head checkouts"
-jh 'open 0 0 a?b' 'jobs:\n  "a b":\n    steps: [{run: y}]\n' "an odd job id is shown safe"
+jh 'held 1 1 0 a|open 1 1 0 b' 'jobs:\n  a:\n    if: github.event.pull_request.draft == false\n    steps:\n      - uses: actions/checkout@v4\n        with: {ref: "${{ github.event.pull_request.head.sha }}"}\n  b:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.workflow_run.head_branch }}\n' "head checkouts"
+# sec15 #1: a third-party action that runs the checked-out change; secrets outside jobs:; GITHUB_TOKEN alone.
+jh 'open 0 0 0 cypress' 'jobs:\n  cypress:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: cypress-io/github-action@v6\n' "a checkout, then a third-party action (sec15 d1)"
+jh 'open 0 0 0 a' 'jobs:\n  a:\n    steps: [{uses: actions/checkout@v4}, {uses: "docker/build-push-action@v6"}]\n' "the same, steps as flow mappings"
+jh 'open 1 0 0 a' "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with: {cache: npm}\n      - uses: 'actions/cache/restore@v4'\n      - name: up\n        uses: actions/upload-artifact@v4\n" "a checkout and only actions that run nothing: quiet"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+jh 'open 0 0 0 a' 'on: pull_request\nenv:\n  KEY: ${{ secrets.KEY }}\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n' "a workflow-level secret counts for every job"
+# shellcheck disable=SC2016
+jh 'open 1 0 0 main|open 0 0 0 b' 'jobs:\n  main:\n    steps:\n      - uses: amannn/action-semantic-pull-request@v6\n        env:\n          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n  b:\n    env:\n      T: ${{ secrets.GITHUB_TOKEN }}${{ secrets.NPM }}\n    steps:\n      - uses: x/y@v1\n' "only GITHUB_TOKEN (every job has it), no checkout: quiet; another secret: not"
+jh 'open 1 0 0 a' 'on:\n  workflow_call:\n    secrets:\n      K:\n        required: true\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n' "a workflow_call secrets: declaration holds none"
+# ops15 #2: the run's head named outside a checkout is no head checkout; one put in env: and checked out is a maybe.
+# shellcheck disable=SC2016
+jh 'open 0 0 0 a|open 1 m 0 b|open 0 1 0 c|open 0 0 0 d' 'jobs:\n  a:\n    concurrency: x-${{ github.event.workflow_run.head_sha }}\n    steps:\n      - run: curl -d "${{ github.event.workflow_run.head_branch }}" https://slack\n  b:\n    env:\n      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ env.HEAD_SHA }}\n  c:\n    steps:\n      - run: |\n          git fetch origin ${{ github.event.workflow_run.head_sha }}\n  d:\n    steps:\n      - uses: actions/checkout@v4\n        with: {ref: "${{ github.event.repository.default_branch }}"}\n      - run: echo ${{ github.event.workflow_run.head_sha }}\n' "head named in a concurrency group or text, in env: then checked out, fetched, beside a base checkout"
+# shellcheck disable=SC2016
+jh 'open 0 0 0 a' 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: github/codeql-action/upload-sarif@v4\n        with:\n          ref: refs/heads/${{ github.event.workflow_run.head_branch }}\n' "another action's ref: input is no checkout"
+# sec15 #3: the triggering run's artifacts, with secrets or run: steps.
+# shellcheck disable=SC2016
+jh 'open 0 0 1 a|open 0 0 0 b|open 1 0 0 c' 'jobs:\n  a:\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n      - run: unzip pr.zip\n  b:\n    steps:\n      - run: gh api repos/o/r/actions/runs/${{ github.event.workflow_run.id }}/rerun-failed-jobs\n  c:\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n' "the run's artifacts with a run: step; workflow_run.id for a rerun; artifacts with neither"
+jh 'open 0 0 0 a?b' 'jobs:\n  "a b":\n    steps: [{run: y}]\n' "an odd job id is shown safe"
 jh unclear 'jobs:\n  a: {runs-on: x, steps: [{run: y}]}\n' "a job as a flow mapping"
 jh unclear 'jobs: {a: {runs-on: x}}\n' "jobs: as a flow mapping"
 jh unclear 'jobs:\n  a:\n    <<: *defaults\n' "a merge key"
@@ -456,10 +473,23 @@ printf 'on: push\n' > "$w/$(printf 'd\303\251ploy.yml')"; : > "$w/empty.yml"; pr
 printf 'on:\n  workflow_run:\n    workflows: [ci]\n    types: [completed]\njobs:\n  x:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.workflow_run.head_sha }}\n' > "$w/wr.yml"
 sed 's/    types: \[completed\]/    branches: [main]/' "$w/wr.yml" > "$w/wrmain.yml"
 printf 'on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\njobs:\n  t:\n    if: github.event.pull_request.draft == false\n    steps: [{run: make}]\n' > "$w/ok2.yml"
+# sec15 #1, #3, #4, ops15 #2: a third-party action on the checked-out change; GITHUB_TOKEN alone; an
+# issue_comment PR-head checkout; the run's artifacts; the run's head only in a concurrency group; a maybe.
+printf 'on: pull_request\npermissions:\n  contents: write\njobs:\n  cypress:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: cypress-io/github-action@v6\n' > "$w/e2e.yml"
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+printf 'on: pull_request\njobs:\n  main:\n    steps:\n      - uses: amannn/action-semantic-pull-request@v6\n        env:\n          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n' > "$w/sem.yml"
+# shellcheck disable=SC2016
+printf 'on:\n  issue_comment:\n    types: [created]\njobs:\n  t:\n    if: contains(github.event.comment.body, '"'/deploy'"')\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: refs/pull/${{ github.event.issue.number }}/head\n      - run: make deploy\n' > "$w/ic.yml"
+# shellcheck disable=SC2016
+printf 'on:\n  workflow_run:\n    workflows: [ci]\njobs:\n  a:\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          run-id: ${{ github.event.workflow_run.id }}\n      - run: unzip pr.zip\n' > "$w/wrart.yml"
+# shellcheck disable=SC2016
+printf 'on:\n  workflow_run:\n    workflows: [ci]\njobs:\n  n:\n    concurrency: n-${{ github.event.workflow_run.head_sha }}\n    steps:\n      - run: echo "${{ github.event.workflow_run.head_branch }} done"\n' > "$w/wrslack.yml"
+# shellcheck disable=SC2016
+printf 'on: pull_request_target\njobs:\n  t:\n    env:\n      HEAD: ${{ github.event.pull_request.head.sha }}\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ env.HEAD }}\n' > "$w/prtm.yml"
 git -C "$d" add -A; git -C "$d" commit -qm more
 out="$(push_workflows "$d" HEAD | LC_ALL=C sort | paste -sd, -)"
-check "push_workflows: pull_request with no draft check, a PR-head checkout on pull_request_target, a non-ASCII name, an empty file, on: create, a draft check without ready_for_review, a workflow_run head checkout" \
-  "$out" "all .github/workflows/déploy.yml,all .github/workflows/up.yml,create .github/workflows/c.yml,jobs-unclear .github/workflows/up.yml,noready pull_request .github/workflows/drafty.yml,pr t .github/workflows/c2.yml,prt-head t .github/workflows/prt.yml,unclear .github/workflows/empty.yml,wr-head x .github/workflows/wr.yml"
+check "push_workflows: pull_request with no draft check, a PR-head checkout on pull_request_target, a non-ASCII name, an empty file, on: create, a draft check without ready_for_review, a workflow_run head checkout, a third-party action on the change, an issue_comment head checkout, a run's artifacts, a maybe" \
+  "$out" "all .github/workflows/déploy.yml,all .github/workflows/up.yml,create .github/workflows/c.yml,head-maybe pull_request_target t .github/workflows/prtm.yml,ic-head t .github/workflows/ic.yml,jobs-unclear .github/workflows/up.yml,noready pull_request .github/workflows/drafty.yml,pr cypress .github/workflows/e2e.yml,pr t .github/workflows/c2.yml,prt-head t .github/workflows/prt.yml,unclear .github/workflows/empty.yml,wr-art a .github/workflows/wrart.yml,wr-head x .github/workflows/wr.yml"
 
 # --- the local kit: --local without --commit -------------------------------------------------------
 d="$(repo lk-go 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"

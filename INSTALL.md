@@ -77,12 +77,20 @@ too. A `workflow_run` workflow that checks out the run's head (`github.event.wor
 change after CI on the draft, with the repo's secrets, and no draft check holds it (the event carries no PR):
 give it `branches-ignore: ['ticket/**']` under `workflow_run:`. `ticket-to-pr doctor` reads the workflows on the
 default branch and names: each whose push trigger lets `ticket/**` through; each `pull_request` job whose own
-`if:` does not mention `draft` (nor `needs:` a job whose does) and that holds secrets or has a `run:` step, a local
-action or a called workflow; each `pull_request_target` job without that check that checks out the PR's head; each
-`workflow_run` job that checks out the run's head when the branch filter lets `ticket/**` through; each file with a
+`if:` does not mention `draft` (nor `needs:` a job whose does) and that holds secrets (in the job or at the
+workflow's top level, as an `env:`; `GITHUB_TOKEN`, which every job has, aside) or runs the change's code: a
+`run:` step, a local action, a called workflow, or, after a checkout, any action but `actions/checkout`,
+`setup-*`, `cache`, `upload-artifact`, `download-artifact` and the kit's trufflehog (`cypress-io/github-action`,
+`docker/build-push-action` and the like run the change); each `pull_request_target` job without that check that
+checks out the PR's head; each `workflow_run` job, when the branch filter lets `ticket/**` through, that checks
+out the run's head or takes its artifacts (`workflow_run.id`) with secrets or a `run:` step; each
+`issue_comment` job that checks out a PR's head (the runner's comments go out as you; it breaks a `/` that
+starts a line, so start such a workflow only on a command that begins the comment, `startsWith`); a head
+checkout it can only suspect (a head sha put in `env:` and a checkout of a computed `ref:`); each file with a
 draft check whose `pull_request` types leave out `ready_for_review`; and each it cannot read for sure (a flow
-mapping such as `on: {push: ...}` or a job written as one, an anchor): check those by hand. Its reading is loose
-(an `if:` that mentions `draft` anywhere counts as the check), so read each job that holds secrets.
+mapping such as `on: {push: ...}` or a job written as one, an anchor): check those by hand. A head named only
+elsewhere (a concurrency group, a message) is no checkout. Its reading is loose (an `if:` that mentions `draft`
+anywhere counts as the check), so read each job that holds secrets.
 `--gate-only` (step 3) warns of them too. The kit's own workflows already filter their push triggers and check
 for drafts.
 

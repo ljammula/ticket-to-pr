@@ -498,6 +498,24 @@ printf '  deploy:\n    steps:\n      - run: make deploy\n        env:\n         
 git -C "$dw" commit -qam second
 has   "doctor: one draft-checked job does not pass the file" "$(doctor_workflows "$dw" 2>&1)" "its job deploy, holding secrets"
 git -C "$dw" reset -q --hard HEAD~1
+# sec15 #1: a PR job that checks out the change and runs it through a third-party action (d1).
+printf 'on: pull_request\njobs:\n  cypress:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: cypress-io/github-action@v6\n' > "$dw/.github/workflows/e2e.yml"
+git -C "$dw" add -A; git -C "$dw" commit -qm e2e
+has   "doctor: a checkout, then a third-party action: named" "$(doctor_workflows "$dw" 2>&1)" "e2e.yml runs on pull_request and its job cypress, holding secrets or running the change's code"
+sed -i.bak 's/^  cypress:$/  cypress:\n    if: github.event.pull_request.draft == false/; s/^on: pull_request$/on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]/' "$dw/.github/workflows/e2e.yml"; rm -f "$dw/.github/workflows/e2e.yml.bak"
+git -C "$dw" commit -qam e2e-draft
+has   "  with the draft check, clear" "$(doctor_workflows "$dw" 2>&1)" "no workflow runs a ticket's code before a person reads it"
+# sec15 #4: an issue_comment ChatOps workflow that checks out the PR's head is named, with its fix.
+# shellcheck disable=SC2016  # GitHub's ${{ }}, not the shell's
+printf 'on: issue_comment\njobs:\n  deploy:\n    steps:\n      - run: gh pr checkout ${{ github.event.issue.number }} && make deploy\n' > "$dw/.github/workflows/ops.yml"
+git -C "$dw" add -A; git -C "$dw" commit -qm ops
+out="$(doctor_workflows "$dw" 2>&1)"
+has   "doctor: an issue_comment PR-head checkout is named" "$out" "ops.yml runs on issue_comment and its job deploy checks out a PR's head"
+has   "  the fix says startsWith" "$out" "start only on a command that begins the comment (startsWith)"
+git -C "$dw" reset -q --hard HEAD~3
+# The runner's comments start no slash command: a / that starts a line gets a zero-width space.
+check "quiet_refs: a slash command at the start of a line is broken" "$(printf '/deploy prod\n  /approve\nsee a/b /c\n' | quiet_refs)" "$(printf '/%sdeploy prod\n  /%sapprove\nsee a/b /c' "$ZW" "$ZW")"
+check "quiet_refs: mentions, refs and links as before" "$(printf '@a #1 x://y <!--\n' | quiet_refs)" "$(printf '@%sa #%s1 x:%s//y <! --' "$ZW" "$ZW" "$ZW")"
 # A name that would rewrite the terminal reaches it plain.
 printf 'on: push\n' > "$dw/.github/workflows/$(printf 'x\033[2Jy').yml"; git -C "$dw" add -A; git -C "$dw" commit -qm esc
 check "doctor: a workflow name with an escape: shown without it" "$(doctor_workflows "$dw" 2>&1 | grep -c "$(printf '\033')")" 0
