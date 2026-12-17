@@ -790,6 +790,7 @@ gv="$TMP/gv"; mkdir -p "$gv/repo/scripts" "$gv/bin"
 sed -e 's/^MAKE_TARGETS=.*/MAKE_TARGETS=""/' -e 's/^STACK=.*/STACK="go"/' "$ROOT/stacks/make/check.sh" > "$gv/repo/scripts/check.sh"
 printf '#!/bin/sh\ncase "$1 $2" in "env GOBIN") echo %s ;; esac\n' "$gv/bin" > "$gv/bin/go"
 printf '#!/bin/sh\nexit 137\n' > "$gv/bin/govulncheck"; chmod +x "$gv/bin/go" "$gv/bin/govulncheck" "$gv/repo/scripts/check.sh"
+# shellcheck disable=SC2031  # the fake go is on PATH for this subshell only
 out="$(PATH="$gv/bin:$PATH" "$gv/repo/scripts/check.sh" 2>&1)"; st=$?
 check "govulncheck out of memory: the gate goes on" "$st" 0
 has   "  and says why" "$out" "govulncheck could not run (exit 137: out of memory, raise .ticket-to-pr/memory): advisory"
