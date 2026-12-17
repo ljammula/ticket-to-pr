@@ -91,7 +91,7 @@ lint_targets() {
 
 # lint_scripts <repo>: the repo's lint scripts (*lint*.sh at the top or in scripts/), as "a, b".
 lint_scripts() {
-  find "$1" "$1/scripts" -maxdepth 1 -name '*lint*.sh' 2>/dev/null | sed "s#^$1/##" | sort -u | paste -sd, - | sed 's/,/, /g'
+  { find "$1" "$1/scripts" -maxdepth 1 -name '*lint*.sh' 2>/dev/null || true; } | sed "s#^$1/##" | sort -u | paste -sd, - | sed 's/,/, /g'
 }
 
 # doctor_repo <repo>: the kit for this repo (local, or committed on the default branch) and its gate.

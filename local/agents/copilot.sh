@@ -35,11 +35,12 @@ agent_check() {
   local body seen=error cst=0
   body="$(printf 'Authorization: Bearer %s\n' "$COPILOT_GITHUB_TOKEN" | curl -fsS -H @- -H "Accept: application/vnd.github+json" \
        "https://api.github.com/user/repos?visibility=private&per_page=1" 2>/dev/null)" || cst=$?
-  [ "$cst" != 0 ] || seen="$(printf '%s' "$body" | jq 'length' 2>/dev/null)" || seen=error
+  [ "$cst" != 0 ] || seen="$(printf '%s' "$body" | jq 'length' 2>/dev/null)" || seen=unreadable
   # curl exits 22 on an HTTP error (GitHub refused the token); anything else never reached GitHub.
   case "$cst" in 0|22) ;; *) die "could not reach GitHub to check COPILOT_GITHUB_TOKEN (curl exit $cst, $(command -v curl)): a network, proxy or TLS problem, not the token. A curl other than /usr/bin/curl may not trust this Mac's certificates: try PATH=/usr/bin:\$PATH" ;; esac
   case "$seen" in
     0) ;;
+    unreadable) die "GitHub's answer could not be read (not the JSON it sends): a proxy in the way? Run: curl -sS https://api.github.com" ;;
     error) die "GitHub refused COPILOT_GITHUB_TOKEN (expired or revoked?): $([ -n "${COPILOT_FROM_APP:-}" ] && echo "sign in again: ticket-to-pr login --agent copilot <client id>" || echo "make a new one") (local/agents/copilot.sh)" ;;
     *) die "COPILOT_GITHUB_TOKEN can see private repos: it would reach them from the box. Use an app with no permissions, or a token with Repository access \"Public repositories\" and only Copilot Requests" ;;
   esac

@@ -40,9 +40,9 @@ awk -v t="$total" -v m="$COVERAGE_MIN" 'BEGIN { exit !(t >= m) }' \
   || { echo "coverage ${total}% is below ${COVERAGE_MIN}%"; exit 1; }
 
 step "govulncheck (advisory: reports vulnerabilities, does not fail the gate)"
-go install golang.org/x/vuln/cmd/govulncheck@v1.11.0   # pinned: bump on purpose, not by surprise
 gobin="$(go env GOBIN)"; vst=0
-"${gobin:-$(go env GOPATH)/bin}/govulncheck" ./... || vst=$?
+go install golang.org/x/vuln/cmd/govulncheck@v1.11.0 || vst=$?   # pinned: bump on purpose, not by surprise
+[ "$vst" != 0 ] || "${gobin:-$(go env GOPATH)/bin}/govulncheck" ./... || vst=$?
 case "$vst" in
   0) ;;
   3) echo "govulncheck found vulnerabilities (above): advisory, the gate goes on. Fix them in their own ticket." ;;
