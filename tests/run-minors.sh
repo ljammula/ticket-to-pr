@@ -6,7 +6,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$TMP"' EXIT   # pwd -P: macOS /var is /private/var, as git names it
 export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" TP_EGRESS=off TP_RED_ON_BASE=off
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
@@ -88,7 +88,8 @@ check "need_tools: a token is enough" "$( (need_tools 1) 2>&1; echo "exit=$?")" 
 gh() { [ "$1 $2" = "auth status" ]; }
 check "need_tools: an Enterprise sign-in (auth status) is enough" "$( (need_tools 1) 2>&1; echo "exit=$?")" "exit=0"
 # Real gh, with an empty config and no token: signed out.
-if command -v gh >/dev/null 2>&1; then
+# Not on a Mac whose keychain holds a gh token: gh auth token finds it whatever GH_CONFIG_DIR says.
+if command -v gh >/dev/null 2>&1 && ! (unset -f gh; unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST; GH_CONFIG_DIR="$TMP/ghk" gh auth token) >/dev/null 2>&1; then
   unset -f gh
   out="$( (mkdir -p "$TMP/ghc"; export GH_CONFIG_DIR="$TMP/ghc"; unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST; need_tools 1) 2>&1)"
   has "need_tools: the real gh, signed out, stops the run" "$out" "gh is not signed in"

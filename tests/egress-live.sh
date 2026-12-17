@@ -23,7 +23,8 @@ same() {  # same <name> <got> <want>
 
 # Offline first. Agent cleanup never acts through a link the box planted in its home: .codex,
 # .config and .copilot made links to this machine's own folders (local/agents/*.sh).
-lk="$(mktemp -d)"; mkdir -p "$lk/mac/.codex" "$lk/mac/.config/opencode" "$lk/box" "$lk/run"
+tpt="$HOME/.cache/ticket-to-pr"; mkdir -p "$tpt"   # the docker VM shares $HOME (colima), not /var/folders
+lk="$(mktemp -d "$tpt/test.XXXXXX")"; mkdir -p "$lk/mac/.codex" "$lk/mac/.config/opencode" "$lk/box" "$lk/run"
 printf '{"tokens":{"account_id":"a","refresh_token":"mine"}}\n' > "$lk/mac/.codex/auth.json"
 cp "$lk/mac/.codex/auth.json" "$lk/run/.auth.orig"; echo mine > "$lk/mac/.config/opencode/opencode.json"
 ln -s "$lk/mac/.codex" "$lk/box/.codex"; ln -s "$lk/mac/.config" "$lk/box/.config"; ln -s "$lk/mac/.codex" "$lk/box/.copilot"
@@ -72,7 +73,7 @@ same "doctor: enough memory is fine; TP_BOX_MEMORY wins over the repo's file" \
   "$(printf '%s\n' "$out" | grep -c -e '16 GB of memory (a box takes 6g' -e 'run folders: 0 in' -e 'fails=0')" 3
 rm -rf "$lk"
 
-run="$(mktemp -d)"; stamp="t$$"; proj="tp-live-$$"
+run="$(mktemp -d "$tpt/test.XXXXXX")"; stamp="t$$"; proj="tp-live-$$"
 AGENT_HOSTS=(api.anthropic.com)
 # A throwaway listener on every address of this machine: what the box must not reach past the proxy.
 hport=18090; python3 -m http.server "$hport" --bind 0.0.0.0 --directory "$run" >/dev/null 2>&1 & hsrv=$!

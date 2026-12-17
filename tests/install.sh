@@ -584,9 +584,11 @@ gget() {  # gget <home> <shell> [fake bin]: get.sh --local into a fresh repo, it
   (cd "$r" && HOME="$1" SHELL="$2" PATH="${3:+$3:}$PATH" TICKET_TO_PR_HOME="$TMP/gkit" TICKET_TO_PR_REF=none \
     TICKET_TO_PR_BIN="$1/bin" bash "$ROOT/get.sh" --local --review none </dev/null 2>&1)
 }
-mkdir -p "$TMP/gh1" "$TMP/gh2"
-has   "get.sh, Linux, bash: the PATH line goes to ~/.bashrc" "$(gget "$TMP/gh1" /bin/bash)" ">> ~/.bashrc"
-has   "get.sh, zsh: to ~/.zshrc" "$(gget "$TMP/gh2" /usr/bin/zsh)" ">> ~/.zshrc"
+mkdir -p "$TMP/gh1" "$TMP/gh2" "$TMP/fakelinux"
+# On a Mac the real uname would send get.sh to Homebrew and a real colima start.
+printf '#!/bin/sh\necho Linux\n' > "$TMP/fakelinux/uname"; chmod +x "$TMP/fakelinux/uname"
+has   "get.sh, Linux, bash: the PATH line goes to ~/.bashrc" "$(gget "$TMP/gh1" /bin/bash "$TMP/fakelinux")" ">> ~/.bashrc"
+has   "get.sh, zsh: to ~/.zshrc" "$(gget "$TMP/gh2" /usr/bin/zsh "$TMP/fakelinux")" ">> ~/.zshrc"
 fb="$TMP/fakemac"; mkdir -p "$fb" "$TMP/brew/lib/docker/cli-plugins" "$TMP/gm/.colima/ticket-to-pr"
 touch "$TMP/gm/.colima/ticket-to-pr/colima.yaml"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/brew/lib/docker/cli-plugins/docker-compose"

@@ -398,6 +398,8 @@ has   "services_hint: services there: says to use service names" "$(services_hin
 printf -- '--- FAIL: TestSum\n    sum_test.go:9: got 3, want 4\n' > "$sh93/gate.log"
 printf 'docker compose up -d --wait postgres\nmake: docker: No such file or directory\n' > "$sh93/gate.log"
 has   "services_hint: a target that starts docker is named" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" "leave it out of MAKE_TARGETS"
+printf '\033[2J\033]0;x\007dial tcp: connection refused\n' > "$sh93/gate.log"
+check "services_hint: the log line it quotes reaches the terminal as plain text" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1 | head -1 | LC_ALL=C tr -d '\040-\176')" ""
 printf -- '--- FAIL: TestSum\n    sum_test.go:9: got 3, want 4\n' > "$sh93/gate.log"
 check "services_hint: an ordinary failure gets no hint" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" ""
 
@@ -794,8 +796,10 @@ mkdir -p "$fa/node_modules/p"; echo '* filter=tpdemo' > "$fa/node_modules/p/.git
 check "attrs_changed: one in an ignored folder with nothing tracked is never read" "$(attrs_changed "$fa" "$fab")" ""
 echo '* filter=tpdemo' > "$fa/build/.gitattributes"
 check "attrs_changed: one in an ignored folder that holds a tracked file counts" "$(attrs_changed "$fa" "$fab")" "build/.gitattributes"
-rm "$fa/build/.gitattributes"; echo '* filter=tpdemo' > "$fa/.GitAttributes"; rm "$fa/.gitattributes"
-check "attrs_changed: any letter case, and the base's gone" "$(attrs_changed "$fa" "$fab" | paste -sd, -)" ".GitAttributes,.gitattributes"
+rm "$fa/build/.gitattributes" "$fa/.gitattributes"; echo '* filter=tpdemo' > "$fa/.GitAttributes"
+# On a Mac's case-insensitive disk .GitAttributes is the base's .gitattributes, changed.
+if [ -e "$fa/.gitattributes" ]; then want_fa=".GitAttributes"; else want_fa=".GitAttributes,.gitattributes"; fi
+check "attrs_changed: any letter case, and the base's gone" "$(attrs_changed "$fa" "$fab" | paste -sd, -)" "$want_fa"
 check "attrs_changed: under the plan dir even where ignored" "$(rm "$fa/.GitAttributes"; git -C "$fa" checkout -q -- .gitattributes; attrs_changed "$fa" "$fab" node_modules/p)" "node_modules/p/.gitattributes"
 # The reviewer's repro: run.sh made 0644 and rewritten at the same size and an old time, so git must
 # hash it again; with the agent's .gitattributes, neither keep_exec nor no_change lets git do that.
@@ -893,6 +897,8 @@ check "gate_infra: a refused host does not hide a failure the gate judged" "$(ga
 printf -- '--- FAIL: TestLevel (0.00s)\n' > "$gt/gate.log"
 check "gate_infra: nor a test that ran and failed" "$(gate_infra 1 "$gt" 1)" ""
 has   "gate_infra: a timeout still names the refused hosts" "$(gate_infra 124 "$gt" 1)" "refused \`telemetry.example.com\`"
+printf 'github.com/x/y: mkdir /tmp/go-build1/b505/: no space left on device\n' > "$gt/gate.log"
+has   "gate_infra: a full disk in the docker VM is not the change's" "$(gate_infra 1 "$gt" 3)" "disk is full"
 rm -f "$gt/gate.log"
 has   "gate_infra: a process the box killed for memory, whatever the exit code" "$(BOX_OOM=1 BOX_MEMORY=300m gate_infra 2 "$gt" 3)" "killed for memory (exit 2): raise TP_BOX_MEMORY (now 300m)"
 # A listed host the dev's own upstream proxy refused is that proxy's refusal, not the lock's.
@@ -1518,7 +1524,7 @@ printf '{"type":"thread.started","thread_id":"t"}\n{"type":"turn.started"}\n{"ty
 check "spend codex: tokens, input less the cached, no dollars" "$(au codex "$su/codex.log")" "$(printf -- '1000\t60\t3000\t0\t-')"
 printf '{"type":"step_finish","timestamp":1,"sessionID":"s","part":{"type":"step-finish","tokens":{"total":5070,"input":4000,"output":70,"reasoning":0,"cache":{"write":0,"read":1000}},"cost":0}}\n' > "$su/opencode.log"
 check "spend opencode: tokens and its cost (0: no price configured)" "$(au opencode "$su/opencode.log")" "$(printf '4000\t70\t1000\t0\t0.000000')"
-# A box that prints a huge line: jq sums as it reads, in lines cut at 8 MiB (fold), the figures
+# A box that prints a huge line: jq sums as it reads, each line cut to its first 8 MiB (cut -b: macOS fold prints nothing at that width), the figures
 # unchanged; only lines naming the event reach it.
 head -c 20000000 /dev/zero | tr '\0' x > "$su/big"; printf '"result" "turn.completed" "step_finish"\n' >> "$su/big"
 { cat "$su/big"; printf 'noise\n%s\n' "$CLAUDE_OUT"; cat "$su/big"; } > "$su/claude-big.log"
@@ -1527,7 +1533,7 @@ check "spend claude: a 20 MB line around the result, figures unchanged" "$(au cl
 check "spend codex: two turns around 20 MB lines, summed" "$(au codex "$su/codex-big.log")" "$(printf -- '2000\t120\t6000\t0\t-')"
 { cat "$su/opencode.log" "$su/big" "$su/opencode.log"; } > "$su/opencode-big.log"
 check "spend opencode: two steps around a 20 MB line, summed" "$(au opencode "$su/opencode-big.log")" "$(printf '8000\t140\t2000\t0\t0.000000')"
-check "spend: the plug-ins read the log through a cap, never whole into jq" "$(grep -c 'tail -c 1073741824 "$1" | LC_ALL=C fold -b -w 8388608' "$ROOT"/local/agents/claude.sh "$ROOT"/local/agents/codex.sh "$ROOT"/local/agents/opencode.sh | cut -d: -f2 | paste -sd, -)" "1,1,1"
+check "spend: the plug-ins read the log through a cap, never whole into jq" "$(grep -c 'tail -c 1073741824 "$1" | LC_ALL=C cut -b 1-8388608' "$ROOT"/local/agents/claude.sh "$ROOT"/local/agents/codex.sh "$ROOT"/local/agents/opencode.sh | cut -d: -f2 | paste -sd, -)" "1,1,1"
 printf '{"totalPremiumRequestCost":0,"totalNanoAiu":0,"modelMetrics":{"gpt-4.1":{"requests":{"count":1,"cost":0},"usage":{"inputTokens":5000,"outputTokens":70,"cacheReadTokens":1000,"cacheWriteTokens":0}}}}\n' > "$su/home/.tp-copilot-usage.json"
 check "spend copilot: the usage file in the box's home, input less the cache" "$(au copilot "$su/x.log" "$su/home")" "$(printf -- '4000\t70\t1000\t0\t-')"
 check "spend copilot: read once, then removed" "$([ -e "$su/home/.tp-copilot-usage.json" ] && echo left)" ""

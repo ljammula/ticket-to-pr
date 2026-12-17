@@ -240,6 +240,9 @@ gate_infra() {
     124) why="it ran past its time limit (TP_GATE_TIMEOUT=${GATE_TIMEOUT}s)" ;;
     137) why="it was killed (exit 137): out of memory (TP_BOX_MEMORY or .ticket-to-pr/memory, now $BOX_MEMORY), or past its time limit" ;;
   esac; fi
+  if grep -q 'no space left on device' "$2/gate.log" 2>/dev/null; then
+    why="${why:+$why; }the docker VM's disk is full (no space left on device): free it (docker system prune, ticket-to-pr clean) or give the VM a bigger disk"
+  fi
   local judged=0 up; [ "$(no_ansi 2>/dev/null < "$2/gate.log" | grep -cE "$JUDGED")" -gt 0 ] && judged=1
   hosts="$(refused_since "$2/egress/log.jsonl" "$3")"
   if [ -n "$hosts" ] && { [ -n "$why" ] || [ "$judged" = 0 ]; }; then
@@ -1048,7 +1051,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
 services_hint() {
   local hit
   hit="$(grep -m1 -iE 'connection refused|dial tcp|no such host|i/o timeout|could not translate host name|name or service not known|ECONNREFUSED|docker: (no such file or directory|not found|command not found)' "$1" 2>/dev/null)" || return 0
-  say "The log reads like the gate needed a service the box does not have: $(printf '%s' "$hit" | cut -c1-160)"
+  say "The log reads like the gate needed a service the box does not have: $(printf '%s' "$hit" | cut -c1-160 | term_text)"
   case "$hit" in *docker:*) say "  The box has no docker: a make target that starts containers cannot run there; leave it out of MAKE_TARGETS." ;; esac
   if [ -f "$2/.ticket-to-pr/compose.yml" ]; then
     say "  .ticket-to-pr/compose.yml is there: the box reaches each service by its name (db:5432), not localhost."

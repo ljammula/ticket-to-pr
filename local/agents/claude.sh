@@ -35,7 +35,7 @@ agent_command() {  # agent_command <prompt>
 # wrote the log, of any size: only its last GiB is read, in lines of at most 8 MiB, only those that
 # can hold a result reach jq, and jq sums as it reads (the result line ends the log).
 agent_usage() {
-  tail -c 1073741824 "$1" | LC_ALL=C fold -b -w 8388608 | LC_ALL=C grep -aF '"result"' | jq -R -n -r \
+  tail -c 1073741824 "$1" | LC_ALL=C cut -b 1-8388608 | LC_ALL=C grep -aF '"result"' | jq -R -n -r \
    'def v(f): [(try f catch empty) | numbers | select(. >= 0)] | add;
     def plus($a; $b): if $b == null then $a elif $a == "-" then $b else $a + $b end;
     def sum(f): reduce f as $x (null; [(. // [$x[] | "-"]), $x] | transpose | map(plus(.[0]; .[1])));

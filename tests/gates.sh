@@ -6,7 +6,8 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$HOME/.cache/ticket-to-pr"   # --live mounts these folders: the docker VM shares $HOME (colima), not /var/folders
+TMP="$(mktemp -d "$HOME/.cache/ticket-to-pr/test.XXXXXX")"; trap 'rm -rf "$TMP"' EXIT
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
@@ -451,7 +452,7 @@ check "guard_warnings: a test moved into a class names its changed line, not its
   "$(gw "printf 'class T:\n  def test_a(self):\n        assert 2 == 2\n        assert 1 == 1\n' > tests/test_a.py")" \
   "\` tests/test_a.py \`: 1 existing test line(s) changed: \`def test_a():\` -> \`class T:\`"
 check "guard_warnings: a table row edited to match a wrong change (eval2 wrongparam)" \
-  "$(gw "printf 'import pytest\n@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13th\")])\ndef test_o(n, want):\n    assert n\n' > tests/test_o.py && git add -A && git commit -qm o && sed -i 's/13th/13rd/' tests/test_o.py")" \
+  "$(gw "printf 'import pytest\n@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13th\")])\ndef test_o(n, want):\n    assert n\n' > tests/test_o.py && git add -A && git commit -qm o && sed -i.o 's/13th/13rd/' tests/test_o.py \&\& rm tests/test_o.py.o")" \
   "\` tests/test_o.py \`: 1 existing test line(s) changed: \`@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13th\")])\` -> \`@pytest.mark.parametrize(\"n,want\", [(\"13\", \"13rd\")])\`"
 check "guard_warnings: changed lines are cut, three named, the rest counted" \
   "$(gw "printf 'def test_a():\n    x = 1\n    y = 2\n    z = 3\n    w = 4\n' > tests/test_a.py && git add -A && git commit -qm a && printf 'def test_a():\n    x = 10\n    y = 20\n    z = 30\n    w = \"%080d\"\n' 0 > tests/test_a.py")" \

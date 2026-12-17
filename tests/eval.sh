@@ -41,7 +41,7 @@ has "compare: the paired difference has an interval"      "$out" "(factory - bar
 has "compare: the bootstrap interval of pass@1"           "$out" "difference pass@1   +0%   95% [-50%, +67%]"
 has "compare: a lower end below the margin is not shown"  "$out" "non-inferior        not shown: margin 10%"
 # Hidden-test and full-suite passes, per trial, apart: a flaky full run passed only on rerun.
-sed -i 's/^bare\tpass\tpass\tpass/bare\tpass\tpass\tflaky/' "$EVAL_HIDDEN/t4/scores.tsv"
+sed -i.o 's/^bare\tpass\tpass\tpass/bare\tpass\tpass\tflaky/' "$EVAL_HIDDEN/t4/scores.tsv" && rm "$EVAL_HIDDEN/t4/scores.tsv.o"
 printf 'factory#3\tfail\tpass\tfail\t1\t2\t10\t1.0\t-\tm\n' >> "$EVAL_HIDDEN/t1/scores.tsv"
 out="$(python3 "$ROOT/eval/compare.py" "$TMP"/tasks/t*/)"
 has "compare: hidden-test passes per trial" "$out" "hidden tests pass   factory 9/9 trials;  bare 4/4 trials"
@@ -65,7 +65,7 @@ run r6 warn 1 green; run r7 pass 2 red; run r8 fail:infra 1 n/a
 printf 'refused: tests/test_a.py: a test was deleted\n' > "$TMP/runs/r7/guard-1.log"
 printf 'first_attempt\tgate\n' >> "$TMP/runs/r1/result.tsv"   # run.sh's record wins over a stray log
 printf 'stale\n' > "$TMP/runs/r1/guard.log"
-touch -d '2026-01-01 10:00' "$TMP/runs/r1/agent-1.log"; touch -d '2026-01-01 10:06' "$TMP/runs/r1/agent-2.log"
+touch -t 202601011000 "$TMP/runs/r1/agent-1.log"; touch -t 202601011006 "$TMP/runs/r1/agent-2.log"
 # shellcheck disable=SC2016  # the backticks are the PR body's, not a command
 printf '> [!WARNING]\n> The changed tests also pass on the base commit, without the change: they may not test it.\n> tests/test_a.py: 1 existing test line(s) changed (1 assertion line(s)): test_x\n> Gate note: `TP-NOTE: lint skipped`\n\nbody\n' > "$TMP/runs/r6/body.md"
 printf 'r2\tguard\nr5/\tgate   # the gate log showed a flaky test\nr1\tgate\n' > "$TMP/false.tsv"
@@ -106,7 +106,7 @@ has "real tickets: --runs alone reads every run"              "$out" "layers in 
 has "real tickets: a confirmed fire is a catch"               "$out" "r3  redbase-block: red on base blocked it (green)  [CATCH]"
 if [ "$rc" = 0 ]; then ok "real tickets: --runs alone exits 0"; else fail "real tickets: --runs alone exits 0 (got $rc)"; fi
 # A task with no scored arms still gets its layers listed, before the exit.
-mkdir -p "$TMP/tasks/t9"; run r9 fail:guard 1 n/a; sed -i 's/^ticket\tt1/ticket\tt9/' "$TMP/runs/r9/result.tsv"
+mkdir -p "$TMP/tasks/t9"; run r9 fail:guard 1 n/a; sed -i.o 's/^ticket\tt1/ticket\tt9/' "$TMP/runs/r9/result.tsv" && rm "$TMP/runs/r9/result.tsv.o"
 out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" "$TMP/tasks/t9/")"; rc=$?
 has "unpaired: the layers are still listed"                   "$out" "r9  guard: guard refused the change: no PR  [fired, not confirmed]"
 if [ "$rc" = 1 ]; then ok "unpaired: exits 1 after listing them"; else fail "unpaired: exits 1 after listing them (got $rc)"; fi
@@ -423,7 +423,7 @@ hasnt "score: never the host network" "$boxes" "--network host"
 has "score: the boxes go out through the egress proxy" "$boxes" "HTTPS_PROXY=http://egress:3128"
 hasnt "score: no shared scoring cache" "$d1" "tp-eval-cache:/cache"
 c1="$(grep -o 'tp-eval-cache-[0-9-]*e' <<<"$d1" | sort -u)"; c2="$(grep -o 'tp-eval-cache-[0-9-]*e' <<<"$d2" | sort -u)"
-if [ -n "$c1" ] && [ "$(wc -l <<<"$c1")" = 1 ] && [ "$c1" != "$c2" ]; then ok "score: each scoring run has a cache of its own"
+if [ -n "$c1" ] && [ "$(grep -c . <<<"$c1")" = 1 ] && [ "$c1" != "$c2" ]; then ok "score: each scoring run has a cache of its own"
 else fail "score: each scoring run has a cache of its own ($c1 / $c2)"; fi
 has "score: the boxes mount it" "$boxes" "-v $c1:/cache"
 has "score: its cache is removed after" "$d1" "volume rm -f $c1"

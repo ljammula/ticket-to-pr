@@ -9,7 +9,10 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$TMP"' EXIT   # pwd -P: macOS /var is /private/var to node and git
+# The gates call python inside their venv; the functions tested alone here run outside it. A Mac has python3
+# only, and a link to it named python fails (its launcher goes by the name): a script, not a link.
+if ! python -c '' >/dev/null 2>&1; then mkdir -p "$TMP/pyshim"; printf '#!/bin/sh\nexec python3 "$@"\n' > "$TMP/pyshim/python"; chmod +x "$TMP/pyshim/python"; PATH="$TMP/pyshim:$PATH"; fi
 [ -z "${STACKS_KEEP:-}" ] || { trap - EXIT; echo "repos and logs kept in $TMP"; }
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig"
 git config --global user.name test; git config --global user.email test@example.com

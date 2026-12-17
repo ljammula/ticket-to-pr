@@ -5,7 +5,7 @@
 # Lint and types judge only what the change adds: issues the base already had are not the
 # change's to fix (an agent made to fix them rewrites code nobody asked it to touch).
 set -euo pipefail
-cd "$(dirname "$0")/.."   # point this at the package folder in a monorepo
+cd -P "$(dirname "$0")/.."   # point this at the package folder in a monorepo; -P: tools report real paths (macOS /tmp, /var)
 # A name git prints is read as a path here: quoted past ASCII (core.quotePath, git's default and the
 # runner's), it names no file, and lint and the test checks would skip it. -c beats GIT_CONFIG_*.
 git() { env git -c core.quotePath=false "$@"; }   # env, not command: bash 3.2 exits on a failed `command` its caller tests
