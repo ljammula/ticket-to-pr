@@ -120,8 +120,12 @@ failed or did not run, make targets with no lint target) prints one line startin
 
 Before the gate, the runner's guard refuses what no gate run can judge (the full list is in
 [AGENTS.md](AGENTS.md#rules)), among it: a test taken out, skipped or focused (in JS also by an option,
-`{ skip | only | todo | fails }`, and `.serial`, `.failing`, `.skipIf`, `.runIf`; an existing test put under a new
-`if`, `?`, `&&`, `describe.skipIf`/`runIf` or `{ skip }` option, or given a `ctx.skip()`, `this.skip()` or `t.skip()`); a `return` added to an
+`{ skip | only | todo | fails }`, and `.serial`, `.failing`, `.skipIf`, `.runIf`; an existing test put under more
+conditions than it had (`if`, `else`, `switch`, `while`, `do`, a `for` or `describe.each`/`.for` not over a literal
+array, `?`, `&&`, `describe.skipIf`/`runIf`, a `{ skip }` option, or a call through another name than
+`it`/`test`/`describe`; a condition edited in place is not a new one), or given a `ctx.skip()`, `this.skip()` or
+`t.skip()`; a test function pointed elsewhere: `it`, `test` or `describe` bound in a test file to what may be a no-op
+(`c ? global.it : () => {}`, `skip as it`), or assigned on `global`/`globalThis` anywhere); a `return` added to an
 existing test (one after an assertion passes only inside a branch that asserts, `if`/`elif`/`else`/`switch`/`case`/`except`/
 `catch`, never in the test's own body, a loop, or a `with`/`try`/`finally` block alone); and file names with a
 control character, a C1 control, a bidi mark or override, a line separator, a quote or a backslash. A bare `test.js` or `test-*.js` counts as a test file only at the top or in `test/`, `tests/` or
