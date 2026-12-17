@@ -269,6 +269,7 @@ security() { return 1; }
 ( TP_CA_DIR="$TMP/ca2"; ca_dir ) >/dev/null 2>&1
 check "ca_dir: no Zscaler root, no folder made" "$([ -e "$TMP/ca2" ] && echo made)" ""
 mkdir -p "$TMP/ca3"; security() { printf '%s\n' "$FAKE_PEM"; }
+# shellcheck disable=SC2030  # TP_CA_DIR is set for this subshell only
 ( TP_CA_DIR="$TMP/ca3"; ca_dir ) >/dev/null 2>&1
 check "ca_dir: an existing folder is the person's choice, left as is" "$(find "$TMP/ca3" -type f | wc -l | tr -d ' ')" 0
 unset -f security
@@ -1591,10 +1592,10 @@ out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=99999999999999999999g; BOX_MEMOR
 has   "repo_memory: TP_BOX_MEMORY=99999999999999999999g is refused by name" "$out" "TP_BOX_MEMORY must be a size such as 3g or 512m"
 case "$out" in *"too great"*) fail "repo_memory: no bash arithmetic error" ;; *) ok "repo_memory: no bash arithmetic error" ;; esac
 check "repo_memory: and stops" "$st" 1
-# shellcheck disable=SC2031  # PATH is set again inside this subshell
+# shellcheck disable=SC2030,SC2031  # PATH is set again inside this subshell
 out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=6g; BOX_MEMORY=6g; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
 check "repo_memory: TP_BOX_MEMORY=6g is accepted" "$out" "ok 6g"
-# shellcheck disable=SC2031  # PATH is set again inside this subshell
+# shellcheck disable=SC2030,SC2031  # PATH is set again inside this subshell
 out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=512m; BOX_MEMORY=512m; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
 check "repo_memory: TP_BOX_MEMORY=512m is accepted (a size below a GB)" "$out" "ok 512m"
 # --- T-110: the gate on the base, before the first agent (main, with a fake docker on PATH) -------

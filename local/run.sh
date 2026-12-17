@@ -1113,8 +1113,9 @@ base_gate() {
   run="$TP_HOME/runs/$stamp-base-gate"; mkdir -p "$run/home"; chmod 700 "$run"
   CUR_STAMP="$stamp" CUR_RUN="$run" CUR_HOME="" CUR_PROJ="" CUR_FINISH=0
   gate_tree "$repo" "$run" "$sha" "$ref" || { rm_tree "$run"; CUR_STAMP=""; return 0; }   # work_ticket says why
-  id="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)"
-  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-}"; cd "$run/work" && find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts -type f 2>/dev/null \
+  id="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" || id=none
+  # find fails on the settings a repo does not have: that is no error here (set -e, pipefail).
+  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-}"; cd "$run/work" && { find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts -type f 2>/dev/null || true; } \
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
   mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$fp" | tr -c 'A-Za-z0-9._-' '_')"
   if [ -f "$mark" ]; then say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
