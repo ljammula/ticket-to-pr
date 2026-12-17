@@ -501,8 +501,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
 # service (a database, cache or broker), what to do about it; nothing otherwise.
 services_hint() {
   local hit
-  hit="$(grep -m1 -iE 'connection refused|dial tcp|no such host|i/o timeout|could not translate host name|name or service not known|ECONNREFUSED' "$1" 2>/dev/null)" || return 0
-  say "The log reads like tests that could not reach a service: $(printf '%s' "$hit" | cut -c1-160)"
+  hit="$(grep -m1 -iE 'connection refused|dial tcp|no such host|i/o timeout|could not translate host name|name or service not known|ECONNREFUSED|docker: (no such file or directory|not found|command not found)' "$1" 2>/dev/null)" || return 0
+  say "The log reads like the gate needed a service the box does not have: $(printf '%s' "$hit" | cut -c1-160)"
+  case "$hit" in *docker:*) say "  The box has no docker: a make target that starts containers cannot run there; leave it out of MAKE_TARGETS." ;; esac
   if [ -f "$2/.ticket-to-pr/compose.yml" ]; then
     say "  .ticket-to-pr/compose.yml is there: the box reaches each service by its name (db:5432), not localhost."
   else

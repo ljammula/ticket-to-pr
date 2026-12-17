@@ -330,6 +330,9 @@ has   "services_hint: no services for the box: says to add them" "$out" "list th
 mkdir -p "$sh93/work/.ticket-to-pr"; : > "$sh93/work/.ticket-to-pr/compose.yml"
 has   "services_hint: services there: says to use service names" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" "by its name (db:5432), not localhost"
 printf -- '--- FAIL: TestSum\n    sum_test.go:9: got 3, want 4\n' > "$sh93/gate.log"
+printf 'docker compose up -d --wait postgres\nmake: docker: No such file or directory\n' > "$sh93/gate.log"
+has   "services_hint: a target that starts docker is named" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" "leave it out of MAKE_TARGETS"
+printf -- '--- FAIL: TestSum\n    sum_test.go:9: got 3, want 4\n' > "$sh93/gate.log"
 check "services_hint: an ordinary failure gets no hint" "$(services_hint "$sh93/gate.log" "$sh93/work" 2>&1)" ""
 
 # In an agent's sandbox (Codex workspace-write) the runner's socket refuses with "permission denied",
