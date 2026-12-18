@@ -664,28 +664,7 @@ ticket_clone() {
   # push over another (git remote set-url --push origin <url>).
   local push_url; push_url="$(git -C "$repo" remote get-url --push origin 2>/dev/null || true)"
   [ -z "$push_url" ] || [ "$push_url" = "$origin" ] || git -C "$work" remote set-url --push origin "$push_url"
-  # The kit: this checkout's local kit (copied into the clone), else the one committed on $base
-  # (an install that is not merged yet is not there).
-  local missing; kroot="$repo"
-  kit="$(repo_kit "$repo")" || true
-  [ -z "$kit" ] || kroot="${kit%/"$LOCAL_KIT"}"   # the checkout whose kit and settings these are
-  if [ -n "$kit" ]; then
-    missing="$(kit_missing "$kit")"
-    if [ -n "$missing" ]; then
-      say "NOT DONE $ticket: the local kit in $kit lacks:"
-      say "$(printf '%s\n' "$missing" | sed 's/^/  - /')"
-      say "  Run: ticket-to-pr update"
-      rm -rf "$run"; return 1
-    fi
-    kit_in "$kit" "$kroot" "$work" "$base"; kit_out "$kit" "$work" "$base"
-  else missing="$(base_missing "$work" "$base")"; fi
-  if [ -z "$kit" ] && [ -n "$missing" ]; then
-    say "NOT DONE $ticket: $default ($(git -C "$work" rev-parse --short "$base")) lacks the kit's files:"
-    say "$(printf '%s\n' "$missing" | sed 's/^/  - /')"
-    say "  Commit them and merge them into $default${origin:+ on origin}, then run the ticket again,"
-    say "  or keep the kit out of the repo: bash ${HERE%/local}/get.sh --local (a local kit)."
-    rm -rf "$run"; return 1
-  fi
+  clone_kit || return 1
   # plan-paths as the default branch (or a local kit's checkout) has it, kept before any agent runs:
   # the agent can edit the clone's copy (a local kit's is excluded, so the guard never sees it).
   local pp="$work/.ticket-to-pr/plan-paths"
@@ -708,6 +687,33 @@ ticket_clone() {
   tid="$(field id "$ticket" | tr -cd '[:alnum:]-')"; tid="${tid:-$(basename "$ticket" .md | tr -cd '[:alnum:]-')}"; tid="${tid:-ticket}"
   title="$(field title "$ticket")"; title="${title:-$(basename "$ticket" .md)}"
   branch="ticket/$slug-$agent-$stamp"
+}
+
+# clone_kit: the kit for the clone (work_ticket's locals kit and kroot); status 1, and why, when it is incomplete.
+clone_kit() {
+  local missing
+  # The kit: this checkout's local kit (copied into the clone), else the one committed on $base
+  # (an install that is not merged yet is not there).
+  kroot="$repo"
+  kit="$(repo_kit "$repo")" || true
+  [ -z "$kit" ] || kroot="${kit%/"$LOCAL_KIT"}"   # the checkout whose kit and settings these are
+  if [ -n "$kit" ]; then
+    missing="$(kit_missing "$kit")"
+    if [ -n "$missing" ]; then
+      say "NOT DONE $ticket: the local kit in $kit lacks:"
+      say "$(printf '%s\n' "$missing" | sed 's/^/  - /')"
+      say "  Run: ticket-to-pr update"
+      rm -rf "$run"; return 1
+    fi
+    kit_in "$kit" "$kroot" "$work" "$base"; kit_out "$kit" "$work" "$base"
+  else missing="$(base_missing "$work" "$base")"; fi
+  if [ -z "$kit" ] && [ -n "$missing" ]; then
+    say "NOT DONE $ticket: $default ($(git -C "$work" rev-parse --short "$base")) lacks the kit's files:"
+    say "$(printf '%s\n' "$missing" | sed 's/^/  - /')"
+    say "  Commit them and merge them into $default${origin:+ on origin}, then run the ticket again,"
+    say "  or keep the kit out of the repo: bash ${HERE%/local}/get.sh --local (a local kit)."
+    rm -rf "$run"; return 1
+  fi
 }
 
 # ticket_services: the network, the repo's services, the cache volumes and private Go modules, before
@@ -1049,24 +1055,7 @@ ticket_publish() {
   fi
   # Never a branch identical to the base: the PR would show no change.
   [ "$(git -C "$work" rev-parse HEAD)" != "$base" ] || { say "NOT DONE $tid: the commit is the base itself; nothing pushed"; return 1; }
-  if [ -n "$ppr" ]; then   # the plan's draft PR gets the code; a person marks it ready (TP_PR_READY=1: the runner)
-    # Someone may have marked the plan's PR ready already: back to a draft first, so the repo's CI
-    # with secrets does not run the code before a person has read it.
-    if [ "${TP_PR_READY:-0}" != 1 ] && [ "$(cd "$work" && gh pr view "$ppr" --json isDraft --jq .isDraft)" != true ]; then
-      (cd "$work" && gh pr ready --undo "$ppr" >/dev/null) \
-        || { say "NOT DONE $tid: $purl is marked ready for review and could not be turned back into a draft, so the code was not pushed (the repo's CI would run it before anyone read it): convert it to a draft, or run with TP_PR_READY=1. Commit kept in $work"; return 1; }
-      say "$purl was marked ready for review: turned it back into a draft before pushing the code (TP_PR_READY=1 leaves it ready)"
-    fi
-    git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log" \
-      || { term_text < "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
-    (cd "$work" && gh pr edit "$ppr" --title "$tid: $title" --body-file "$run/body.md" >/dev/null &&
-      { [ "${TP_PR_READY:-0}" != 1 ] || gh pr ready "$ppr" >/dev/null; }) \
-      || { say "NOT DONE $tid: the code is pushed to $purl but the PR could not be updated"; return 1; }
-    plan_built "$work" "$pdir" "$saved" "$purl" "$run/cost.tsv"
-    say "DONE $tid in ${mins} min: $purl$(pr_state "$purl")"
-    echo "$purl"
-    return 0
-  fi
+  if [ -n "$ppr" ]; then publish_to_plan_pr; return; fi   # the plan's draft PR gets the code; a person marks it ready (TP_PR_READY=1: the runner)
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$run/push.log" \
     || { term_text < "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
   url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$run/body.md" 2>"$run/pr.log")" \
@@ -1074,6 +1063,25 @@ ticket_publish() {
   [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "$url" "$run/cost.tsv"
   say "DONE $tid in ${mins} min: $url$(pr_state "$url")"
   echo "$url"
+}
+
+# publish_to_plan_pr: push the code to the plan's draft PR and give it the ticket's title and body.
+publish_to_plan_pr() {
+  # Someone may have marked the plan's PR ready already: back to a draft first, so the repo's CI
+  # with secrets does not run the code before a person has read it.
+  if [ "${TP_PR_READY:-0}" != 1 ] && [ "$(cd "$work" && gh pr view "$ppr" --json isDraft --jq .isDraft)" != true ]; then
+    (cd "$work" && gh pr ready --undo "$ppr" >/dev/null) \
+      || { say "NOT DONE $tid: $purl is marked ready for review and could not be turned back into a draft, so the code was not pushed (the repo's CI would run it before anyone read it): convert it to a draft, or run with TP_PR_READY=1. Commit kept in $work"; return 1; }
+    say "$purl was marked ready for review: turned it back into a draft before pushing the code (TP_PR_READY=1 leaves it ready)"
+  fi
+  git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log" \
+    || { term_text < "$run/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
+  (cd "$work" && gh pr edit "$ppr" --title "$tid: $title" --body-file "$run/body.md" >/dev/null &&
+    { [ "${TP_PR_READY:-0}" != 1 ] || gh pr ready "$ppr" >/dev/null; }) \
+    || { say "NOT DONE $tid: the code is pushed to $purl but the PR could not be updated"; return 1; }
+  plan_built "$work" "$pdir" "$saved" "$purl" "$run/cost.tsv"
+  say "DONE $tid in ${mins} min: $purl$(pr_state "$purl")"
+  echo "$purl"
 }
 
 # ticket_body: the PR body in $run/body.md (local/lib/prbody.sh).
@@ -1435,6 +1443,30 @@ main_gate_only() {
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP; gate_only "$repo"
 }
 
+# run_tickets <ticket>...: the base gate, then each ticket, then what came of them; fails when one did.
+run_tickets() {
+  local failed=0 waiting=0 rc
+  exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP   # an interrupted run takes down what it started (run_cleanup)
+  # The gate on the base, once, before any agent (a pass is remembered): no agent's time on a red base.
+  # Skipped on request (a ticket that makes a red base pass), said here and in each PR's warnings.
+  if [ "$BASE_GATE" = off ]; then
+    BASE_NOTE="base gate skipped (--no-base-gate or TP_BASE_GATE=off): the default branch's own gate was not run first"
+    say "TP-NOTE: $BASE_NOTE"
+  else base_gate "$repo" || exit 1; fi
+  for t in "$@"; do
+    rc=0; work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
+    CUR_STAMP=""
+    case "$rc" in 0) ;; 2) waiting=$((waiting + 1)) ;; *) failed=$((failed + 1)) ;; esac
+  done
+  local plans="" spend="" r files=()
+  [ "$waiting" = 0 ] || plans=", $waiting plan$([ "$waiting" = 1 ] || echo s) waiting"
+  # Model spend over every agent session this run started (each run folder's cost.tsv).
+  while IFS= read -r r; do [ ! -f "$r/cost.tsv" ] || files+=("$r/cost.tsv"); done <<< "${SPEND_RUNS:-}"
+  [ "${#files[@]}" = 0 ] || spend="$(SPEND_NEW=1 spend_text "${files[@]}")"   # this run's sessions, not a saved plan's
+  say "$(( $# - failed - waiting )) of $# tickets done$plans${spend:+; model spend: $spend}"
+  [ "$failed" = 0 ]
+}
+
 main() {
   local agent="${TP_AGENT:-claude}" open_pr=1 rebuild=0 gate=0 sub="" check=0 older="" opts_used
   BASE_GATE="${TP_BASE_GATE:-on}"; BASE_NOTE=""
@@ -1465,26 +1497,7 @@ main() {
   set -- "${tickets[@]}"
   agent_check
   need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
-  local failed=0 waiting=0 rc
-  exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP   # an interrupted run takes down what it started (run_cleanup)
-  # The gate on the base, once, before any agent (a pass is remembered): no agent's time on a red base.
-  # Skipped on request (a ticket that makes a red base pass), said here and in each PR's warnings.
-  if [ "$BASE_GATE" = off ]; then
-    BASE_NOTE="base gate skipped (--no-base-gate or TP_BASE_GATE=off): the default branch's own gate was not run first"
-    say "TP-NOTE: $BASE_NOTE"
-  else base_gate "$repo" || exit 1; fi
-  for t in "$@"; do
-    rc=0; work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
-    CUR_STAMP=""
-    case "$rc" in 0) ;; 2) waiting=$((waiting + 1)) ;; *) failed=$((failed + 1)) ;; esac
-  done
-  local plans="" spend="" r files=()
-  [ "$waiting" = 0 ] || plans=", $waiting plan$([ "$waiting" = 1 ] || echo s) waiting"
-  # Model spend over every agent session this run started (each run folder's cost.tsv).
-  while IFS= read -r r; do [ ! -f "$r/cost.tsv" ] || files+=("$r/cost.tsv"); done <<< "${SPEND_RUNS:-}"
-  [ "${#files[@]}" = 0 ] || spend="$(SPEND_NEW=1 spend_text "${files[@]}")"   # this run's sessions, not a saved plan's
-  say "$(( $# - failed - waiting )) of $# tickets done$plans${spend:+; model spend: $spend}"
-  [ "$failed" = 0 ]
+  run_tickets "$@"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi
