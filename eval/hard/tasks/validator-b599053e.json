@@ -1,0 +1,30 @@
+{
+  "repo": "https://github.com/go-playground/validator",
+  "commit": "b599053e60298af33d0b2c2571cb0c4ed9839536",
+  "base": "636bfaacd5f39b3ef47bfc9ea28b80b0847a3355",
+  "subject": "Add bcp47_strict_language_tag validator (#1489)",
+  "files": [
+    "README.md",
+    "baked_in.go",
+    "country_codes.go",
+    "doc.go",
+    "language_codes.go",
+    "translations/en/en.go",
+    "translations/it/it.go",
+    "validator_test.go"
+  ],
+  "test_files": [
+    "validator_test.go"
+  ],
+  "lines": 749,
+  "source_dirs": [
+    "",
+    "translations/en",
+    "translations/it"
+  ],
+  "cross": "yes",
+  "id": "validator-b599053e",
+  "type": "feature",
+  "title": "Add a strict RFC 5646 (BCP 47) language tag validator",
+  "ticket": "## Problem\n`bcp47_language_tag` relies on `language.Parse` from golang.org/x/text, which is lenient. It accepts tags that RFC 5646 does not allow, such as three-letter codes where a two-letter ISO 639 code exists (`eng`, `ita`), and Unicode extensions. Users who need to store or exchange well-formed, registry-valid BCP 47 tags have no built-in way to reject these values.\n\n## What we want\nA new baked-in validation tag, `bcp47_strict_language_tag`, usable as `validate.Var(s, \"bcp47_strict_language_tag\")` or in struct tags. It validates a string against the RFC 5646 grammar and the IANA Language Subtag Registry. The existing `bcp47_language_tag` keeps its behaviour (it must still accept `i-klingon`).\n\nRules (matching is case-insensitive, so `it-Aran-IT` and `az-Arab-x-AZE-derbend` are fine):\n- Grandfathered tags (irregular, such as `i-klingon` and `i-enochian`, and regular, such as `zh-min-nan`) are valid as a whole.\n- A tag that is only private use, `x-` followed by 1 to 8 alphanumeric subtags (for example `x-foobar` or `x-whatever`), is valid. `x-123456789` (9 characters) is not.\n- The primary language must be a 2 or 3 letter code, and it must be the shortest ISO 639 code for that language: `es`, `de`, `xog` and the private-use `qaa` are valid; `eng`, `ita`, `English`, `AmericanEnglish` and `xfoobar` are not. A 4-letter language (`ESES`) is reserved and invalid. 5 to 8 letter languages are invalid, because none are registered. `en_GB` is invalid.\n- Extended language subtags must be registered extlangs used with their registered prefix: `zh-cmn-Hans-CN` and `zh-yue-HK` are valid.\n- The script, if present, must be a valid ISO 15924 code (including private-use `Qaaa`): `it-Aran` is valid, `it-Aram` is not.\n- The region, if present, is either 2 letters that form a valid ISO 3166-1 code (including private-use ones such as `QM`), or 3 digits that appear as a region in the IANA Language Subtag Registry. `es-419`, `en-029` and `it-Aran-142` are valid. `it-Aran-ITA` is invalid, and so is `it-Aran-380` (a real UN M.49 code that is not in the registry).\n- Each variant subtag (5 to 8 alphanumerics, or a digit followed by 3 alphanumerics) must be a registered variant. Registered prefixes are not enforced for variants, so `it-Aran-FR-1606nict` is valid, as are `sl-rozaj-biske`, `de-CH-1901` and `hy-Latn-IT-arevela`.\n- Extensions are a singleton (any letter or digit except `x`) followed by one or more subtags of 2 to 8 alphanumerics: `frm-Aran-FR-a-1234567c`, `frm-Aran-FR-b-ab` and `frm-Aran-FR-a-12345678-12345678` are valid; `frm-Aran-FR-a-12345678a`, `frm-Aran-FR-b-a` and `frm-Aran-FR-a-12345678-12345678a` are not.\n- A trailing private-use section `-x-` needs one or more subtags of 1 to 8 alphanumerics: `frm-Aran-FR-x-a` and `frm-Aran-FR-x-1234567a-abcde` are valid; `frm-Aran-FR-x-12345678a` and `frm-Aran-FR-x-` are not.\n- A failure must be reported under the tag `bcp47_strict_language_tag`.\n- A non-string field panics with the message `Bad field type <type>`, for example `Bad field type int`.\n\nDocument the new tag alongside `bcp47_language_tag` in the README and package docs, and add a default English translation (\"{0} must be a valid BCP 47 language tag\").\n\n## How we'll know it worked\n- All the examples in RFC 5646 Appendix A validate, including `zh-Hant`, `cmn-Hans-CN`, `yue-HK`, `sr-Latn-RS`, `sl-IT-nedis`, `de-CH-x-phonebk`, `qaa-Qaaa-QM-x-southern`, `de-Qaaa`, `sr-Latn-QM` and `sr-Qaaa-RS`.\n- Every valid and invalid example listed above gives the stated result.\n- Errors for invalid values carry the tag `bcp47_strict_language_tag`.\n- `validate.Var(2, \"bcp47_strict_language_tag\")` panics with `Bad field type int`.\n- `bcp47_language_tag` still accepts everything it accepted before, including `i-klingon`.\n"
+}
