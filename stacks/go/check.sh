@@ -47,13 +47,16 @@ mod_of() {
 # that builds from this checkout against one whose Go code the change touches (with_users). A nested go.mod is a module of
 # its own that `./...` from the root skips. With nothing changed, or no base, every module.
 go_modules() {
-  local f ts
-  [ -n "$base" ] && [ "$untouched" != 1 ] || { git ls-files -co --exclude-standard -- go.mod '*/go.mod' | while IFS= read -r f; do mod_of "$f"; done | sort -u; return; }
+  local f ts ms
+  all_modules() { git ls-files -co --exclude-standard -- go.mod '*/go.mod' | while IFS= read -r f; do mod_of "$f"; done | sort -u; }
+  [ -n "$base" ] && [ "$untouched" != 1 ] || { all_modules; return; }
   ts="$(touched)"
-  { [ ! -f go.mod ] || echo .
+  # A module's users can break only through its Go code or go.mod, not its README.
+  ms="$({ [ ! -f go.mod ] || echo .
     printf '%s\n' "$ts" | while IFS= read -r f; do [ -z "$f" ] || mod_of "$f"; done
-    # a module's users can break only through its Go code or go.mod, not its README
-    printf '%s\n' "$ts" | { grep -E '(\.go|/go\.(mod|sum)|^go\.(mod|sum))$' || true; } | while IFS= read -r f; do mod_of "$f"; done | sort -u | with_users; } | sort -u
+    printf '%s\n' "$ts" | { grep -E '(\.go|/go\.(mod|sum)|^go\.(mod|sum))$' || true; } | while IFS= read -r f; do mod_of "$f"; done | sort -u | with_users; } | sort -u)"
+  # A change outside every module (an app beside backend/, with no root go.mod) judges them all.
+  if [ -n "$ms" ]; then echo "$ms"; else all_modules; fi
 }
 # rel_dir <dir> <path>: <path>, relative to <dir>, as a directory of this repo ("." for the root), or nothing.
 rel_dir() {
