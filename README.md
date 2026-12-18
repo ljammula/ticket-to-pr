@@ -15,7 +15,7 @@ Write a ticket in markdown. An agent plans it, builds it and opens a draft PR. Y
 +----------------------------+      +------------------------------------+
 ```
 
-![A real run on a sample Go repo: the plan waits, then --approve builds it](docs/demo/demo.gif)
+![A real run on a sample Go repo, 20x faster: the plan waits for you, then --approve builds it and the gate passes](docs/demo/demo.gif)
 
 | | |
 |---|---|
