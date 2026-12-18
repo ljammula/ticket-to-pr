@@ -219,7 +219,8 @@ Every reviewer applies the Code Review Rules in the kit's block of `AGENTS.md`. 
 | `none` (default with `--local`) | you | nothing |
 
 Only `claude` adds a workflow (`.github/workflows/claude-review.yml`); to change later, add or delete it, or
-flip the tool's setting.
+flip the tool's setting. To pick Claude's review model, give the job `with: { model: sonnet }` in
+`claude-review.yml` (empty or absent: the action's default).
 
 ## 6. GitHub Actions only: secrets and settings
 
