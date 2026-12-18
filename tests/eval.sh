@@ -105,6 +105,19 @@ out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" --confirmed-catches "$
 has "real tickets: --runs alone reads every run"              "$out" "layers in the factory's runs (8 run(s) counted)"
 has "real tickets: a confirmed fire is a catch"               "$out" "r3  redbase-block: red on base blocked it (green)  [CATCH]"
 if [ "$rc" = 0 ]; then ok "real tickets: --runs alone exits 0"; else fail "real tickets: --runs alone exits 0 (got $rc)"; fi
+# Spend by step, from each run's cost.tsv: plan (saved: and plan-revise too), build, retry; the
+# total row and a session with no figures are not counted.
+H=$'step\tinput\toutput\tcache_read\tcache_write\tusd\treported'
+printf '%s\nsaved:plan\t100\t10\t1000\t200\t0.5\tyes\nplan-revise\t50\t10\t0\t0\t0.1\tyes\nagent-1\t1000\t500\t20000\t3000\t1.0\tyes\nagent-2\t200\t100\t5000\t700\t0.2\tyes\ntotal\t1\t1\t1\t1\t1\t4 of 4\n' "$H" > "$TMP/runs/r1/cost.tsv"
+printf '%s\nplan\t300\t20\t2000\t100\t-\tyes\nagent-1\t2000\t300\t30000\t1000\t-\tyes\nagent-2\t-\t-\t-\t-\t-\tended\n' "$H" > "$TMP/runs/r4/cost.tsv"
+out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs")"
+has "steps: runs with a cost.tsv"              "$out" "spend by step (2 factory run(s) with a cost.tsv"
+has "steps: plan sums plan-revise and saved:"  "$out" "  plan      2     225      20    1.5k     150    1.9k     6%  \$0.6000"
+has "steps: build, dollars where reported"     "$out" "  build     2    1.5k     400   25.0k    2.0k   28.9k    86%  \$1.0000"
+has "steps: retry, an ended session not counted" "$out" "  retry     1     200     100    5.0k     700    6.0k     9%  \$0.2000"
+hasnt "steps: the total row is not a step"     "$out" "  other"
+out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" "$TMP"/tasks/t1/)"
+has "steps: only the run a score row names"    "$out" "spend by step: no counted run has a cost.tsv"
 # A task with no scored arms still gets its layers listed, before the exit.
 mkdir -p "$TMP/tasks/t9"; run r9 fail:guard 1 n/a; sed -i.o 's/^ticket\tt1/ticket\tt9/' "$TMP/runs/r9/result.tsv" && rm "$TMP/runs/r9/result.tsv.o"
 out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" "$TMP/tasks/t9/")"; rc=$?
