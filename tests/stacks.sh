@@ -49,6 +49,25 @@ JSON
   case "$out" in *"panic: p.TestB: Test timed out"*"b_test.go:9"*"FAIL	p"*) case "$out" in *"quiet line"*) fail "gotest_text ($st): a passing test's output stays hidden" ;; *) ok "gotest_text ($st): a panic under a passing test is shown" ;; esac ;;
     *) fail "gotest_text ($st): a panic under a passing test is shown"; printf '%s\n' "$out" | sed 's/^/    /' ;; esac
 done
+# TP_CHECK_QUIET=1, offline, each stack's block with a stand-in body: the full output goes to the git
+# folder's ticket-check.log; printed are the TP-NOTE lines and a pass line, or the end of the failing step.
+mkdir -p "$TMP/q/scripts" && git -C "$TMP/q" init -q
+for st in go make node python; do
+  # shellcheck disable=SC2016  # the stand-in body's $ are its own, not this script's
+  { echo '#!/usr/bin/env bash'; echo 'set -euo pipefail'; sed -n '/^# TP_CHECK_QUIET=1:/,/^fi$/p' "$ROOT/stacks/$st/check.sh"
+    printf '%s\n' 'printf "\n== one\nnoise of step one\nTP-NOTE: lint skipped\n== two\nstep two said this\n"' \
+      '[ "${Q_FAIL:-}" != 1 ] || exit 3' 'echo; echo "ALL CHECKS PASSED"'; } > "$TMP/q/scripts/check.sh"
+  chmod +x "$TMP/q/scripts/check.sh"; qlog="$(git -C "$TMP/q" rev-parse --absolute-git-dir)/ticket-check.log"
+  out="$(TP_CHECK_QUIET=1 "$TMP/q/scripts/check.sh")"; got=$?
+  if [ "$got" = 0 ] && [ "$out" = "TP-NOTE: lint skipped"$'\n'"ALL CHECKS PASSED (full log: $qlog)" ] && grep -q "noise of step one" "$qlog"
+  then ok "quiet ($st): a pass is the notes and one line, the full output in the log"; else fail "quiet ($st): a pass"; printf '%s\n' "$out" | sed 's/^/    /'; fi
+  out="$(Q_FAIL=1 TP_CHECK_QUIET=1 "$TMP/q/scripts/check.sh")"; got=$?
+  if [ "$got" = 3 ] && case "$out" in *"== two"*"step two said this"*"CHECKS FAILED: exit 3, in the step above (full log: $qlog)") true ;; *) false ;; esac &&
+     case "$out" in *"noise of step one"*) false ;; *) true ;; esac
+  then ok "quiet ($st): a failure is the failing step's end, with the gate's exit status"; else fail "quiet ($st): a failure (status $got)"; printf '%s\n' "$out" | sed 's/^/    /'; fi
+  out="$("$TMP/q/scripts/check.sh")"
+  case "$out" in *"noise of step one"*) ok "quiet ($st): unset (the gate's own run), all is printed" ;; *) fail "quiet ($st): unset prints all" ;; esac
+done
 # go_test, offline with a stub go: a failure that passes on a rerun passes with a FLAKY note only when
 # the test is in no test file the change touched and fails on the base too (the stub's -count=3 run);
 # a test that keeps failing, a build failure, a reported race or a go test timeout fails at once or
