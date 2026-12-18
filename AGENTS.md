@@ -31,7 +31,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions, of install.sh's gate choice and of the Actions guard step | `lint.yml`, you |
 | `tests/gates.sh` | The guard's refusals and warnings and red on base, on throwaway repos (`--live`: red on base in the container) | `lint.yml`, you |
 | `tests/complexity.py` | Each shell function holds at most 25 decision points (cyclomatic complexity: `if`, `elif`, loops, `case` branches, `&&`, `||`); a script's top level is not held to it. Split a function that goes over by responsibility. The Lint workflow holds Python to the same 25 with ruff (C901) | `tests/run-minors.sh`, you |
-| `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `lint.yml`, you |
+| `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `ticket.yml`'s agent job (fetched at `kit-ref`), `lint.yml`, you |
 | `local/lib/redbase.sh` | Red on base: the change's tests must fail on the base commit | `run.sh` |
 | `local/lib/spend.sh` | Model spend per run: each agent session's tokens and dollars where the CLI reports them, in `cost.tsv`, `result.tsv` and the PR's details (a reviewed plan's sessions included, marked `saved:`); why a session has none; tracked, never limited | `run.sh`, `eval/score.sh` |
 | `eval/` | Factory against a bare agent on tasks mined from a repo's history, scored on the commit's hidden tests | you |
@@ -72,6 +72,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
   locally: the agent gets one retry with the guard's reasons in `.ticket-gate.log`, as for a gate failure.
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and
   only `publish` holds `TICKET_BOT_TOKEN`; locally the container holds only the agent's own sign-in.
+  On Actions the agent runs as `tp-agent` behind the egress proxy; every agent step starts it through `tp-as-agent`.
   Keep it that way.
 - The workflows in `template/.github/workflows/` run a ticket's code only on a PR that is ready for
   review: every `pull_request` job checks `github.event.pull_request.draft == false`, and no `push`

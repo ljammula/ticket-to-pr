@@ -1,7 +1,8 @@
 name: Ticket to PR (reusable)
 
 # One ticket in, one PR out, in three jobs on fresh, throwaway runners:
-#   agent    the agent works the ticket; only its diff leaves the job. No GitHub token.
+#   agent    the agent works the ticket as its own user, whose only way out is an allowlist
+#            proxy (the local box's network lock); only its diff leaves the job. No GitHub token.
 #   gate     a clean checkout applies the diff, guards it and runs scripts/check.sh. No GitHub token.
 #   publish  a clean checkout applies the same diff and opens the PR. It holds the token and
 #            runs no code from the change, so nothing the agent wrote can reach the token.
@@ -114,6 +115,90 @@ jobs:
         run: |
           echo "PROMPT=Work the ticket in ${TICKET}. Follow AGENTS.md and the engineering standards it names, and the repo's own instruction files where they exist: CLAUDE.md, .github/copilot-instructions.md, and README.md for build, test and dev setup. Where they differ on code conventions, the repo's own files win; the rules in this prompt still hold. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Do not remove or rename existing tests: add new ones, and change an existing test only where the ticket changes the behavior it checks. Run ./scripts/check.sh before you finish. When done, write your summary to .ticket-summary.md in the repository root: at most 8 lines, no headings, and do not restate the ticket." >> "$GITHUB_ENV"
 
+      # The network lock (the local box's, local/lib/egress.sh): the agent runs as its own user,
+      # tp-agent, whose only way out is the kit's allowlist proxy on 127.0.0.1:3128. Every other
+      # step, and the proxy, run as the runner's user, unlocked.
+      - name: The agent's allowlist
+        # The registries, the repo's .ticket-to-pr/allow-hosts (public names only, from this base
+        # checkout, before the agent changes anything) and the agent's model API: the local agent
+        # phase's list (AGENT_HOSTS in local/agents/<agent>.sh; tests/install.sh keeps them equal).
+        shell: bash
+        env:
+          KIT_REF: ${{ inputs.kit-ref }}
+        run: |
+          eg="$RUNNER_TEMP/egress"; mkdir -p "$eg"
+          for f in egress/egress.py lib/egress.sh; do
+            curl -fsSL "https://raw.githubusercontent.com/ljammula/ticket-to-pr/${KIT_REF}/local/$f" -o "$eg/${f##*/}"
+          done
+          say() { echo "::warning::$*"; }
+          # shellcheck source=/dev/null
+          . "$eg/egress.sh"
+          # shellcheck disable=SC2034  # TP_HOME and AGENT_HOSTS are read by egress.sh's functions
+          TP_HOME="the local runner's \$TP_HOME"   # no own allow-hosts here; named so in repo_hosts' warning
+          # shellcheck disable=SC2034
+          case "$AGENT" in
+            claude)  AGENT_HOSTS=(api.anthropic.com platform.claude.com) ;;
+            codex)   AGENT_HOSTS=(chatgpt.com auth.openai.com api.openai.com) ;;
+            copilot) AGENT_HOSTS=(api.githubcopilot.com .githubcopilot.com api.github.com) ;;
+            *) echo "::error::unknown agent $AGENT"; exit 1 ;;
+          esac
+          : > "$eg/allow-hosts"
+          [ ! -f .ticket-to-pr/allow-hosts ] || repo_hosts .ticket-to-pr/allow-hosts > "$eg/allow-hosts"
+          # || true: under -e, its grep of an empty list would end the step (it writes the rest regardless).
+          { echo "# agent phase"; egress_list "$eg/allow-hosts" agent || true; } > "$eg/allow"
+          cat "$eg/allow"
+
+      - name: Lock the agent's network
+        # tp-agent: no sudo, not in the docker group, no system D-Bus or systemd-resolved socket.
+        # iptables (v4 and v6) rejects every packet it sends except on loopback, and DNS there (the
+        # proxy resolves), so it cannot reach the network, the cloud metadata service or a DNS
+        # server but through the proxy. The proxy's port takes nothing from outside the VM.
+        # tp-as-agent runs a command as tp-agent behind the proxy, with its own HOME and only the
+        # step variables it names. The workspace is tp-agent's but for .git, and the folder is
+        # sticky, so it cannot replace the .git the runner's git reads (a core.fsmonitor there would
+        # run as the runner). Go's restored caches are lent to it.
+        shell: bash
+        run: |
+          eg="$RUNNER_TEMP/egress"
+          ALLOW_FILE="$eg/allow" LOG_FILE="$eg/log.jsonl" PORT=3128 nohup python3 "$eg/egress.py" > "$eg/proxy.out" 2>&1 &
+          for _ in $(seq 1 50); do grep -q listening "$eg/proxy.out" && break; sleep 0.2; done
+          grep -q listening "$eg/proxy.out" || { cat "$eg/proxy.out"; echo "::error::the egress proxy did not start"; exit 1; }
+          sudo useradd --create-home --shell /bin/bash tp-agent
+          uid="$(id -u tp-agent)"
+          for ipt in iptables ip6tables; do
+            sudo "$ipt" -I INPUT 1 -p tcp --dport 3128 ! -i lo -j DROP
+            sudo "$ipt" -I OUTPUT 1 -m owner --uid-owner "$uid" -o lo -p udp --dport 53 -j REJECT
+            sudo "$ipt" -I OUTPUT 2 -m owner --uid-owner "$uid" -o lo -p tcp --dport 53 -j REJECT
+            sudo "$ipt" -I OUTPUT 3 -m owner --uid-owner "$uid" -o lo -j ACCEPT
+            sudo "$ipt" -I OUTPUT 4 -m owner --uid-owner "$uid" -j REJECT
+          done
+          command -v setfacl >/dev/null || sudo apt-get install -y -qq acl >/dev/null
+          for s in /run/systemd/resolve/io.systemd.Resolve /run/dbus/system_bus_socket; do
+            [ ! -S "$s" ] || sudo setfacl -m u:tp-agent:--- "$s"
+          done
+          cat > "$eg/tp-as-agent" <<'EOF'
+          #!/bin/bash
+          p=http://127.0.0.1:3128 keep=()
+          for v in PROMPT TICKET MODEL TICKET_AUTHOR_CHECK CLAUDE_CODE_OAUTH_TOKEN CODEX_AUTH_JSON OPENAI_API_KEY \
+                   COPILOT_GITHUB_TOKEN COPILOT_AUTO_UPDATE GITHUB_WORKSPACE GITHUB_ACTIONS CI; do
+            [ -z "${!v+x}" ] || keep+=("$v=${!v}")
+          done
+          exec sudo -u tp-agent env -i HOME=/home/tp-agent USER=tp-agent LOGNAME=tp-agent PATH="$PATH" LANG=C.UTF-8 \
+            GOMODCACHE="$HOME/go/pkg/mod" GOCACHE="$HOME/.cache/go-build" \
+            HTTPS_PROXY=$p https_proxy=$p HTTP_PROXY=$p http_proxy=$p NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 \
+            NODE_USE_ENV_PROXY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 "${keep[@]}" "$@"
+          EOF
+          sudo install -m 755 "$eg/tp-as-agent" /usr/local/bin/tp-as-agent
+          mkdir -p "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
+          sudo chown -R tp-agent: "$HOME/go" "$HOME/.cache/go-build"
+          sudo chmod o+x "$HOME" "$HOME/.cache" "$(dirname "$GITHUB_WORKSPACE")" "$(dirname "$(dirname "$GITHUB_WORKSPACE")")"
+          sudo find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 ! -name .git -exec chown -R tp-agent: {} +
+          sudo chgrp tp-agent "$GITHUB_WORKSPACE"; sudo chmod 1775 "$GITHUB_WORKSPACE"
+          tp-as-agent git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # The lock holds: the proxy refuses an unlisted host, and nothing gets past it.
+          if tp-as-agent curl -sSf -o /dev/null --max-time 10 https://example.com/; then echo "::error::the lock let an unlisted host through"; exit 1; fi
+          if tp-as-agent curl -sSf -o /dev/null --max-time 10 --noproxy '*' https://1.1.1.1/; then echo "::error::the lock let a direct connection through"; exit 1; fi
+
       - name: Install Claude Code
         if: env.AGENT == 'claude'
         run: npm install -g @anthropic-ai/claude-code
@@ -123,14 +208,15 @@ jobs:
         # Without this, headless Claude Code ignores .claude/settings.json allow rules
         # and every edit is refused.
         run: |
-          jq -n --arg p "$GITHUB_WORKSPACE" '{projects: {($p): {hasTrustDialogAccepted: true}}}' > "$HOME/.claude.json"
+          # shellcheck disable=SC2016  # tp-agent's shell expands it
+          tp-as-agent sh -c 'jq -n --arg p "$1" "{projects: {(\$p): {hasTrustDialogAccepted: true}}}" > "$HOME/.claude.json"' sh "$GITHUB_WORKSPACE"
 
       - name: Agent works the ticket (Claude)
         if: env.AGENT == 'claude'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          claude -p "$PROMPT" ${MODEL:+--model "$MODEL"} --max-turns 150 --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git add:*)" "Bash(gh:*)" --output-format json > "$RUNNER_TEMP/agent.json"
+          tp-as-agent claude -p "$PROMPT" ${MODEL:+--model "$MODEL"} --max-turns 150 --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git add:*)" "Bash(gh:*)" --output-format json > "$RUNNER_TEMP/agent.json"
           jq -r '"models: \(.modelUsage // {} | keys | join(","))  turns: \(.num_turns)  cost_usd: \(.total_cost_usd)  is_error: \(.is_error)"' "$RUNNER_TEMP/agent.json"
           jq -r '.result' "$RUNNER_TEMP/agent.json" | tail -40
 
@@ -142,17 +228,24 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           npm install -g @openai/codex
-          mkdir -p "$HOME/.codex"
-          if [ -n "$CODEX_AUTH_JSON" ]; then
-            ( umask 077; printf '%s' "$CODEX_AUTH_JSON" > "$HOME/.codex/auth.json" )
-          else
-            printf '%s' "$OPENAI_API_KEY" | codex login --with-api-key
-          fi
-          unset CODEX_AUTH_JSON OPENAI_API_KEY
-          # The runner is the sandbox; Go needs to write its caches and fetch modules.
+          # As tp-agent, in its own HOME: the sign-in, the run (the locked runner is the sandbox; Go
+          # needs to write its caches and fetch modules), then the sign-in gone.
           status=0
-          codex exec --dangerously-bypass-approvals-and-sandbox ${MODEL:+-m "$MODEL"} -o "$RUNNER_TEMP/agent.md" "$PROMPT" > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
-          rm -f "$HOME/.codex/auth.json"
+          # shellcheck disable=SC2016  # tp-agent's shell expands these
+          tp-as-agent bash -c '
+            mkdir -p "$HOME/.codex"
+            if [ -n "$CODEX_AUTH_JSON" ]; then
+              ( umask 077; printf "%s" "$CODEX_AUTH_JSON" > "$HOME/.codex/auth.json" )
+            else
+              printf "%s" "$OPENAI_API_KEY" | codex login --with-api-key || exit 1
+            fi
+            unset CODEX_AUTH_JSON OPENAI_API_KEY
+            st=0
+            codex exec --dangerously-bypass-approvals-and-sandbox ${MODEL:+-m "$MODEL"} -o "$HOME/agent.md" "$PROMPT" || st=$?
+            rm -f "$HOME/.codex/auth.json"
+            exit $st' > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
+          # Read as tp-agent: a link it left there reaches nothing of the runner's.
+          tp-as-agent cat /home/tp-agent/agent.md > "$RUNNER_TEMP/agent.md" 2>/dev/null || rm -f "$RUNNER_TEMP/agent.md"
           grep -m1 '^model:' "$RUNNER_TEMP/agent.log" || true
           tail -40 "$RUNNER_TEMP/agent.log"
           exit $status
@@ -171,7 +264,7 @@ jobs:
           [ "$seen" = 0 ] || { echo "::error::COPILOT_GITHUB_TOKEN can see private repos; give it no repository access"; exit 1; }
           npm install -g @github/copilot@1.0.125
           status=0
-          copilot -p "$PROMPT" --allow-all-tools --no-ask-user --disable-builtin-mcps --no-auto-update \
+          tp-as-agent copilot -p "$PROMPT" --allow-all-tools --no-ask-user --disable-builtin-mcps --no-auto-update \
             --autopilot --max-autopilot-continues 5 ${MODEL:+--model "$MODEL"} > "$RUNNER_TEMP/agent.log" 2>&1 || status=$?
           tail -40 "$RUNNER_TEMP/agent.log"
           exit $status
@@ -180,7 +273,13 @@ jobs:
         env:
           BASE_SHA: ${{ steps.ticket.outputs.base_sha }}
         run: |
-          if [ -f .ticket-summary.md ]; then mv .ticket-summary.md "$RUNNER_TEMP/summary.md"; fi
+          # tp-agent is done: none of its processes runs on, and the tree is the runner's again.
+          for _ in 1 2 3 4 5; do sudo pkill -KILL -u tp-agent || break; sleep 1; done
+          if pgrep -u tp-agent >/dev/null; then echo "::error::tp-agent's processes did not stop"; exit 1; fi
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"; sudo chmod 755 "$GITHUB_WORKSPACE"
+          # A link would upload what it points to (one of the runner's files): dropped, not followed.
+          if [ -L .ticket-summary.md ]; then rm -f .ticket-summary.md
+          elif [ -f .ticket-summary.md ]; then mv .ticket-summary.md "$RUNNER_TEMP/summary.md"; fi
           git add -A
           git diff --cached --binary "$BASE_SHA" > "$RUNNER_TEMP/change.patch"
           if [ ! -s "$RUNNER_TEMP/change.patch" ]; then
@@ -202,6 +301,17 @@ jobs:
             ${{ runner.temp }}/summary.md
           if-no-files-found: ignore
 
+      - name: What the network lock let through
+        if: always()
+        shell: bash
+        run: |
+          [ -f "$RUNNER_TEMP/egress/egress.sh" ] || exit 0
+          say() { echo "$*"; }
+          # shellcheck source=/dev/null
+          . "$RUNNER_TEMP/egress/egress.sh"
+          egress_summary "$RUNNER_TEMP" | tee "$RUNNER_TEMP/egress/summary.txt"
+          { echo "### Network lock (agent)"; echo; echo '```'; cat "$RUNNER_TEMP/egress/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v7
@@ -212,6 +322,9 @@ jobs:
             ${{ runner.temp }}/agent.md
             ${{ runner.temp }}/agent.log
             ${{ runner.temp }}/summary.md
+            ${{ runner.temp }}/egress/allow
+            ${{ runner.temp }}/egress/log.jsonl
+            ${{ runner.temp }}/egress/summary.txt
           if-no-files-found: ignore
 
   gate:
