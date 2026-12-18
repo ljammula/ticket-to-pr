@@ -16,7 +16,7 @@ import sys
 MAX = 25
 WRAP = "__complexity_wrap__"
 HEREDOC = re.compile(r"<<-?\s*\\?['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
-DECISION = re.compile(r"(?:^|[;&|({]\s*|\bthen\s+|\bdo\s+|\belse\s+|!\s+)(?:if|elif|while|until|for)\b|&&|\|\|", re.M)
+DECISION = re.compile(r"(?:^\s*|[;&|({]\s*|\bthen\s+|\bdo\s+|\belse\s+|!\s+)(?:if|elif|while|until|for)\b|&&|\|\|", re.M)
 FUNC = re.compile(r"^(\s*)(?:function )?(\S+) \(\) $")
 
 
