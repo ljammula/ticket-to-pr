@@ -26,3 +26,21 @@ eval/hard/run.sh compare
 
 The Dec 17 run (Opus, agents driven from a cloud sandbox with `--agent external`) and its numbers
 are in the design Doc.
+
+## Memory arms (TP_MEMORY, `local/lib/memory.sh`)
+
+`factory-mem` runs the factory with `TP_MEMORY=on`, its lessons store emptied for each task and
+trial, so no trial learns from another trial of the same ticket. `factory-noise` shows the same
+number of notes from another repo (`noise.jsonl`), unchecked: a control for more text in the prompt.
+This set has one ticket per repo, so these arms test only the second attempt's note (what the first
+attempt changed and which checks stopped it); a ticket that passes on its first attempt is the same
+in all three. Lessons carried from one ticket to the next need tickets in a row from one repo.
+
+```bash
+for n in 1 2 3; do for id in $(cd eval/hard/tasks && ls | sed 's/.json$//'); do
+  eval/hard/run.sh factory-mem "$id" "$n"; eval/hard/run.sh factory-noise "$id" "$n"; done; done
+eval/hard/run.sh compare --a factory-mem --b factory
+eval/hard/run.sh compare --a factory-mem --b factory-noise
+```
+
+Each factory run's `result.tsv` says `memory`, `lessons_shown`, `lessons_retired` and `lessons_written`.
