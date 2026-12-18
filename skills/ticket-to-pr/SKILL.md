@@ -58,13 +58,14 @@ user reviews it here, so bring it to them; don't just name the folder. In at mos
 3. Each item under `## Design Questions`: the question, its options in a few words, and which
    one the plan picked. These are the decisions the user is there for.
 4. The outline's `## Phase` headings, one line each.
-5. The folder, for the full plan.
+5. The folder, and the next step: "Edit the plan files there if you want, then say build."
+   (`REVIEW.md` in the folder lists the same steps; it is not part of the plan.)
 
 Then ask, and do what they answer:
 
 | They say | You do |
 |---|---|
-| Approve it ("go", "build it") | `ticket-to-pr --approve <ticket>` |
+| Approve it ("go", "build it", "done editing") | `ticket-to-pr --approve <ticket>`: it builds the plan files as they stand, their edits included. |
 | Answers or changes, then build ("Q1 B, then build") | Write their words to `.ticket-to-pr/plans/<id>/feedback.md`, then `ticket-to-pr --approve <ticket>`: the build follows `feedback.md` over the plan. |
 | Changes to see first ("revise it: …") | Write their words to `feedback.md`, then `ticket-to-pr <ticket>`. The plan is revised and waits again: show it the same way. |
 | A coworker should review it | `ticket-to-pr --plan-pr <ticket>` |
@@ -72,4 +73,4 @@ Then ask, and do what they answer:
 `<ticket>` is the same id or path the run started with, and every command keeps the options it
 started with (`--agent`, `--model`, `--no-pr`). Write the user's words into `feedback.md`
 as they said them, with the question they answer; that file is input to the runner, not code. Don't
-edit the plan's other files; the planning agent revises them.
+edit the plan's other files: the user edits them, or the planning agent revises them.

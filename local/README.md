@@ -241,21 +241,11 @@ other branches, stash or tags the PR does not hold.
 Every ticket gets a plan first, unless it says `plan: skip`. The agent writes only the plan: research, a design
 discussion with open questions, an outline of testable phases.
 
-```text
-ticket --> plan --> waits in .ticket-to-pr/plans/<id>/   (your checkout, gitignored; edit it freely)
-                    |
-   +----------------+--------------------+-----------------------------------+
-   | --approve      | feedback.md        | --plan-pr: draft PR for a coworker
-   |                | + rerun            |   comments + rerun --> plan revised
-   |                |   --> plan revised |   label plan-approved + rerun --+
-   v                                                                       |
- build <-------------------------------------------------------------------+
-   v
- guard --> gate --> draft PR (code only); .ticket-to-pr/plans/<id>/built.md names it
-```
+The flow and what to do in each state: [Review a plan](../README.md#review-a-plan).
 
-`--approve` builds your edited plan and any `feedback.md`; the PR says the plan was reviewed. After a build the
-folder holds the plan, your feedback and `built.md`; running the ticket again plans it afresh.
+`--approve` builds your edited plan and any `feedback.md`; the PR says the plan was reviewed. A waiting plan's
+folder has `REVIEW.md`: that ticket's next steps, written by the runner, never shown to an agent or put in a PR.
+After a build the folder holds the plan, your feedback and `built.md`; running the ticket again plans it afresh.
 A plan folder holds only plain `*.md` files: before it reaches your checkout or a plan PR, the runner removes
 anything else the agent left there (a `conftest.py` or `notes_test.go` that your own tests would run, dotfiles, an
 agent instruction file such as `CLAUDE.md` or `CLAUDE.local.md`) and says what it removed. The folder is a dot folder

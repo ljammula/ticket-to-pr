@@ -88,9 +88,39 @@ model you serve yourself, `external` waits for any agent outside the box), `--mo
 agent's own; on Actions the **model** field), `--no-pr`. All options, settings and run output:
 [local/README.md](local/README.md#run-tickets).
 
-**Plans.** Every ticket is planned first, unless it says `plan: skip`. The plan waits in `.ticket-to-pr/plans/<id>/`
-(gitignored: a PR carries code, never a plan; a dot folder test runners skip by default, and its doctest prompts are defused). You approve it, revise it or send it to a coworker; `plan: auto`
-builds without waiting. See [Plan before code](local/README.md#plan-before-code). Planning runs on the Mac only.
+### Review a plan
+
+Every ticket is planned first (`plan: skip`: no plan; `plan: auto`: no wait unless a risky path). Planning runs on
+the Mac only.
+
+```text
+ ticket-to-pr <id>
+        |
+        v
+ PLAN READY  <--------------------------------+
+   plan in .ticket-to-pr/plans/<id>/          |  PLAN REVISED
+        |                                     |  (agent rewrote it)
+        +-- optional: write feedback.md,      |
+        |   run ticket-to-pr <id> ------------+
+        |
+        |  1. edit the plan files
+        |  2. ticket-to-pr --approve <id>
+        v
+ BUILDING  agent, guard, gate
+        |
+        v
+ DONE  draft PR: review, mark ready, merge
+```
+
+| State (the run's last line) | Do |
+|---|---|
+| `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | Edit the plan files, then `ticket-to-pr --approve <id>`. |
+| `PLANNED` (plan in a draft PR, via `--plan-pr`) | Add the `plan-approved` label, then `ticket-to-pr <id>`. |
+| `DONE` | Review the draft PR, mark it ready, merge. |
+| `NOT DONE` | Read the reason and the run folder it names. Fix the ticket, rerun. |
+
+Each waiting plan's folder has a `REVIEW.md` with these steps for that ticket. The folder is gitignored: a PR
+carries code, never a plan. Details: [Plan before code](local/README.md#plan-before-code).
 
 **From your agent's terminal.** `get.sh --local` links the `ticket-to-pr` skill into `~/.claude/skills`,
 `~/.codex/skills` and `~/.copilot/skills`, for the agents you have. Say "run T-003 with ticket-to-pr": the agent

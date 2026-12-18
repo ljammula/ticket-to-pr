@@ -464,14 +464,24 @@ has   "count: no plan, no plan count" "$(count_run 0 0 0)" "3 of 3 tickets done
 exit=0"
 mkdir -p "$cr/.ticket-to-pr/plans/T-002" "$TMP/pathbin"; printf '#!/bin/sh\n' > "$TMP/pathbin/ticket-to-pr"; chmod +x "$TMP/pathbin/ticket-to-pr"
 out="$(cd "$cr/backlog" && PATH="$TMP/pathbin:$PATH" plan_next "$cr/.ticket-to-pr/plans/T-002" "$cr" "$cr/backlog/T-002-b.md" T-002 2>&1)"
-has   "plan_next: from the repo, the short command" "$out" "  Build it:        ticket-to-pr --approve T-002"
-has   "plan_next: the plan folder from the repo" "$out" "Read and edit the plan: .ticket-to-pr/plans/T-002/"
-has   "plan_next: change it" "$out" "  Change it:       write feedback.md there, then ticket-to-pr T-002"
-has   "plan_next: coworker" "$out" "  Coworker review: ticket-to-pr --plan-pr T-002   (a draft PR with the plan)"
+has   "plan_next: edit, then approve" "$out" "Next: edit the plan in .ticket-to-pr/plans/T-002/, then build it:
+  ticket-to-pr --approve T-002
+Other options: .ticket-to-pr/plans/T-002/REVIEW.md"
+rv="$(cat "$cr/.ticket-to-pr/plans/T-002/REVIEW.md")"
+has   "REVIEW.md: edit, then approve, first" "$(printf '%s\n' "$rv" | sed -n 3,6p)" "1. Edit the plan files in this folder.
+2. Build it (opens a draft PR with the code):
+
+    ticket-to-pr --approve T-002"
+has   "REVIEW.md: agent rewrite" "$rv" '| Agent rewrites the plan | add feedback.md here, then `ticket-to-pr T-002` |'
+has   "REVIEW.md: coworker" "$rv" '| Coworker review | `ticket-to-pr --plan-pr T-002` |'
+ln -sf "$TMP/review-target" "$cr/.ticket-to-pr/plans/T-002/REVIEW.md"
+(cd "$cr/backlog" && PATH="$TMP/pathbin:$PATH" plan_next "$cr/.ticket-to-pr/plans/T-002" "$cr" "$cr/backlog/T-002-b.md" T-002 2>/dev/null)
+check "REVIEW.md: a link there is replaced, not followed" "$([ -L "$cr/.ticket-to-pr/plans/T-002/REVIEW.md" ] && echo link; [ -e "$TMP/review-target" ] && echo written)" ""
 long="$(printf '%s\n' "$out" | awk 'length > 80')"
 check "plan_next: every line fits 80 columns" "$long" ""
 out="$(cd "$TMP" && PATH="$TMP/pathbin:$PATH" plan_next "$cr/.ticket-to-pr/plans/T-002" "$cr" "$cr/backlog/T-002-b.md" T-002 2>&1)"
-has   "plan_next: outside the repo, the full command" "$out" "Build it:        $ROOT/local/run.sh --approve $cr $cr/backlog/T-002-b.md"
+has   "plan_next: outside the repo, the full command" "$out" "  $ROOT/local/run.sh --approve $cr $cr/backlog/T-002-b.md"
+has   "REVIEW.md: outside the repo, the full command" "$(cat "$cr/.ticket-to-pr/plans/T-002/REVIEW.md")" "    $ROOT/local/run.sh --approve $cr $cr/backlog/T-002-b.md"
 # The real uninstall and update through the command, on this repo.
 out="$(cd "$dr" && "$ROOT/local/run.sh" uninstall --check 2>&1)"
 has   "uninstall --check through the command" "$out" "would remove scripts/check.sh"
