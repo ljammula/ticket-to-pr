@@ -1,0 +1,6 @@
+# actionlint's list of known action inputs predates client-id in actions/create-github-app-token@v3
+# (its action.yml at v3 has it; app-id is the deprecated name). Drop this once actionlint knows it.
+paths:
+  .github/workflows/ticket.yml:
+    ignore:
+      - 'input "client-id" is not defined in action "actions/create-github-app-token@v3"'
