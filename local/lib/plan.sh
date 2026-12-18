@@ -307,22 +307,50 @@ plan_in() {
   mkdir -p "$(dirname "$1/$3")"; rm -rf "${1:?}/$3"; mv "$1/$PLANS/$2" "$1/$3"
 }
 
-# plan_next <saved> <repo> <ticket> <tid>: what the person can do with a waiting plan. From the repo,
-# with the command on PATH, as `ticket-to-pr ... <tid>`; elsewhere as the full run.sh command.
+PLAN_REVIEW=REVIEW.md   # in a waiting plan's folder: its next steps (plan_review); no agent or PR sees it
+
+# plan_review <me> <t> <tid>: a waiting plan's next steps, for its REVIEW.md.
+plan_review() {
+  cat <<EOF
+# $3: plan waiting for review
+
+1. Edit the plan files in this folder.
+2. Build it (opens a draft PR with the code):
+
+    $1 --approve $2
+
+Other options:
+
+| Want | Run |
+|---|---|
+| Build with notes | add feedback.md here, then \`$1 --approve $2\` |
+| Agent rewrites the plan | add feedback.md here, then \`$1 $2\` |
+| Coworker review | \`$1 --plan-pr $2\` |
+
+Written by the runner. Agents and PRs never see this file.
+EOF
+}
+
+# plan_next <saved> <repo> <ticket> <tid>: what the person can do with a waiting plan, on the terminal
+# and in the plan folder's REVIEW.md (plan_review). From the repo, with the command on PATH, as
+# `ticket-to-pr ... <tid>`; elsewhere as the full run.sh command.
 plan_next() {
-  local dir="$1/" me="$HERE/run.sh" t="$2 $3" top
+  local dir="$1/" me="$HERE/run.sh" t="$2 $3" top f
   top="$(git rev-parse --show-toplevel 2>/dev/null)" && top="$(cd "$top" && pwd -P)"
   if [ "$top" = "$2" ] && command -v ticket-to-pr >/dev/null; then
     dir="${1#"$2"/}/"; me="ticket-to-pr"
     t="$3"; [ "$(find_ticket "$2" "$4" 2>/dev/null)" != "$3" ] || t="$4"
   fi
+  # A fresh file renamed into place: a link planted at REVIEW.md is replaced, never followed.
+  if [ -d "$1" ] && [ ! -L "$1" ] && f="$(mktemp "$1/.review.XXXXXX")"; then
+    plan_review "$me" "$t" "$4" > "$f" && chmod 644 "$f" && plan_put "$f" "$1/$PLAN_REVIEW"
+  fi
   [ ! -s "$1/summary.md" ] || { echo; term_text < "$1/summary.md"; } >&2
   cat >&2 <<EOF
 
-Read and edit the plan: $dir
-  Build it:        $me --approve $t
-  Change it:       write feedback.md there, then $me $t
-  Coworker review: $me --plan-pr $t   (a draft PR with the plan)
+Next: edit the plan in $dir, then build it:
+  $me --approve $t
+Other options: $dir$PLAN_REVIEW
 EOF
 }
 

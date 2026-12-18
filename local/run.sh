@@ -820,7 +820,7 @@ plan_from_pr() {
 # or revise it from your feedback.md.
 plan_from_saved() {
   pdir="$(plan_dir "$tid")"
-  mkdir -p "$work/$(dirname "$pdir")"; rm -rf "${work:?}/$pdir"; cp -R "$saved" "$work/$pdir"; rm -f "$work/$pdir/cost.tsv" "$work/$pdir/plan-files"
+  mkdir -p "$work/$(dirname "$pdir")"; rm -rf "${work:?}/$pdir"; cp -R "$saved" "$work/$pdir"; rm -f "$work/$pdir/cost.tsv" "$work/$pdir/plan-files" "$work/$pdir/$PLAN_REVIEW"
   if [ "$PLAN_APPROVE" = 1 ]; then
     [ ! -s "$saved/feedback.md" ] || cp "$saved/feedback.md" "$work/.ticket-plan-feedback.md"
     risky="$(plan_protected "$saved/plan-files")"
