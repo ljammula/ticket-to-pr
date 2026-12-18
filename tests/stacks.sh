@@ -720,6 +720,11 @@ if [ "${1:-}" = --live ]; then
   go_rename() { if [ "$1" = base ]; then go_users; else sed -i.o 's/func Name()/func Title()/' name.go && rm name.go.o; fi; }
   gate "Go: renaming in the root breaks a module that replaces it: fails" 1 "in module user" go go_rename
   gate "  ... and names the modules not judged"            1 "TP-NOTE: Go modules not judged (the change does not touch them, and they do not build against one it touches): other" go go_rename
+  # Go only in backend/, beside an app in another language: a change that touches no module still
+  # gets the repo's modules judged, not "nothing to build".
+  go_beside() { if [ "$1" = base ]; then mkdir -p backend app; (cd backend && go_two); echo v1 > app/main.dart
+    else echo v2 > app/main.dart; fi; }
+  gate "Go: a change outside every module judges the repo's modules" 0 "Go modules judged: backend backend/sub" go go_beside
   go_users_clean() { [ "$1" != base ] || go_users; }
   gate "Go: --gate-only judges every module, one with no Go files aside" 0 "Go modules judged: . other sub user" go go_users_clean
   # A TestMain that does not call m.Run: go test says ok with no test run.
