@@ -1,5 +1,4 @@
-1	== backlog/T-910-limit-products-per-order.md (claude) -> ~/.cache/ticket-to-pr/runs/20261215-132608-t-910-limit-products-per-order
+1	== backlog/T-910-limit-products-per-order.md (claude)
 2	building the plan you approved in backlog/plans/T-910
-49	DONE T-910 in 1 min (no PR: --no-pr). Commit in ~/.cache/ticket-to-pr/runs/20261215-132608-t-910-limit-products-per-order/work, body ~/.cache/ticket-to-pr/runs/20261215-132608-t-910-limit-products-per-order/body.md
+49	DONE T-910 in 1 min (no PR: --no-pr). Commit in <run>/work
 49	1 of 1 tickets done
-exit 0
