@@ -1072,6 +1072,18 @@ GUARD_RC="1 1"; : > "$dk/box"
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "guard refusal twice: not done, two attempts, no gate run" "$st,$(tsv result),$(tsv attempts),$(tsv first_attempt),$(grep -c '^tp-gate' "$dk/box")" "1,fail:guard,2,guard,0"
 has   "guard refusal twice: says so" "$out" "guard failed (the first attempt: guard)"
+# The agent stops and asks for a person: no guard, no gate, no retry, no PR, its reason printed.
+GUARD_RC="0"; GATE_RC="0"; : > "$dk/box"
+box() {
+  echo "$1|" >> "$dk/box"
+  case "$1" in tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'The ticket asks for both 200 and 404 on the same input.' > "$2/.ticket-needs-human.md" ;; esac
+}
+out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
+check "needs human: not done, one attempt, no gate run" "$st,$(tsv result),$(tsv attempts),$(tsv first_attempt),$(grep -c '^tp-gate' "$dk/box")" "1,fail:needs-human,1,needs-human,0"
+has   "needs human: says so, with the agent's reason" "$out" "NEEDS HUMAN T-2"
+has   "  the reason under it" "$out" "The ticket asks for both 200 and 404 on the same input."
+check "needs human: the reason kept in the run folder" "$(cat "$(lastrun)/needs-human.md")" "The ticket asks for both 200 and 404 on the same input."
+has   "the prompt offers the needs-human stop" "$(agent_prompt t.md)" "write why in .ticket-needs-human.md"
 unset -f guard; . "$ROOT/local/lib/guard.sh"
 # A .git the box left that git_home cannot remove (it says so and fails): the ticket stops, nothing is
 # committed or pushed, and the work folder goes (git run there would meet that repo's config).
