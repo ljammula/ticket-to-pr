@@ -249,6 +249,7 @@ gh() {
 }
 # sec12: the revision's summary asks @claude to push; the runner's comment carries it only as text no
 # workflow or bot reads as a mention.
+# shellcheck disable=SC2329  # called by work_ticket
 box() {
   case "$1" in tp-agent-*)
     echo '# Outline, revised' > "$2/.agents/artifacts/t-7/structure-outline.md"; echo migrations/2.sql > "$2/.ticket-plan-files"
@@ -313,6 +314,7 @@ done
 printf 'id: T-10\ntitle: ten\ntype: feature\nstatus: ready\n' > "$lk/backlog/T-10.md"
 # shellcheck disable=SC2329  # called by spend_step
 agent_usage() { printf '100\t10\t0\t0\t0.01\n'; }
+# shellcheck disable=SC2329  # called by work_ticket
 box() { case "$1" in tp-agent-*) mkdir -p "$2/.agents/artifacts/t-10"; echo '# Outline' > "$2/.agents/artifacts/t-10/structure-outline.md" ;; esac; return 0; }
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-10.md" 0 2>&1)"; st=$?
 check "spend ledger: the plan waits" "$st" 2
