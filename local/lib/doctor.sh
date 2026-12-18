@@ -204,7 +204,7 @@ lint_scripts() {
 
 # doctor_repo <repo>: the kit for this repo (local, or committed on the default branch) and its gate.
 doctor_repo() {
-  local repo="$1" out default base missing gt kit gate_src=""
+  local repo="$1" out default base missing kit gate_src=""
   # Without origin/HEAD (a remote added by hand, not cloned) each run asks origin (base_branch).
   if git -C "$repo" remote get-url origin >/dev/null 2>&1 && ! git -C "$repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1; then
     warn "origin/HEAD is not set: each run asks origin for its default branch ($(base_branch "$repo" 2>/dev/null))"; hint "git remote set-head origin -a"
@@ -265,7 +265,12 @@ doctor_repo() {
     warn "scripts/check.sh on $default differs from this checkout's: tickets get $default's"; hint "commit this checkout's gate on a branch, open a PR, merge it"
   fi
   doctor_services "$repo" "$kit"
-  # The gate tickets get: does it lint?
+  doctor_gate_lint
+}
+
+# doctor_gate_lint: whether the gate tickets get (gate_src: doctor_repo's) lints.
+doctor_gate_lint() {
+  local gt
   case "$gate_src" in
     '') return 0 ;;
     git:*) gt="$(git -C "$repo" show "${gate_src#git:}:scripts/check.sh" 2>/dev/null)" ;;
