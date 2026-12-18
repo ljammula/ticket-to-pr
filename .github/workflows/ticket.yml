@@ -5,7 +5,9 @@ name: Ticket to PR (reusable)
 #            proxy (the local box's network lock); only its diff leaves the job. No GitHub token.
 #   gate     a clean checkout applies the diff, guards it and runs scripts/check.sh. No GitHub token.
 #   publish  a clean checkout applies the same diff and opens the PR. It holds the token and
-#            runs no code from the change, so nothing the agent wrote can reach the token.
+#            runs no code from the change, so nothing the agent wrote can reach the token. The
+#            token is a GitHub App's, minted for this run and this repo alone and revoked when
+#            the job ends; TICKET_BOT_TOKEN only where no app is set up.
 # Called from a repo's .github/workflows/ticket.yml (see template/).
 # Caches are restored, never saved: agent and gate run the agent's code on the default branch's
 # cache scope, and a cache they saved would be restored by every later workflow on that branch.
@@ -43,8 +45,12 @@ on:
       COPILOT_GITHUB_TOKEN:
         # A fine-grained token with only the Copilot Requests permission and no repository access.
         required: false
+      TICKET_APP_PRIVATE_KEY:
+        # The GitHub App's private key; its client ID is the repo variable TICKET_APP_CLIENT_ID.
+        required: false
       TICKET_BOT_TOKEN:
-        required: true
+        # Fallback for repos with no app yet: a long-lived token, used only when the app is not set.
+        required: false
 
 jobs:
   agent:
@@ -450,10 +456,43 @@ jobs:
           name: guard
           path: ${{ runner.temp }}/guard
 
+      - name: Choose the token
+        # The app when both its parts are set; TICKET_BOT_TOKEN only when neither is.
+        id: auth
+        env:
+          APP_CLIENT_ID: ${{ vars.TICKET_APP_CLIENT_ID }}
+          HAS_APP_KEY: ${{ secrets.TICKET_APP_PRIVATE_KEY != '' }}
+          HAS_BOT_TOKEN: ${{ secrets.TICKET_BOT_TOKEN != '' }}
+        run: |
+          app="set up the GitHub App: the variable TICKET_APP_CLIENT_ID and the secret TICKET_APP_PRIVATE_KEY (INSTALL.md step 6)"
+          if [ -n "$APP_CLIENT_ID" ] && [ "$HAS_APP_KEY" = true ]; then
+            echo "via=app" >> "$GITHUB_OUTPUT"
+          elif [ -n "$APP_CLIENT_ID" ] || [ "$HAS_APP_KEY" = true ]; then
+            echo "::error::half the GitHub App is set: $app"; exit 1
+          elif [ "$HAS_BOT_TOKEN" = true ]; then
+            echo "::warning::publishing with TICKET_BOT_TOKEN, a long-lived token; $app, then delete it"
+            echo "via=token" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::no token to open the PR with: $app"; exit 1
+          fi
+
+      - name: Mint a token for this repo alone
+        # Lives at most an hour and is revoked when the job ends. Only what publishing needs.
+        id: app
+        if: steps.auth.outputs.via == 'app'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.TICKET_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TICKET_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-statuses: write
+
       - name: Commit, push, open the PR
         # Runs no code from the change: apply, commit (hooks off), push, open the PR.
         env:
-          GH_TOKEN: ${{ secrets.TICKET_BOT_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.TICKET_BOT_TOKEN }}
           TP_PR_READY: ${{ vars.TP_PR_READY }}
         run: |
           git apply --index --binary "$RUNNER_TEMP/change/change.patch"
