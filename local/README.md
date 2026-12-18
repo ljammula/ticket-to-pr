@@ -30,6 +30,29 @@ Optional repo files (`.ticket-to-pr/compose.yml`, `env`, `memory`, `plan-paths`,
 `scripts/check-live.sh`) are described in
 [INSTALL.md](../INSTALL.md#2-make-scriptschecksh-the-repos-real-gate). The agent cannot change them.
 
+**What `get.sh --local` does on a Mac.** It installs docker-compose, jq and gh if missing, and writes
+`~/.docker/config.json` if you have none, so docker finds Homebrew's compose (with one, it prints the line to
+add). When no docker answers it installs colima and docker and creates the runner's VM (`colima start
+ticket-to-pr`), except that an installed but stopped Docker Desktop stops it: start Desktop and run it again
+(`TICKET_TO_PR_COLIMA=1` makes the VM anyway). A docker that answers (Docker Desktop, OrbStack) is used as it is,
+untested: check the network lock there with `bash ~/.ticket-to-pr/tests/egress-live.sh`. Once the runner's VM
+exists, runs use it whenever `DOCKER_HOST` is unset, even if another docker answers. With `--local` the kit stays
+in `.ticket-to-pr/kit/` (ignored through `.git/info/exclude`; nothing is committed, no install PR; a git worktree
+of the repo uses the main checkout's); `--commit` puts it in the repo to share, as Actions does.
+
+### On Linux
+
+`get.sh --local` installs nothing for you. Have on `PATH`:
+
+| Need | Note |
+|---|---|
+| Docker 26 or later, with the compose plugin | reachable without sudo: your user in the `docker` group |
+| jq, git, gh, curl | `gh auth login` before runs that open PRs |
+
+There is no keychain the runner reads: keep agent tokens in your environment ([sign
+in](../README.md#sign-in-an-agent-once-per-mac)). Behind a corporate proxy set `TP_UPSTREAM_PROXY=host:port`, and
+put its root certificate (`.crt`) in `$TP_HOME/ca` (default `~/.cache/ticket-to-pr/ca`) so the boxes trust it.
+
 ## Copilot through a GitHub App
 
 Use this when your org does not allow personal access tokens. A GitHub App with no permissions gives
@@ -369,7 +392,7 @@ Each run makes an internal Docker network (`tp-int-<run>`, no route out, no outs
 machine on it: no gateway) and one proxy container on it and on the normal network (`local/egress/egress.py`,
 about 200 lines of Python). Every box gets `HTTPS_PROXY=http://egress:3128`; nothing else leaves. The repo's
 services from `compose.yml` are moved onto the internal network and off every other one, so a database that can
-run programs cannot get out either; a service with `network_mode: host` stops the run. Services must use published images (no `build:`), may bind only folders inside the repo that hold no `.git`, and get no named or external volumes, extra capabilities or host entries: see README.md, Services.
+run programs cannot get out either; a service with `network_mode: host` stops the run. Services must use published images (no `build:`), may bind only folders inside the repo that hold no `.git`, and get no named or external volumes, extra capabilities or host entries: see [Services](#services).
 
 | Phase | Allowed hosts (port 443 only) |
 |---|---|
@@ -415,6 +438,16 @@ name ending `_KEY`, `_TOKEN` or `_SECRET`) in the change's diff, the agent's sum
 stops the ticket (`result` `fail:secret`, no retry, nothing pushed) and tells you to revoke that credential; the
 value is never printed or logged. It matches the literal value only: an encoded (base64, hex, URL-escaped),
 split or otherwise transformed copy passes, so it catches mistakes, not an agent that hides one.
+
+### Services
+
+`.ticket-to-pr/compose.yml` (from the default branch) may start what the tests need, such as a database, locked in
+like the boxes. Each service runs a published `image`: `build` is refused (this machine's Docker would run it
+outside the lock), as is anything that reaches past a container: host namespaces, `privileged`, `cap_add`,
+`devices`, `device_cgroup_rules`, `cgroup_parent`, `security_opt`, `sysctls`, `extra_hosts`, `dns`, a `logging`
+driver, `container_name`, a `network_mode` other than `none`, a named or external volume or network (any volume
+on this machine). A bind mount, `env_file` or secret file must be inside the repo, not the repo itself, and hold
+no `.git`. The refusal names each key; `live.sh` checks the same way.
 
 ### Red on base
 
