@@ -53,6 +53,7 @@ done
 # folder's ticket-check.log; printed are the TP-NOTE lines and a pass line, or the end of the failing step.
 mkdir -p "$TMP/q/scripts" && git -C "$TMP/q" init -q
 for st in go make node python; do
+  # shellcheck disable=SC2016  # the stand-in body's $ are its own, not this script's
   { echo '#!/usr/bin/env bash'; echo 'set -euo pipefail'; sed -n '/^# TP_CHECK_QUIET=1:/,/^fi$/p' "$ROOT/stacks/$st/check.sh"
     printf '%s\n' 'printf "\n== one\nnoise of step one\nTP-NOTE: lint skipped\n== two\nstep two said this\n"' \
       '[ "${Q_FAIL:-}" != 1 ] || exit 3' 'echo; echo "ALL CHECKS PASSED"'; } > "$TMP/q/scripts/check.sh"
