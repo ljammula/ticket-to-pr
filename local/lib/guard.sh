@@ -1256,6 +1256,7 @@ guard_warnings() {
   names="$(gitn -C "$work" diff --no-renames --name-status "${range[@]}" 2>/dev/null)" || return 0
   warn_tests
   warn_setup
+  warn_tooling
   lock_warnings "$(printf '%s\n' "$names" | cut -f2-)" "$work" "${tree:-$base}"
   return 0
 }
@@ -1323,8 +1324,8 @@ warn_tests() {
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "M" || $1 == "A" { print $2 }' | grep -E '\.py$')
 }
 
-# warn_setup: guard_warnings' lines on what decides how the tests run: test setup, runner and tool
-# settings, expected output and helpers (guard_warnings' locals).
+# warn_setup: guard_warnings' lines on what decides how the tests run: test setup, the test runner's
+# settings and dev-tool files (guard_warnings' locals).
 warn_setup() {
   local f n d
   # Setup that decides whether, and how, every test of a package or module runs: Go's TestMain and
@@ -1361,6 +1362,12 @@ warn_setup() {
     [ "$(blob "$work" "$tree" "$f" | ini_section "$n")" = "$(git -C "$work" show "$base:$f" 2>/dev/null | ini_section "$n")" ] \
       || { echo "$(fq "$f"): the pytest settings ($n) changed"; show "$f"; }
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "M" || $1 == "A" { print $2 }' | grep -E '(^|/)(setup\.cfg|pyproject\.toml)$')
+}
+
+# warn_tooling: guard_warnings' lines on expected output and test helpers, Go build tags and imports of
+# testing outside the tests, and formatter and linter settings (guard_warnings' locals).
+warn_tooling() {
+  local f d
   # What the tests compare against, and the code they lean on: a wrong change can pass by
   # rewriting either. Data updates are often right, so these are named, with their diff, not refused.
   while IFS=$'\t' read -r d f; do
