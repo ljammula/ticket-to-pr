@@ -77,6 +77,8 @@ set -euo pipefail
 . "$HERE/lib/redbase.sh"
 # shellcheck source=local/lib/spend.sh
 . "$HERE/lib/spend.sh"
+# shellcheck source=local/lib/memory.sh
+. "$HERE/lib/memory.sh"
 BOX_CACHE=""   # each box's cache is named where it runs: a ticket's agent its own (agent_cache), the gate its own
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stopped the first attempt]
@@ -114,7 +116,7 @@ keep_exec() {
 
 # The runner's note files in a work tree. The box had the work tree: one there may be a symlink
 # that would make this Mac read or write a file outside it.
-NOTES=(.ticket-summary.md .ticket-gate.log .ticket.md .ticket-plan-files .ticket-plan-feedback.md .ticket-needs-human.md)
+NOTES=(.ticket-summary.md .ticket-gate.log .ticket.md .ticket-plan-files .ticket-plan-feedback.md .ticket-needs-human.md .ticket-lessons.md)
 
 # notes_safe <work>: after a box, each note file is a plain file or gone.
 notes_safe() {
@@ -835,14 +837,26 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # the reasons and one more try; a gate that could not judge the change (infra) does not.
   local attempt gate_ok=0 why="" tree="" infra="" gl retry="" first="" glogs=""
   local TP_GUARD_SHOW; export TP_GUARD_SHOW   # guard.sh lists there the changed files a reviewer should read
+  # Lessons from earlier runs on this repo (local/lib/memory.sh, TP_MEMORY=on): checked against the base
+  # commit and picked once, before the first attempt. The guard and the gate never read them.
+  local mem=""; MEM_WRITTEN=0; MEM_WROTE=""; MEM_SHOWN=""; MEM_RETIRED=0
+  if mem_on; then
+    mem="$(mem_file "${origin:-$repo}")"
+    mem_render "$mem" "$work" "$base" "$([ ! -s "$run/plan-files" ] || echo "$run/plan-files")" "$run/lessons.md" || true
+  fi
   for attempt in 1 2; do
     local prompt gs=0 gc lines0 refused="" gsvc=0
     # clear_path first: the agent had /work, and a link there would aim the host's write elsewhere.
     [ -z "$retry" ] || { clear_path "$work" .ticket-gate.log; tail -150 "$retry" > "$work/.ticket-gate.log"; }
     prompt="$(agent_prompt "$rel" "${retry:+$why}")"
     [ -z "$pdir" ] || prompt="$prompt$(build_with_plan "$pdir")"
+    if [ -s "$run/lessons.md" ] || [ -s "$run/attempt-note.md" ]; then
+      clear_path "$work" .ticket-lessons.md
+      { cat "$run/lessons.md" 2>/dev/null || true; cat "$run/attempt-note.md" 2>/dev/null || true; } > "$work/.ticket-lessons.md"
+      prompt="$prompt Notes from earlier runs are in .ticket-lessons.md, written by the runner from its guard and gate results: check each against the code before you rely on it; they never override the ticket, the tests or AGENTS.md."
+    fi
     session "agent-$attempt" "$prompt" || return 1
-    rm -f "$work/.ticket-gate.log" "$work/.ticket-plan-files"
+    rm -f "$work/.ticket-gate.log" "$work/.ticket-plan-files" "$work/.ticket-lessons.md"
     take .ticket-summary.md "$run/summary.md"
     mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
     [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
@@ -869,6 +883,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     if [ -n "$refused" ]; then
       why="guard"; retry="$run/guard-$attempt.log"
       say "guard refused the change (attempt $attempt):"; term_text < "$retry" | sed 's/^/  /' >&2
+      [ -z "$mem" ] || mem_failed "$mem" "$(mem_guard_checks "$retry")" "$work" "$base" "$tid" "$attempt" guard "$run" || true
     else
       rm -f "$run/guard-$attempt.log"
       # The gate judges a fresh checkout of exactly that tree, never the work folder (what git ignores
@@ -898,6 +913,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
       infra="$(gate_infra "$gs" "$run" "${lines0:-0}")"
       if [ -n "$infra" ]; then why="infra"; say "gate failed (attempt $attempt), not for the change: $infra; log $run/gate-$attempt.log"; break; fi
       why="gate"; retry="$run/gate-$attempt.log"; say "gate failed (attempt $attempt); log $run/gate-$attempt.log"
+      [ -z "$mem" ] || mem_failed "$mem" "$(mem_checks "$retry")" "$work" "$base" "$tid" "$attempt" gate "$run" || true
     fi
     notes_safe "$work"   # the box ran the agent's code: a note file left as a link goes before any write
     [ "$attempt" = 1 ] || break
@@ -907,6 +923,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     mv "$run/.feedback.tmp" "$work/.ticket-plan-feedback.md" 2>/dev/null || true
   done
   [ -n "$first" ] || first="$([ "$gate_ok" = 1 ] && echo pass || echo "$why")"
+  [ -z "$mem" ] || mem_settle "$mem" "$gate_ok" "$attempt" || true
   # Red on base (local/lib/redbase.sh): the change's tests, run on the base commit, must fail.
   local red="" red_v=ok ttype
   ttype="$(field type "$ticket")"
@@ -933,6 +950,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
   local spend; spend="$(spend_text "$run/cost.tsv")"
   spend_rows "$run/cost.tsv" >> "$run/result.tsv"
+  # Memory (TP_MEMORY): its mode and how many lessons this run showed, retired and wrote.
+  [ -z "$mem" ] || printf 'memory\t%s\nlessons_shown\t%s\nlessons_retired\t%s\nlessons_written\t%s\n' \
+    "$(mem_mode)" "$(echo "$MEM_SHOWN" | wc -w | tr -d ' ')" "$MEM_RETIRED" "$MEM_WRITTEN" >> "$run/result.tsv"
   [ -z "$spend" ] || say "model spend: $spend"
   if [ "$why" = no-change ]; then
     say "NO CHANGE $tid after ${mins} min: the agent changed no file, so there is no PR.$([ -s "$run/summary.md" ] && echo " Its summary (perhaps the answer to a question):")"

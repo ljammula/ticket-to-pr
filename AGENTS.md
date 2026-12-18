@@ -32,6 +32,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `tests/gates.sh` | The guard's refusals and warnings and red on base, on throwaway repos (`--live`: red on base in the container) | `lint.yml`, you |
 | `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `lint.yml`, you |
 | `local/lib/redbase.sh` | Red on base: the change's tests must fail on the base commit | `run.sh` |
+| `local/lib/memory.sh`, `tests/memory.sh` | Lessons from earlier runs on a repo (`TP_MEMORY=on`, off by default): the runner records the checks the guard or gate failed on, in plain fields on the Mac, checks each against the base commit before a ticket, and shows the best five in `.ticket-lessons.md`; the guard and gate never read them | `run.sh`, `eval/hard/run.sh` |
 | `local/lib/spend.sh` | Model spend per run: each agent session's tokens and dollars where the CLI reports them, in `cost.tsv`, `result.tsv` and the PR's details (a reviewed plan's sessions included, marked `saved:`); why a session has none; tracked, never limited | `run.sh`, `eval/score.sh` |
 | `eval/` | Factory against a bare agent on tasks mined from a repo's history, scored on the commit's hidden tests | you |
 | `examples/<name>/`, `tests/examples.sh` | Tiny example repos, one per shape the kit must handle, each with an `expect` file; the test installs the kit into a copy of each, checks `expect`, runs the gate (`--box`: in the runner's container) | `lint.yml`, you |
@@ -90,7 +91,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 actionlint .github/workflows/*.yml template/.github/workflows/*.yml
 bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
 shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
-bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh   # offline: no docker, no agent
+bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/memory.sh   # offline: no docker, no agent
 python3 tests/egress.py                        # the egress proxy's host rules, offline
 bash tests/egress-live.sh                      # the network lock, live: needs docker and the image
 bash tests/examples.sh   # each example: install, expect, gate (needs go and uv; --no-gate skips the gate)
