@@ -5,6 +5,18 @@
 # Lint, format and types judge only what the change adds: issues the base already had are not the
 # change's to fix (an agent made to fix them rewrites code nobody asked it to touch).
 set -euo pipefail
+# TP_CHECK_QUIET=1: the local runner sets it for the agent's session, never for the gate that judges
+# the change. The whole output goes to ticket-check.log in the git folder (never committed); printed
+# are the TP-NOTE lines and one pass line, or the end of the step that failed: each run's full log
+# would otherwise stay in the agent's context.
+if [ "${TP_CHECK_QUIET:-}" = 1 ]; then
+  qlog="$(git -C "$(dirname "$0")" rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}")/ticket-check.log"; qst=0
+  TP_CHECK_QUIET="" "$0" "$@" > "$qlog" 2>&1 || qst=$?
+  grep '^TP-NOTE:' "$qlog" || true
+  if [ "$qst" = 0 ]; then echo "ALL CHECKS PASSED (full log: $qlog)"; exit 0; fi
+  awk '/^== / { n = 0 } { l[n++] = $0 } END { for (i = (n > 60 ? n - 60 : 0); i < n; i++) print l[i] }' "$qlog"
+  echo "CHECKS FAILED: exit $qst, in the step above (full log: $qlog)"; exit "$qst"
+fi
 cd -P "$(dirname "$0")/.."   # point this at the package folder in a monorepo; -P: tools report real paths (macOS /tmp, /var)
 # A name git prints is read as a path here: quoted past ASCII (core.quotePath, git's default and the
 # runner's), it names no file, and lint and the test checks would skip it. -c beats GIT_CONFIG_*.
