@@ -39,7 +39,11 @@ id<TAB>layer) says it was wrong. A catch is a confirmed fire; on an eval task it
 the bare agent plus CI shipped a defect (eval/barecheck.sh: a bare trial whose tree the gate passes
 and the hidden tests fail). Per layer it prints fires, blocks, what is unconfirmed, false, the
 minutes the false ones cost, confirmed, catches, and the exact 95% upper bound of the catch rate
-per run (Clopper-Pearson; 1 - 0.05^(1/n) when it caught nothing).
+per run (Clopper-Pearson; 1 - 0.05^(1/n) when it caught nothing). It then splits the factory's
+spend by step over those same runs, from each run's cost.tsv (local/lib/spend.sh): plan (plan,
+plan-revise, a reviewed plan's saved: sessions), build (agent-1), retry (agent-2 on): mean tokens in,
+out, cache read and cache write per run that had the step, each step's share of all tokens, and
+mean dollars where the CLI reported them.
 """
 import argparse
 import csv
@@ -602,6 +606,8 @@ def main():
     if o.runs:
         print()
         report_catches(o, rows + missing, judged)
+        print()
+        report_steps(o, rows + missing)
     return rc
 
 
@@ -697,6 +703,80 @@ def compare(o, rows, missing):
         for s in notes:
             print(f"NOTE: {s}.")
     return 0
+
+
+# Where an arm's tokens go, from each factory run's cost.tsv (local/lib/spend.sh): one row per agent
+# session. A reviewed plan's sessions are marked saved: and count as plan.
+STEPS = ("plan", "build", "retry", "other")
+STEP_COLS = ("input", "output", "cache_read", "cache_write", "usd")
+
+
+def step_of(name):
+    """plan and plan-revise: plan; agent-1: build; agent-2 and later: retry; else other."""
+    name = name.split(":")[-1]
+    m = re.fullmatch(r"agent-(\d+)", name)
+    if name.startswith("plan"):
+        return "plan"
+    if m:
+        return "build" if m.group(1) == "1" else "retry"
+    return "other"
+
+
+def run_steps(run):
+    """{step: {column: sum}} over the run's cost.tsv session rows ({} when it has none)."""
+    out = {}
+    try:
+        with open(os.path.join(run, "cost.tsv")) as fh:
+            rows = list(csv.DictReader(fh, delimiter="\t"))
+    except OSError:
+        return out
+    for r in rows:
+        if r.get("step") in (None, "", "step", "total"):
+            continue
+        got = {k: v for k in STEP_COLS if (v := num(r.get(k))) is not None and v >= 0 and math.isfinite(v)}
+        if got:
+            s = out.setdefault(step_of(r["step"]), {})
+            for k, v in got.items():
+                s[k] = s.get(k, 0.0) + v
+    return out
+
+
+def step_spend(run_dirs, tasks=None, scored=None):
+    """(runs with a cost.tsv, {step: [the step's sums in each run that had it]}) over the runs
+    catches() counts: the ticket's, and only the run its factory score row names when it names one."""
+    scored, n, per = scored or {}, 0, {k: [] for k in STEPS}
+    for rid, run, r in read_runs(run_dirs):
+        t = r.get("ticket", "")
+        if (tasks is not None and t not in tasks) or (scored.get(t) and rid not in scored[t]):
+            continue
+        st = run_steps(run)
+        n += bool(st)
+        for k, v in st.items():
+            per[k].append(v)
+    return n, per
+
+
+def report_steps(o, tasks):
+    """The factory's spend split by step: mean tokens per run that had the step, and each step's
+    share of all tokens. Tracked, not a limit."""
+    names = [t[0] for t in tasks] if o.tasks else None
+    scored = {name: {r.get("run") for r in (a.rows if a else []) if r.get("run")} for name, a, _, _ in tasks}
+    n, per = step_spend(o.runs, names, scored)
+    if n == 0:
+        print("spend by step: no counted run has a cost.tsv")
+        return
+    tok = {k: [sum(v.get(c, 0.0) for c in STEP_COLS[:4]) for v in per[k]] for k in STEPS}
+    total = sum(sum(x) for x in tok.values()) or 1.0
+    print(f"spend by step ({n} factory run(s) with a cost.tsv; per run that had the step)")
+    print(f"  {'step':<6} {'runs':>4} {'in':>7} {'out':>7} {'c.read':>7} {'c.write':>7} {'tokens':>7} {'share':>6} {'dollars':>8}")
+    for k in STEPS:
+        if not per[k]:
+            continue
+        m = [tokens(statistics.mean(v.get(c, 0.0) for v in per[k])) for c in STEP_COLS[:4]]
+        usd = [v["usd"] for v in per[k] if "usd" in v]
+        d = f"${statistics.mean(usd):.4f}" if usd else "-"
+        print(f"  {k:<6} {len(per[k]):>4} {m[0]:>7} {m[1]:>7} {m[2]:>7} {m[3]:>7} "
+              f"{tokens(statistics.mean(tok[k])):>7} {sum(tok[k]) / total:>6.0%} {d:>8}")
 
 
 def report_catches(o, tasks, judged):
