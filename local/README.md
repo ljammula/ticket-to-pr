@@ -403,6 +403,16 @@ included; its last line must start `0 failed`, and probes that don't exist on th
 back the old open network, and the PR says so. With `--agent external` the agent works outside the box, so only
 the gates are locked, and the PR says that.
 
+On Actions, `ticket.yml`'s agent job holds the agent to the same agent-phase list (the registries, the repo's
+`.ticket-to-pr/allow-hosts`, its own API), through the same proxy, fetched at `kit-ref`. The agent runs as its own
+user (`tp-agent`: no sudo, not in the docker group, no system D-Bus or systemd-resolved socket) whose packets
+iptables drops unless they stay on the runner's loopback, where DNS is refused too; the proxy and every other
+step run as the runner's user. The workspace is the agent's except `.git`, so it cannot plant a `core.fsmonitor`
+for the runner's git. The step checks that an unlisted host and a direct connection fail; the job's summary
+lists the hosts reached and refused, and `agent-logs` holds the log. Loopback stays open (tests start servers
+there), so anything listening on the runner's loopback is in reach. The gate job is not locked yet: it runs the
+change's tests with an open network, but with no token and no sign-in.
+
 What the lock does not stop: the agent's own sign-in (its token or `auth.json`) is in the agent box, so code the
 agent runs there (its tests, a package's install hooks) could send it, or the code, out through an allowed host
 that accepts uploads: a package registry (npm, PyPI, `storage.googleapis.com` are multi-tenant), `api.github.com`

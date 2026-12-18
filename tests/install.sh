@@ -204,6 +204,35 @@ wfcase "a test removed from a file it keeps is refused"  1 "printf 'package pkg\
 wfcase "a TestMain that exits 0 after m.Run() is refused" 1 "printf 'package pkg\\nimport (\"os\"; \"testing\")\\nfunc TestMain(m *testing.M) {\\n\\tm.Run()\\n\\tos.Exit(0)\\n}\\n' > pkg/main_test.go"
 wfcase "a .prettierignore for the file it edits is refused" 1 "echo pkg/f.go > .prettierignore"
 
+# --- the Actions agent job's network lock: its allowlist is the local agent phase's ------------------
+# The allowlist step from ticket.yml, run as Actions runs it, with this checkout as the kit at kit-ref.
+# (The lock itself needs root and iptables: checked by the step's own probes on a real run.)
+WF_ALLOW="$(awk '/^      - name: The agent.s allowlist$/ { on = 1; next }
+                 on && /^        run: \|$/ { r = 1; next } r && /^          / { print substr($0, 11); next } r && !/^$/ { exit }' "$WF")"
+# shellcheck disable=SC2016  # the step's own text
+has "the allowlist step fetches local/egress/egress.py at kit-ref" "$WF_ALLOW" 'ticket-to-pr/${KIT_REF}/local/$f'
+WF_ALLOW="${WF_ALLOW//https:\/\/raw.githubusercontent.com\/ljammula\/ticket-to-pr\/\$\{KIT_REF\}/file://$ROOT}"
+# wfallow <agent> [repo allow-hosts]: the allow file the step writes for it.
+wfallow() {
+  local d; d="$(mktemp -d "$TMP/wfa.XXXXXX")"; mkdir -p "$d/repo" "$d/t"
+  [ -z "${2:-}" ] || { mkdir -p "$d/repo/.ticket-to-pr"; printf '%b' "$2" > "$d/repo/.ticket-to-pr/allow-hosts"; }
+  (cd "$d/repo" && RUNNER_TEMP="$d/t" AGENT="$1" KIT_REF=test bash -eo pipefail -c "$WF_ALLOW") >/dev/null 2>&1 || { echo "step failed"; return; }
+  grep -v '^#' "$d/t/egress/allow" | paste -sd' ' -
+}
+regs="$(sed -n '/^REGISTRY_HOSTS=(/,/^)/p' "$ROOT/local/lib/egress.sh" | grep -v '[()]' | xargs)"
+for a in claude codex copilot; do
+  hosts="$(sed -n 's/^ *AGENT_HOSTS=(\(.*\))$/\1/p' "$ROOT/local/agents/$a.sh")"
+  check "Actions lock: $a's allowlist is the registries and its local AGENT_HOSTS" "$(wfallow "$a")" "$regs $hosts"
+done
+check "Actions lock: the repo's public hosts count, its host:port lines do not" \
+  "$(wfallow claude 'extra.example.org\n10.0.0.1:8080\n' | tr ' ' '\n' | grep -cE '^(extra\.example\.org|10\.0\.0\.1:8080)$')" 1
+check "Actions lock: an unknown agent stops the job" "$(wfallow other)" "step failed"
+# Every agent runs as tp-agent: each "Agent works the ticket" step starts it through tp-as-agent.
+for a in Claude Codex Copilot; do
+  step="$(awk -v n="      - name: Agent works the ticket ($a)" '$0 == n { on = 1; next } on && /^      - / { exit } on' "$WF")"
+  check "Actions lock: the $a step runs the agent as tp-agent" "$(grep -qE '^ +tp-as-agent (claude|bash|copilot) ' <<<"$step" && echo yes)" yes
+done
+
 # --- Makefile lookup: make's file order, and included files ----------------------------------------
 d="$(repo gnu 'build:\n\ttrue\n' go.mod)"; printf 'check:\n\ttrue\ntest:\n\ttrue\n' > "$d/GNUmakefile"
 install "$d" >/dev/null
