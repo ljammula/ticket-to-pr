@@ -72,7 +72,9 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
   a reviewer should read go to `TP_GUARD_SHOW` and their diffs onto the PR. A refusal is not final
   locally: the agent gets one retry with the guard's reasons in `.ticket-gate.log`, as for a gate failure.
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and
-  only `publish` holds `TICKET_BOT_TOKEN`; locally the container holds only the agent's own sign-in.
+  only `publish` holds a token: a GitHub App's, minted per run for that repo alone (contents, pull
+  requests, statuses) and revoked when the job ends; `TICKET_BOT_TOKEN` only where no app is set.
+  Locally the container holds only the agent's own sign-in.
   On Actions the agent runs as `tp-agent` behind the egress proxy; every agent step starts it through `tp-as-agent`.
   Keep it that way.
 - The workflows in `template/.github/workflows/` run a ticket's code only on a PR that is ready for
