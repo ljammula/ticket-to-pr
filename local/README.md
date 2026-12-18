@@ -147,9 +147,13 @@ DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42 (a draft: read i
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
 NOT DONE T-001 after 9 min: the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory ...
 NO CHANGE T-001 after 2 min: the agent changed no file, so there is no PR. Its summary (perhaps the answer to a question):
+NEEDS HUMAN T-001 after 3 min: the agent stopped without a change and asks a person to decide, so there is no PR. Its reason:
 ```
 
-A ticket that is really a question ends in `NO CHANGE`, with the agent's summary printed under it. When the
+A ticket that is really a question ends in `NO CHANGE`, with the agent's summary printed under it. A ticket the
+agent cannot do without guessing (unclear, contradicting the code or its tests, or needing a protected path) ends in
+`NEEDS HUMAN`, with the reason it wrote in `.ticket-needs-human.md`: no guard, gate or retry runs, and
+`result.tsv` records `fail:needs-human`. When the
 guard refuses a change or the gate fails it, the agent gets the reasons (the guard's, or the end of the gate's
 log) and one more attempt. A gate that ran past `TP_GATE_TIMEOUT` (124), had a process killed for memory (the
 box's own count, whatever the exit code) or hit a host the network lock refused is not the agent's to fix: the
@@ -157,7 +161,7 @@ run stops there, names the cause, and spends no second attempt. A host your own 
 (the lock allowed it) is named apart, as your proxy's refusal: `allow-hosts` will not help there. A refused host does not excuse a failure the
 gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
 is the change's. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
-`gate`, `infra`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. It also records model spend where the agent's CLI reports it (`cost_usd`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_sessions` as "k of n" sessions reported, else `not reported`); `cost.tsv` holds one row per agent session (plan, build attempts) and the PR's details section has one "Model spend" line. A plan you reviewed was made in an earlier run: its sessions (and its revisions') are kept in the plan folder's `cost.tsv` and start the build's, marked `saved:`, so the ticket's figures cover its planning; each build session of that plan is added there too, so a build that ends `NOT DONE` and is run again still counts every attempt; the run's last line counts only the sessions it ran. A session with no figures says why: stopped at its time limit or killed before the CLI printed them (`ended`), a CLI that printed none (`no`), or an agent whose plug-in reads none, such as `external` (`none`: not recorded). It is bookkeeping only: there is no spend limit, and the box writes the figures, so treat them as the agent's own report. Ctrl-C, a closed terminal or `kill` stops a
+`gate`, `infra`, `needs-human`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. It also records model spend where the agent's CLI reports it (`cost_usd`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_sessions` as "k of n" sessions reported, else `not reported`); `cost.tsv` holds one row per agent session (plan, build attempts) and the PR's details section has one "Model spend" line. A plan you reviewed was made in an earlier run: its sessions (and its revisions') are kept in the plan folder's `cost.tsv` and start the build's, marked `saved:`, so the ticket's figures cover its planning; each build session of that plan is added there too, so a build that ends `NOT DONE` and is run again still counts every attempt; the run's last line counts only the sessions it ran. A session with no figures says why: stopped at its time limit or killed before the CLI printed them (`ended`), a CLI that printed none (`no`), or an agent whose plug-in reads none, such as `external` (`none`: not recorded). It is bookkeeping only: there is no spend limit, and the box writes the figures, so treat them as the agent's own report. Ctrl-C, a closed terminal or `kill` stops a
 run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is removed from the
 box's home (nothing the box wrote is ever copied back to this Mac: if Codex refreshed its sign-in inside the
 box, the run says so, and `codex login` signs this Mac in again), and the work folder stays. A nested `.git` the

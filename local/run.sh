@@ -80,7 +80,7 @@ set -euo pipefail
 BOX_CACHE=""   # each box's cache is named where it runs: a ticket's agent its own (agent_cache), the gate its own
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stopped the first attempt]
-  local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names, and the repo's own instruction files where they exist: CLAUDE.md, .github/copilot-instructions.md, and README.md for build, test and dev setup. Where they differ on code conventions, the repo's own files win; the rules in this prompt still hold. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root: at most 8 lines, no headings, and do not restate the ticket."
+  local p="Work the ticket in $1. Follow AGENTS.md and the engineering standards it names, and the repo's own instruction files where they exist: CLAUDE.md, .github/copilot-instructions.md, and README.md for build, test and dev setup. Where they differ on code conventions, the repo's own files win; the rules in this prompt still hold. You own this codebase and will maintain it: before adding code, look for code to reuse, extend or remove, and leave what you touch simpler, not just passing. Read and follow .claude/skills/tdd/SKILL.md for each acceptance criterion, then .claude/skills/before-done/SKILL.md before you finish. Do not run git add, git commit or git push. Never edit the protected paths listed in AGENTS.md. Run ./scripts/check.sh before you finish. You have no API keys or secrets here, by design: mock external services in unit tests, and do not try to find keys. When done, write your summary to .ticket-summary.md in the repository root: at most 8 lines, no headings, and do not restate the ticket. If you cannot do the ticket without guessing (it is unclear, it contradicts the code or its tests, or it needs a change to a protected path), do not work around it: write why in .ticket-needs-human.md in the repository root, at most 5 lines, and stop."
   case "${2:-}" in
     gate) p="$p The gate (./scripts/check.sh) failed after your first attempt. The end of its log is in .ticket-gate.log. Fix the cause, run ./scripts/check.sh until it passes, and update .ticket-summary.md." ;;
     guard) p="$p The runner's guard refused your first attempt before the gate ran; its reasons are in .ticket-gate.log. Change your work so that none of them holds (never by skipping, deleting or weakening tests, or by editing protected paths), run ./scripts/check.sh until it passes, and update .ticket-summary.md." ;;
@@ -114,7 +114,7 @@ keep_exec() {
 
 # The runner's note files in a work tree. The box had the work tree: one there may be a symlink
 # that would make this Mac read or write a file outside it.
-NOTES=(.ticket-summary.md .ticket-gate.log .ticket.md .ticket-plan-files .ticket-plan-feedback.md)
+NOTES=(.ticket-summary.md .ticket-gate.log .ticket.md .ticket-plan-files .ticket-plan-feedback.md .ticket-needs-human.md)
 
 # notes_safe <work>: after a box, each note file is a plain file or gone.
 notes_safe() {
@@ -847,6 +847,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
     [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
     why=""; TP_GUARD_SHOW="$run/guard-show-$attempt"; : > "$TP_GUARD_SHOW"
+    # The agent's own stop: the ticket needs a person (unclear, contradicts the code, needs a protected
+    # path). No guard, gate or PR: its reason is printed instead, and no retry is spent guessing.
+    if [ -s "$work/.ticket-needs-human.md" ]; then take .ticket-needs-human.md "$run/needs-human.md"; why="needs-human"; break; fi
+    rm -f "$work/.ticket-needs-human.md"
     # An editor that rewrites a file through a temp file drops its executable bit: put it back first.
     keep_exec "$work" "$base"
     # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
@@ -922,7 +926,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local secs=$(( $(date +%s) - t0 )) mins
   mins=$(( (secs + 59) / 60 ))
   # minutes (rounded up) stays for eval/score.sh; seconds, last, is the exact time.
-  # first_attempt: what the first attempt ended in (pass, guard, gate, infra, no-change, checkout).
+  # first_attempt: what the first attempt ended in (pass, guard, gate, infra, no-change, needs-human, checkout).
   # gate_logs: each gate attempt's log in the run folder, in order (gate.log is the last one's).
   printf 'ticket\t%s\nagent\t%s\nresult\t%s\nattempts\t%s\nfirst_attempt\t%s\nminutes\t%s\nred_on_base\t%s\nseconds\t%s\ngate_logs\t%s\n' \
     "$tid" "$agent" "$([ "$gate_ok" = 1 ] && echo "${red_v/ok/pass}" || echo "fail:$why")" "$attempt" "$first" "$mins" "${red:-n/a}" "$secs" "${glogs:-none}" > "$run/result.tsv"
@@ -933,6 +937,12 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   if [ "$why" = no-change ]; then
     say "NO CHANGE $tid after ${mins} min: the agent changed no file, so there is no PR.$([ -s "$run/summary.md" ] && echo " Its summary (perhaps the answer to a question):")"
     [ ! -s "$run/summary.md" ] || term_text < "$run/summary.md" | sed 's/^/  /' >&2
+    say "Work kept in $run"
+    return 1
+  fi
+  if [ "$why" = needs-human ]; then
+    say "NEEDS HUMAN $tid after ${mins} min: the agent stopped without a change and asks a person to decide, so there is no PR. Its reason:"
+    [ ! -s "$run/needs-human.md" ] || term_text < "$run/needs-human.md" | sed 's/^/  /' >&2
     say "Work kept in $run"
     return 1
   fi
