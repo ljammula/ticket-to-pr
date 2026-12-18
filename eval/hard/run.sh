@@ -3,8 +3,10 @@
 #
 #   eval/hard/run.sh prepare                     # once: clone the repos, prepare and validate the tasks
 #   eval/hard/run.sh factory <id> <trial>        # local/run.sh --agent claude, then eval/score.sh
+#   eval/hard/run.sh factory-mem <id> <trial>    # the same with TP_MEMORY=on (local/lib/memory.sh)
+#   eval/hard/run.sh factory-noise <id> <trial>  # the same with another repo's lessons (a control)
 #   eval/hard/run.sh bare <id> <trial>           # claude -p in a plain clone, then score.sh and barecheck.sh
-#   eval/hard/run.sh compare                     # eval/compare.py over every scored trial
+#   eval/hard/run.sh compare [--a A --b B]       # eval/compare.py over every scored trial (default factory, bare)
 #
 # TP_MODEL picks the model for both arms (e.g. TP_MODEL=sonnet); it is passed to claude --model and
 # recorded as EVAL_MODEL. Same model in both arms, or the comparison means nothing.
@@ -27,12 +29,21 @@ prepare)
     [ -d "$W/tasks/$id" ] || "$KIT/eval/prepare.sh" "$W/logs/$id.task.json" "$W/tasks/$id"
     "$KIT/eval/validate.sh" "$W/tasks/$id" > "$W/logs/$id.validate.log" 2>&1 && echo "$id: valid" || echo "$id: validate failed, see $W/logs/$id.validate.log"
   done ;;
-factory)
-  id="${2:?id}"; n="${3:?trial}"
-  TP_MODEL="$model" "$KIT/local/run.sh" --agent claude --no-pr "$W/tasks/$id/repo" "$W/tasks/$id/repo/backlog/$id.md" \
-    > "$W/logs/factory-$id-$n.log" 2>&1 || true
+factory|factory-mem|factory-noise)
+  # factory-mem: TP_MEMORY=on with a store of its own per task and trial, emptied first, so no trial
+  # learns from another trial of the same ticket. One ticket per repo here, so this arm tests the
+  # second attempt's note of what the first changed and what failed; lessons across tickets need
+  # tickets in a row from one repo. factory-noise: the same length of notes, from another repo
+  # (noise.jsonl), unchecked: tells a real effect from more text in the prompt.
+  arm="$1"; id="${2:?id}"; n="${3:?trial}"; mem=(TP_MEMORY=off)
+  case "$arm" in
+    factory-mem) m="$W/mem/$id-$n"; rm -rf "$m"; mem=(TP_MEMORY=on "TP_MEMORY_DIR=$m") ;;
+    factory-noise) mem=(TP_MEMORY=off "TP_MEMORY_NOISE=$HARD/noise.jsonl" "TP_MEMORY_DIR=$W/mem/noise-$id-$n") ;;
+  esac
+  env "${mem[@]}" TP_MODEL="$model" "$KIT/local/run.sh" --agent claude --no-pr "$W/tasks/$id/repo" "$W/tasks/$id/repo/backlog/$id.md" \
+    > "$W/logs/$arm-$id-$n.log" 2>&1 || true
   run="$(ls -td "$TP_HOME"/runs/*-"$id" | head -1)"
-  "$KIT/eval/score.sh" "$W/tasks/$id" "$run" "factory#$n" ;;
+  "$KIT/eval/score.sh" "$W/tasks/$id" "$run" "$arm#$n" ;;
 bare)
   id="${2:?id}"; n="${3:?trial}"; d="$W/arms/$id-bare-$n"
   "$KIT/eval/bare.sh" "$W/tasks/$id" "$d" >/dev/null
@@ -45,7 +56,7 @@ bare)
   AGENT_SECONDS=$(( $(date +%s) - start )) AGENT_LOG="$W/logs/bare-$id-$n.json" EVAL_AGENT=claude \
     "$KIT/eval/score.sh" "$W/tasks/$id" "$d" "bare#$n"
   "$KIT/eval/barecheck.sh" "$W/tasks/$id" "$d" "bare#$n" ;;
-compare)
-  "$KIT/eval/compare.py" --margin 0.10 --runs "$TP_HOME/runs" "$W"/tasks/*/ ;;
-*) sed -n '2,13p' "$0"; exit 2 ;;
+compare)   # compare [--a factory-mem --b factory]: any two arms (default factory against bare)
+  shift; "$KIT/eval/compare.py" --margin 0.10 --runs "$TP_HOME/runs" "$@" "$W"/tasks/*/ ;;
+*) sed -n '2,15p' "$0"; exit 2 ;;
 esac
