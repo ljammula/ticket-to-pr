@@ -26,6 +26,20 @@
 # about 50 a month). run.sh --model picks the model (Copilot Free has no model picker and refuses
 # every name but auto, so leave it empty there); TP_COPILOT_CONTINUES caps continuations (default 5). On the free plan, use "plan: skip" tickets: one session per ticket instead of two.
 
+# copilot_app_nowhere: stop unless the GitHub App behind a ghu_ token is installed nowhere (agent_check).
+copilot_app_nowhere() {
+  local body seen=error
+  if body="$(printf 'Authorization: Bearer %s\n' "$COPILOT_GITHUB_TOKEN" | curl -fsS -H @- -H "Accept: application/vnd.github+json" \
+       "https://api.github.com/user/installations?per_page=1" 2>/dev/null)"; then
+    seen="$(printf '%s' "$body" | jq -e '.total_count | numbers' 2>/dev/null)" || seen=error
+  fi
+  case "$seen" in
+    0) ;;
+    error) die "could not ask GitHub where the Copilot app is installed (local/agents/copilot.sh)" ;;
+    *) die "the GitHub App behind COPILOT_GITHUB_TOKEN is installed on an account or organization: from the box it could act on those repos. Uninstall it (github.com/settings/installations); the sign-in needs no installation" ;;
+  esac
+}
+
 agent_check() {
   : "${COPILOT_GITHUB_TOKEN:=$(keychain COPILOT_GITHUB_TOKEN || true)}"
   [ -n "$COPILOT_GITHUB_TOKEN" ] || copilot_app_token
@@ -61,18 +75,7 @@ agent_check() {
   code="$(printf 'Authorization: Bearer %s\n' "$COPILOT_GITHUB_TOKEN" | curl -sS -o /dev/null -w '%{http_code}' -H @- \
     -H "Accept: application/vnd.github+json" https://api.github.com/user/keys 2>/dev/null)" || code=error
   [ "$code" = 403 ] || die "GitHub did not refuse COPILOT_GITHUB_TOKEN your SSH keys (HTTP $code): it may be able to add one and push to your repos from the box. Use an app or a token with no permission but Copilot Requests (local/agents/copilot.sh)"
-  case "$COPILOT_GITHUB_TOKEN" in ghu_*)
-    seen=error
-    if body="$(printf 'Authorization: Bearer %s\n' "$COPILOT_GITHUB_TOKEN" | curl -fsS -H @- -H "Accept: application/vnd.github+json" \
-         "https://api.github.com/user/installations?per_page=1" 2>/dev/null)"; then
-      seen="$(printf '%s' "$body" | jq -e '.total_count | numbers' 2>/dev/null)" || seen=error
-    fi
-    case "$seen" in
-      0) ;;
-      error) die "could not ask GitHub where the Copilot app is installed (local/agents/copilot.sh)" ;;
-      *) die "the GitHub App behind COPILOT_GITHUB_TOKEN is installed on an account or organization: from the box it could act on those repos. Uninstall it (github.com/settings/installations); the sign-in needs no installation" ;;
-    esac ;;
-  esac
+  case "$COPILOT_GITHUB_TOKEN" in ghu_*) copilot_app_nowhere ;; esac
   export COPILOT_GITHUB_TOKEN
 }
 
