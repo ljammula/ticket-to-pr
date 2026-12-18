@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline tests for run.sh's edges (reviews 7, 8): a failed commit, gh signed out, closes() on BSD sed,
 # docker compose, origin/HEAD unset, a git worktree's kit, hints for the OS, a failed fetch, plan-paths
-# the agent edits, update from a worktree, live.sh's comment. No docker, no network.
+# the agent edits, update from a worktree, live.sh's comment, tests/complexity.py. No docker, no network.
 #   bash tests/run-minors.sh
 set -uo pipefail
 
@@ -249,6 +249,7 @@ gh() {
 }
 # sec12: the revision's summary asks @claude to push; the runner's comment carries it only as text no
 # workflow or bot reads as a mention.
+# shellcheck disable=SC2329  # called by work_ticket
 box() {
   case "$1" in tp-agent-*)
     echo '# Outline, revised' > "$2/.agents/artifacts/t-7/structure-outline.md"; echo migrations/2.sql > "$2/.ticket-plan-files"
@@ -313,6 +314,7 @@ done
 printf 'id: T-10\ntitle: ten\ntype: feature\nstatus: ready\n' > "$lk/backlog/T-10.md"
 # shellcheck disable=SC2329  # called by spend_step
 agent_usage() { printf '100\t10\t0\t0\t0.01\n'; }
+# shellcheck disable=SC2329  # called by work_ticket
 box() { case "$1" in tp-agent-*) mkdir -p "$2/.agents/artifacts/t-10"; echo '# Outline' > "$2/.agents/artifacts/t-10/structure-outline.md" ;; esac; return 0; }
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-10.md" 0 2>&1)"; st=$?
 check "spend ledger: the plan waits" "$st" 2
@@ -550,6 +552,18 @@ out="$(DOC_FAIL=0; doctor_repo "$dw" 2>&1)"
 has   "doctor: an odd MAKE_TARGETS is named" "$out" "MAKE_TARGETS holds characters other than target names"
 hasnt "  never echoed" "$out" "touch $TMP/pwned"
 check "  no escape reaches the terminal" "$(grep -c "$(printf '\033')" <<<"$out")" 0
+
+# --- tests/complexity.py: at most 25 decision points a function; quotes, heredocs, top level don't count ---
+cx() { python3 "$ROOT/tests/complexity.py" "$@"; }
+{ printf 'f() {\n'; for i in $(seq 24); do printf '  true && echo %s\n' "$i"; done; printf '}\n'; } > "$TMP/at.sh"
+{ printf 'g() {\n'; for i in $(seq 25); do printf '  true || echo %s\n' "$i"; done; printf '}\n'; } > "$TMP/over.sh"
+check "complexity: 25 decision points pass" "$(cx "$TMP/at.sh"; echo "rc=$?")" "rc=0"
+check "complexity: 26 fail, by name" "$(cx "$TMP/over.sh"; echo "rc=$?")" "$TMP/over.sh: g: 26 decision points (at most 25): split it by responsibility
+rc=1"
+{ printf 'h() {\n  echo "a && b || c" '\''if x; then y; fi'\''\n  cat <<EOF\n'; for i in $(seq 30); do echo "x && y"; done; printf 'EOF\n}\n'
+  for i in $(seq 30); do echo "true && echo top"; done; } > "$TMP/quoted.sh"
+check "complexity: quoted text, heredocs and the top level are not held to it" "$(cx "$TMP/quoted.sh"; echo "rc=$?")" "rc=0"
+check "complexity: every function in the kit is within it" "$(cd "$ROOT" && cx; echo "rc=$?")" "rc=0"
 
 echo; echo "$fails failed"
 [ "$fails" = 0 ]

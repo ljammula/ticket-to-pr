@@ -87,7 +87,7 @@ LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 # around new tests only is a warning. The plan dir is staged even where gitignored, and is checked like the rest, but a change
 # to it alone is not a change: the build must change code.
 guard() {
-  local work="$1" base="$2" pdir="${3:-}" changed bad TP_AVA
+  local work="$1" base="$2" pdir="${3:-}" changed bad TP_AVA ns gone moves
   # Before git reads a file of the change: an attribute could run a filter from your git config.
   bad="$(attrs_changed "$work" "$base" "$pdir")"
   [ -z "$bad" ] || { say "the agent added, changed or removed a .gitattributes, which can make git run a program when it reads the change: $(printf '%s\n' "$bad" | head -3 | paste -sd, -)"; return 1; }
@@ -98,6 +98,13 @@ guard() {
   changed="$(gitn -C "$work" diff --cached --no-renames --name-only "$base")"
   [ -n "$(printf '%s\n' "$changed" | grep -v -e '^$' ${pdir:+-e "^$pdir/"} || true)" ] \
     || { say "the agent made no change${pdir:+ outside the plan}"; return 1; }
+  guard_paths || return 1
+  guard_tests
+}
+
+
+# guard_paths: guard's refusals by path and file mode (guard's locals).
+guard_paths() {
   # A control character (a newline, an escape) in a path: every list of names here, and the host's
   # checks after it (repo_shaped, git_home), would read it as other paths. A C1 control or a bidi
   # override (sec12) shows a terminal or the PR other text than the name. git quotes such a path,
@@ -110,7 +117,7 @@ guard() {
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
   # A test file, or code in a test folder, deleted: refused unless every test it held was added to
   # another changed test file (a move, named on the PR) or renamed there (test_gone).
-  local ns gone moves; ns="$(gitn -C "$work" diff --cached --no-renames --name-status "$base")"
+  ns="$(gitn -C "$work" diff --cached --no-renames --name-status "$base")"
   gone="$(test_gone "$work" "$base" "" "$ns")"; moves="$(test_moves "$work" "$base" "" "$ns")"
   bad="$( { printf '%s\n' "$moves" | awk -F'\t' '$1 == "D" && $3 == "" { print $2 }'
             printf '%s\n' "$gone" | awk -F'\t' '$1 == "D" && $4 == "gone" { print $2 " (" $3 ")" }'; } | sort -u | paste -sd, -)"
@@ -137,6 +144,10 @@ guard() {
     | awk 'FILENAME == ARGV[1] { s[$0] = 1; next } { p = $0; while (sub(/\/[^\/]*$/, "", p)) if (p in s) next; print }' \
       <(gitn -C "$work" ls-files -s | awk '$1 == "160000" { sub(/^[^\t]*\t/, ""); print }') - | awk 'NR <= 3' | paste -sd, -)"
   [ -z "$bad" ] || { say "the work tree holds a nested .git, which can aim git at a config of its own: $bad"; return 1; }
+}
+
+# guard_tests: guard's refusals of tests skipped, taken out of the run or weakened (guard's locals).
+guard_tests() {
   # A build constraint added to an existing Go test file takes it out of the gate's run.
   if git -C "$work" diff --cached --no-ext-diff --no-textconv --no-color --no-renames -U0 --diff-filter=M "$base" -- '*_test.go' | has_line "$GO_BUILD_TAG"; then
     say "the agent added a build constraint to a test file"; return 1
@@ -1239,10 +1250,21 @@ fq() { awk "$AWK_CS"' { printf "%s", cs($0) }' <<<"$1"; }   # fq <path>: cs in t
 # line per concern for the PR body, each file name as inline code (fq, cs). Compares <base> with [tree], else with what guard() staged.
 # Never fails.
 guard_warnings() {
-  local work="$1" base="$2" tree="${3:-}" names f n d TP_AVA
+  local work="$1" base="$2" tree="${3:-}" names TP_AVA
   TP_AVA="$(ava_repo "$work" "$base")"
   local range=(--cached "$base"); [ -z "$tree" ] || range=("$base" "$tree")
   names="$(gitn -C "$work" diff --no-renames --name-status "${range[@]}" 2>/dev/null)" || return 0
+  warn_tests
+  warn_setup
+  warn_tooling
+  lock_warnings "$(printf '%s\n' "$names" | cut -f2-)" "$work" "${tree:-$base}"
+  return 0
+}
+
+# warn_tests: guard_warnings' lines on the tests themselves: lines changed or added, tests moved,
+# renamed or removed, conditional skips and pytest hooks (guard_warnings' locals).
+warn_tests() {
+  local f n d
   # Lines of tests that were there before, changed or removed (an expected value edited to match a
   # wrong change, an assertion dropped), named old and new; a line moved within the file is kept.
   while IFS= read -r f; do
@@ -1300,6 +1322,12 @@ guard_warnings() {
          h != "" && /^[-+][[:space:]]*[^[:space:]]/ { if ($0 ~ /^[-+][[:space:]]/) print h; h = "" }' <<<"$d" | sort -u \
       | while IFS= read -r n; do echo "$(fq "$f"): the body of the existing pytest hook $n changed"; done
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "M" || $1 == "A" { print $2 }' | grep -E '\.py$')
+}
+
+# warn_setup: guard_warnings' lines on what decides how the tests run: test setup, the test runner's
+# settings and dev-tool files (guard_warnings' locals).
+warn_setup() {
+  local f n d
   # Setup that decides whether, and how, every test of a package or module runs: Go's TestMain and
   # a test file's init, unittest's setUpModule and tearDownModule. Their diff goes on the PR.
   local fn fns old new
@@ -1334,6 +1362,12 @@ guard_warnings() {
     [ "$(blob "$work" "$tree" "$f" | ini_section "$n")" = "$(git -C "$work" show "$base:$f" 2>/dev/null | ini_section "$n")" ] \
       || { echo "$(fq "$f"): the pytest settings ($n) changed"; show "$f"; }
   done < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "M" || $1 == "A" { print $2 }' | grep -E '(^|/)(setup\.cfg|pyproject\.toml)$')
+}
+
+# warn_tooling: guard_warnings' lines on expected output and test helpers, Go build tags and imports of
+# testing outside the tests, and formatter and linter settings (guard_warnings' locals).
+warn_tooling() {
+  local f d
   # What the tests compare against, and the code they lean on: a wrong change can pass by
   # rewriting either. Data updates are often right, so these are named, with their diff, not refused.
   while IFS=$'\t' read -r d f; do
@@ -1361,8 +1395,6 @@ guard_warnings() {
   # edits are refused by guard).
   while IFS= read -r f; do echo "$(fq "$f"): formatter or linter settings changed: check they do not quieten a check"; show "$f"; done \
     < <(lint_changes "$work" "$base" "$tree" "$names" | awk -F'\t' '$1 == "settings" { print $2 }')
-  lock_warnings "$(printf '%s\n' "$names" | cut -f2-)" "$work" "${tree:-$base}"
-  return 0
 }
 
 # changed_lines: on a -U0 diff of one file, the count of its old non-blank lines changed or removed

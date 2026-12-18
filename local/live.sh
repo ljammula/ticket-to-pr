@@ -17,6 +17,39 @@ set -euo pipefail
 # shellcheck source=local/lib/prbody.sh
 . "$HERE/lib/prbody.sh"   # inert: the log in a fence nothing in it can close
 
+# live_keys: each key named in .ticket-to-pr/secrets, from the environment or the keychain, for the box
+# (env_args) and for the log check (SECRETS); main_live's locals.
+live_keys() {
+  local n v
+  for n in $names; do
+    if [ -z "${!n:-}" ]; then
+      v="$(keychain "$n" || true)"
+      [ -n "$v" ] || die "no value for $n: export it or security add-generic-password -s ticket-to-pr -a $n -w"
+      export "$n=$v"
+    fi
+    env_args+=(-e "$n")
+    v="${!n}"; [ "${#v}" -lt 12 ] || { SECRETS+=("$v"); SECRET_FROM+=("$n"); }   # as secrets_add (run.sh)
+  done
+}
+
+# live_comment: the verdict on the PR, with the log's end unless it holds a key's value; main_live's locals.
+live_comment() {
+  # A key's value (12 characters or more) anywhere in the log: no log on the PR, only the verdict.
+  local hit=""; hit="$(secret_in "$run/live.log")" || hit=""
+  {
+    # The runner's marker first: claude.yml's fix job and plan feedback skip the runner's own comments.
+    echo "<!-- ticket-to-pr live -->"
+    echo "[live] $verdict on \`${sha:0:12}\`: \`scripts/check-live.sh\` with keys $(echo "$names" | tr '\n' ' '), run after review."
+    if [ -n "$hit" ]; then echo; echo "The log is not posted: it holds the value of a key."
+    else
+      tail -40 "$run/live.log" > "$run/live-end.log"
+      echo; echo '<details><summary>Log (end)</summary>'; echo; inert "$run/live-end.log"; echo '</details>'
+    fi
+  } > "$run/comment.md"
+  [ -z "$hit" ] || say "the log holds the value of ${hit#*$'\t'}: the PR comment says only $verdict (revoke that key if the log went anywhere)"
+  (cd "$repo" && gh pr comment "$pr" --body-file "$run/comment.md" >/dev/null)
+}
+
 main_live() {
   local yes=0 comment=1
   while [ $# -gt 0 ]; do
@@ -52,16 +85,8 @@ main_live() {
     local answer; read -r answer; [ "$answer" = y ] || die "not run"
   fi
 
-  local n v env_args=() SECRETS=() SECRET_FROM=()
-  for n in $names; do
-    if [ -z "${!n:-}" ]; then
-      v="$(keychain "$n" || true)"
-      [ -n "$v" ] || die "no value for $n: export it or security add-generic-password -s ticket-to-pr -a $n -w"
-      export "$n=$v"
-    fi
-    env_args+=(-e "$n")
-    v="${!n}"; [ "${#v}" -lt 12 ] || { SECRETS+=("$v"); SECRET_FROM+=("$n"); }   # as secrets_add (run.sh)
-  done
+  local env_args=() SECRETS=() SECRET_FROM=()
+  live_keys
 
   # Its own tool cache: the agent's box shares the repo's cache, so an agent could leave a binary or a built
   # package there that would then run here, with keys, without being in the reviewed diff.
@@ -97,22 +122,7 @@ main_live() {
 
   local verdict=passed; [ "$status" = 0 ] || verdict="failed (exit $status)"
   say "live tests $verdict on ${sha:0:12}; log $run/live.log"
-  if [ "$comment" = 1 ]; then
-    # A key's value (12 characters or more) anywhere in the log: no log on the PR, only the verdict.
-    local hit=""; hit="$(secret_in "$run/live.log")" || hit=""
-    {
-      # The runner's marker first: claude.yml's fix job and plan feedback skip the runner's own comments.
-      echo "<!-- ticket-to-pr live -->"
-      echo "[live] $verdict on \`${sha:0:12}\`: \`scripts/check-live.sh\` with keys $(echo "$names" | tr '\n' ' '), run after review."
-      if [ -n "$hit" ]; then echo; echo "The log is not posted: it holds the value of a key."
-      else
-        tail -40 "$run/live.log" > "$run/live-end.log"
-        echo; echo '<details><summary>Log (end)</summary>'; echo; inert "$run/live-end.log"; echo '</details>'
-      fi
-    } > "$run/comment.md"
-    [ -z "$hit" ] || say "the log holds the value of ${hit#*$'\t'}: the PR comment says only $verdict (revoke that key if the log went anywhere)"
-    (cd "$repo" && gh pr comment "$pr" --body-file "$run/comment.md" >/dev/null)
-  fi
+  if [ "$comment" = 1 ]; then live_comment; fi
   [ "$status" = 0 ]
 }
 

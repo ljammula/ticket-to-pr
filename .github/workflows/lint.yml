@@ -31,6 +31,10 @@ jobs:
           shellcheck --version
           bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
           shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
+      - uses: astral-sh/setup-uv@v7
+      - name: ruff complexity of the Python (at most 25 decision points a function)
+        # The Python gate's ruff pin (stacks/python/check.sh); shell functions are held to 25 by tests/complexity.py.
+        run: uvx ruff@0.17.7 check --no-fix --select C901 --config lint.mccabe.max-complexity=25 .
       - name: runner tests
         run: bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/stacks.sh && bash tests/eval.sh && python3 tests/egress.py
 
