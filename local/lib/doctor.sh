@@ -204,7 +204,7 @@ lint_scripts() {
 
 # doctor_repo <repo>: the kit for this repo (local, or committed on the default branch) and its gate.
 doctor_repo() {
-  local repo="$1" out default base missing kit gate_src=""
+  local repo="$1" default base missing kit gate_src=""
   # Without origin/HEAD (a remote added by hand, not cloned) each run asks origin (base_branch).
   if git -C "$repo" remote get-url origin >/dev/null 2>&1 && ! git -C "$repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1; then
     warn "origin/HEAD is not set: each run asks origin for its default branch ($(base_branch "$repo" 2>/dev/null))"; hint "git remote set-head origin -a"
@@ -239,7 +239,19 @@ doctor_repo() {
       bad "no kit for this repo"; hint "bash ${HERE%/local}/get.sh --local (a local kit: nothing is committed)"; return
     fi
   fi
-  # The kit's files against this kit version (update works on them).
+  doctor_kit_files
+  # A committed gate reaches tickets once merged: the default branch's is the one they get.
+  if [ "${gate_src#git:}" != "$gate_src" ] && [ -f "$repo/scripts/check.sh" ] \
+     && ! git -C "$repo" show "${gate_src#git:}:scripts/check.sh" 2>/dev/null | cmp -s - "$repo/scripts/check.sh"; then
+    warn "scripts/check.sh on $default differs from this checkout's: tickets get $default's"; hint "commit this checkout's gate on a branch, open a PR, merge it"
+  fi
+  doctor_services "$repo" "$kit"
+  doctor_gate_lint
+}
+
+# doctor_kit_files: the kit's files in the repo against this kit version (doctor_repo's locals).
+doctor_kit_files() {
+  local out
   out="$("${HERE%/local}/install.sh" --update --check "$repo" 2>&1 | term_text)" || true   # exits 1 when stale
   if printf '%s\n' "$out" | grep -qE '^(missing|stale) '; then
     warn "kit files are out of date: $(printf '%s\n' "$out" | grep -E '^(missing|stale) ' | awk '{ f = ($2 == ".gitignore" || $2 == "exclude") ? "ignore lines" : $2; if (!seen[f]++) print f }' | paste -sd, - | sed 's/,/, /g')"
@@ -259,13 +271,6 @@ doctor_repo() {
   # Said only beside a file update could not match (edited, old), not after one it matched.
   printf '%s\n' "$out" | grep -qE '^(edited    scripts/check\.sh|old       )' \
     && printf '%s\n' "$out" | sed -n 's/^ *(\(this kit is .*\))$/\1/p' | head -1 | while IFS= read -r l; do warn "$l"; done
-  # A committed gate reaches tickets once merged: the default branch's is the one they get.
-  if [ "${gate_src#git:}" != "$gate_src" ] && [ -f "$repo/scripts/check.sh" ] \
-     && ! git -C "$repo" show "${gate_src#git:}:scripts/check.sh" 2>/dev/null | cmp -s - "$repo/scripts/check.sh"; then
-    warn "scripts/check.sh on $default differs from this checkout's: tickets get $default's"; hint "commit this checkout's gate on a branch, open a PR, merge it"
-  fi
-  doctor_services "$repo" "$kit"
-  doctor_gate_lint
 }
 
 # doctor_gate_lint: whether the gate tickets get (gate_src: doctor_repo's) lints.
@@ -532,7 +537,7 @@ job_holds() {
 # nothing), jobs-unclear (a PR event, and jobs: this reading cannot follow). The draft check is read
 # loosely: a job's if: mentions draft, as the kit's own workflows' do, or the job needs one that does.
 push_workflows() {
-  local f how body e r jobs held ids said
+  local f how body jobs held said
   # -z: a name with non-ASCII or odd characters comes as it is, not quoted (then unreadable).
   git -C "$1" ls-tree -z --name-only "$2" -- .github/workflows/ 2>/dev/null | while IFS= read -r -d '' f; do
     case "$f" in *.yml|*.yaml) ;; *) continue ;; esac
@@ -544,39 +549,52 @@ push_workflows() {
     jobs="$(printf '%s\n' "$body" | job_holds)"
     held=""; ! grep -q '^held ' <<<"$jobs" || held=1
     said=""
-    while read -r e r; do
-      if [ "$jobs" = unclear ]; then
-        # pull_request_target runs the default branch's workflow: the change's code only once checked out.
-        if [ -z "$said" ] && { [ "$e" = pull_request ] || grep -qE "$WF_HEAD_RE" <<<"$body"; }; then echo "jobs-unclear $f"; said=1; fi
-        continue
-      fi
-      if [ "$e" = pull_request ]; then ids="$(awk '$1 == "open" && $2 == 0 { print $5 }' <<<"$jobs" | paste -sd, -)"; how="pr"
-      else
-        ids="$(awk '$1 == "open" && $3 == "m" { print $5 }' <<<"$jobs" | paste -sd, -)"
-        [ -z "$ids" ] || echo "head-maybe $e $ids $f"
-        ids="$(awk '$1 == "open" && $3 == 1 { print $5 }' <<<"$jobs" | paste -sd, -)"; how="prt-head"
-      fi
-      [ -z "$ids" ] || echo "$how $ids $f"
-      [ -z "$held" ] || [ "$r" = ready ] || echo "noready $e $f"
-    done < <(printf '%s\n' "$body" | pr_trigger)
-    # workflow_run runs in the default branch's context after the PR's CI, draft or not; issue_comment
-    # on any comment, the runner's (posted as you) too.
-    for e in workflow_run issue_comment; do
-      grep -q "$e" <<<"$body" || continue
-      case "$(printf '%s\n' "$body" | push_trigger "$e")" in all|unclear) ;; *) continue ;; esac
-      if [ "$jobs" = unclear ]; then
-        [ -n "$said" ] || ! grep -qE "$WF_HEAD_RE" <<<"$body" || { echo "jobs-unclear $f"; said=1; }
-        continue
-      fi
-      how=wr; [ "$e" = workflow_run ] || how=ic
-      ids="$(awk '$3 == 1 { print $5 }' <<<"$jobs" | paste -sd, -)"
-      [ -z "$ids" ] || echo "$how-head $ids $f"
-      ids="$(awk '$3 == "m" { print $5 }' <<<"$jobs" | paste -sd, -)"
+    wf_pr_triggers
+    wf_comment_triggers
+  done
+}
+
+# wf_pr_triggers: push_workflows' lines for one workflow's pull_request and pull_request_target
+# triggers (push_workflows' locals: f, body, jobs, held, said).
+wf_pr_triggers() {
+  local e r ids
+  while read -r e r; do
+    if [ "$jobs" = unclear ]; then
+      # pull_request_target runs the default branch's workflow: the change's code only once checked out.
+      if [ -z "$said" ] && { [ "$e" = pull_request ] || grep -qE "$WF_HEAD_RE" <<<"$body"; }; then echo "jobs-unclear $f"; said=1; fi
+      continue
+    fi
+    if [ "$e" = pull_request ]; then ids="$(awk '$1 == "open" && $2 == 0 { print $5 }' <<<"$jobs" | paste -sd, -)"; how="pr"
+    else
+      ids="$(awk '$1 == "open" && $3 == "m" { print $5 }' <<<"$jobs" | paste -sd, -)"
       [ -z "$ids" ] || echo "head-maybe $e $ids $f"
-      [ "$how" = wr ] || continue
-      ids="$(awk '$4 == 1 { print $5 }' <<<"$jobs" | paste -sd, -)"
-      [ -z "$ids" ] || echo "wr-art $ids $f"
-    done
+      ids="$(awk '$1 == "open" && $3 == 1 { print $5 }' <<<"$jobs" | paste -sd, -)"; how="prt-head"
+    fi
+    [ -z "$ids" ] || echo "$how $ids $f"
+    [ -z "$held" ] || [ "$r" = ready ] || echo "noready $e $f"
+  done < <(printf '%s\n' "$body" | pr_trigger)
+}
+
+# wf_comment_triggers: the same for its workflow_run and issue_comment triggers.
+wf_comment_triggers() {
+  local e ids
+  # workflow_run runs in the default branch's context after the PR's CI, draft or not; issue_comment
+  # on any comment, the runner's (posted as you) too.
+  for e in workflow_run issue_comment; do
+    grep -q "$e" <<<"$body" || continue
+    case "$(printf '%s\n' "$body" | push_trigger "$e")" in all|unclear) ;; *) continue ;; esac
+    if [ "$jobs" = unclear ]; then
+      [ -n "$said" ] || ! grep -qE "$WF_HEAD_RE" <<<"$body" || { echo "jobs-unclear $f"; said=1; }
+      continue
+    fi
+    how=wr; [ "$e" = workflow_run ] || how=ic
+    ids="$(awk '$3 == 1 { print $5 }' <<<"$jobs" | paste -sd, -)"
+    [ -z "$ids" ] || echo "$how-head $ids $f"
+    ids="$(awk '$3 == "m" { print $5 }' <<<"$jobs" | paste -sd, -)"
+    [ -z "$ids" ] || echo "head-maybe $e $ids $f"
+    [ "$how" = wr ] || continue
+    ids="$(awk '$4 == 1 { print $5 }' <<<"$jobs" | paste -sd, -)"
+    [ -z "$ids" ] || echo "wr-art $ids $f"
   done
 }
 

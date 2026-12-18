@@ -402,7 +402,7 @@ bash -c "$cmd" >/dev/null 2>&1
 check "  which runs nothing when pasted" "$([ -e "$TMP/pwned" ] && echo ran)" ""
 
 # --- push triggers that run on a ticket's branch (review 12) ----------------------------------------
-eval "$(sed -n '/^push_trigger()/,/^}/p; /^pr_trigger()/,/^}/p; /^WF_HEAD_RE=/p; /^job_holds()/,/^}/p; /^push_workflows()/,/^}/p' "$ROOT/local/lib/doctor.sh")"
+eval "$(sed -n '/^push_trigger()/,/^}/p; /^pr_trigger()/,/^}/p; /^WF_HEAD_RE=/p; /^job_holds()/,/^}/p; /^push_workflows()/,/^}/p; /^wf_pr_triggers()/,/^}/p; /^wf_comment_triggers()/,/^}/p' "$ROOT/local/lib/doctor.sh")"
 pt() { printf '%b' "$2" | push_trigger "${4:-push}" | { read -r got; check "push trigger: $3" "$got" "$1"; }; }
 pt all     'on: push\n' "on: push"
 pt all     'on: [push, pull_request]\n' "on: [push, pull_request]"
