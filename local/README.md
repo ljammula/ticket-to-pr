@@ -253,7 +253,7 @@ caches and network), so attempts never share files, and the pick is made only fr
 from the hidden tests of an eval or a model's opinion:
 
 1. it ran to `DONE`: the gate passed, red on base did not block it, it committed;
-2. red on base passed, before one that warned;
+2. red on base saw the change's tests fail on the base, before one it could not judge, before one that warned;
 3. more attempts made the same change (`git patch-id --stable`, so whitespace alone is no difference): agreement
    between independent attempts, the vote [Agentless](https://arxiv.org/abs/2407.01489) uses;
 4. fewer guard warnings (fewer files a reviewer has to read closely);

@@ -11,7 +11,8 @@ of the attempt to ship, or 0 when none passed.
 
 The pick uses only what the runner itself checked: no hidden test, no model as judge. In order:
   1. it ran to DONE: exit 0, so the gate passed, red on base did not block it, and it committed
-  2. red on base passed (result pass) before a warning (warn)
+  2. red on base: the change's tests failed on the base (red), before red on base not judged
+     (unknown, n/a), before a warning (green, result warn)
   3. votes: more attempts made the same change (git patch-id --stable: whitespace and line numbers
      ignored), as Agentless votes on normalized patches
   4. fewer guard warnings (what the guard let through for a reviewer to read)
@@ -96,7 +97,8 @@ def attempt(folder, k):
         c["patch"], c["lines"] = change(os.path.join(a, "git"))
         c["ok"] = c["lines"] is not None   # DONE with no readable commit cannot ship
     own = [s for s in read_sessions(os.path.join(a, "cost.tsv")) if not s["step"].startswith("saved:")]
-    c["tokens"] = sum(num(s.get(x)) or 0 for s in own for x in COLS[:4]) if own else None
+    tok = [num(s.get(x)) for s in own for x in COLS[:4] if num(s.get(x)) is not None]
+    c["tokens"] = sum(tok) if tok else None   # None: no session reported (an external agent's)
     usd = [num(s.get("usd")) for s in own if num(s.get("usd")) is not None]
     c["usd"] = sum(usd) if usd else None
     return c
@@ -108,9 +110,16 @@ def votes(cands):
     return {c["k"]: (ids.count(c["patch"]) if c["ok"] and c["patch"] else 0) for c in cands}
 
 
+def red_rank(c):
+    """0: red on base saw the change's tests fail on the base; 1: not judged; 2: it warned."""
+    if c["result"] != "pass":
+        return 2
+    return 0 if c.get("red", "").startswith("red") else 1
+
+
 def key(c, v):
     """The sort key of a passing attempt: lower is better (the module's docstring has the order)."""
-    return (0 if c["result"] == "pass" else 1, -v[c["k"]], c["warnings"], c["lines"], c["k"])
+    return (red_rank(c), -v[c["k"]], c["warnings"], c["lines"], c["k"])
 
 
 def pick(cands):

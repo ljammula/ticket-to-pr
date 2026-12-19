@@ -23,6 +23,8 @@ need_docker
 mkdir -p "$TP_HOME/tmp"; home="$(mktemp -d "$TP_HOME/tmp/arm-home-XXXXXX")"; trap 'rm -rf "$home" "$home.git" "$home.ids"' EXIT
 env_args=()
 stamp="$(basename "$(dirname "$dir")" | cut -d- -f1-3)"   # run.sh names a run <stamp>-<id>, stamp = date-time-number
+# One attempt of best of N (local/lib/bestof.sh) sits in <run>/attempt-<k>/ and keeps its stamp in a file.
+[ ! -f "$(dirname "$dir")/stamp" ] || stamp="$(tr -cd '0-9-' < "$(dirname "$dir")/stamp")"
 if [ "$(basename "$dir")" = work ] && [ -f "$(dirname "$dir")/egress/allow" ] && docker network inspect "tp-int-$stamp" >/dev/null 2>&1; then
   net="tp-int-$stamp"; egress_env "$(dirname "$dir")/compose.yml"; env_args=("${EGRESS_ENV[@]}")
   # The run's own cache, as run.sh names it (cache_drop at its end): no earlier run's leftovers.

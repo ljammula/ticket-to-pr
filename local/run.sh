@@ -483,6 +483,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # TP_ATTEMPT_DIR: one attempt of best of N, run by best_of_ticket, in that folder of its run.
   run="${TP_ATTEMPT_DIR:-$TP_HOME/runs/$stamp-$slug}"; work="$run/work"; home="$run/home"
   mkdir -p "$home"; chmod 700 "$run"
+  ! bo_own || echo "$stamp" > "$run/stamp"   # an attempt's folder is attempt-<k>, not <stamp>-<id>: eval/boxrun.sh reads it here
   git_safe
   # The gate's seed volume: the private Go modules, nothing more; each gate run gets a fresh copy.
   GATE_CACHE="$(gate_cache "$stamp")"

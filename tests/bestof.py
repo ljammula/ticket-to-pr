@@ -19,8 +19,8 @@ def check(name, got, want):
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else f"\n  want {want!r} got {got!r}"))
 
 
-def c(k, ok=True, result="pass", patch=None, warnings=0, lines=10):
-    return {"k": k, "ok": ok, "result": result, "patch": patch or f"p{k}", "warnings": warnings, "lines": lines}
+def c(k, ok=True, result="pass", patch=None, warnings=0, lines=10, red="red"):
+    return {"k": k, "ok": ok, "result": result, "patch": patch or f"p{k}", "warnings": warnings, "lines": lines, "red": red}
 
 
 # --- the order: DONE, red on base, votes, guard warnings, size, number --------------------------------
@@ -28,6 +28,9 @@ check("none passed: 0", b.pick([c(1, ok=False), c(2, ok=False)]), 0)
 check("only a passing attempt can win, however small the rest", b.pick([c(1, ok=False, lines=1), c(2, lines=99)]), 2)
 check("red on base passed beats a warning, even with more votes",
       b.pick([c(1, result="warn", patch="a"), c(2, result="warn", patch="a"), c(3, lines=50)]), 3)
+check("red beats red on base not judged, which beats a warning",
+      b.pick([c(1, result="warn", lines=1), c(2, red="unknown (a build error)", lines=2), c(3, lines=50)]), 3)
+check("not judged beats a warning", b.pick([c(1, result="warn", lines=1), c(2, red="unknown", lines=50)]), 2)
 check("more attempts with the same change beat a smaller change",
       b.pick([c(1, lines=1, patch="a"), c(2, lines=40, patch="b"), c(3, lines=40, patch="b")]), 2)
 check("votes count passing attempts only",
