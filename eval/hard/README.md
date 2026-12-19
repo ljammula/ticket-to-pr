@@ -92,6 +92,12 @@ build must make them pass. Run with `TP_REPRO=on eval/hard/run.sh factory <id> <
   hidden tests with its uncommitted code.
 - **Cost:** 1.72M agent tokens in all, including the stopped pilot (0.41M). A run took 11 to 18 minutes and
   about 0.43M tokens, of which the test-writing session was 0.18 to 0.20M.
+- **A second starlette try, the same day:** the test writer was told to test each criterion through the public
+  entry point the ticket names, not only a part alone (branch `repro-entry-points`, not merged). It failed 4 hidden
+  tests: the middleware wrapped around a whole Starlette app answered an over-limit body by raising instead of
+  replying 413. The ticket names the middleware itself as the entry point, so the key tested it around a bare ASGI
+  app again, where the build passed. 0.61M tokens, the review of the prompt change included. Starlette with
+  reproduce first: 0 of 2 committed (the stopped pilot's code passed).
 - Too few runs to claim a rate. What the step adds on its own shows on click: it turned an unclear ticket into a
   stated decision, where both arms had guessed wrong before.
 
