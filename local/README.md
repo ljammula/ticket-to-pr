@@ -606,8 +606,8 @@ and the person reading the draft PR stay the checks that hold.
 
 `TP_REPRO_HARD=on` (or `TP_REPRO=on` for every size; off by default) adds one session before the build: it reads
 the ticket alone and writes tests for its acceptance criteria and examples, in **new test files only**, while the
-code is still the base. It tests each criterion where the ticket's user meets it (the whole application, command or
-API, as the repo's own tests drive it), not only on a part in isolation. That is the builder/verifier pattern: the tests are the ticket's answer key, written
+code is still the base. It tests each criterion where the ticket's user meets it (the whole application, command,
+client or API, as the repo's own tests drive it), not only on a part in isolation. That is the builder/verifier pattern: the tests are the ticket's answer key, written
 apart from the code and before it exists, so they are not shaped by the code they check, as tests the builder
 writes for its own change can be. Then:
 
