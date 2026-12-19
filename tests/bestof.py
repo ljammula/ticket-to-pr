@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Offline tests of best of N's pick and spend (local/lib/bestof.py): python3 tests/bestof.py"""
+import importlib.util
+import os
+import subprocess
+import tempfile
+
+spec = importlib.util.spec_from_file_location("bestof", os.path.join(os.path.dirname(__file__), "..", "local", "lib", "bestof.py"))
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+
+fails = 0
+
+
+def check(name, got, want):
+    global fails
+    ok = got == want
+    fails += not ok
+    print(("ok   " if ok else "FAIL ") + name + ("" if ok else f"\n  want {want!r} got {got!r}"))
+
+
+def c(k, ok=True, result="pass", patch=None, warnings=0, lines=10, red="red"):
+    return {"k": k, "ok": ok, "result": result, "patch": patch or f"p{k}", "warnings": warnings, "lines": lines, "red": red}
+
+
+# --- the order: DONE, red on base, votes, guard warnings, size, number --------------------------------
+check("none passed: 0", b.pick([c(1, ok=False), c(2, ok=False)]), 0)
+check("only a passing attempt can win, however small the rest", b.pick([c(1, ok=False, lines=1), c(2, lines=99)]), 2)
+check("red on base passed beats a warning, even with more votes",
+      b.pick([c(1, result="warn", patch="a"), c(2, result="warn", patch="a"), c(3, lines=50)]), 3)
+check("red beats red on base not judged, which beats a warning",
+      b.pick([c(1, result="warn", lines=1), c(2, red="unknown (a build error)", lines=2), c(3, lines=50)]), 3)
+check("not judged beats a warning", b.pick([c(1, result="warn", lines=1), c(2, red="unknown", lines=50)]), 2)
+check("more attempts with the same change beat a smaller change",
+      b.pick([c(1, lines=1, patch="a"), c(2, lines=40, patch="b"), c(3, lines=40, patch="b")]), 2)
+check("votes count passing attempts only",
+      b.pick([c(1, lines=40, patch="b"), c(2, ok=False, patch="b"), c(3, lines=1, patch="a")]), 3)
+check("fewer guard warnings beat a smaller change", b.pick([c(1, warnings=2, lines=1), c(2, warnings=0, lines=30)]), 2)
+check("smaller change next", b.pick([c(1, lines=30), c(2, lines=5)]), 2)
+check("a tie goes to the lower number", b.pick([c(2, lines=5), c(1, lines=5)]), 1)
+check("an unreadable patch id gets no votes", b.votes([dict(c(1), patch=None), dict(c(2), patch=None)]), {1: 0, 2: 0})
+
+# --- a run folder: attempts with real commits, status files, cost.tsv; the pick and the merged spend --
+d = tempfile.mkdtemp()
+
+
+def git(*a, cwd):
+    subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True,
+                   env=dict(os.environ, GIT_CONFIG_GLOBAL=os.path.join(d, "gc"), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e",
+                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e"))
+
+
+def attempt(k, status, result, body, warnings="", cost=""):
+    a = os.path.join(d, f"attempt-{k}")
+    w = os.path.join(a, "work")
+    os.makedirs(w)
+    git("init", "-q", f"--separate-git-dir={a}/git", w, cwd=d)
+    open(os.path.join(w, "a.py"), "w").write("x = 0\n")
+    git("add", "-A", cwd=w)
+    git("commit", "-qm", "base", cwd=w)
+    open(os.path.join(w, "a.py"), "w").write(body)
+    git("commit", "-qam", "change", cwd=w)
+    open(os.path.join(d, f"attempt-{k}.status"), "w").write(f"{status}\n")
+    open(os.path.join(a, "result.tsv"), "w").write(f"ticket\tT-1\nresult\t{result}\n")
+    open(os.path.join(a, "guard-warnings"), "w").write(warnings)
+    open(os.path.join(a, "cost.tsv"), "w").write("step\tinput\toutput\tcache_read\tcache_write\tusd\treported\n" + cost)
+
+
+plan = "saved:plan\t100\t10\t0\t0\t0.10\tyes\n"
+attempt(1, 0, "pass", "x = 1\ny = 2\n", cost=plan + "agent-1\t10\t5\t0\t0\t0.01\tyes\ntotal\t110\t15\t0\t0\t0.11\t2 of 2\n")
+attempt(2, 0, "pass", "x = 1\n", "lockfile: changed\n", plan + "agent-1\t20\t5\t0\t0\t0.02\tyes\n")
+attempt(3, 0, "pass", "x  =  1\n", cost=plan + "agent-1\t30\t5\t0\t0\t0.03\tyes\nagent-2\t1\t1\t0\t0\t-\tno\n")
+attempt(4, 1, "fail:gate", "x = 9\n", cost=plan + "agent-1\t40\t5\t0\t0\t0.04\tyes\n")
+cands = [b.attempt(d, k) for k in range(1, 5)]
+check("attempt: lines added plus removed", [x["lines"] for x in cands], [3, 2, 2, None])
+check("attempt: whitespace alone is the same change (patch-id)", cands[1]["patch"] == cands[2]["patch"], True)
+check("attempt: guard warnings counted", [x["warnings"] for x in cands], [0, 1, 0, 0])
+check("attempt: a failed run is out", [x["ok"] for x in cands], [True, True, True, False])
+check("attempt: its own tokens, not the plan's", [x["tokens"] for x in cands], [15, 25, 37, 45])
+check("pick: 2 and 3 agree; 3 has no guard warning", b.pick(cands), 3)
+rows = b.merged_sessions(d, 4)
+check("spend: the plan once, then each attempt's sessions marked",
+      [r["step"] for r in rows], ["saved:plan", "a1:agent-1", "a2:agent-1", "a3:agent-1", "a3:agent-2", "a4:agent-1"])
+check("main prints the pick", subprocess.run(["python3", os.path.join(os.path.dirname(spec.origin), "bestof.py"), d, "4"],
+                                             capture_output=True, text=True).stdout, "3\n")
+tsv = open(os.path.join(d, "bestof.tsv")).read().splitlines()
+check("bestof.tsv: a row per attempt, one picked", (len(tsv), sum(r.endswith("\tyes") for r in tsv)), (5, 1))
+check("bestof.tsv: a failed attempt's row", tsv[4].split("\t")[:7], ["4", "1", "fail:gate", "-", "0", "0", "-"])
+check("cost.sessions: header and six rows", len(open(os.path.join(d, "cost.sessions")).read().splitlines()), 7)
+
+print(f"\n{fails} failed")
+raise SystemExit(1 if fails else 0)

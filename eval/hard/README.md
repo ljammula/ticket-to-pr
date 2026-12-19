@@ -44,3 +44,27 @@ eval/hard/run.sh compare --a factory-mem --b factory-noise
 ```
 
 Each factory run's `result.tsv` says `memory`, `lessons_shown`, `lessons_retired` and `lessons_written`.
+
+## Best of N arm (TP_BEST_OF, `local/lib/bestof.sh`)
+
+`factory-best` runs the factory with `TP_BEST_OF=${EVAL_BEST_OF:-3}`: three attempts at once, and the one the
+runner's own checks pick (gate, red on base, agreement, guard warnings, size) is scored on the hidden tests, as
+`factory` is. The run folder holds every attempt; `bestof.tsv` says which passed the gate and which was picked. A
+trial where the pick fails the hidden tests but another passing attempt would not reads as a selection miss, not a
+generation miss once the other passing attempts are scored too (`eval/score.sh <task> <run>/attempt-<k> factory-best-k#<n>`;
+each attempt folder is a run folder). Its spend covers every attempt (`compare.py` prints attempts and tokens per
+attempt).
+
+**Dec 19 run** (best of 2, 2 trials, Opus 5.5 subagents through `--agent external`, a sandbox image with the same
+pinned tools from other sources): the pick passed the hidden tests in 8 of 10 runs (h3, kong, validator and
+starlette 2 of 2, click 0 of 2). Of the 20 attempts, 15 passed on their own; a passing attempt existed in 9 of 10
+runs, so the pick lost one (click, trial 1: it took the attempt with fewer guard warnings, which failed). All 10 runs
+ended DONE, where 2 single attempts would not have (one stopped as needs-human, one gate not judged). No two
+attempts made the same change, so votes never decided. 4.49M agent tokens, 2.0 times a single-attempt run;
+median 10.3 minutes a ticket. Details are in the design Doc.
+
+```bash
+for n in 1 2 3; do for id in $(cd eval/hard/tasks && ls | sed 's/.json$//'); do
+  eval/hard/run.sh factory-best "$id" "$n"; done; done
+eval/hard/run.sh compare --a factory-best --b factory
+```
