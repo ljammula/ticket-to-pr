@@ -503,10 +503,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
 
   # 1. fresh clone at the default branch
   local origin default gitd kit kroot in_repo="" rel
-  ticket_clone || return $?
-  # Its size (easy, medium, hard): the gate's retries, the review and its fix rounds (local/lib/config.sh).
+  # Its size (easy, medium, hard): the gate's retries, the review and its fix rounds (local/lib/config.sh),
+  # set by ticket_clone's last step (ticket_sizing).
   local size GATE_RETRIES REVIEW_ON REVIEW_FIX CONFIG_ERR=""
-  ticket_sizing || return 1
+  ticket_clone || return $?
 
   local EGRESS_ENV=() svc_on=0 svc_n=0 sroot="" cnet gp
   # Local dependencies from the default branch's compose file (never the agent's copy), checked and
@@ -723,6 +723,7 @@ ticket_clone() {
   tid="$(field id "$ticket" | tr -cd '[:alnum:]-')"; tid="${tid:-$(basename "$ticket" .md | tr -cd '[:alnum:]-')}"; tid="${tid:-ticket}"
   title="$(field title "$ticket")"; title="${title:-$(basename "$ticket" .md)}"
   branch="ticket/$slug-$agent-$stamp"
+  ticket_sizing
 }
 
 # clone_kit: the kit for the clone (work_ticket's locals kit and kroot); status 1, and why, when it is incomplete.

@@ -592,6 +592,9 @@ each layer the size's own key wins):
 Each ticket prints its size and these values with their source, such as `review fix rounds: 2 (default for hard)`.
 A new setting by size is one line in `CONFIG` (local/lib/config.sh) with its defaults per size.
 
+With best of N (`TP_BEST_OF`), each attempt is reviewed on its own, with its own fix rounds, so the review's cost
+grows with N; an attempt the review stops is one the picker cannot ship.
+
 It is a second reader, not a gate: a planted instruction aimed at it can still mislead it. The guard's refusals
 and the person reading the draft PR stay the checks that hold.
 
