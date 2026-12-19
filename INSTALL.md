@@ -231,11 +231,35 @@ their own terminal with `gh secret set NAME -R <owner>/<repo>`:
 | Secret | When | Value |
 |---|---|---|
 | `CLAUDE_CODE_OAUTH_TOKEN` | always | from `claude setup-token` |
-| `TICKET_BOT_TOKEN` | always | a token that can push and open PRs on this repo |
+| `TICKET_APP_PRIVATE_KEY` | always | the publishing app's private key: `gh secret set TICKET_APP_PRIVATE_KEY -R <owner>/<repo> < key.pem` (steps below) |
+| `TICKET_BOT_TOKEN` | only with no app | the old way: a long-lived token that can push and open PRs on this repo. Used only when the app is not set; delete it once the app works |
 | `CODEX_AUTH_JSON` or `OPENAI_API_KEY` | Codex | `gh secret set CODEX_AUTH_JSON -R <owner>/<repo> < ~/.codex/auth.json`; again after `codex login` refreshes |
 | `COPILOT_GITHUB_TOKEN` | Copilot | fine-grained, only **Copilot Requests**, repository access "Public repositories" (steps: top of `local/agents/copilot.sh`). The GitHub App sign-in is for the local runner only: its tokens last 8 hours |
 
 Require the checks `gate` and `secret-scan` in branch protection (step 7).
+
+**The publishing app.** The `publish` job opens the PR with a token it mints for each run from a GitHub App: it
+reaches this repo alone, holds only the permissions below, lives at most an hour and is revoked when the job
+ends. Nothing long-lived that can push sits in the repo's secrets but the app's key, which the job only hands
+to `actions/create-github-app-token`. A person sets it up once:
+
+1. Create the app: github.com/settings/apps/new (for an org: github.com/organizations/<org>/settings/apps/new).
+   Name it anything unique (e.g. `<owner>-ticket-bot`); homepage: the repo's URL; under Webhook, untick
+   **Active**; "Where can this GitHub App be installed?": **Only on this account**.
+2. Repository permissions, nothing else: **Contents** read and write (push the ticket branch), **Pull requests**
+   read and write (open the PR), **Commit statuses** read and write (the `ticket-gate` status). **Metadata**
+   read-only comes with them. No organization or account permissions.
+3. Create it, copy its **Client ID** (starts with `Iv`), then **Generate a private key** (a `.pem` downloads).
+4. **Install App** on your account, **Only select repositories**: the repos that run tickets.
+5. In your own terminal, for each such repo:
+   `gh variable set TICKET_APP_CLIENT_ID -R <owner>/<repo> -b <client id>` and
+   `gh secret set TICKET_APP_PRIVATE_KEY -R <owner>/<repo> < key.pem`. Then delete the `.pem`; the app can
+   make a new key at any time.
+6. Run a ticket. Its PR now comes from `<app name>[bot]`; then `gh secret delete TICKET_BOT_TOKEN -R <owner>/<repo>`
+   and revoke that token.
+
+With only one of the variable and the key set, publishing stops and names the missing part. With neither, it
+falls back to `TICKET_BOT_TOKEN` with a warning, and stops when that is missing too.
 
 ## 7. Open the PR and protect main (committed kit)
 

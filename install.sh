@@ -701,7 +701,8 @@ Next, in this order:
   3. GitHub: turn Actions on; install the Claude GitHub App (https://github.com/apps/claude).
   4. Secrets (gh secret set NAME -R owner/repo, in your own terminal):
        CLAUDE_CODE_OAUTH_TOKEN  from `claude setup-token`
-       TICKET_BOT_TOKEN         a token that can push and open PRs on this repo
+       TICKET_APP_PRIVATE_KEY   the publishing app's key, and the variable TICKET_APP_CLIENT_ID
+                                (gh variable set): a GitHub App that mints a token per run (INSTALL.md step 6)
        CODEX_AUTH_JSON or OPENAI_API_KEY, only to run tickets with Codex
        COPILOT_GITHUB_TOKEN     only for Copilot: fine-grained, Copilot Requests only
   5. Branch protection on main: require a PR and the checks gate and secret-scan.

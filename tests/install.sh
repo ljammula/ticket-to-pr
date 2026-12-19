@@ -233,6 +233,34 @@ for a in Claude Codex Copilot; do
   check "Actions lock: the $a step runs the agent as tp-agent" "$(grep -qE '^ +tp-as-agent (claude|bash|copilot) ' <<<"$step" && echo yes)" yes
 done
 
+# --- the publish job's token: a GitHub App's, for this repo alone ----------------------------------
+# The "Choose the token" step, run as Actions runs it, for each way the repo may be set up.
+WF_AUTH="$(awk '/^      - name: Choose the token$/ { on = 1; next }
+                on && /^        run: \|$/ { r = 1; next } r && /^          / { print substr($0, 11); next } r && !/^$/ { exit }' "$WF")"
+# authcase <name> <want status> <want output> <client id> <has key> <has token>
+authcase() {
+  local o; o="$(mktemp "$TMP/auth.XXXXXX")"
+  out="$(GITHUB_OUTPUT="$o" APP_CLIENT_ID="$4" HAS_APP_KEY="$5" HAS_BOT_TOKEN="$6" bash -eo pipefail -c "$WF_AUTH" 2>&1)"; st=$?
+  check "publish token: $1" "$st|$(cat "$o")" "$2|$3"
+}
+authcase "the app, when both its parts are set"        0 via=app   Iv23x true  true
+authcase "the app alone, no fallback token"            0 via=app   Iv23x true  false
+authcase "TICKET_BOT_TOKEN when no app is set"         0 via=token ''    false true
+has      "  and a warning names the app to set up" "$out" "::warning::publishing with TICKET_BOT_TOKEN"
+authcase "half an app (no key) fails, token or not"    1 ''        Iv23x false true
+has      "  and says which parts to set" "$out" "TICKET_APP_CLIENT_ID and the secret TICKET_APP_PRIVATE_KEY"
+authcase "half an app (no client id) fails"            1 ''        ''    true  true
+authcase "nothing set fails"                           1 ''        ''    false false
+has      "  and says so" "$out" "no token to open the PR with"
+# The minted token reaches this repo alone, with only what publishing needs, and is revoked after.
+WF_MINT="$(awk '/^      - name: Mint a token for this repo alone$/ { on = 1; next } on && /^      - / { exit } on' "$WF")"
+check "publish token: the app's permissions" "$(grep -oE 'permission-[a-z-]+: [a-z]+' <<<"$WF_MINT" | paste -sd' ' -)" \
+  "permission-contents: write permission-pull-requests: write permission-statuses: write"
+# shellcheck disable=SC2016  # the step's own text
+has   "publish token: one repository, the caller's" "$WF_MINT" 'repositories: ${{ github.event.repository.name }}'
+hasnt "publish token: no owner (it would widen the token)" "$WF_MINT" "owner:"
+hasnt "publish token: revoked when the job ends" "$WF_MINT" "skip-token-revoke"
+
 # --- Makefile lookup: make's file order, and included files ----------------------------------------
 d="$(repo gnu 'build:\n\ttrue\n' go.mod)"; printf 'check:\n\ttrue\ntest:\n\ttrue\n' > "$d/GNUmakefile"
 install "$d" >/dev/null
