@@ -40,6 +40,7 @@ CONFIG=(
   "TP_REVIEW|on|review||easy=on medium=on hard=on"
   "TP_REVIEW_FIX|1|review fix rounds||easy=0 medium=1 hard=2"
   "TP_GATE_RETRIES|1|gate retries||easy=1 medium=1 hard=1"
+  "TP_REPRO|off|reproduce first||easy=off medium=off hard=off"
   "TP_AGENT_TIMEOUT|3600|agent timeout|"
   "TP_GATE_TIMEOUT|1800|gate timeout|"
   "TP_RED_ON_BASE|warn|red on base|"
@@ -187,6 +188,8 @@ config_sized_set() {
     TP_REVIEW\|on|TP_REVIEW\|off) REVIEW_ON="$2" ;;
     TP_REVIEW_FIX\|[0-3]) REVIEW_FIX="$2" ;;
     TP_GATE_RETRIES\|[0-2]) GATE_RETRIES="$2" ;;
+    TP_REPRO\|on|TP_REPRO\|off) REPRO_ON="$2" ;;
+    TP_REPRO\|*) CONFIG_ERR="TP_REPRO takes on or off, not '$2'"; return 1 ;;
     TP_REVIEW\|*) CONFIG_ERR="TP_REVIEW takes on or off, not '$2'"; return 1 ;;
     TP_REVIEW_FIX\|*) CONFIG_ERR="TP_REVIEW_FIX takes 0 to 3 rounds, not '$2'"; return 1 ;;
     *) CONFIG_ERR="TP_GATE_RETRIES takes 0 to 2, not '$2'"; return 1 ;;

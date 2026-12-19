@@ -192,7 +192,7 @@ review block: high (default)
 
 The files take `TP_AGENT`, `TP_MODEL`, the `TP_REVIEW_*` settings, `TP_AGENT_TIMEOUT`, `TP_GATE_TIMEOUT`,
 `TP_RED_ON_BASE`, `TP_MEMORY`, and those that depend on the ticket's size (`TP_GATE_RETRIES`, `TP_REVIEW`,
-`TP_REVIEW_FIX`, each also as `<KEY>_EASY`, `_MEDIUM`, `_HARD`; see [Cross-model review](#cross-model-review)), each a plain word
+`TP_REVIEW_FIX`, `TP_REPRO`, each also as `<KEY>_EASY`, `_MEDIUM`, `_HARD`; see [Cross-model review](#cross-model-review)), each a plain word
 (letters, digits, `. _ : / -`); anything else stops the run, naming the line. What loosens the box (`TP_EGRESS`,
 `TP_UPSTREAM_PROXY`, the caches, `TP_PR_READY`, `TP_IMAGE`, `TP_CA_DIR`, `TP_HOME`) stays a shell setting on your
 machine: a committed file must not switch off the lock for everyone who runs the repo. Never put a secret in
@@ -583,7 +583,7 @@ How many rounds depends on the ticket's size (`TP_REVIEW_FIX`). Each is a `revie
 `fix` in `eval/compare.py --runs`), `result.tsv` gets `review_fix_rounds`, and the PR says that a round ran.
 
 **By the ticket's size.** A ticket's `size:` line (`easy`, `medium` or `hard`; `medium` when it has none) picks
-three settings, each of which a file or your shell may set for every size or for one (`TP_REVIEW_FIX_HARD=3`; in
+four settings, each of which a file or your shell may set for every size or for one (`TP_REVIEW_FIX_HARD=3`; in
 each layer the size's own key wins):
 
 | Setting | easy | medium | hard |
@@ -591,6 +591,7 @@ each layer the size's own key wins):
 | `TP_GATE_RETRIES`: more attempts after a failed guard or gate (0 to 2) | 1 | 1 | 1 |
 | `TP_REVIEW`: the review runs, when `TP_REVIEW_AGENT` is set (`on`, `off`) | on | on | on |
 | `TP_REVIEW_FIX`: fix rounds after a blocking review (0 to 3) | 0 | 1 | 2 |
+| `TP_REPRO`: tests from the ticket before the build ([Reproduce first](#reproduce-first); `on`, `off`) | off | off | off |
 
 Each ticket prints its size and these values with their source, such as `review fix rounds: 2 (default for hard)`.
 A new setting by size is one line in `CONFIG` (local/lib/config.sh) with its defaults per size.
@@ -600,6 +601,38 @@ grows with N; an attempt the review stops is one the picker cannot ship.
 
 It is a second reader, not a gate: a planted instruction aimed at it can still mislead it. The guard's refusals
 and the person reading the draft PR stay the checks that hold.
+
+### Reproduce first
+
+`TP_REPRO_HARD=on` (or `TP_REPRO=on` for every size; off by default) adds one session before the build: it reads
+the ticket alone and writes tests for its acceptance criteria and examples, in **new test files only**, while the
+code is still the base. That is the builder/verifier pattern: the tests are the ticket's answer key, written
+apart from the code and before it exists, so they are not shaped by the code they check, as tests the builder
+writes for its own change can be. Then:
+
+1. the guard checks the new tests, and the runner that the session only added test files (no `conftest.py` or
+   `__init__.py`, which would change how every other test runs);
+2. red on base runs them on the base commit: they must fail, as `red`, or as `unknown` only when the log shows
+   names the ticket adds missing (a module, function or attribute);
+3. the building agent gets them, with the session's list of which criterion each test checks (`.ticket-repro.md`),
+   and must make them pass. It may change them only where the repo's linters or type checks require it (the gate
+   lints its copy). If one contradicts the ticket, the agent says so in `.ticket-needs-human.md`;
+4. after the gate passes, the runner runs the key **as it was written** on the change (a fresh checkout, the
+   session's files put back over the builder's copies, the repo's test command, a box of its own). A failure there
+   is a failed gate: the agent gets its retry with that log. So a builder that weakens a test of the key only
+   weakens its own copy;
+5. red on base and the review run as before, on the whole change with the builder's copy of the key in it.
+
+Tests that pass on the base, a failure red on base cannot explain, a session that writes none, or one that changes
+anything but new test files: its work is dropped and the build goes on without it. What the session found the
+ticket leaves open (`.ticket-repro-gaps.md`, and its doubts if it stopped), kept or not, goes to the building
+agent, which settles each from the ticket's own words and says how, or stops for a person (`NEEDS HUMAN`) where
+that would be a guess; the PR lists them too. A builder that changes nothing but has the key is `NO CHANGE`.
+`result.tsv` gets `repro` (red on base's word, or why it was dropped), `repro_files` and `repro_check` (`pass`,
+`fail`, or why the key was not run); the session is its own
+`repro` row in `cost.tsv` (step `repro` in `eval/compare.py --runs`). It costs one more agent session a ticket.
+With a plan, the session sees the plan too, and the plan is never part of the key. With best of N, each attempt
+writes its own key.
 
 ### Private Go modules
 
@@ -634,6 +667,7 @@ Environment variables, all optional:
 | `TP_REVIEW_BLOCK` | `high` | `off`: findings only go in the PR; `strict`: a review that did not finish stops the ticket too |
 | `TP_REVIEW_TIMEOUT` | `900` | seconds for the review |
 | `TP_REVIEW_FIX` | by size: 0, 1, 2 | fix rounds after a blocking review; per size too (`TP_REVIEW_FIX_HARD`), as are `TP_REVIEW` (`on`) and `TP_GATE_RETRIES` (1) |
+| `TP_REPRO` | `off` | `on`: tests from the ticket before the build ([Reproduce first](#reproduce-first)); per size too (`TP_REPRO_HARD=on`) |
 | `TP_REVIEW_FENCE` | `file` | what a fix round may change: `file`, `lines` (within `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
 | `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
 | `TP_BASE_GATE` | `on` | `off`: skip the base gate, as `--no-base-gate` does (for a red default branch; see Base gate above) |

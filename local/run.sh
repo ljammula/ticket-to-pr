@@ -91,6 +91,8 @@ set -euo pipefail
 . "$HERE/lib/memory.sh"
 # shellcheck source=local/lib/bestof.sh
 . "$HERE/lib/bestof.sh"
+# shellcheck source=local/lib/repro.sh
+. "$HERE/lib/repro.sh"
 BOX_CACHE=""   # each box's cache is named where it runs: a ticket's agent its own (agent_cache), the gate its own
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stopped the first attempt]
@@ -505,7 +507,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local origin default gitd kit kroot in_repo="" rel
   # Its size (easy, medium, hard): the gate's retries, the review and its fix rounds (local/lib/config.sh),
   # set by ticket_clone's last step (ticket_sizing).
-  local size GATE_RETRIES REVIEW_ON REVIEW_FIX CONFIG_ERR=""
+  local size GATE_RETRIES REVIEW_ON REVIEW_FIX REPRO_ON CONFIG_ERR=""
   ticket_clone || return $?
 
   local EGRESS_ENV=() svc_on=0 svc_n=0 sroot="" cnet gp
@@ -657,6 +659,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local attempt gate_ok=0 why="" tree="" infra="" gl retry="" first="" glogs=""
   local TP_GUARD_SHOW; export TP_GUARD_SHOW   # guard.sh lists there the changed files a reviewer should read
   local mem=""; mem_start
+  local REPRO_STATE="" REPRO_CHECK=""   # reproduce first (local/lib/repro.sh, TP_REPRO; off by default), ticket_build's first step
   ticket_build || return 1
   [ -n "$first" ] || first="$([ "$gate_ok" = 1 ] && echo pass || echo "$why")"
   [ -z "$mem" ] || mem_settle "$mem" "$gate_ok" "$attempt" || true
@@ -923,6 +926,7 @@ plan_new() {
 
 # ticket_build: work_ticket's steps 3-5, the build, guard and gate, with one retry.
 ticket_build() {
+  ticket_repro || return 1   # the answer key first, when TP_REPRO is on for the ticket's size
   # The first attempt, and as many more as the ticket's size allows (GATE_RETRIES, config_size).
   for attempt in $(seq 1 $(( ${GATE_RETRIES:-1} + 1 ))); do
     local prompt
@@ -930,7 +934,7 @@ ticket_build() {
     [ -z "$retry" ] || { clear_path "$work" .ticket-gate.log; tail -150 "$retry" > "$work/.ticket-gate.log"; }
     prompt="$(agent_prompt "$rel" "${retry:+$why}")"
     [ -z "$pdir" ] || prompt="$prompt$(build_with_plan "$pdir")"
-    prompt="$prompt$(mem_prompt)"
+    prompt="$prompt$(mem_prompt)$(repro_build_prompt)"
     session "agent-$attempt" "$prompt" || return 1
     attempt_check && break
     notes_safe "$work"   # the box ran the agent's code: a note file left as a link goes before any write
@@ -946,6 +950,7 @@ notes_back() {
   [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
   [ ! -f "$run/summary.md" ] || { clear_path "$work" .ticket-summary.md; cp "$run/summary.md" "$work/.ticket-summary.md"; }
   mv "$run/.feedback.tmp" "$work/.ticket-plan-feedback.md" 2>/dev/null || true
+  repro_back
 }
 
 # attempt_check: after an agent session, its notes out of the work folder, then its own stop, no
@@ -954,7 +959,7 @@ notes_back() {
 # refusal or a failed gate, retry naming the log), else 0.
 attempt_check() {
   local refused=""
-  rm -f "$work/.ticket-gate.log" "$work/.ticket-plan-files" "$work/.ticket-lessons.md" "$work/.ticket-review-findings.md"
+  rm -f "$work/.ticket-gate.log" "$work/.ticket-plan-files" "$work/.ticket-lessons.md" "$work/.ticket-review-findings.md" "$work/.ticket-repro.md" "$work/.ticket-repro-gaps.md"
   take .ticket-summary.md "$run/summary.md"
   mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
   [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
@@ -966,7 +971,7 @@ attempt_check() {
   # An editor that rewrites a file through a temp file drops its executable bit: put it back first.
   keep_exec "$work" "$base"
   # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
-  if no_change "$work" "$base" "$pdir"; then why="no-change"; return 0; fi
+  if no_change "$work" "$base" "$pdir" || repro_alone "$work" "$base"; then why="no-change"; return 0; fi
   # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
   guard "$work" "$base" "$pdir" > "$run/guard-$attempt.log" 2>&1 || refused=1
   if [ -z "$refused" ]; then
@@ -990,6 +995,7 @@ attempt_check() {
     return 0
   fi
   gate_attempt
+  repro_verify   # the answer key as written, on the change (local/lib/repro.sh, TP_REPRO)
   [ "$why" != gate ]
 }
 
@@ -1100,7 +1106,7 @@ ticket_result() {
   # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
   spend="$(spend_text "$run/cost.tsv")"
   spend_rows "$run/cost.tsv" >> "$run/result.tsv"
-  { review_rows; printf 'size\t%s\ngate_retries\t%s\n' "${size:-medium}" "${GATE_RETRIES:-1}"; } >> "$run/result.tsv"
+  { review_rows; repro_rows; printf 'size\t%s\ngate_retries\t%s\n' "${size:-medium}" "${GATE_RETRIES:-1}"; } >> "$run/result.tsv"
   # Memory (TP_MEMORY): its mode and how many lessons this run showed, retired and wrote.
   [ -z "$mem" ] || printf 'memory\t%s\nlessons_shown\t%s\nlessons_retired\t%s\nlessons_written\t%s\n' \
     "$(mem_mode)" "$(echo "$MEM_SHOWN" | wc -w | tr -d ' ')" "$MEM_RETIRED" "$MEM_WRITTEN" >> "$run/result.tsv"
@@ -1235,6 +1241,10 @@ ticket_body() {
   else net_line=" Network: allowlist only ($reach)."; fi
   # The cross-model review's line (local/lib/review.sh): its findings or that it did not finish.
   gw="$(review_warn)"
+  [ -z "$gw" ] || warn="${warn:+$warn
+}$gw"
+  # Reproduce first (local/lib/repro.sh): the answer key's line, and what its session found open.
+  gw="$(repro_note)"
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
   # The diffs of the files the guard named for a reviewer to read (test data, golden files, test setup).
