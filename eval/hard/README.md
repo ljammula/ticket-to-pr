@@ -44,3 +44,19 @@ eval/hard/run.sh compare --a factory-mem --b factory-noise
 ```
 
 Each factory run's `result.tsv` says `memory`, `lessons_shown`, `lessons_retired` and `lessons_written`.
+
+## Best of N arm (TP_BEST_OF, `local/lib/bestof.sh`)
+
+`factory-best` runs the factory with `TP_BEST_OF=${EVAL_BEST_OF:-3}`: three attempts at once, and the one the
+runner's own checks pick (gate, red on base, agreement, guard warnings, size) is scored on the hidden tests, as
+`factory` is. The run folder holds every attempt; `bestof.tsv` says which passed the gate and which was picked. A
+trial where the pick fails the hidden tests but another passing attempt would not reads as a selection miss, not a
+generation miss once the other passing attempts are scored too (`eval/score.sh <task> <run>/attempt-<k> factory-best-k#<n>`;
+each attempt folder is a run folder). Its spend covers every attempt (`compare.py` prints attempts and tokens per
+attempt).
+
+```bash
+for n in 1 2 3; do for id in $(cd eval/hard/tasks && ls | sed 's/.json$//'); do
+  eval/hard/run.sh factory-best "$id" "$n"; done; done
+eval/hard/run.sh compare --a factory-best --b factory
+```

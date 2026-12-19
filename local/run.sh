@@ -18,6 +18,8 @@
 #   ticket-to-pr clean [--older-than 14d]  remove run folders (logs, clones) older than that
 #   options: --agent <name> --model <model> --no-pr --rebuild
 #            --no-base-gate (or TP_BASE_GATE=off): skip the base gate below, for a red default branch
+#            TP_BEST_OF=N (2 to 5; 1, the default, is off): build each ticket N times at once and ship
+#            the attempt the gate and tests pick (best_of_ticket below)
 #   defaults: TP_AGENT (else claude) and TP_MODEL, e.g. in your shell profile
 #
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
@@ -79,6 +81,8 @@ set -euo pipefail
 . "$HERE/lib/spend.sh"
 # shellcheck source=local/lib/memory.sh
 . "$HERE/lib/memory.sh"
+# shellcheck source=local/lib/bestof.sh
+. "$HERE/lib/bestof.sh"
 BOX_CACHE=""   # each box's cache is named where it runs: a ticket's agent its own (agent_cache), the gate its own
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stopped the first attempt]
@@ -281,6 +285,7 @@ on_signal() {
   trap - INT TERM HUP
   exec 2>&9   # the terminal's stderr (main kept it): the signal may land inside a box's log redirect
   say "interrupted: taking down the run's containers, network and volumes"
+  bo_stop
   run_cleanup
   # A ticket's work folder, as the box left it: no nested .git stays for your git to meet there.
   [ -z "$CUR_RUN" ] || [ ! -d "$CUR_RUN/git" ] || [ ! -d "$CUR_RUN/work" ] || git_home "$CUR_RUN/work" "$CUR_RUN/git" || rm_tree "$CUR_RUN/work"
@@ -466,14 +471,17 @@ resolve_base() {
   echo "$default $sha"
 }
 
+ticket_slug() { basename "$1" .md | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | sed 's/-*$//'; }
+
 work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when a plan is left waiting
   local agent="$1" repo="$2" ticket="$3" open_pr="$4"
   local agent_label="$agent${TP_MODEL:+ · model: $TP_MODEL}"
   local pr_draft=(--draft); [ "${TP_PR_READY:-0}" != 1 ] || pr_draft=()   # PRs open as drafts (pr_draft_note)
   local slug stamp run work home base branch tid title url net="bridge" proj="" status=0 GATE_CACHE
-  slug="$(basename "$ticket" .md | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | sed 's/-*$//')"
+  slug="$(ticket_slug "$ticket")"
   stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"
-  run="$TP_HOME/runs/$stamp-$slug"; work="$run/work"; home="$run/home"
+  # TP_ATTEMPT_DIR: one attempt of best of N, run by best_of_ticket, in that folder of its run.
+  run="${TP_ATTEMPT_DIR:-$TP_HOME/runs/$stamp-$slug}"; work="$run/work"; home="$run/home"
   mkdir -p "$home"; chmod 700 "$run"
   git_safe
   # The gate's seed volume: the private Go modules, nothing more; each gate run gets a fresh copy.
@@ -777,7 +785,7 @@ plan_from_pr() {
     # A plan that changes a protected path is never built, approved or not: a person makes that change.
     risky="$(plan_protected "$work/$pdir/$PLAN_LIST")"; rm -f "$work/$pdir/$PLAN_LIST"
     if [ -n "$risky" ]; then end_run; say "$(plan_protected_stop "$tid" "$risky" "$purl")"; return 1; fi
-    spend_seed "$saved/cost.tsv" "$run"; ledger="$saved"   # what planning (and earlier builds) cost, so the ticket's spend covers it
+    spend_seed "$saved/cost.tsv" "$run"; bo_own || ledger="$saved"   # what planning (and earlier builds) cost, so the ticket's spend covers it
     say "plan approved on $purl: building it"
   elif [ ! -s "$work/.ticket-plan-feedback.md" ]; then
     rm -f "$work/.ticket-plan-feedback.md"; end_run
@@ -825,7 +833,7 @@ plan_from_saved() {
     [ ! -s "$saved/feedback.md" ] || cp "$saved/feedback.md" "$work/.ticket-plan-feedback.md"
     risky="$(plan_protected "$saved/plan-files")"
     if [ -n "$risky" ]; then end_run; say "$(plan_protected_stop "$tid" "$risky" "$saved")"; return 1; fi
-    spend_seed "$saved/cost.tsv" "$run"; ledger="$saved"   # what planning (and earlier builds) cost, so the ticket's spend covers it
+    spend_seed "$saved/cost.tsv" "$run"; bo_own || ledger="$saved"   # what planning (and earlier builds) cost, so the ticket's spend covers it
     reviewed=1; say "building the plan you approved in $saved"
   elif [ "$PLAN_TO_PR" = 1 ]; then
     end_run
@@ -875,6 +883,7 @@ plan_new() {
 }the plan's file list has $odd line(s) that are not plain repository paths"
   fi
   [ "$(plan_mode "$ticket")" != review ] || risky="${risky:-every plan waits for your review unless the ticket says plan: auto}"
+  [ "${PLAN_WAIT:-0}" != 1 ] || risky="${risky:-best of N (TP_BEST_OF) builds only a plan you approved: --approve builds it N times}"
   if [ "$PLAN_TO_PR" = 1 ]; then
     end_run
     open_plan_pr; return
@@ -1078,7 +1087,7 @@ ticket_publish() {
   ticket_body
   if leak_stop "$run/body.md"; then return 1; fi
   if [ "$open_pr" != 1 ]; then
-    [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "commit in $work (--no-pr)" "$run/cost.tsv"
+    [ -z "$pdir" ] || bo_own || plan_built "$work" "$pdir" "$saved" "commit in $work (--no-pr)" "$run/cost.tsv"
     say "DONE $tid in ${mins} min (no PR: --no-pr). Commit in $work, body $run/body.md"
     return 0
   fi
@@ -1131,6 +1140,7 @@ ticket_body() {
   # reviewer should look at (weakened assertions, test settings, lockfiles; local/lib/guard.sh).
   warn="$( [ -z "$red" ] && [ "$RED_ON_BASE" != off ] || red_note "$red" "$ttype")"
   gw="$(guard_warnings "$work" "$base" "$tree" | defuse)"   # it names the change's files
+  printf '%s\n' "$gw" | awk 'NF' > "$run/guard-warnings"   # how many, for best of N (local/lib/bestof.py)
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
   # What the stack gate skipped or downgraded (its TP-NOTE: lines), as inline code (local/lib/prbody.sh).
@@ -1437,6 +1447,7 @@ main_checks() {
   case "$GATE_CACHE_MODE" in run|shared) ;; *) die "TP_GATE_CACHE is run (the default) or shared, not '$GATE_CACHE_MODE'" ;; esac
   case "$AGENT_CACHE_MODE" in run|shared) ;; *) die "TP_AGENT_CACHE is run (the default) or shared, not '$AGENT_CACHE_MODE'" ;; esac
   case "$BASE_GATE" in on|off) ;; *) die "TP_BASE_GATE is on (the default) or off, not '$BASE_GATE'" ;; esac
+  bo_check
 }
 
 # main_clean "$@": ticket-to-pr clean.
@@ -1483,7 +1494,9 @@ run_tickets() {
     say "TP-NOTE: $BASE_NOTE"
   else base_gate "$repo" || exit 1; fi
   for t in "$@"; do
-    rc=0; work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
+    rc=0
+    if [ "$BEST_OF" -gt 1 ]; then best_of_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
+    else work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?; fi
     CUR_STAMP=""
     case "$rc" in 0) ;; 2) waiting=$((waiting + 1)) ;; *) failed=$((failed + 1)) ;; esac
   done

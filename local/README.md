@@ -244,6 +244,37 @@ ticket's outcome under testing or verification, the rest in a `## ticket-to-pr` 
 body is the runner's own layout. Complexity is not measured here (its tools are fetched when it runs, and the
 box has no network then); the Actions workflow measures it.
 
+### Best of N
+
+`TP_BEST_OF=3 ticket-to-pr T-001` builds the ticket 3 times at once and pushes only the attempt the runner's own
+checks pick (`local/lib/bestof.sh`, `local/lib/bestof.py`). Off by default (`1`); 2 to 5. Each attempt is a whole
+run of its own (a fresh clone, the agent's box, the guard, the gate with its one retry, red on base, its own
+caches and network), so attempts never share files, and the pick is made only from what the runner checked, never
+from the hidden tests of an eval or a model's opinion:
+
+1. it ran to `DONE`: the gate passed, red on base did not block it, it committed;
+2. red on base passed, before one that warned;
+3. more attempts made the same change (`git patch-id --stable`, so whitespace alone is no difference): agreement
+   between independent attempts, the vote [Agentless](https://arxiv.org/abs/2407.01489) uses;
+4. fewer guard warnings (fewer files a reviewer has to read closely);
+5. the smaller change (lines added plus removed);
+6. the lower attempt number.
+
+The run folder holds every attempt (`attempt-<k>/`, with `attempt-<k>.log`), `bestof.tsv` (a row per attempt:
+exit, result, votes, guard warnings, lines, tokens, dollars, the pick) and a `cost.tsv` with every attempt's
+sessions (`a2:agent-1`, ...) and a reviewed plan's once; `result.tsv` is the pick's, with the whole run's time and
+spend. The PR is the pick's and says it was one of N, with the spend of every attempt. With none passing, the run
+is `NOT DONE` and nothing is pushed.
+
+- **Plans:** a new plan is made once and always waits for your review (even with `plan: auto`); `--approve` then
+  builds it N times. A plan PR (`--plan-pr`) builds once, as without best of N. `plan: skip` builds N times at once.
+- **Cost:** about N times the tokens of one run, and the time of the slowest attempt.
+- **Memory:** N boxes run at once in the VM, each up to `TP_BOX_MEMORY` (3 GB by default). Give the VM room
+  (`colima stop ticket-to-pr; colima start ticket-to-pr --memory 10` for 3), or an attempt's gate can be killed for
+  memory, which ends that attempt as not judged.
+- Shared caches (`TP_AGENT_CACHE=shared`, `TP_GATE_CACHE=shared`) are shared by the attempts at the same time.
+- Local only: on Actions each ticket is one agent job.
+
 ### Tests that need keys
 
 After you have reviewed a PR's diff (settings come from the default branch: committed kit only):
@@ -503,6 +534,7 @@ Environment variables, all optional:
 | `TP_GATE_CACHE` | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume per repo (`tp-gate-cache-<repo>-<hash>`) for its runs: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |
 | `TP_MEMORY` | `off` | `on`: lessons from earlier runs on the same repo. After a guard refusal or a failed gate the runner records which checks failed (a test, a lint rule, the guard's reason) in plain fields under `TP_MEMORY_DIR`; before each ticket it retires those whose file or test is gone from the base commit and shows the best five to the agent in `.ticket-lessons.md`, and the second attempt also gets what the first changed and which checks stopped it. The agent writes none of it, and the guard and gate never read it (`local/lib/memory.sh`) |
 | `TP_MEMORY_DIR` | `$TP_HOME/memory` | where the lessons live: one `lessons.jsonl` per repo |
+| `TP_BEST_OF` | `1` | `2` to `5`: build each ticket that many times at once and push the attempt the runner's checks pick (see [Best of N](#best-of-n)) |
 
 Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner restarts the VM with that plus 1 GB
 for services (about a minute), unless another run is going: then it stops and says to run again when none is,

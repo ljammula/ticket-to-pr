@@ -43,7 +43,8 @@ per run (Clopper-Pearson; 1 - 0.05^(1/n) when it caught nothing). It then splits
 spend by step over those same runs, from each run's cost.tsv (local/lib/spend.sh): plan (plan,
 plan-revise, a reviewed plan's saved: sessions), build (agent-1), retry (agent-2 on): mean tokens in,
 out, cache read and cache write per run that had the step, each step's share of all tokens, and
-mean dollars where the CLI reported them.
+mean dollars where the CLI reported them. A best of N run (TP_BEST_OF, local/lib/bestof.sh) counts
+every attempt's sessions (a<k>:agent-1 is a build), and a line after the table gives its attempts.
 """
 import argparse
 import csv
@@ -756,6 +757,29 @@ def step_spend(run_dirs, tasks=None, scored=None):
     return n, per
 
 
+def best_of_runs(run_dirs, tasks=None, scored=None):
+    """[(attempts, passed, tokens per attempt)] of the counted runs that were best of N."""
+    scored, out = scored or {}, []
+    for rid, run, r in read_runs(run_dirs):
+        t = r.get("ticket", "")
+        if (tasks is not None and t not in tasks) or (scored.get(t) and rid not in scored[t]):
+            continue
+        n = num(r.get("best_of"))
+        if not n or n < 2:
+            continue
+        per = {}
+        try:
+            with open(os.path.join(run, "cost.tsv")) as fh:
+                for row in csv.DictReader(fh, delimiter="\t"):
+                    m = re.match(r"a(\d+):", row.get("step") or "")
+                    if m:
+                        per[m.group(1)] = per.get(m.group(1), 0.0) + sum(num(row.get(c)) or 0.0 for c in STEP_COLS[:4])
+        except OSError:
+            pass
+        out.append((int(n), int(num(r.get("best_of_passed")) or 0), statistics.mean(per.values()) if per else None))
+    return out
+
+
 def report_steps(o, tasks):
     """The factory's spend split by step: mean tokens per run that had the step, and each step's
     share of all tokens. Tracked, not a limit."""
@@ -777,6 +801,12 @@ def report_steps(o, tasks):
         d = f"${statistics.mean(usd):.4f}" if usd else "-"
         print(f"  {k:<6} {len(per[k]):>4} {m[0]:>7} {m[1]:>7} {m[2]:>7} {m[3]:>7} "
               f"{tokens(statistics.mean(tok[k])):>7} {sum(tok[k]) / total:>6.0%} {d:>8}")
+    bo = best_of_runs(o.runs, names, scored)
+    if bo:
+        each = [t for _, _, t in bo if t is not None]
+        print(f"  best of N: {len(bo)} run(s), {statistics.mean(a for a, _, _ in bo):.1f} attempts and "
+              f"{statistics.mean(p for _, p, _ in bo):.1f} passed per run"
+              + (f", {tokens(statistics.mean(each))} tokens per attempt" if each else ""))
 
 
 def report_catches(o, tasks, judged):

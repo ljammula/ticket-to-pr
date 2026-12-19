@@ -118,6 +118,13 @@ has "steps: retry, an ended session not counted" "$out" "  retry     1     200  
 hasnt "steps: the total row is not a step"     "$out" "  other"
 out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" "$TMP"/tasks/t1/)"
 has "steps: only the run a score row names"    "$out" "spend by step: no counted run has a cost.tsv"
+# A best of N run (local/lib/bestof.sh): each attempt's agent-1 is a build; a line gives the attempts.
+mkdir -p "$TMP/runs/rb"; printf 'ticket\ttb\nresult\tpass\nbest_of\t3\nbest_of_passed\t2\nbest_of_pick\t1\n' > "$TMP/runs/rb/result.tsv"
+printf '%s\na1:agent-1\t100\t10\t0\t0\t-\tyes\na2:agent-1\t300\t30\t0\t0\t-\tyes\na3:agent-1\t200\t20\t0\t0\t-\tyes\na3:agent-2\t100\t10\t0\t0\t-\tyes\n' "$H" > "$TMP/runs/rb/cost.tsv"
+out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs")"
+has "steps: a best of N run's attempts are builds" "$out" "spend by step (3 factory run(s) with a cost.tsv"
+has "steps: its attempts, passes and tokens per attempt" "$out" "  best of N: 1 run(s), 3.0 attempts and 2.0 passed per run, 257 tokens per attempt"
+rm -rf "$TMP/runs/rb"
 # A task with no scored arms still gets its layers listed, before the exit.
 mkdir -p "$TMP/tasks/t9"; run r9 fail:guard 1 n/a; sed -i.o 's/^ticket\tt1/ticket\tt9/' "$TMP/runs/r9/result.tsv" && rm "$TMP/runs/r9/result.tsv.o"
 out="$(python3 "$ROOT/eval/compare.py" --runs "$TMP/runs" "$TMP/tasks/t9/")"; rc=$?

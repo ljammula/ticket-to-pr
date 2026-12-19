@@ -78,6 +78,7 @@ Steps and options: [INSTALL.md](INSTALL.md). Or hand it to your coding agent:
 | `--model <name>` | the agent's own (Actions: the **model** field) |
 | `--no-pr` | off: stop after the commit |
 | `TP_PR_READY=1` | off: open PRs ready, not draft. Only for a repo whose CI holds no secrets. |
+| `TP_BEST_OF=3` | off: build the ticket 3 times at once (2 to 5) and push the one the gate and tests pick ([Best of N](local/README.md#best-of-n)). About 3x the tokens. |
 
 Every option, setting and output: [Run tickets](local/README.md#run-tickets). Old runs: `ticket-to-pr clean`.
 
