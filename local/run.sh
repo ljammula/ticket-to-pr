@@ -659,7 +659,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local attempt gate_ok=0 why="" tree="" infra="" gl retry="" first="" glogs=""
   local TP_GUARD_SHOW; export TP_GUARD_SHOW   # guard.sh lists there the changed files a reviewer should read
   local mem=""; mem_start
-  local REPRO_STATE=""   # reproduce first (local/lib/repro.sh, TP_REPRO; off by default), ticket_build's first step
+  local REPRO_STATE="" REPRO_CHECK=""   # reproduce first (local/lib/repro.sh, TP_REPRO; off by default), ticket_build's first step
   ticket_build || return 1
   [ -n "$first" ] || first="$([ "$gate_ok" = 1 ] && echo pass || echo "$why")"
   [ -z "$mem" ] || mem_settle "$mem" "$gate_ok" "$attempt" || true
@@ -980,8 +980,6 @@ attempt_check() {
     tree="$(git -C "$work" write-tree)"   # the guarded change: exactly this is committed
     gl="$(gitlinks "$work" "$base" "$tree")"
     [ -z "$gl" ] || { refused=1; echo "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)" > "$run/guard-$attempt.log"; }
-    # The answer key (local/lib/repro.sh): the tests written from the ticket before the build, unchanged.
-    [ -n "$refused" ] || repro_kept "$work" "$tree" > "$run/guard-$attempt.log" || refused=1
   fi
   # Staged nothing when the agent's .gitattributes differ (the guard refused first); reset would read them.
   [ -n "$(attrs_changed "$work" "$base" "$pdir")" ] || git -C "$work" reset -q
@@ -997,6 +995,7 @@ attempt_check() {
     return 0
   fi
   gate_attempt
+  repro_verify   # the answer key as written, on the change (local/lib/repro.sh, TP_REPRO)
   [ "$why" != gate ]
 }
 

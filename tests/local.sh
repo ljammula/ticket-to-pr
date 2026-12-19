@@ -2402,11 +2402,7 @@ check "  nor a new file that is no test" "$(repro_only_new "$rp" "$rpb" "$(rp_tr
 run="$TMP/rprun"; mkdir -p "$run"
 kt="$(rp_tree "echo 'def test_a(): assert 0' > '$rp/tests/test_new.py'")"
 gitn -C "$rp" ls-tree -r "$kt" -- tests/test_new.py > "$run/repro-files"
-check "repro_kept: the answer key as written passes" "$(repro_kept "$rp" "$kt"; echo "rc=$?")" "rc=0"
-check "  edited, it is refused by name" "$(repro_kept "$rp" "$(rp_tree "echo 'def test_a(): pass' > '$rp/tests/test_new.py'")" | grep -o 'TP_REPRO): tests/test_new.py'; echo "rc=${PIPESTATUS[0]}")" "$(printf 'TP_REPRO): tests/test_new.py\nrc=1')"
-check "  removed, too" "$(repro_kept "$rp" "$(rp_tree "true")" >/dev/null; echo "rc=$?")" "rc=1"
-check "  other files are the builder's" "$(repro_kept "$rp" "$(rp_tree "echo 'def test_a(): assert 0' > '$rp/tests/test_new.py'" "echo 'X = 1' > '$rp/x.py'" "echo t >> '$rp/tests/test_old.py'")"; echo "rc=$?")" "rc=0"
-has   "repro_build_prompt: names the files and forbids changing them" "$(repro_build_prompt)" "tests/test_new.py. They are the ticket's answer key"
+has   "repro_build_prompt: names the files and what may change in them" "$(repro_build_prompt)" "tests/test_new.py. They are the ticket's answer key: make them pass. Change them only where the repo's linters"
 check "  nothing without an answer key" "$(rm -f "$run/repro-files"; repro_build_prompt)" ""
 check "repro_rows: nothing when it did not run" "$(REPRO_STATE=""; repro_rows)" ""
 check "config: TP_REPRO is off for every size by default" "$(config_sized TP_REPRO)" "easy=off medium=off hard=off"
@@ -2424,8 +2420,11 @@ repro_ticket() {
       case "$1" in
         tp-agent-*) if grep -q 'You write tests only' "$TMP/rp-prompts" && [ ! -f "$TMP/rp-did" ]; then : > "$TMP/rp-did"; eval "$REPRO_DO"
                     else ls -A "$2" > "$TMP/rp-saw"; eval "$BUILD_DO"; fi ;;
+        # The answer key's check (repro_verify): its test passes when the code is X = 1 and the key is as written.
+        tp-gate-*) case "$2" in */repro-tree) grep -qx 'X = 1' "$2/x.py" && grep -q 'assert 0' "$2/tests/test_t4.py" ;; esac ;;
       esac
     }
+    test_cmd() { echo true; }
     red_on_base() { if [ -f "$TMP/rp-red-done" ]; then echo red; else : > "$TMP/rp-red-done"; printf '%s\n' "${REPRO_LOG:-}" > "$4/redbase.log"; echo "$REPRO_RED"; fi; }
     EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; export TP_REPRO=on TP_GATE_RETRIES=1; rm -f "$TMP/rp-prompts" "$TMP/rp-did" "$TMP/rp-red-done" "$TMP/rp-saw"
     work_ticket ext "$rw" "$rw/backlog/T-4.md" 0 2>&1; echo "rc=$?" )
@@ -2435,18 +2434,20 @@ BUILD_DO='echo "X = 1" > "$2/x.py"'
 REPRO_RED=red
 out="$(repro_ticket)"; r="$(rrun)"
 has   "repro: the answer key is written, red on base, and the build gets it" "$out" "reproduce first: 1 file(s), on the base: red"
-has   "  the builder is told not to change it" "$(cat "$TMP/rp-prompts")" "tests/test_t4.py. They are the ticket's answer key"
+has   "  the builder gets it as the answer key" "$(cat "$TMP/rp-prompts")" "tests/test_t4.py. They are the ticket's answer key"
 check "  and gets the session's list and the gaps it found" "$(grep -c -e '^.ticket-repro.md$' -e '^.ticket-repro-gaps.md$' "$TMP/rp-saw"),$(grep -c '^tests$' "$TMP/rp-saw")" "2,1"
 has   "  told to settle each gap from the ticket, or stop for a person" "$(cat "$TMP/rp-prompts")" "where that would be a guess, do not work around it: say why in .ticket-needs-human.md and stop"
 has   "  done" "$out" "DONE T-4"
 check "  the commit carries the answer key and the code, no note file" "$(git -C "$r/work" show --name-only --format= HEAD | sort | paste -sd, -)" "backlog/T-4.md,tests/test_t4.py,x.py"
-check "  result.tsv: the repro rows" "$(grep -E '^repro' "$r/result.tsv" | paste -sd'|' -)" "$(printf 'repro\tred|repro_files\t1')"
+check "  result.tsv: the repro rows" "$(grep -E '^repro' "$r/result.tsv" | paste -sd'|' -)" "$(printf 'repro\tred|repro_files\t1|repro_check\tpass')"
 check "  its session is its own row in cost.tsv" "$(cut -f1 "$r/cost.tsv" | grep -E '^(repro|agent-)' | paste -sd, -)" "repro,agent-1"
 has   "  the PR names it and the gap its session found" "$(cat "$r/body.md")" "Its session named what the ticket leaves open: is 0 allowed?"
-BUILD_DO='echo "X = 1" > "$2/x.py"; echo "def test_new(): pass" > "$2/tests/test_t4.py"'
+BUILD_DO='echo "X = 2" > "$2/x.py"; echo "def test_new(): pass" > "$2/tests/test_t4.py"'
 out="$(repro_ticket)"; r="$(rrun)"
-has   "repro: a builder that edits the answer key is refused, then retried" "$out" "changed or removed tests that another session wrote from the ticket"
-has   "  and with no retry left the ticket stops" "$out" "NOT DONE T-4"
+has   "repro: a builder that weakens the key passes its own gate, but the key as written fails" "$out" "the answer key failed on the change (attempt 1)"
+has   "  that is a failed gate: retried, then the ticket stops" "$out" "NOT DONE T-4"
+check "  the retry read why" "$(grep -c 'The answer key (tests written from the ticket before the build' "$r/repro-check-1.log")" 1
+check "  result.tsv: repro_check fail" "$(grep '^repro_check' "$r/result.tsv")" "$(printf 'repro_check\tfail')"
 BUILD_DO='echo "X = 1" > "$2/x.py"'
 REPRO_RED=green
 out="$(repro_ticket)"; r="$(rrun)"
@@ -2458,10 +2459,10 @@ out="$(repro_ticket)"; r="$(rrun)"
 has   "repro: a session that edits code is dropped" "$out" "it changed more than new test files"
 check "  its edit is gone; only the builder's is committed" "$(git -C "$r/work" show HEAD:x.py)" "X = 1"
 REPRO_DO='mkdir -p "$2/tests"; echo "def test_new(): assert 0" > "$2/tests/test_t4.py"'
-BUILD_DO='echo "X = 1" > "$2/x.py"; [ -f "$TMP/rp-edited" ] || { : > "$TMP/rp-edited"; echo "def test_new(): pass" > "$2/tests/test_t4.py"; }'
-rm -f "$TMP/rp-edited"; out="$(repro_ticket)"; r="$(rrun)"
-has   "repro: after a refused attempt, the retry starts from the answer key as written" "$out" "DONE T-4"
-check "  and the commit holds it unchanged" "$(git -C "$r/work" show HEAD:tests/test_t4.py)" "def test_new(): assert 0"
+BUILD_DO='echo "X = 1" > "$2/x.py"; printf "def test_new():  # lint\n    assert 0\n" > "$2/tests/test_t4.py"'
+out="$(repro_ticket)"; r="$(rrun)"
+has   "repro: a builder that reformats the key, with the right code, is done" "$out" "DONE T-4"
+check "  the commit holds its version; the check ran the key as written" "$(git -C "$r/work" show HEAD:tests/test_t4.py | head -1),$(grep '^repro_check' "$r/result.tsv" | cut -f2)" "def test_new():  # lint,pass"
 BUILD_DO=':'
 out="$(repro_ticket)"
 has   "repro: a builder that changes nothing is no change, though the key is there" "$out" "NO CHANGE T-4"

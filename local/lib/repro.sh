@@ -22,7 +22,7 @@ repro_prompt() {
 # repro_build_prompt: the sentences the building agent gets about the answer key and the gaps its
 # session found; nothing when there are neither.
 repro_build_prompt() {
-  [ ! -s "$run/repro-files" ] || printf '%s' " Before you started, another session wrote tests from the ticket alone, without the change, and they fail on the code as it was: $(cut -f2 "$run/repro-files" | paste -sd, - | sed 's/,/, /g'). They are the ticket's answer key: make them pass, and do not edit, move or delete them; the runner refuses an attempt that does, and puts them back as written. .ticket-repro.md says which criterion each checks. If one contradicts the ticket, do not work around it: say which and why in .ticket-needs-human.md and stop."
+  [ ! -s "$run/repro-files" ] || printf '%s' " Before you started, another session wrote tests from the ticket alone, without the change, and they fail on the code as it was: $(cut -f2 "$run/repro-files" | paste -sd, - | sed 's/,/, /g'). They are the ticket's answer key: make them pass. Change them only where the repo's linters or type checks require it, never what they check: after the gate passes, the runner runs them as they were written against your change, and a failure there counts as a failed gate. .ticket-repro.md says which criterion each checks. If one contradicts the ticket, do not work around it: say which and why in .ticket-needs-human.md and stop."
   [ ! -s "$run/repro-gaps.md" ] || printf '%s' " A session that wrote tests from the ticket found behavior the ticket leaves open, listed in .ticket-repro-gaps.md: settle each from the ticket's own words and the code, and say how in .ticket-summary.md; where that would be a guess, do not work around it: say why in .ticket-needs-human.md and stop."
 }
 
@@ -41,20 +41,6 @@ repro_only_new() {
   done < <(gitn -C "$1" diff --no-renames --name-only --diff-filter=A "$2" "$3")
   bad="$bad$(gitn -C "$1" diff --no-renames --name-only --diff-filter=a "$2" "$3" | sed 's/$/ (an existing file)/')"
   [ -z "${bad//$'\n'/}" ] || { printf '%s\n' "$bad" | awk 'NF'; return 1; }
-}
-
-# repro_kept <work> <tree>: the answer key (<run>/repro-files, as git ls-tree prints it: mode, type and
-# blob, a tab, the path) as it is in <tree>; prints the files changed or gone, and fails, when any is.
-repro_kept() {
-  local meta f now bad=""
-  [ -s "$run/repro-files" ] || return 0
-  while IFS=$'\t' read -r meta f; do
-    now="$(gitn -C "$1" ls-tree "$2" -- ":(literal)$f" 2>/dev/null | cut -f1)"
-    [ "$now" = "$meta" ] || bad="${bad:+$bad, }$f"
-  done < "$run/repro-files"
-  [ -n "$bad" ] || return 0
-  echo "the agent changed or removed tests that another session wrote from the ticket before the build (the answer key, TP_REPRO): $bad. Make them pass without changing them, or say in .ticket-needs-human.md why one is wrong."
-  return 1
 }
 
 # repro_new_api <log>: whether a failed run on the base failed for want of names (a module, a
@@ -129,19 +115,44 @@ ticket_repro() {
 }
 
 # repro_back: before each building session, the ticket, the session's list of tests and its gaps back in
-# the work folder, and each file of the answer key as it was written (a refused attempt may have
-# changed it: a retry starts from the key, not from that change).
+# the work folder.
 repro_back() {
-  local meta f
   [ "$rel" != .ticket.md ] || [ ! -f "$run/.ticket.tmp" ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
   [ ! -s "$run/repro-gaps.md" ] || { clear_path "$work" .ticket-repro-gaps.md; cp "$run/repro-gaps.md" "$work/.ticket-repro-gaps.md"; }
-  [ -s "$run/repro-files" ] || return 0
-  [ ! -s "$run/repro.md" ] || { clear_path "$work" .ticket-repro.md; cp "$run/repro.md" "$work/.ticket-repro.md"; }
+  [ ! -s "$run/repro-files" ] || [ ! -s "$run/repro.md" ] || { clear_path "$work" .ticket-repro.md; cp "$run/repro.md" "$work/.ticket-repro.md"; }
+}
+
+# repro_key_into <dir>: the answer key's files, as its session wrote them, into <dir> (over the change's).
+repro_key_into() {
+  local meta f
   while IFS=$'\t' read -r meta f; do
-    clear_path "$work" "$f"
-    git --git-dir="$gitd" cat-file blob "$(printf '%s' "$meta" | awk '{ print $3 }')" > "$work/$f"
-    case "$meta" in 100755*) chmod +x "$work/$f" ;; esac
+    clear_path "$1" "$f"; git --git-dir="$gitd" cat-file blob "${meta##* }" > "$1/$f"
   done < "$run/repro-files"
+}
+
+# repro_verify: attempt_check's last step, after the gate passed: the answer key as its session wrote
+# it, run on the change (a fresh checkout of the guarded tree, the key's files put back over the
+# builder's copies, which only the gate's linters judge), in a box and cache of their own. A failure
+# is a failed gate: why=gate, its log for the retry (attempt_check's locals: gate_ok, why, retry).
+# REPRO_CHECK: pass, fail, or why it did not run.
+repro_verify() {
+  [ "$gate_ok" = 1 ] && [ -s "$run/repro-files" ] || return 0
+  local dir="$run/repro-tree" cmd rc st=0 log="$run/repro-check-$attempt.log"
+  rm_tree "$dir"; mkdir -p "$dir"
+  checkout_tree "$work" "$base" "$tree" "$dir" || { REPRO_CHECK="not run (no checkout)"; rm_tree "$dir"; return 0; }
+  repro_key_into "$dir"
+  # shellcheck disable=SC2046  # one test path per word: the session's own new files, plain names (guard_paths)
+  cmd="$(test_cmd "$dir" $(cut -f2 "$run/repro-files"))" || { REPRO_CHECK="not run (no test command)"; rm_tree "$dir"; return 0; }
+  rc="$(gate_cache "$stamp-rk$attempt")"; rm_tree "$run/repro-home"; mkdir -p "$run/repro-home"
+  gate_cache_fresh "$GATE_CACHE" "$rc" >/dev/null 2>&1 || true
+  if svc up >/dev/null; then
+    { echo "The answer key (tests written from the ticket before the build, TP_REPRO), run as written on your change:"
+      BOX_CACHE="$rc" box "tp-gate-$stamp" "$dir" "$run/repro-home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- bash -c "$cmd" 2>&1 || st=$?; } > "$log"
+  else st=1; echo "the repo's services did not start again for the answer key" > "$log"; fi
+  svc down >/dev/null || true; cache_drop "$rc"; rm_tree "$dir"
+  if [ "$st" = 0 ]; then REPRO_CHECK=pass; return 0; fi
+  REPRO_CHECK=fail; gate_ok=0; why=gate; retry="$log"
+  say "the answer key failed on the change (attempt $attempt); log $log"
 }
 
 # repro_alone <work> <base>: the change is the answer key and nothing more (the builder changed
@@ -153,13 +164,16 @@ repro_alone() {
 }
 
 # repro_rows: result.tsv's row (nothing when the step did not run).
-repro_rows() { [ -z "${REPRO_STATE:-}" ] || printf 'repro\t%s\nrepro_files\t%s\n' "$REPRO_STATE" "$(wc -l < "$run/repro-files" 2>/dev/null | tr -d ' ' || echo 0)"; }
+repro_rows() {
+  [ -z "${REPRO_STATE:-}" ] || printf 'repro\t%s\nrepro_files\t%s\nrepro_check\t%s\n' "$REPRO_STATE" \
+    "$(wc -l < "$run/repro-files" 2>/dev/null | tr -d ' ' || echo 0)" "${REPRO_CHECK:-not run}"
+}
 
 # repro_note: the PR's line about the answer key, and the gaps its session named (as inert text).
 repro_note() {
   [ -n "${REPRO_STATE:-}" ] || return 0
   if [ -s "$run/repro-files" ]; then
-    echo "Reproduce first (\`TP_REPRO\`): $(wc -l < "$run/repro-files" | tr -d ' ') test file(s) were written from the ticket alone before the build ($(cut -f2 "$run/repro-files" | defuse | paste -sd, - | sed 's/,/, /g')); on the base commit they were $REPRO_STATE, and the build could not change them."
+    echo "Reproduce first (\`TP_REPRO\`): $(wc -l < "$run/repro-files" | tr -d ' ') test file(s) were written from the ticket alone before the build ($(cut -f2 "$run/repro-files" | defuse | paste -sd, - | sed 's/,/, /g')); on the base commit they were $REPRO_STATE, and as written they $([ "${REPRO_CHECK:-}" = pass ] && echo "passed on this change" || echo "were ${REPRO_CHECK:-not run} on this change")."
   else echo "Reproduce first (\`TP_REPRO\`): $(printf '%s' "$REPRO_STATE" | defuse)."; fi
   [ ! -s "$run/repro-gaps.md" ] || echo "Its session named what the ticket leaves open: $(head -10 "$run/repro-gaps.md" | defuse | paste -sd';' - | sed 's/;/; /g')"
 }

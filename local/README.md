@@ -615,17 +615,21 @@ writes for its own change can be. Then:
 2. red on base runs them on the base commit: they must fail, as `red`, or as `unknown` only when the log shows
    names the ticket adds missing (a module, function or attribute);
 3. the building agent gets them, with the session's list of which criterion each test checks (`.ticket-repro.md`),
-   and must make them pass: an attempt that changes or removes one is refused, as the guard refuses, and its retry
-   starts from the key as written. If one contradicts the ticket, the agent says so in `.ticket-needs-human.md`;
-4. the guard, gate, red on base and review run as before, on the whole change with the answer key in it. The gate
-   runs the key as it runs the repo's tests, so the session is told to put its files where the repo's tests go.
+   and must make them pass. It may change them only where the repo's linters or type checks require it (the gate
+   lints its copy). If one contradicts the ticket, the agent says so in `.ticket-needs-human.md`;
+4. after the gate passes, the runner runs the key **as it was written** on the change (a fresh checkout, the
+   session's files put back over the builder's copies, the repo's test command, a box of its own). A failure there
+   is a failed gate: the agent gets its retry with that log. So a builder that weakens a test of the key only
+   weakens its own copy;
+5. red on base and the review run as before, on the whole change with the builder's copy of the key in it.
 
 Tests that pass on the base, a failure red on base cannot explain, a session that writes none, or one that changes
 anything but new test files: its work is dropped and the build goes on without it. What the session found the
 ticket leaves open (`.ticket-repro-gaps.md`, and its doubts if it stopped), kept or not, goes to the building
 agent, which settles each from the ticket's own words and says how, or stops for a person (`NEEDS HUMAN`) where
 that would be a guess; the PR lists them too. A builder that changes nothing but has the key is `NO CHANGE`.
-`result.tsv` gets `repro` (red on base's word, or why it was dropped) and `repro_files`; the session is its own
+`result.tsv` gets `repro` (red on base's word, or why it was dropped), `repro_files` and `repro_check` (`pass`,
+`fail`, or why the key was not run); the session is its own
 `repro` row in `cost.tsv` (step `repro` in `eval/compare.py --runs`). It costs one more agent session a ticket.
 With a plan, the session sees the plan too, and the plan is never part of the key. With best of N, each attempt
 writes its own key.
