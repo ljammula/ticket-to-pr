@@ -101,3 +101,19 @@ build must make them pass. Run with `TP_REPRO=on eval/hard/run.sh factory <id> <
 - Too few runs to claim a rate. What the step adds on its own shows on click: it turned an unclear ticket into a
   stated decision, where both arms had guessed wrong before.
 
+**Dec 19 full set** (all five tickets, one run each, `TP_REPRO=on`, main at bf3ac71; same setup as above):
+
+| ticket | before: factory, Dec 17 | reproduce first, full set |
+|---|---|---|
+| kong | 3 of 3 (after the lint fix) | pass |
+| validator | 3 of 3 | pass |
+| h3 | 3 of 3 | pass |
+| click | 2 of 3 | pass |
+| starlette | 2 of 3 | fail |
+
+Every run passed the runner's gate on its first attempt, and every answer key passed as written. No ticket that
+passed before got worse. Starlette failed the same hidden test again (an understated `Content-Length` through a
+whole app wrapped in the middleware). With reproduce first, starlette is 0 of 3 committed runs today against 2 of 3
+without it, so leave it off for tickets like it until that is understood. Click is 3 of 3 with it. 2.11M agent
+tokens, about 0.42M a ticket; 9 to 17 minutes a ticket.
+
