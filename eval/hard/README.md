@@ -68,3 +68,30 @@ for n in 1 2 3; do for id in $(cd eval/hard/tasks && ls | sed 's/.json$//'); do
   eval/hard/run.sh factory-best "$id" "$n"; done; done
 eval/hard/run.sh compare --a factory-best --b factory
 ```
+
+## Reproduce first (TP_REPRO, `local/lib/repro.sh`)
+
+The same factory arm with `TP_REPRO=on`: a session writes tests from the ticket alone before the build, and the
+build must make them pass. Run with `TP_REPRO=on eval/hard/run.sh factory <id> <n>` (or set it in your config).
+
+**Dec 19 run** (click and starlette only, the two tickets the factory missed on Dec 17; Opus 5.5 subagents through
+`--agent external`, the sandbox image of the best of N run; tickets unchanged):
+
+| ticket | before: factory, Dec 17 | reproduce first, Dec 19 |
+|---|---|---|
+| click | 2 of 3 (bare: 0 of 3) | 2 of 2 |
+| starlette | 2 of 3 | 0 of 1 |
+
+- **click:** both test-writing sessions named the case the ticket leaves open (whether an override that calls
+  `super().consume_value` during parsing still warns), and both builders settled it the way the commit does.
+  That case is what failed the factory on Dec 17 and bare in all three runs.
+- **starlette:** the run failed the hidden test the Dec 17 miss failed: an understated `Content-Length` sent
+  through a whole Starlette app wrapped in the middleware. The answer key checked that criterion, but only on
+  the middleware around a bare ASGI app, where the build passed. A first pilot (stopped before its gate, because
+  a key test failed the repo's type check and the builder was not allowed to touch it; fixed since) passed the
+  hidden tests with its uncommitted code.
+- **Cost:** 1.72M agent tokens in all, including the stopped pilot (0.41M). A run took 11 to 18 minutes and
+  about 0.43M tokens, of which the test-writing session was 0.18 to 0.20M.
+- Too few runs to claim a rate. What the step adds on its own shows on click: it turned an unclear ticket into a
+  stated decision, where both arms had guessed wrong before.
+
