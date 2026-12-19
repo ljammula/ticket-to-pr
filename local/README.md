@@ -290,19 +290,22 @@ box has no network then); the Actions workflow measures it.
 `TP_BEST_OF=3 ticket-to-pr T-001` builds the ticket 3 times at once and pushes only the attempt the runner's own
 checks pick (`local/lib/bestof.sh`, `local/lib/bestof.py`). Off by default (`1`); 2 to 5. Each attempt is a whole
 run of its own (a fresh clone, the agent's box, the guard, the gate with its one retry, red on base, its own
-caches and network), so attempts never share files, and the pick is made only from what the runner checked, never
-from the hidden tests of an eval or a model's opinion:
+caches and network), so attempts never share files, and the pick is made from what the runner checked, never
+from the hidden tests of an eval; a cross-model review, when one runs, only breaks the ties of those checks:
 
 1. it ran to `DONE`: the gate passed, red on base did not block it, it committed;
 2. red on base saw the change's tests fail on the base, before one it could not judge, before one that warned;
 3. more attempts made the same change (`git patch-id --stable`, so whitespace alone is no difference): agreement
    between independent attempts, the vote [Agentless](https://arxiv.org/abs/2407.01489) uses;
-4. fewer guard warnings (fewer files a reviewer has to read closely);
-5. the smaller change (lines added plus removed);
-6. the lower attempt number.
+4. the cross-model review, only when it runs (`TP_REVIEW_AGENT`, off by default; each attempt that passed the gate
+   is reviewed once, with its fix rounds): fewer blocking findings, then fewer of high severity, then fewer
+   findings; an attempt whose review did not finish comes after every reviewed one;
+5. fewer guard warnings (fewer files a reviewer has to read closely);
+6. the smaller change (lines added plus removed);
+7. the lower attempt number.
 
 The run folder holds every attempt (`attempt-<k>/`, with `attempt-<k>.log`), `bestof.tsv` (a row per attempt:
-exit, result, votes, guard warnings, lines, tokens, dollars, the pick) and a `cost.tsv` with every attempt's
+exit, result, votes, guard warnings, lines, tokens, dollars, the pick, and the review's blocking/high/all findings) and a `cost.tsv` with every attempt's
 sessions (`a2:agent-1`, ...) and a reviewed plan's once; `result.tsv` is the pick's, with the whole run's time and
 spend. The PR is the pick's and says it was one of N, with the spend of every attempt. With none passing, the run
 is `NOT DONE` and nothing is pushed.

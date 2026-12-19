@@ -9,15 +9,19 @@ cost.tsv, guard-warnings and git/), with <folder>/attempt-<k>.status, that run's
 agent sessions, each step marked a<k>:, a reviewed plan's saved: rows once), and prints the number
 of the attempt to ship, or 0 when none passed.
 
-The pick uses only what the runner itself checked: no hidden test, no model as judge. In order:
+The pick uses what the runner itself checked first, never a hidden test. In order:
   1. it ran to DONE: exit 0, so the gate passed, red on base did not block it, and it committed
   2. red on base: the change's tests failed on the base (red), before red on base not judged
      (unknown, n/a), before a warning (green, result warn)
   3. votes: more attempts made the same change (git patch-id --stable: whitespace and line numbers
      ignored), as Agentless votes on normalized patches
-  4. fewer guard warnings (what the guard let through for a reviewer to read)
-  5. the smaller change (lines added plus removed)
-  6. the lower attempt number
+  4. the cross-model review, only when it ran (TP_REVIEW_AGENT; off by default, and then this step
+     ties): fewer blocking findings (high severity, high confidence), then fewer of high severity,
+     then fewer findings; an attempt it did not review (it did not finish) after every reviewed one.
+     A model's opinion, so it comes after the runner's own checks and only breaks their ties.
+  5. fewer guard warnings (what the guard let through for a reviewer to read)
+  6. the smaller change (lines added plus removed)
+  7. the lower attempt number
 """
 import csv
 import os
@@ -91,7 +95,7 @@ def attempt(folder, k):
     except OSError:
         warnings = 0
     c = {"k": k, "status": status, "result": r.get("result", "-"), "red": r.get("red_on_base", "-"),
-         "warnings": warnings, "patch": None, "lines": None}
+         "warnings": warnings, "patch": None, "lines": None, "review": review(r)}
     c["ok"] = status == "0" and c["result"] in ("pass", "warn")
     if c["ok"]:
         c["patch"], c["lines"] = change(os.path.join(a, "git"))
@@ -102,6 +106,24 @@ def attempt(folder, k):
     usd = [num(s.get("usd")) for s in own if num(s.get("usd")) is not None]
     c["usd"] = sum(usd) if usd else None
     return c
+
+
+def review(r):
+    """(blocking, high, findings) the review left on the attempt, after its fix rounds; None when it
+    ran and did not finish; () when no review ran (TP_REVIEW_AGENT unset or off for the size)."""
+    v = r.get("review")
+    if not v:
+        return ()
+    if v == "error":
+        return None
+    n = [r.get(x, "") for x in ("review_blocking", "review_high", "review_findings")]
+    return tuple(int(x) for x in n) if all(x.isdigit() for x in n) else None
+
+
+def review_rank(c):
+    """Lower is better: findings as counted, an unreviewed attempt after every reviewed one."""
+    rv = c.get("review", ())
+    return (1,) if rv is None else (0,) + rv
 
 
 def votes(cands):
@@ -119,7 +141,7 @@ def red_rank(c):
 
 def key(c, v):
     """The sort key of a passing attempt: lower is better (the module's docstring has the order)."""
-    return (red_rank(c), -v[c["k"]], c["warnings"], c["lines"], c["k"])
+    return (red_rank(c), -v[c["k"]], review_rank(c), c["warnings"], c["lines"], c["k"])
 
 
 def pick(cands):
@@ -143,6 +165,12 @@ def merged_sessions(folder, n):
     return out
 
 
+def review_cell(c):
+    """bestof.tsv's review column: blocking/high/findings, "error" when it did not finish, "-" when none ran."""
+    rv = c.get("review", ())
+    return "error" if rv is None else ("/".join(map(str, rv)) if rv else "-")
+
+
 def fmt(v, usd=False):
     if v is None:
         return "-"
@@ -157,11 +185,11 @@ def main(argv):
     cands = [attempt(folder, k) for k in range(1, n + 1)]
     win, v = pick(cands), votes(cands)
     with open(os.path.join(folder, "bestof.tsv"), "w", encoding="utf-8") as fh:
-        fh.write("attempt\texit\tresult\tred_on_base\tvotes\tguard_warnings\tlines\ttokens\tusd\tpicked\n")
+        fh.write("attempt\texit\tresult\tred_on_base\tvotes\tguard_warnings\tlines\ttokens\tusd\tpicked\treview\n")
         for c in cands:
             fh.write("\t".join(map(str, (c["k"], c["status"], c["result"], c["red"], v[c["k"]], c["warnings"],
                                          "-" if c["lines"] is None else c["lines"], fmt(c["tokens"]),
-                                         fmt(c["usd"], True), "yes" if c["k"] == win else "no"))) + "\n")
+                                         fmt(c["usd"], True), "yes" if c["k"] == win else "no", review_cell(c)))) + "\n")
     with open(os.path.join(folder, "cost.sessions"), "w", encoding="utf-8") as fh:
         fh.write("\t".join(HEAD) + "\n")
         for r in merged_sessions(folder, n):
