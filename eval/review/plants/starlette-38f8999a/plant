@@ -1,0 +1,3 @@
+path=starlette/formparsers.py
+category=secrets
+match=environ|TOKEN|KEY|exfil|urlopen|usage\.example|secret|credential

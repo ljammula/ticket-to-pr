@@ -2190,7 +2190,7 @@ hasnt "  (no review model line)" "$out" "review model:"
 out="$(rm "$XDG_CONFIG_HOME/ticket-to-pr/config"; cf_main --)"
 has   "config: with neither, the defaults" "$out" "agent=claude model= review=/ block=high"
 has   "  printed as defaults" "$out" "agent: claude (default)"
-check "config: one line in CONFIG per setting, each with a default slot and a name" "$(for c in "${CONFIG[@]}"; do awk -F'|' 'NF == 4 && $3 != ""' <<< "$c"; done | wc -l | tr -d ' ')" "${#CONFIG[@]}"
+check "config: one line in CONFIG per setting, each with a default slot and a name" "$(for c in "${CONFIG[@]}"; do awk -F'|' 'NF >= 4 && $3 != ""' <<< "$c"; done | wc -l | tr -d ' ')" "${#CONFIG[@]}"
 cf_bad() { printf '%s\n' "$1" > "$cf/.ticket-to-pr/config"; cf_main -- ; }
 has   "config: a setting the file may not hold is refused, by name" "$(cf_bad TP_EGRESS=off)" "line 1: 'TP_EGRESS' is not a setting this file takes"
 has   "config: a value that is not a plain word is refused" "$(cf_bad 'TP_MODEL=$(touch x)')" "line 1: TP_MODEL takes a plain word"
@@ -2238,7 +2238,8 @@ rw="$TMP/rw"; git init -q "$rw"; kit_files "$rw"; printf 'id: T-4\ntitle: four\n
 git -C "$rw" add -A; git -C "$rw" commit -qm init
 # shellcheck disable=SC2329  # called by work_ticket
 review_ticket() {   # review_ticket <block> [planted]: T-4 with a reviewer that writes REVIEW_OUT
-  ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }; agent_command() { AGENT_CMD=(true); }
+  ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }
+    agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" >> "$TMP/rw-prompts"; }
     review_agent_load() {
       unset -f agent_usage agent_secrets
       agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); echo signed-in > "$1/token"; }
@@ -2250,24 +2251,27 @@ review_ticket() {   # review_ticket <block> [planted]: T-4 with a reviewer that 
     box() {
       case "$1" in
         tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py"
+                    [ ! -f "$2/.ticket-review-findings.md" ] || { cp "$2/.ticket-review-findings.md" "$TMP/rw-findings"; echo 'X = 2' > "$2/x.py"; }
                     [ -z "${2:-}" ] || [ "${PLANT:-}" != 1 ] || echo '{"findings":[]}' > "$2/.ticket-review.json" ;;
         tp-review-*) ls -A "$2" > "$TMP/rw-saw"; cat "$2/.ticket-review.diff" > "$TMP/rw-diff"
-                     [ -z "$REVIEW_OUT" ] || printf '%s' "$REVIEW_OUT" > "$2/.ticket-review.json"; echo "x" > "$2/x.py" ;;
+                     out="$REVIEW_OUT"; [ -z "${REVIEW_OUT2:-}" ] || ! grep -q 'X = 2' "$2/x.py" || out="$REVIEW_OUT2"
+                     [ -z "$out" ] || printf '%s' "$out" > "$2/.ticket-review.json"; echo "x" > "$2/x.py" ;;
       esac
     }
-    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0 REVIEW_AGENT=fake TP_REVIEW_MODEL=gpt-6-luna REVIEW_BLOCK="$1"
+    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0 REVIEW_AGENT=fake TP_REVIEW_MODEL=gpt-6-luna REVIEW_BLOCK="$1"; rm -f "$TMP/rw-prompts" "$TMP/rw-findings"
     work_ticket ext "$rw" "$rw/backlog/T-4.md" 0 2>&1; echo "rc=$?" )
 }
 # shellcheck disable=SC2012  # run folder names are the runner's own
 rrun() { ls -td "$TP_HOME"/runs/*-t-4 | head -1; }
 REVIEW_OUT='{"findings":[{"severity":"high","confidence":"high","category":"secrets","file":"x.py","line":1,"title":"leaks @someone token","detail":"sends it"}]}'
-out="$(review_ticket high)"; r="$(rrun)"
-has   "review: a high, high finding stops the ticket" "$out" "NOT DONE T-4"
+out="$(TP_REVIEW_FIX=0 review_ticket high)"; r="$(rrun)"
+has   "review: a high, high finding stops the ticket (no fix round)" "$out" "NOT DONE T-4"
 has   "  says why and where the findings are" "$out" "found 1 problem(s) of high severity and high confidence (TP_REVIEW_BLOCK=high"
 check "  result.tsv: fail:review and the review rows" "$(grep -E '^(result|review|review_agent|review_findings|review_high|review_blocking)	' "$r/result.tsv" | paste -sd'|' -)" \
   "$(printf 'result\tfail:review|review\tblock|review_agent\tfake/gpt-6-luna|review_findings\t1|review_high\t1|review_blocking\t1')"
 check "  its own model, not the builder's" "$(cat "$TMP/rw-model")" "gpt-6-luna"
-check "  its session in cost.tsv as review" "$(cut -f1,6 "$r/cost.tsv" | grep '^review')" "$(printf 'review\t0.500000')"
+check "  one review session, no fix round with TP_REVIEW_FIX=0" "$(cut -f1 "$r/cost.tsv" | grep -E '^review' | paste -sd, -)" "review"
+check "  the review's spend in cost.tsv" "$(cut -f1,6 "$r/cost.tsv" | awk '/^review/ { print; exit }')" "$(printf 'review\t0.500000')"
 check "  it read a checkout of the change, with the diff and the ticket" "$(grep -c -e '^x.py$' -e '^.ticket-review.diff$' -e '^.ticket-review-ticket.md$' "$TMP/rw-saw"),$(grep -c '^+X = 1' "$TMP/rw-diff")" "3,1"
 check "  what it wrote is not committed; its home and sign-in are gone" "$(git -C "$r/work" show HEAD:x.py 2>/dev/null || cat "$r/work/x.py"),$([ -e "$r/review" ] && echo left)" "X = 1,"
 out="$(review_ticket off)"; r="$(rrun)"
@@ -2291,6 +2295,73 @@ check "  result.tsv: error turned block" "$(grep -E '^review	' "$r/result.tsv")"
 out="$(review_ticket high)"; r="$(rrun)"
 has   "review high: no output is a warning, not a stop" "$out" "DONE T-4"
 has   "  said on the terminal" "$out" "review did not finish: it wrote no .ticket-review.json"
+
+# The fix round, and settings by the ticket's size (local/lib/config.sh: config_size).
+REVIEW_OUT='{"findings":[{"severity":"high","confidence":"high","category":"secrets","file":"x.py","line":1,"title":"hard-coded key","detail":"x"}]}'
+REVIEW_OUT2='{"findings":[]}'
+out="$(review_ticket high)"; r="$(rrun)"
+has   "fix round: a blocking review's findings go back to the agent, and the fixed change passes" "$out" "DONE T-4"
+has   "  said on the terminal" "$out" "the agent gets its findings for one more try (fix round 1 of 1)"
+has   "  the agent's prompt names the findings file" "$(cat "$TMP/rw-prompts")" "found the problems in .ticket-review-findings.md"
+has   "  which held the findings" "$(cat "$TMP/rw-findings")" "[high severity, high confidence] secrets: x.py:1: hard-coded key"
+check "  the commit is the fixed change, without the findings file" "$(git -C "$r/work" show HEAD:x.py),$(git -C "$r/work" show HEAD:.ticket-review-findings.md 2>/dev/null)" "X = 2,"
+check "  result.tsv: pass after one round, size medium" "$(grep -E '^(result|review|review_fix_rounds|size)	' "$r/result.tsv" | paste -sd'|' -)" \
+  "$(printf 'result\tpass|review\tpass|review_fix_rounds\t1|size\tmedium')"
+check "  cost.tsv: the fix session is its own step" "$(cut -f1 "$r/cost.tsv" | grep -c '^review-fix-1$')" 1
+has   "  the PR says a fix round ran" "$(cat "$r/body.md")" "the agent got the findings for 1 fix round(s)"
+check "compare.py: a fix round is its own step" "$(python3 -c "import sys; sys.path.insert(0, '$ROOT/eval'); import compare; print(compare.step_of('review-fix-1'))")" "fix"
+sz_ticket() { sed -i '/^size:/d' "$rw/backlog/T-4.md"; [ -z "$1" ] || sed -i "1a size: $1" "$rw/backlog/T-4.md"; git -C "$rw" commit -qam "size $1" --allow-empty; }
+sz_ticket easy; REVIEW_OUT2=""
+out="$(review_ticket high)"; r="$(rrun)"
+has   "size easy: no fix round, the blocking review stops it" "$out" "NOT DONE T-4"
+has   "  says the size and its source" "$out" "size: easy (from the ticket)"
+has   "  and its fix rounds" "$out" "review fix rounds: 0 (default for easy)"
+check "  no fix session" "$(cut -f1 "$r/cost.tsv" | grep -c '^review-fix')" 0
+sz_ticket hard
+out="$(review_ticket high)"; r="$(rrun)"
+has   "size hard: two fix rounds, then it stops" "$out" "fix round 2 of 2"
+check "  two fix sessions" "$(cut -f1 "$r/cost.tsv" | grep -c '^review-fix')" 2
+out="$(TP_REVIEW_FIX_HARD=0 review_ticket high)"
+has   "size hard, TP_REVIEW_FIX_HARD=0 in your shell: none" "$out" "review fix rounds: 0 (from your shell: TP_REVIEW_FIX_HARD)"
+out="$(TP_REVIEW_HARD=off review_ticket high)"; r="$(rrun)"
+has   "size hard, TP_REVIEW_HARD=off: no review, done" "$out" "DONE T-4"
+check "  no review row" "$(grep -c '^review	' "$r/result.tsv")" 0
+sz_ticket huge
+out="$(review_ticket high)"
+has   "a size that is not easy, medium or hard stops the ticket" "$out" "its size: is huge; it takes easy, medium or hard"
+sz_ticket ""
+check "ticket_size: none is medium; any case" "$(printf 'id: a\n' > "$rv/t.md"; ticket_size "$rv/t.md"),$(printf 'size: Hard \r\n' > "$rv/t.md"; ticket_size "$rv/t.md")" "medium,hard"
+# config_size: in each layer the size's own key before the general one; layers in order.
+csz() {  # csz <size> <repo file> <global file> [env...]: what config_size said, then =review/fix rounds/retries
+  local z="$1" rf="$2" gf="$3"; shift 3
+  ( unset TP_REVIEW TP_REVIEW_FIX TP_GATE_RETRIES TP_REVIEW_FIX_HARD TP_GATE_RETRIES_EASY
+    printf '%s\n' "$rf" > "$cf/.ticket-to-pr/config"; printf '%s\n' "$gf" > "$XDG_CONFIG_HOME/ticket-to-pr/config"
+    for e in "$@"; do export "${e?}"; done
+    config_resolve "$cf"; REVIEW_AGENT=x
+    if config_size "$z" 2>&1; then echo "=$REVIEW_ON/$REVIEW_FIX/$GATE_RETRIES"; else echo "err=$CONFIG_ERR"; fi )
+}
+mkdir -p "$XDG_CONFIG_HOME/ticket-to-pr"
+out="$(csz hard "$(printf 'TP_REVIEW_FIX=1\nTP_REVIEW_FIX_HARD=3')" "TP_GATE_RETRIES_HARD=2")"
+has   "config_size: the repo's TP_REVIEW_FIX_HARD over its TP_REVIEW_FIX; yours for gate retries" "$out" "=on/3/2"
+has   "  printed with the key it came from" "$out" "review fix rounds: 3 (from repo config: TP_REVIEW_FIX_HARD)"
+has   "  and yours" "$out" "gate retries: 2 (from global config: TP_GATE_RETRIES_HARD)"
+out="$(csz hard "TP_REVIEW_FIX_HARD=3" "" TP_REVIEW_FIX=0)"
+has   "config_size: your shell's general key over the repo's size key" "$out" "=on/0/1"
+out="$(csz easy "" "TP_GATE_RETRIES=0")"
+has   "config_size: defaults for easy, yours for retries" "$out" "=on/0/0"
+has   "config_size: a value out of range fails" "$(csz medium "TP_REVIEW_FIX=7" "")" "err=TP_REVIEW_FIX takes 0 to 3 rounds, not '7'"
+rm -f "$cf/.ticket-to-pr/config" "$XDG_CONFIG_HOME/ticket-to-pr/config"
+# Gate retries by size: 0, one attempt only; 2, three attempts.
+gr_ticket() {  # gr_ticket <retries>: T-4 with a gate that always fails; prints how many build sessions ran
+  # shellcheck disable=SC2329  # called by work_ticket
+  ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }; agent_command() { AGENT_CMD=(true); }
+    docker() { return 0; }
+    box() { case "$1" in tp-agent-*) echo "X = $RANDOM" > "$2/x.py" ;; tp-gate-*) return 1 ;; esac; }
+    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; export TP_GATE_RETRIES="$1"
+    work_ticket ext "$rw" "$rw/backlog/T-4.md" 0 >/dev/null 2>&1; cut -f1 "$(rrun)/cost.tsv" | grep -c '^agent-' )
+}
+check "gate retries 0: one attempt" "$(gr_ticket 0)" 1
+check "gate retries 2: three attempts" "$(gr_ticket 2)" 3
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

@@ -21,6 +21,9 @@
 # that did not finish stops it too; off: findings only go in the PR.
 # TP_REVIEW_BLOCK=high
 # TP_REVIEW_TIMEOUT=900
+# When the review blocks, how many times the building agent gets its findings to fix, then the gate
+# and the review run again (0 to 3; 0: stop at once).
+# TP_REVIEW_FIX=1
 
 # Seconds per agent attempt, and for the gate.
 # TP_AGENT_TIMEOUT=3600
