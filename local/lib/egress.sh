@@ -232,16 +232,17 @@ repo_hosts() {
   done < "$1"
 }
 
-# egress_list <repo hosts file> agent|gate: the phase's allow list, one entry per line: the
+# egress_list <repo hosts file> agent|gate|review: the phase's allow list, one entry per line: the
 # registries, the repo's hosts (already through repo_hosts), yours, and in the agent phase its API.
+# The review phase (local/lib/review.sh): yours and the reviewer's API only; it installs nothing.
 egress_list() {
-  printf '%s\n' "${REGISTRY_HOSTS[@]}"
-  [ ! -f "$1" ] || grep -v '^[[:space:]]*$' "$1"
+  [ "$2" = review ] || printf '%s\n' "${REGISTRY_HOSTS[@]}"
+  [ "$2" = review ] || [ ! -f "$1" ] || grep -v '^[[:space:]]*$' "$1"
   [ ! -f "$TP_HOME/allow-hosts" ] || grep -v '^[[:space:]]*$' "$TP_HOME/allow-hosts"
-  [ "$2" != agent ] || printf '%s\n' ${AGENT_HOSTS[@]+"${AGENT_HOSTS[@]}"}
+  [ "$2" = gate ] || printf '%s\n' ${AGENT_HOSTS[@]+"${AGENT_HOSTS[@]}"}
 }
 
-# egress_allow <run> agent|gate: write the phase's allow list.
+# egress_allow <run> agent|gate|review: write the phase's allow list.
 egress_allow() {
   { printf '# %s phase\n' "$2"; egress_list "$1/allow-hosts" "$2"; } > "$1/egress/allow.new" && mv "$1/egress/allow.new" "$1/egress/allow"
 }

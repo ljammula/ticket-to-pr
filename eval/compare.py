@@ -707,18 +707,21 @@ def compare(o, rows, missing):
 
 # Where an arm's tokens go, from each factory run's cost.tsv (local/lib/spend.sh): one row per agent
 # session. A reviewed plan's sessions are marked saved: and count as plan.
-STEPS = ("plan", "build", "retry", "other")
+STEPS = ("plan", "build", "retry", "review", "other")
 STEP_COLS = ("input", "output", "cache_read", "cache_write", "usd")
 
 
 def step_of(name):
-    """plan and plan-revise: plan; agent-1: build; agent-2 and later: retry; else other."""
+    """plan and plan-revise: plan; agent-1: build; agent-2 and later: retry; review: review (the
+    cross-model review, local/lib/review.sh); else other."""
     name = name.split(":")[-1]
     m = re.fullmatch(r"agent-(\d+)", name)
     if name.startswith("plan"):
         return "plan"
     if m:
         return "build" if m.group(1) == "1" else "retry"
+    if name == "review":
+        return "review"
     return "other"
 
 

@@ -34,6 +34,10 @@ keeps its sign-in in a file or env var, the only credential in the container.
 | `opencode` | none: a config file naming your model server (`TP_LOCAL_MODEL_URL`, `TP_MODEL`, optional `TP_LOCAL_MODEL_KEY`) | serve an OpenAI-compatible API (MLX, vLLM, llama.cpp, LM Studio, Ollama); measure it with `eval/` first | tokens and cost (`--format json`: `step_finish`); $0 for a model with no price |
 | `external` | none: the agent works outside the box | anything else (an IDE agent, a person): edit `<run>/work`, then create `.ticket-done` there; the guard, gate and red-on-base still decide | not reported (`eval/score.sh` takes the agent's own output as `AGENT_LOG`) |
 
+Any agent here but `external` can also be the reviewer (`TP_REVIEW_AGENT`, local/lib/review.sh): the same four
+functions run for a second session in a box of its own, with `TP_REVIEW_MODEL` as its `TP_MODEL`. It must write
+`.ticket-review.json` when the prompt asks, and its `agent_secrets` let the runner drop output that holds its sign-in.
+
 When an agent fails with a refused host in `<run>/egress/summary.txt`, its CLI started using a new host: add it to
 `AGENT_HOSTS` in its file, and say why in the commit.
 

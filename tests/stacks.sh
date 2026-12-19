@@ -14,7 +14,7 @@ TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$TMP"' EXIT   # pwd -P: macO
 # only, and a link to it named python fails (its launcher goes by the name): a script, not a link.
 if ! python -c '' >/dev/null 2>&1; then mkdir -p "$TMP/pyshim"; printf '#!/bin/sh\nexec python3 "$@"\n' > "$TMP/pyshim/python"; chmod +x "$TMP/pyshim/python"; PATH="$TMP/pyshim:$PATH"; fi
 [ -z "${STACKS_KEEP:-}" ] || { trap - EXIT; echo "repos and logs kept in $TMP"; }
-export GIT_CONFIG_GLOBAL="$TMP/gitconfig"
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
 

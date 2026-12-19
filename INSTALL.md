@@ -159,6 +159,7 @@ ticket on the issues it adds.
 | reads service URLs or other settings from the environment | Put them in `.ticket-to-pr/env`, one `NAME=value` per line (docker's `--env-file`), no secrets: the agent and the gate get them. |
 | needs real keys | Keep them out of `check.sh`. Put them in `scripts/check-live.sh` and the key names in `.ticket-to-pr/secrets`; they run only through [`live.sh`](local/README.md#tests-that-need-keys) after a person reviews the PR. |
 | is big | If step 3 fails with exit 137 (out of memory), put the memory in `.ticket-to-pr/memory`, such as `6g`. |
+| builds or reviews with another agent or model | Set `TP_AGENT`, `TP_MODEL`, `TP_REVIEW_AGENT` or `TP_REVIEW_MODEL` in the `.ticket-to-pr/config` the install wrote (all commented out), or in your own `~/.config/ticket-to-pr/config` for every repo; no secrets ([Settings files](local/README.md#settings-files)). |
 | has risky paths (schema, migrations, protos, money, auth) | List them in `.ticket-to-pr/plan-paths`, one glob per line: a `plan: auto` ticket touching them waits for review. |
 
 Where runs read `compose.yml` and `env` from: the default branch with a committed kit (an unmerged file

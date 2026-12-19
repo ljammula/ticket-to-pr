@@ -8,7 +8,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$TMP"' EXIT
-export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" TP_EGRESS=off TP_RED_ON_BASE=off
+export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg" TP_EGRESS=off TP_RED_ON_BASE=off
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
 # shellcheck source=local/run.sh

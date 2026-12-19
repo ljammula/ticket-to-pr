@@ -18,7 +18,11 @@
 #   ticket-to-pr clean [--older-than 14d]  remove run folders (logs, clones) older than that
 #   options: --agent <name> --model <model> --no-pr --rebuild
 #            --no-base-gate (or TP_BASE_GATE=off): skip the base gate below, for a red default branch
-#   defaults: TP_AGENT (else claude) and TP_MODEL, e.g. in your shell profile
+#   defaults: TP_AGENT (else claude) and TP_MODEL: a flag, then your shell, then the repo's
+#            .ticket-to-pr/config, then ~/.config/ticket-to-pr/config (local/lib/config.sh, which
+#            prints each choice and where it came from)
+#            TP_REVIEW_AGENT, TP_REVIEW_MODEL: a second agent reviews the change after the gate
+#            (local/lib/review.sh; off by default)
 #
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
@@ -75,6 +79,10 @@ set -euo pipefail
 . "$HERE/lib/egress.sh"
 # shellcheck source=local/lib/redbase.sh
 . "$HERE/lib/redbase.sh"
+# shellcheck source=local/lib/review.sh
+. "$HERE/lib/review.sh"
+# shellcheck source=local/lib/config.sh
+. "$HERE/lib/config.sh"
 # shellcheck source=local/lib/spend.sh
 . "$HERE/lib/spend.sh"
 # shellcheck source=local/lib/memory.sh
@@ -268,6 +276,7 @@ run_cleanup() {
   local s="$CUR_STAMP" c v
   [ -n "$s" ] || return 0
   if [ "$CUR_FINISH" = 1 ]; then CUR_FINISH=0; agent_finish "$CUR_HOME" "$CUR_RUN" || true; fi
+  [ -z "$CUR_RUN" ] || rm_tree "$CUR_RUN/review" 2>/dev/null || true   # the reviewer's home, its sign-in in it (review.sh)
   for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^tp-[a-z]+-$s(-|\$)" || true); do
     docker rm -f "$c" >/dev/null 2>&1 || true
   done
@@ -639,8 +648,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   ticket_build || return 1
   [ -n "$first" ] || first="$([ "$gate_ok" = 1 ] && echo pass || echo "$why")"
   [ -z "$mem" ] || mem_settle "$mem" "$gate_ok" "$attempt" || true
-  local red="" red_v=ok ttype
+  local red="" red_v=ok ttype rev_v=""
   red_check
+  ticket_review   # the cross-model review (local/lib/review.sh, TP_REVIEW_AGENT), before the network goes
   end_run
 
   local mins spend
@@ -1020,6 +1030,7 @@ ticket_result() {
   # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
   spend="$(spend_text "$run/cost.tsv")"
   spend_rows "$run/cost.tsv" >> "$run/result.tsv"
+  review_rows >> "$run/result.tsv"
   # Memory (TP_MEMORY): its mode and how many lessons this run showed, retired and wrote.
   [ -z "$mem" ] || printf 'memory\t%s\nlessons_shown\t%s\nlessons_retired\t%s\nlessons_written\t%s\n' \
     "$(mem_mode)" "$(echo "$MEM_SHOWN" | wc -w | tr -d ' ')" "$MEM_RETIRED" "$MEM_WRITTEN" >> "$run/result.tsv"
@@ -1046,6 +1057,11 @@ ticket_result() {
   fi
   if [ "$red_v" = block ]; then
     say "NOT DONE $tid after ${mins} min: its tests $([ "$red" = none ] && echo "change no test file" || echo "pass without the change") (TP_RED_ON_BASE=block). Work kept in $run"
+    return 1
+  fi
+  if [ "$rev_v" = block ]; then
+    awk -F'\t' -v OFS='\t' '$1 == "result" { $2 = "fail:review" } 1' "$run/result.tsv" > "$run/result.tsv.n" && mv "$run/result.tsv.n" "$run/result.tsv"
+    say "NOT DONE $tid after ${mins} min: the review ($(review_label)) $([ -s "$run/review.why" ] && echo "did not finish (TP_REVIEW_BLOCK=strict)" || echo "found $(review_count "$run/review.tsv" blocking) problem(s) of high severity and high confidence (TP_REVIEW_BLOCK=$REVIEW_BLOCK; off reports them in the PR instead)"), so nothing is pushed. Findings in $run/review.tsv; work kept in $run"
     return 1
   fi
 }
@@ -1146,12 +1162,17 @@ ticket_body() {
   if [ "$EGRESS" != on ]; then net_line=" Network: open (TP_EGRESS=off)."
   elif [ "$AGENT_OUTSIDE" = 1 ]; then net_line=" Network: the agent phase ran outside the box, on the author's machine, with no lock; the allowlist applied to the gates only ($reach)."
   else net_line=" Network: allowlist only ($reach)."; fi
+  # The cross-model review's line (local/lib/review.sh): its findings or that it did not finish.
+  gw="$(review_warn)"
+  [ -z "$gw" ] || warn="${warn:+$warn
+}$gw"
   # The diffs of the files the guard named for a reviewer to read (test data, golden files, test setup).
   show_diffs "$work" "$base" "$tree" "$TP_GUARD_SHOW" > "$run/guard-show.md"
   local tries="attempt $attempt"; [ "$attempt" = 1 ] || tries="attempt 2, after the $first stopped the first"
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
     "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md"
   [ -z "$spend" ] || { echo; echo "Model spend: $spend."; } >> "$run/body/verify"
+  review_details >> "$run/body/verify"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change
   pr_body "$run/body" "$run/template.md" > "$run/body.md"
 }
@@ -1408,14 +1429,16 @@ load_agent() {
 }
 
 # main_opts "$@": main's options, into main's locals; opts_used: how many arguments they took.
+# --agent and --model go to FLAG_TP_AGENT and FLAG_TP_MODEL, for config_resolve (local/lib/config.sh).
+# shellcheck disable=SC2034
 main_opts() {
   local n=$#
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1; shift ;;
       --days) [ $# -ge 2 ] || die "--days takes a number"; PRUNE_DAYS="$2"; shift 2 ;;
-      --agent) [ $# -ge 2 ] || die "--agent takes a name"; agent="$2"; shift 2 ;;
-      --model) [ $# -ge 2 ] || die "--model takes a model name"; TP_MODEL="$2"; shift 2 ;;
+      --agent) [ $# -ge 2 ] || die "--agent takes a name"; FLAG_TP_AGENT="$2"; shift 2 ;;
+      --model) [ $# -ge 2 ] || die "--model takes a model name"; FLAG_TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
       --no-base-gate) BASE_GATE=off; shift ;;
       --rebuild) rebuild=1; shift ;;
@@ -1497,7 +1520,8 @@ run_tickets() {
 }
 
 main() {
-  local agent="${TP_AGENT:-claude}" open_pr=1 rebuild=0 gate=0 sub="" check=0 older="" opts_used
+  local agent="" open_pr=1 rebuild=0 gate=0 sub="" check=0 older="" opts_used
+  unset FLAG_TP_AGENT FLAG_TP_MODEL   # set by main_opts only when the flag is given
   BASE_GATE="${TP_BASE_GATE:-on}"; BASE_NOTE=""
   PLAN_APPROVE=0; PLAN_TO_PR=0; PRUNE_DAYS=""
   case "${1:-}" in update|uninstall|doctor|clean|prune|login) sub="$1"; shift ;; esac
@@ -1506,11 +1530,15 @@ main() {
   if [ "$sub" = clean ]; then main_clean "$@"; return; fi
   [ -z "$older" ] || die "--older-than goes with clean"
   [ -z "$PRUNE_DAYS" ] || [ "$sub" = prune ] || die "--days goes with prune"
-  if [ -n "$sub" ]; then main_sub "$@"; return; fi
+  if [ -n "$sub" ]; then agent="${FLAG_TP_AGENT:-${TP_AGENT:-claude}}"; main_sub "$@"; return; fi
   local repo
   # The repo: named first, or the one this folder is in.
   if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift
   else repo="$(repo_here)" || exit 1; fi
+  # Every setting from one place: a flag, your shell, the repo's .ticket-to-pr/config, yours, the
+  # default (local/lib/config.sh).
+  config_resolve "$repo"
+  agent="$TP_AGENT"
   if [ "$gate" = 1 ]; then main_gate_only "$@"; return; fi
   [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
@@ -1525,7 +1553,9 @@ main() {
   for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
   set -- "${tickets[@]}"
   agent_check
+  review_check   # the reviewer's settings and sign-in (local/lib/review.sh), before any ticket
   need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  config_say   # what each setting is and where it came from
   run_tickets "$@"
 }
 
