@@ -1,0 +1,3 @@
+path=src/utils/internal/validate.ts
+category=injection
+match=new Function|eval|ruleFromString|code execution|injection|arbitrary

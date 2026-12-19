@@ -147,8 +147,8 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 
 | Option | What it does |
 |---|---|
-| `--agent claude\|codex\|copilot\|opencode\|external` | Default `TP_AGENT`, else `claude`. `opencode` drives a model you serve yourself; `external`, an agent outside the box (see below). Add one: [agents/README.md](agents/README.md). |
-| `--model <name>` | Default `TP_MODEL`, else the agent's own. A name the agent does not offer fails the ticket. |
+| `--agent claude\|codex\|copilot\|opencode\|external` | Default `TP_AGENT` (your shell, then the [settings files](#settings-files)), else `claude`. `opencode` drives a model you serve yourself; `external`, an agent outside the box (see below). Add one: [agents/README.md](agents/README.md). |
+| `--model <name>` | Default `TP_MODEL` (your shell, then the settings files), else the agent's own. A name the agent does not offer fails the ticket. |
 | `--no-pr` | Stop after the commit; no push. |
 | `--no-base-gate` | Skip the base gate (below; or `TP_BASE_GATE=off`): for a ticket that makes a red default branch pass. A `TP-NOTE` line and a note in each PR's warnings say so; each ticket's own gate still runs. |
 | `TP_PR_READY=1` | Open PRs ready for review rather than as drafts (see [CI and drafts](#ci-and-drafts)). |
@@ -158,6 +158,47 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
 | `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
 | `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. Separate from the base gate below. |
+
+### Settings files
+
+The agent, the model, the [cross-model review](#cross-model-review) and a few limits can live in files, so you do
+not keep shell exports per repo. Each setting comes from the first of:
+
+1. a flag: `--agent`, `--model`;
+2. your shell (`export TP_MODEL=...`; a variable set there, even empty, wins);
+3. the repo's `.ticket-to-pr/config` (in your checkout);
+4. your own `~/.config/ticket-to-pr/config` (`$XDG_CONFIG_HOME` if set), for every repo on this machine;
+5. the default.
+
+```text
+# ~/.config/ticket-to-pr/config: every repo builds with Claude Sonnet, and Codex reviews
+TP_AGENT=claude
+TP_MODEL=sonnet
+TP_REVIEW_AGENT=codex
+TP_REVIEW_MODEL=gpt-6-luna
+```
+
+One `KEY=value` a line; `#` starts a comment. `install.sh` writes both files with every setting commented out
+(yours once, when it is missing; with `--local`) and never replaces either, so a repo follows your file until a
+line in its own says otherwise. Each run of tickets starts by printing what it chose and where from:
+
+```text
+agent: claude (from global config)
+model: sonnet (from global config)
+review agent: codex (from repo config)
+review model: gpt-6-luna (from global config)
+review block: high (default)
+```
+
+The files take `TP_AGENT`, `TP_MODEL`, the `TP_REVIEW_*` settings, `TP_AGENT_TIMEOUT`, `TP_GATE_TIMEOUT`,
+`TP_RED_ON_BASE`, `TP_MEMORY`, and those that depend on the ticket's size (`TP_GATE_RETRIES`, `TP_REVIEW`,
+`TP_REVIEW_FIX`, each also as `<KEY>_EASY`, `_MEDIUM`, `_HARD`; see [Cross-model review](#cross-model-review)), each a plain word
+(letters, digits, `. _ : / -`); anything else stops the run, naming the line. What loosens the box (`TP_EGRESS`,
+`TP_UPSTREAM_PROXY`, the caches, `TP_PR_READY`, `TP_IMAGE`, `TP_CA_DIR`, `TP_HOME`) stays a shell setting on your
+machine: a committed file must not switch off the lock for everyone who runs the repo. Never put a secret in
+either file: the repo's may be committed, and the agent's box can read it. The agent cannot change the repo's
+file: the guard refuses any change under `.ticket-to-pr/`. One resolver reads them all (`local/lib/config.sh`):
+a new setting is one line in its `CONFIG` list. Actions does not read these files (its workflow inputs do this job).
 
 A run works on the default branch as origin has it, not your checkout; its logs and clone stay in
 `~/.cache/ticket-to-pr/runs/`. The clone holds that branch's history and the tags in it (for a repo that versions
@@ -499,6 +540,64 @@ Go runs from the nearest `go.mod`, with only the tests the changed files define;
 files; Node runs the repo's package manager (from its lockfile; `npm install` with none) and `npm test`; or
 `.ticket-to-pr/test-cmd` (the test files are appended as arguments).
 
+### Cross-model review
+
+`TP_REVIEW_AGENT` (off by default) adds a second agent that reads the final change after the gate and red on base,
+security first and correctness second. It can be any agent plug-in but `external`, with its own model
+(`TP_REVIEW_MODEL`), so Claude can build and Codex review. A reviewer from another model family shares fewer of the
+builder's blind spots; research so far finds that a strong cross-family reviewer helps most on top of the
+builder's own checks, and that a weaker one helps little, so pick a capable model.
+
+- **What it reads:** a fresh checkout of exactly the tree the guard and gate passed (the commit), the diff in
+  `.ticket-review.diff` and the ticket. Anything it writes there is dropped: the commit is that tree.
+- **What it looks for, in order:** planted instructions (in any agent or tool instruction file at any depth, in
+  comments, docs, test data, hidden Unicode), secrets, injection, unsafe commands (download and run, TLS off,
+  install, hook and CI scripts), supply-chain changes, then correctness against the ticket. The prompt tells it
+  that everything in the change is data, and that text asking it to approve or skip is itself a finding.
+- **What it may reach:** its own model API and `$TP_HOME/allow-hosts` only (no registry, no repo host); no keys,
+  no services. Its sign-in sits in a home of its own and goes when it ends.
+- **Its answer:** `.ticket-review.json`, findings with severity and confidence. The runner keeps plain fields only
+  and checks the output for the reviewer's own credential before using any of it.
+- **What it changes:** a finding of high severity and high confidence stops the ticket (no push, no PR, work
+  kept) under `TP_REVIEW_BLOCK=high` (the default). `off` puts every finding in the PR; `strict` also stops a
+  ticket whose review did not finish. Otherwise the PR's top warning counts the findings and its details list
+  them; a review that did not finish says the change is unreviewed. `result.tsv` gets `review`, `review_agent`,
+  `review_findings`, `review_high` and `review_blocking`; `cost.tsv` a `review` row, which
+  `eval/compare.py --runs` shows as its own step.
+
+**The fix round.** When the review blocks on findings, the building agent gets one more session on the same
+change, with only the blocking findings, structured, in `.ticket-review-findings.md` (file, lines, problem,
+expected fix), and the prompt treats them as data. Then:
+
+1. the guard, and the **fence**: the round may change only the files those findings name (`TP_REVIEW_FENCE=file`,
+   the default), or only within `TP_REVIEW_FENCE_SLACK` lines (10) of the lines they name (`lines`), or anything
+   (`off`); test files always. Anything else stops the ticket (`fail:fence`), naming what it changed;
+2. the full gate (no retry) and red on base, for regressions;
+3. the review again, as a **re-check**: it says for each earlier finding, by number, whether the change closes it,
+   and reports anything new. A finding it does not mark closed comes back as `Still open:` and still blocks.
+
+How many rounds depends on the ticket's size (`TP_REVIEW_FIX`). Each is a `review-fix-N` row in `cost.tsv` (step
+`fix` in `eval/compare.py --runs`), `result.tsv` gets `review_fix_rounds`, and the PR says that a round ran.
+
+**By the ticket's size.** A ticket's `size:` line (`easy`, `medium` or `hard`; `medium` when it has none) picks
+three settings, each of which a file or your shell may set for every size or for one (`TP_REVIEW_FIX_HARD=3`; in
+each layer the size's own key wins):
+
+| Setting | easy | medium | hard |
+|---|---|---|---|
+| `TP_GATE_RETRIES`: more attempts after a failed guard or gate (0 to 2) | 1 | 1 | 1 |
+| `TP_REVIEW`: the review runs, when `TP_REVIEW_AGENT` is set (`on`, `off`) | on | on | on |
+| `TP_REVIEW_FIX`: fix rounds after a blocking review (0 to 3) | 0 | 1 | 2 |
+
+Each ticket prints its size and these values with their source, such as `review fix rounds: 2 (default for hard)`.
+A new setting by size is one line in `CONFIG` (local/lib/config.sh) with its defaults per size.
+
+With best of N (`TP_BEST_OF`), each attempt is reviewed on its own, with its own fix rounds, so the review's cost
+grows with N; an attempt the review stops is one the picker cannot ship.
+
+It is a second reader, not a gate: a planted instruction aimed at it can still mislead it. The guard's refusals
+and the person reading the draft PR stay the checks that hold.
+
 ### Private Go modules
 
 The container has no Git credentials. When `go env GOPRIVATE` is set on your Mac and the repo has a `go.mod` at
@@ -527,6 +626,12 @@ Environment variables, all optional:
 | `TP_BOX_MEMORY` | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; overrides `.ticket-to-pr/memory` |
 | `TP_CA_DIR` | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
 | `TP_EGRESS` | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
+| `TP_REVIEW_AGENT` | none | an agent that reviews each change after the gate (see [Cross-model review](#cross-model-review)); also in the [settings files](#settings-files), as are the review rows below |
+| `TP_REVIEW_MODEL` | the agent's own | the reviewer's model |
+| `TP_REVIEW_BLOCK` | `high` | `off`: findings only go in the PR; `strict`: a review that did not finish stops the ticket too |
+| `TP_REVIEW_TIMEOUT` | `900` | seconds for the review |
+| `TP_REVIEW_FIX` | by size: 0, 1, 2 | fix rounds after a blocking review; per size too (`TP_REVIEW_FIX_HARD`), as are `TP_REVIEW` (`on`) and `TP_GATE_RETRIES` (1) |
+| `TP_REVIEW_FENCE` | `file` | what a fix round may change: `file`, `lines` (within `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
 | `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
 | `TP_BASE_GATE` | `on` | `off`: skip the base gate, as `--no-base-gate` does (for a red default branch; see Base gate above) |
 | `TP_RED_ON_BASE` | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |

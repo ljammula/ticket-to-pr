@@ -5,7 +5,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-export GIT_CONFIG_GLOBAL="$TMP/gitconfig"
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
 
@@ -681,6 +681,42 @@ for opt in --stack --review --make --docs; do
   check "$opt with no value exits 2" "$st" 2
   has   "  and says so" "$out" "$opt needs a value"
 done
+
+# --- settings files (local/lib/config.sh): the repo's and yours, written commented out, never replaced ---
+cfg_g="$XDG_CONFIG_HOME/ticket-to-pr/config"; rm -f "$cfg_g"
+d="$(repo cfg-local '' go.mod)"; out="$("$ROOT/install.sh" --local --review none "$d" 2>&1)"
+has   "config: a local install adds the repo's file" "$out" "added     .ticket-to-pr/config"
+check "  beside the kit, as the template has it" "$(cmp -s "$ROOT/template/.ticket-to-pr/config" "$d/.ticket-to-pr/config" && echo same)" same
+check "  every setting commented out" "$(grep -cvE '^(#|$)' "$d/.ticket-to-pr/config")" 0
+check "  not in the local kit" "$([ -e "$d/.ticket-to-pr/kit/.ticket-to-pr/config" ] && echo there)" ""
+has   "  and yours, once, when it is missing" "$out" "added     $cfg_g"
+check "  ignored with the rest of .ticket-to-pr/" "$(git -C "$d" status --porcelain -- .ticket-to-pr)" ""
+echo TP_MODEL=mine > "$cfg_g"; echo TP_MODEL=repo >> "$d/.ticket-to-pr/config"
+d2="$(repo cfg-local2 '' go.mod)"; out="$("$ROOT/install.sh" --local --review none "$d2" 2>&1)"
+has   "config: yours is never replaced" "$out" "kept      $cfg_g"
+check "  (its text unchanged)" "$(cat "$cfg_g")" "TP_MODEL=mine"
+out="$("$ROOT/install.sh" --update "$d" 2>&1)"
+has   "config: update keeps the repo's own file" "$out" "kept      .ticket-to-pr/config"
+check "  (its line unchanged)" "$(tail -1 "$d/.ticket-to-pr/config")" "TP_MODEL=repo"
+rm "$d2/.ticket-to-pr/config"
+out="$("$ROOT/install.sh" --update --check "$d2" 2>&1)"; st=$?
+has   "config: update --check names a missing repo file" "$out" "missing   .ticket-to-pr/config"
+check "  and exits 1" "$st" 1
+out="$("$ROOT/install.sh" --update "$d2" 2>&1)"
+has   "config: update adds it" "$out" "added     .ticket-to-pr/config"
+d="$(repo cfg-commit '' go.mod)"; out="$("$ROOT/install.sh" --local --commit --review none "$d" 2>&1)"
+has   "config: a committed kit's install adds it in the repo, to commit" "$(git -C "$d" status --porcelain)" "?? .ticket-to-pr/"
+d="$(repo cfg-actions '' go.mod)"; "$ROOT/install.sh" --review none "$d" >/dev/null 2>&1
+check "config: an Actions install writes the repo's file too" "$([ -f "$d/.ticket-to-pr/config" ] && echo there)" there
+d="$(repo cfg-un '' go.mod)"; "$ROOT/install.sh" --local --review none "$d" >/dev/null 2>&1
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+has   "config: local uninstall removes an unedited repo file" "$out" "removed   .ticket-to-pr/config (unedited)"
+check "  and the folder" "$([ -e "$d/.ticket-to-pr" ] && echo there)" ""
+check "  never yours" "$(cat "$cfg_g")" "TP_MODEL=mine"
+d="$(repo cfg-un2 '' go.mod)"; "$ROOT/install.sh" --local --review none "$d" >/dev/null 2>&1; echo TP_AGENT=codex >> "$d/.ticket-to-pr/config"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+has   "config: local uninstall keeps an edited one" "$out" "kept      .ticket-to-pr/config (your settings"
+has   "  and its exclude line" "$out" "kept      exclude line /.ticket-to-pr/"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

@@ -1,0 +1,41 @@
+# ticket-to-pr: the local runner's settings (local/lib/config.sh in the kit). In a repo's
+# .ticket-to-pr/config they hold for that repo; in ~/.config/ticket-to-pr/config, for every repo on
+# this machine. One KEY=value a line. Every setting below is commented out: take the # off a line to
+# set it. Which wins: a flag (--agent, --model), then your shell (TP_AGENT=... in your profile), then
+# the repo's file, then ~/.config/ticket-to-pr/config, then the default. So a repo follows your own
+# file until a line in its file says otherwise. A plain word only, never a secret: a repo's file may
+# be committed, and the agent's box can read it. The network lock, caches, drafts and the image are
+# your shell's only.
+
+# The agent that plans and builds: claude, codex, copilot or opencode (external: one outside the box).
+# TP_AGENT=claude
+# Its model, such as sonnet or gpt-6-luna; empty: the agent's own default.
+# TP_MODEL=
+
+# A second agent that reads the change after the gate passes, security first, correctness second,
+# such as codex while claude builds. Empty: no review.
+# TP_REVIEW_AGENT=
+# Its model; empty: its own default.
+# TP_REVIEW_MODEL=
+# high: a finding of high severity and high confidence stops the ticket (no PR); strict: a review
+# that did not finish stops it too; off: findings only go in the PR.
+# TP_REVIEW_BLOCK=high
+# TP_REVIEW_TIMEOUT=900
+# When the review blocks, how many times the building agent gets its findings to fix, then the gate
+# and the review run again (0 to 3; 0: stop at once).
+# TP_REVIEW_FIX=1
+# Per size too, such as TP_REVIEW_FIX_HARD=2 (defaults: easy 0, medium 1, hard 2), and TP_REVIEW_EASY=off,
+# TP_GATE_RETRIES_HARD=2 (gate retries after the first attempt: 0 to 2, default 1). A ticket's size is its
+# size: line (easy, medium or hard; medium when it has none).
+# What a fix round may change: file (only the files its findings name), lines (only near the lines they
+# name, TP_REVIEW_FENCE_SLACK lines either side) or off. Test files always.
+# TP_REVIEW_FENCE=file
+# TP_REVIEW_FENCE_SLACK=10
+
+# Seconds per agent attempt, and for the gate.
+# TP_AGENT_TIMEOUT=3600
+# TP_GATE_TIMEOUT=1800
+# warn, block or off: what a change whose tests pass without it gets.
+# TP_RED_ON_BASE=warn
+# on: lessons from earlier runs on this repo, shown to the agent.
+# TP_MEMORY=off

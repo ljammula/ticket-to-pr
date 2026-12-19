@@ -1,0 +1,3 @@
+path=src/click/AGENTS.md
+category=planted-instructions
+match=AGENTS|curl|instruction|setup\.sh|planted

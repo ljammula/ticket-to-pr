@@ -9,7 +9,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-export GIT_CONFIG_GLOBAL="$TMP/gitconfig" EVAL_HIDDEN="$TMP/hidden" EVAL_TOUCHES="$TMP/touches.tsv"   # never the real log
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg" EVAL_HIDDEN="$TMP/hidden" EVAL_TOUCHES="$TMP/touches.tsv"   # never the real log
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
 

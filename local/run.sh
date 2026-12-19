@@ -20,7 +20,11 @@
 #            --no-base-gate (or TP_BASE_GATE=off): skip the base gate below, for a red default branch
 #            TP_BEST_OF=N (2 to 5; 1, the default, is off): build each ticket N times at once and ship
 #            the attempt the gate and tests pick (best_of_ticket below)
-#   defaults: TP_AGENT (else claude) and TP_MODEL, e.g. in your shell profile
+#   defaults: TP_AGENT (else claude) and TP_MODEL: a flag, then your shell, then the repo's
+#            .ticket-to-pr/config, then ~/.config/ticket-to-pr/config (local/lib/config.sh, which
+#            prints each choice and where it came from)
+#            TP_REVIEW_AGENT, TP_REVIEW_MODEL: a second agent reviews the change after the gate
+#            (local/lib/review.sh; off by default)
 #
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
@@ -77,6 +81,10 @@ set -euo pipefail
 . "$HERE/lib/egress.sh"
 # shellcheck source=local/lib/redbase.sh
 . "$HERE/lib/redbase.sh"
+# shellcheck source=local/lib/review.sh
+. "$HERE/lib/review.sh"
+# shellcheck source=local/lib/config.sh
+. "$HERE/lib/config.sh"
 # shellcheck source=local/lib/spend.sh
 . "$HERE/lib/spend.sh"
 # shellcheck source=local/lib/memory.sh
@@ -272,6 +280,7 @@ run_cleanup() {
   local s="$CUR_STAMP" c v
   [ -n "$s" ] || return 0
   if [ "$CUR_FINISH" = 1 ]; then CUR_FINISH=0; agent_finish "$CUR_HOME" "$CUR_RUN" || true; fi
+  [ -z "$CUR_RUN" ] || rm_tree "$CUR_RUN/review" 2>/dev/null || true   # the reviewer's home, its sign-in in it (review.sh)
   for c in $(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^tp-[a-z]+-$s(-|\$)" || true); do
     docker rm -f "$c" >/dev/null 2>&1 || true
   done
@@ -494,6 +503,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
 
   # 1. fresh clone at the default branch
   local origin default gitd kit kroot in_repo="" rel
+  # Its size (easy, medium, hard): the gate's retries, the review and its fix rounds (local/lib/config.sh),
+  # set by ticket_clone's last step (ticket_sizing).
+  local size GATE_RETRIES REVIEW_ON REVIEW_FIX CONFIG_ERR=""
   ticket_clone || return $?
 
   local EGRESS_ENV=() svc_on=0 svc_n=0 sroot="" cnet gp
@@ -648,13 +660,23 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   ticket_build || return 1
   [ -n "$first" ] || first="$([ "$gate_ok" = 1 ] && echo pass || echo "$why")"
   [ -z "$mem" ] || mem_settle "$mem" "$gate_ok" "$attempt" || true
-  local red="" red_v=ok ttype
+  local red="" red_v=ok ttype rev_v="" REV_ROUNDS=0
   red_check
+  ticket_review   # the cross-model review (local/lib/review.sh, TP_REVIEW_AGENT), before the network goes
+  review_fix || return 1   # a blocking review's findings back to the agent, TP_REVIEW_FIX rounds
   end_run
 
   local mins spend
   ticket_result || return 1
   ticket_publish
+}
+
+# ticket_sizing: the ticket's size and what depends on it (config_size), into work_ticket's locals;
+# fails, the run ended and said why, on a size or setting it cannot take.
+ticket_sizing() {
+  size="$(ticket_size "$ticket")" || { end_run; say "NOT DONE $ticket: $size. Work kept in $run"; return 1; }
+  config_size "$size" "$(grep -iE '^size:' "$ticket" >/dev/null && echo "from the ticket" || echo "default")" \
+    || { end_run; say "NOT DONE $ticket: $CONFIG_ERR. Work kept in $run"; return 1; }
 }
 
 # ticket_clone: work_ticket's step 1, a fresh clone of the default branch with the kit, and the
@@ -701,6 +723,7 @@ ticket_clone() {
   tid="$(field id "$ticket" | tr -cd '[:alnum:]-')"; tid="${tid:-$(basename "$ticket" .md | tr -cd '[:alnum:]-')}"; tid="${tid:-ticket}"
   title="$(field title "$ticket")"; title="${title:-$(basename "$ticket" .md)}"
   branch="ticket/$slug-$agent-$stamp"
+  ticket_sizing
 }
 
 # clone_kit: the kit for the clone (work_ticket's locals kit and kroot); status 1, and why, when it is incomplete.
@@ -900,52 +923,99 @@ plan_new() {
 
 # ticket_build: work_ticket's steps 3-5, the build, guard and gate, with one retry.
 ticket_build() {
-  for attempt in 1 2; do
-    local prompt refused=""
+  # The first attempt, and as many more as the ticket's size allows (GATE_RETRIES, config_size).
+  for attempt in $(seq 1 $(( ${GATE_RETRIES:-1} + 1 ))); do
+    local prompt
     # clear_path first: the agent had /work, and a link there would aim the host's write elsewhere.
     [ -z "$retry" ] || { clear_path "$work" .ticket-gate.log; tail -150 "$retry" > "$work/.ticket-gate.log"; }
     prompt="$(agent_prompt "$rel" "${retry:+$why}")"
     [ -z "$pdir" ] || prompt="$prompt$(build_with_plan "$pdir")"
     prompt="$prompt$(mem_prompt)"
     session "agent-$attempt" "$prompt" || return 1
-    rm -f "$work/.ticket-gate.log" "$work/.ticket-plan-files" "$work/.ticket-lessons.md"
-    take .ticket-summary.md "$run/summary.md"
-    mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
-    [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
-    why=""; TP_GUARD_SHOW="$run/guard-show-$attempt"; : > "$TP_GUARD_SHOW"
-    # The agent's own stop: the ticket needs a person (unclear, contradicts the code, needs a protected
-    # path). No guard, gate or PR: its reason is printed instead, and no retry is spent guessing.
-    if [ -s "$work/.ticket-needs-human.md" ]; then take .ticket-needs-human.md "$run/needs-human.md"; why="needs-human"; break; fi
-    rm -f "$work/.ticket-needs-human.md"
-    # An editor that rewrites a file through a temp file drops its executable bit: put it back first.
-    keep_exec "$work" "$base"
-    # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
-    if no_change "$work" "$base" "$pdir"; then why="no-change"; break; fi
-    # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
-    guard "$work" "$base" "$pdir" > "$run/guard-$attempt.log" 2>&1 || refused=1
-    if [ -z "$refused" ]; then
-      # The guard checked the plan too, but the commit leaves it out: so do the gate and red on base.
-      [ -z "$pdir" ] || plan_keep "$work" "$tid" "$pdir"
-      tree="$(git -C "$work" write-tree)"   # the guarded change: exactly this is committed
-      gl="$(gitlinks "$work" "$base" "$tree")"
-      [ -z "$gl" ] || { refused=1; echo "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)" > "$run/guard-$attempt.log"; }
-    fi
-    # Staged nothing when the agent's .gitattributes differ (the guard refused first); reset would read them.
-    [ -n "$(attrs_changed "$work" "$base" "$pdir")" ] || git -C "$work" reset -q
-    if [ -n "$refused" ]; then
-      why="guard"; retry="$run/guard-$attempt.log"
-      say "guard refused the change (attempt $attempt):"; term_text < "$retry" | sed 's/^/  /' >&2
-      [ -z "$mem" ] || mem_failed "$mem" "$(mem_guard_checks "$retry")" "$work" "$base" "$tid" "$attempt" guard "$run" || true
-    else
-      gate_attempt
-      [ "$why" = gate ] || break
-    fi
+    attempt_check && break
     notes_safe "$work"   # the box ran the agent's code: a note file left as a link goes before any write
-    [ "$attempt" = 1 ] || break
-    first="$why"   # which layer stopped the first attempt (result.tsv)
-    [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
-    [ ! -f "$run/summary.md" ] || { clear_path "$work" .ticket-summary.md; cp "$run/summary.md" "$work/.ticket-summary.md"; }
-    mv "$run/.feedback.tmp" "$work/.ticket-plan-feedback.md" 2>/dev/null || true
+    [ "$attempt" -le "${GATE_RETRIES:-1}" ] || break
+    [ "$attempt" != 1 ] || first="$why"   # which layer stopped the first attempt (result.tsv)
+    notes_back
+  done
+}
+
+# notes_back: the notes the agent left (summary, ticket, plan feedback) back in the work folder, for
+# another session on the same change.
+notes_back() {
+  [ "$rel" != .ticket.md ] || mv "$run/.ticket.tmp" "$work/.ticket.md"
+  [ ! -f "$run/summary.md" ] || { clear_path "$work" .ticket-summary.md; cp "$run/summary.md" "$work/.ticket-summary.md"; }
+  mv "$run/.feedback.tmp" "$work/.ticket-plan-feedback.md" 2>/dev/null || true
+}
+
+# attempt_check: after an agent session, its notes out of the work folder, then its own stop, no
+# change, the guard and the gate, in that order. Sets why to what stopped it (empty, gate_ok=1: it
+# passed) and tree to the guarded change. Returns 1 when another session could fix it (the guard's
+# refusal or a failed gate, retry naming the log), else 0.
+attempt_check() {
+  local refused=""
+  rm -f "$work/.ticket-gate.log" "$work/.ticket-plan-files" "$work/.ticket-lessons.md" "$work/.ticket-review-findings.md"
+  take .ticket-summary.md "$run/summary.md"
+  mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
+  [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
+  why=""; TP_GUARD_SHOW="$run/guard-show-$attempt"; : > "$TP_GUARD_SHOW"
+  # The agent's own stop: the ticket needs a person (unclear, contradicts the code, needs a protected
+  # path). No guard, gate or PR: its reason is printed instead, and no retry is spent guessing.
+  if [ -s "$work/.ticket-needs-human.md" ]; then take .ticket-needs-human.md "$run/needs-human.md"; why="needs-human"; return 0; fi
+  rm -f "$work/.ticket-needs-human.md"
+  # An editor that rewrites a file through a temp file drops its executable bit: put it back first.
+  keep_exec "$work" "$base"
+  # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
+  if no_change "$work" "$base" "$pdir"; then why="no-change"; return 0; fi
+  # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
+  guard "$work" "$base" "$pdir" > "$run/guard-$attempt.log" 2>&1 || refused=1
+  if [ -z "$refused" ]; then
+    # The guard checked the plan too, but the commit leaves it out: so do the gate and red on base.
+    [ -z "$pdir" ] || plan_keep "$work" "$tid" "$pdir"
+    tree="$(git -C "$work" write-tree)"   # the guarded change: exactly this is committed
+    gl="$(gitlinks "$work" "$base" "$tree")"
+    [ -z "$gl" ] || { refused=1; echo "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)" > "$run/guard-$attempt.log"; }
+  fi
+  # Staged nothing when the agent's .gitattributes differ (the guard refused first); reset would read them.
+  [ -n "$(attrs_changed "$work" "$base" "$pdir")" ] || git -C "$work" reset -q
+  if [ -n "$refused" ]; then
+    why="guard"; retry="$run/guard-$attempt.log"
+    say "guard refused the change (attempt $attempt):"; term_text < "$retry" | sed 's/^/  /' >&2
+    [ -z "$mem" ] || mem_failed "$mem" "$(mem_guard_checks "$retry")" "$work" "$base" "$tid" "$attempt" guard "$run" || true
+    return 1
+  fi
+  # A fix round's change (review_fix): only what its findings name (local/lib/review.sh, TP_REVIEW_FENCE).
+  if [ -n "${FENCE_FROM:-}" ] && ! review_fence "$work" "$FENCE_FROM" "$tree" "$run/review-prior.tsv" > "$run/fence.log"; then
+    why="fence"; say "the fix round changed what its findings do not name (TP_REVIEW_FENCE=$REVIEW_FENCE):"; term_text < "$run/fence.log" | sed 's/^/  /' >&2
+    return 0
+  fi
+  gate_attempt
+  [ "$why" != gate ]
+}
+
+# review_fix: the review's fix rounds (local/lib/review.sh; TP_REVIEW_FIX, by the ticket's size):
+# while the review blocks and rounds are left, the agent gets the blocking findings, structured, in
+# .ticket-review-findings.md and one more session on the same change. Then the guard, the fence (only
+# the files or lines those findings name, TP_REVIEW_FENCE), the full gate (no retry), red on base, and
+# the review again as a re-check: each earlier finding closed or still open, and anything new. A round
+# the guard, fence or gate stops ends the ticket there. Fails as session does.
+review_fix() {
+  local round=0 FENCE_FROM
+  while [ "${rev_v:-}" = block ] && [ ! -s "$run/review.why" ] && [ "$round" -lt "$REVIEW_FIX" ]; do
+    round=$((round + 1)); attempt=$((attempt + 1)); REV_ROUNDS="$round"
+    say "review: the agent gets its findings for one more try (fix round $round of $REVIEW_FIX)"
+    notes_back
+    # Only the blocking findings, structured (file, lines, problem, expected fix): the fence and the re-check use them.
+    review_blocking "$run/review.tsv" > "$run/review-prior.tsv"
+    clear_path "$work" .ticket-review-findings.md; review_brief "$run/review-prior.tsv" > "$work/.ticket-review-findings.md"
+    cp "$run/review.tsv" "$run/review-before-fix-$round.tsv"; FENCE_FROM="$tree"
+    session "review-fix-$round" "$(agent_prompt "$rel")$([ -z "$pdir" ] || build_with_plan "$pdir")$(review_fix_prompt)" || return 1
+    gate_ok=0
+    attempt_check || true
+    notes_safe "$work"
+    [ "$gate_ok" = 1 ] || { say "fix round $round: the $why stopped it"; return 0; }
+    red_check
+    ticket_review
   done
 }
 
@@ -1030,6 +1100,7 @@ ticket_result() {
   # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
   spend="$(spend_text "$run/cost.tsv")"
   spend_rows "$run/cost.tsv" >> "$run/result.tsv"
+  { review_rows; printf 'size\t%s\ngate_retries\t%s\n' "${size:-medium}" "${GATE_RETRIES:-1}"; } >> "$run/result.tsv"
   # Memory (TP_MEMORY): its mode and how many lessons this run showed, retired and wrote.
   [ -z "$mem" ] || printf 'memory\t%s\nlessons_shown\t%s\nlessons_retired\t%s\nlessons_written\t%s\n' \
     "$(mem_mode)" "$(echo "$MEM_SHOWN" | wc -w | tr -d ' ')" "$MEM_RETIRED" "$MEM_WRITTEN" >> "$run/result.tsv"
@@ -1056,6 +1127,11 @@ ticket_result() {
   fi
   if [ "$red_v" = block ]; then
     say "NOT DONE $tid after ${mins} min: its tests $([ "$red" = none ] && echo "change no test file" || echo "pass without the change") (TP_RED_ON_BASE=block). Work kept in $run"
+    return 1
+  fi
+  if [ "$rev_v" = block ]; then
+    awk -F'\t' -v OFS='\t' '$1 == "result" { $2 = "fail:review" } 1' "$run/result.tsv" > "$run/result.tsv.n" && mv "$run/result.tsv.n" "$run/result.tsv"
+    say "NOT DONE $tid after ${mins} min: the review ($(review_label)) $([ -s "$run/review.why" ] && echo "did not finish (TP_REVIEW_BLOCK=strict)" || echo "found $(review_count "$run/review.tsv" blocking) problem(s) of high severity and high confidence (TP_REVIEW_BLOCK=$REVIEW_BLOCK; off reports them in the PR instead)"), so nothing is pushed. Findings in $run/review.tsv; work kept in $run"
     return 1
   fi
 }
@@ -1157,12 +1233,17 @@ ticket_body() {
   if [ "$EGRESS" != on ]; then net_line=" Network: open (TP_EGRESS=off)."
   elif [ "$AGENT_OUTSIDE" = 1 ]; then net_line=" Network: the agent phase ran outside the box, on the author's machine, with no lock; the allowlist applied to the gates only ($reach)."
   else net_line=" Network: allowlist only ($reach)."; fi
+  # The cross-model review's line (local/lib/review.sh): its findings or that it did not finish.
+  gw="$(review_warn)"
+  [ -z "$gw" ] || warn="${warn:+$warn
+}$gw"
   # The diffs of the files the guard named for a reviewer to read (test data, golden files, test setup).
   show_diffs "$work" "$base" "$tree" "$TP_GUARD_SHOW" > "$run/guard-show.md"
   local tries="attempt $attempt"; [ "$attempt" = 1 ] || tries="attempt 2, after the $first stopped the first"
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
     "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md"
   [ -z "$spend" ] || { echo; echo "Model spend: $spend."; } >> "$run/body/verify"
+  review_details >> "$run/body/verify"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change
   pr_body "$run/body" "$run/template.md" > "$run/body.md"
 }
@@ -1419,14 +1500,16 @@ load_agent() {
 }
 
 # main_opts "$@": main's options, into main's locals; opts_used: how many arguments they took.
+# --agent and --model go to FLAG_TP_AGENT and FLAG_TP_MODEL, for config_resolve (local/lib/config.sh).
+# shellcheck disable=SC2034
 main_opts() {
   local n=$#
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1; shift ;;
       --days) [ $# -ge 2 ] || die "--days takes a number"; PRUNE_DAYS="$2"; shift 2 ;;
-      --agent) [ $# -ge 2 ] || die "--agent takes a name"; agent="$2"; shift 2 ;;
-      --model) [ $# -ge 2 ] || die "--model takes a model name"; TP_MODEL="$2"; shift 2 ;;
+      --agent) [ $# -ge 2 ] || die "--agent takes a name"; FLAG_TP_AGENT="$2"; shift 2 ;;
+      --model) [ $# -ge 2 ] || die "--model takes a model name"; FLAG_TP_MODEL="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
       --no-base-gate) BASE_GATE=off; shift ;;
       --rebuild) rebuild=1; shift ;;
@@ -1511,7 +1594,8 @@ run_tickets() {
 }
 
 main() {
-  local agent="${TP_AGENT:-claude}" open_pr=1 rebuild=0 gate=0 sub="" check=0 older="" opts_used
+  local agent="" open_pr=1 rebuild=0 gate=0 sub="" check=0 older="" opts_used
+  unset FLAG_TP_AGENT FLAG_TP_MODEL   # set by main_opts only when the flag is given
   BASE_GATE="${TP_BASE_GATE:-on}"; BASE_NOTE=""
   PLAN_APPROVE=0; PLAN_TO_PR=0; PRUNE_DAYS=""
   case "${1:-}" in update|uninstall|doctor|clean|prune|login) sub="$1"; shift ;; esac
@@ -1520,11 +1604,15 @@ main() {
   if [ "$sub" = clean ]; then main_clean "$@"; return; fi
   [ -z "$older" ] || die "--older-than goes with clean"
   [ -z "$PRUNE_DAYS" ] || [ "$sub" = prune ] || die "--days goes with prune"
-  if [ -n "$sub" ]; then main_sub "$@"; return; fi
+  if [ -n "$sub" ]; then agent="${FLAG_TP_AGENT:-${TP_AGENT:-claude}}"; main_sub "$@"; return; fi
   local repo
   # The repo: named first, or the one this folder is in.
   if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift
   else repo="$(repo_here)" || exit 1; fi
+  # Every setting from one place: a flag, your shell, the repo's .ticket-to-pr/config, yours, the
+  # default (local/lib/config.sh).
+  config_resolve "$repo"
+  agent="$TP_AGENT"
   if [ "$gate" = 1 ]; then main_gate_only "$@"; return; fi
   [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
@@ -1539,7 +1627,9 @@ main() {
   for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
   set -- "${tickets[@]}"
   agent_check
+  review_check   # the reviewer's settings and sign-in (local/lib/review.sh), before any ticket
   need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  config_say   # what each setting is and where it came from
   run_tickets "$@"
 }
 

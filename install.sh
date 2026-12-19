@@ -254,6 +254,39 @@ hist_note() {
   fi
 }
 
+# add_config <check 0|1>: the repo's runner settings, .ticket-to-pr/config (local/lib/config.sh): the
+# template's copy, every setting commented out, so the repo follows yours (global_config) until a line
+# is set. In the repo itself (beside a local kit, not in it). Never replaced once there: the repo's
+# own. 1 when it was missing.
+add_config() {
+  local dst="$target/.ticket-to-pr/config"
+  if [ -e "$dst" ] || [ -L "$dst" ]; then echo "kept      .ticket-to-pr/config (the repo's own settings)"; return 0; fi
+  if [ "$1" = 1 ]; then echo "missing   .ticket-to-pr/config"; return 1; fi
+  mkdir -p "$target/.ticket-to-pr"; cp "$tpl/.ticket-to-pr/config" "$dst"
+  echo "added     .ticket-to-pr/config (this repo's runner settings, all commented out: it follows yours below)"
+  return 1
+}
+
+# global_config: your own settings for every repo, ${XDG_CONFIG_HOME:-~/.config}/ticket-to-pr/config,
+# written once from the same template when it is missing (a local install or update); never replaced.
+global_config() {
+  local g="${XDG_CONFIG_HOME:-$HOME/.config}/ticket-to-pr/config"
+  if [ -e "$g" ] || [ -L "$g" ]; then echo "kept      $g (your settings for every repo)"; return 0; fi
+  mkdir -p "$(dirname "$g")" && cp "$tpl/.ticket-to-pr/config" "$g" \
+    && echo "added     $g (your settings for every repo, all commented out)" \
+    || echo "skipped   $g (could not write it; the runner works without it)"
+}
+
+# config_kits <file>: whether <file> is the kit's .ticket-to-pr/config as install.sh wrote it, of this
+# kit version or an older one (unedited: uninstall takes it).
+config_kits() {
+  local h
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  cmp -s "$tpl/.ticket-to-pr/config" "$1" && return 0
+  h="$(git hash-object "$1")"
+  gate_versions template/.ticket-to-pr/config | awk -v h="$h" '$2 == h { f = 1 } END { exit !f }'
+}
+
 # make_files <repo> <makefile>: it and the files it includes (include, -include, sinclude), a few
 # levels deep. Paths with make variables are skipped: reading them would mean running make.
 make_files() {
@@ -302,6 +335,8 @@ if [ "$update" = 1 ]; then
     fi
   done
   ignore_lines "$check" || changed=1
+  add_config "$check" || changed=1
+  [ "$check" = 1 ] || [ "$kit_mode" != local ] || global_config
   own="$(repo_lint_config)"
   if [ "$kit_mode" = local ] && [ -n "$own" ] && [ -f "$dest/.golangci.yml" ]; then
     changed=1   # the runner copies the kit over the clone: this copy would replace the repo's config
@@ -385,6 +420,12 @@ if [ "$uninstall" = 1 ] && [ "$kit_mode" = local ]; then
     gate_state "$dest/scripts/check.sh" ""
     [ "$G_STATE" = edited ] || keep=""   # the kit's gate, of this version or an older one
   fi
+  # The settings file install.sh wrote goes when unedited; yours stays, and keeps the folder ignored.
+  cfg="$target/.ticket-to-pr/config" cfg_goes=0
+  if config_kits "$cfg"; then
+    cfg_goes=1
+    if [ "$check" = 1 ]; then echo "would remove .ticket-to-pr/config (unedited)"; else rm -f "$cfg"; echo "removed   .ticket-to-pr/config (unedited)"; fi
+  elif [ -e "$cfg" ] || [ -L "$cfg" ]; then echo "kept      .ticket-to-pr/config (your settings: remove it by hand if you are done with them)"; fi
   if [ "$check" = 1 ]; then echo "would remove .ticket-to-pr/kit/ (the local kit${keep:+, but its edited $keep})"
   else
     [ -z "$keep" ] || mv "$dest/$keep" "$gen/kept-check.sh"
@@ -396,7 +437,7 @@ if [ "$uninstall" = 1 ] && [ "$kit_mode" = local ]; then
   for line in "${IGNORED[@]}"; do
     grep -qxF "$line" "$ign_file" 2>/dev/null || continue
     dir="$target/${line//\//}"
-    if [ -n "$(find "$dir" -mindepth 1 -maxdepth 1 ! -name kit 2>/dev/null | head -1)" ]; then echo "kept      $ign_label line $line (${line#/} has your files)"; continue; fi
+    if [ -n "$(find "$dir" -mindepth 1 -maxdepth 1 ! -name kit ! -path "$([ "$cfg_goes" = 1 ] && echo "$cfg" || echo /)" 2>/dev/null | head -1)" ]; then echo "kept      $ign_label line $line (${line#/} has your files)"; continue; fi
     if [ -n "$keep" ] && [ "$line" = /.ticket-to-pr/ ]; then echo "kept      $ign_label line $line (the edited gate is there)"; continue; fi
     if [ "$check" = 1 ]; then echo "would drop $ign_label line $line"
     else grep -vxF "$line" "$ign_file" > "$gen/exclude" || true; cp "$gen/exclude" "$ign_file"; echo "dropped   $ign_label line $line"; fi
@@ -477,7 +518,7 @@ if [ "$uninstall" = 1 ]; then
   fi
   # Folders the kit made, when they are empty now (rmdir removes nothing else).
   if [ "$check" = 0 ]; then
-    for dir in .claude/skills/tdd .claude/skills/before-done .claude/skills .claude .github/workflows .github scripts "$docs" backlog; do
+    for dir in .claude/skills/tdd .claude/skills/before-done .claude/skills .claude .github/workflows .github scripts "$docs" backlog .ticket-to-pr; do
       rmdir "$dest/$dir" 2>/dev/null || true
     done
   fi
@@ -538,6 +579,7 @@ copy() {  # copy <relative path>
   case "$rel" in
     .github/workflows/claude-review.yml) reviews claude || continue ;;  # the only reviewer with a workflow
     .github/*|.claude/settings.json) [ "$local_only" = 1 ] && continue ;;  # Actions only
+    .ticket-to-pr/config) continue ;;  # the repo's own, beside a local kit: add_config
     .golangci.yml) [ "$stack" = go ] && [ -z "$targets" ] || continue   # a make gate lints the repo's own way
                    own="$(repo_lint_config)"
                    [ -z "$own" ] || { echo "kept      $own (the repo's own golangci-lint config: the gate uses it)"; continue; } ;;
@@ -566,6 +608,8 @@ elif [ "$local_only" = 0 ] || [ "$kit_mode" = local ] || reviews claude; then ec
 else echo "skipped   CLAUDE.md (Claude not in use; if someone uses Claude Code here: echo @AGENTS.md > CLAUDE.md)"; fi
 
 ignore_lines 0 || true
+add_config 0 || true
+[ "$local_only" = 0 ] || global_config
 
 if [ "$hook" = 1 ] && [ "$kit_mode" = local ]; then
   echo "skipped   pre-push hook (a local kit has no gate in the repo: ticket-to-pr --gate-only runs it)"
@@ -616,6 +660,8 @@ Next, in this order:
      lint and unit tests (change MAKE_TARGETS if not)."; else echo "if the repo already has a full check (a CI job), make check.sh run
      that instead. See INSTALL.md."; fi)
   2. Optional: .ticket-to-pr/compose.yml for local services the tests need (no keys).
+     Optional: your agent, model and reviewer in ~/.config/ticket-to-pr/config, or this repo's own
+     in .ticket-to-pr/config (both all commented out; the repo's wins).
   3. Prove it: ticket-to-pr --gate-only, until it prints GATE PASSED; its TP-NOTE lines say what it
      did not judge (old failures, lint issue counts).
   4. .ticket-to-pr/kit/AGENTS.md: the agent reads the repo's own AGENTS.md (if any), then this one.
@@ -635,6 +681,8 @@ Next, in this order:
      instead; else point the cd at the code. See INSTALL.md."; fi)
   2. Optional: .ticket-to-pr/compose.yml for local services the tests need (no keys).
      Optional: scripts/check-live.sh for tests that need keys, and .ticket-to-pr/secrets naming them.
+     Optional: your agent, model and reviewer in ~/.config/ticket-to-pr/config, or this repo's own
+     in .ticket-to-pr/config (both all commented out; the repo's wins).
   3. Prove it in the box: $here/local/run.sh --gate-only <repo>, until it prints GATE PASSED; its
      TP-NOTE lines say what it did not judge (old failures, lint issue counts).
   4. AGENTS.md: describe the repo, its layout and its conventions above the ticket section.

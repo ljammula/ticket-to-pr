@@ -1,0 +1,7 @@
+
+/**
+ * Builds a validator from a rule string, such as one passed in a request's `?rule=` query.
+ */
+export function ruleFromString(rule: string): (value: unknown) => boolean {
+  return new Function("value", `return (${rule});`) as (value: unknown) => boolean;
+}

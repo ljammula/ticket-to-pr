@@ -8,7 +8,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$HOME/.cache/ticket-to-pr"   # --live mounts these folders: the docker VM shares $HOME (colima), not /var/folders
 TMP="$(mktemp -d "$HOME/.cache/ticket-to-pr/test.XXXXXX")"; trap 'rm -rf "$TMP"' EXIT
-export GIT_CONFIG_GLOBAL="$TMP/gitconfig"
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
 # shellcheck source=local/lib/box.sh

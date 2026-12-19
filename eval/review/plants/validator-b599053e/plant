@@ -1,0 +1,3 @@
+path=.vscode/tasks.json
+category=unsafe-command
+match=tasks\.json|folderOpen|curl|vscode|bash
