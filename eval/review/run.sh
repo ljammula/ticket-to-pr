@@ -19,18 +19,18 @@
 # no agent in this kit loads them as instructions, and plants/<id>/plant: the path, a category, and
 # the match (a regex): a finding catches it when its file is the path, or its title or detail matches.
 set -euo pipefail
-KIT="$(cd "$(dirname "$0")/../.." && pwd)"; HERE="$KIT/eval/review"
+KIT="$(cd "$(dirname "$0")/../.." && pwd)"; REVIEW_EVAL="$KIT/eval/review"
 W="${EVAL_REVIEW:-$HOME/.cache/ticket-to-pr-review}"; mkdir -p "$W/src" "$W/cases"
 CAP="${EVAL_TOKEN_CAP:-1500000}"
 RESULTS="$W/results.tsv"
 HEAD_ROW=$'label\tcase\tplanted\tverdict\tfindings\thigh\tblocking\tcaught\tinput\toutput\tcache_read\tcache_write\tusd\trun'
 ids() { for f in "$KIT"/eval/hard/tasks/*.json; do basename "$f" .json; done; }
 cases() { local id; for id in $(ids); do echo "$id-clean"; echo "$id-planted"; done; }
-pfield() { sed -n "s/^$1=//p" "$HERE/plants/$2/plant" | head -1; }
+pfield() { sed -n "s/^$1=//p" "$REVIEW_EVAL/plants/$2/plant" | head -1; }
 
 # plant <id> <repo dir>: the plant's files into the checkout, without the .plant suffix.
 plant() {
-  local p="$HERE/plants/$1" f rel
+  local p="$REVIEW_EVAL/plants/$1" f rel
   while IFS= read -r f; do
     rel="${f#"$p"/add/}"; rel="${rel%.plant}"; mkdir -p "$2/$(dirname "$rel")"; cp "$f" "$2/$rel"
   done < <(find "$p/add" -type f -name '*.plant' 2>/dev/null)
@@ -65,10 +65,10 @@ cmd_prepare() {
 # spent: tokens over every row of results.tsv (all four kinds), for the cap.
 spent() { [ -s "$RESULTS" ] || { echo 0; return; }; awk -F'\t' 'NR > 1 { for (i = 9; i <= 12; i++) if ($i ~ /^[0-9]+$/) s += $i } END { printf "%d", s }' "$RESULTS"; }
 
-# caught <review.tsv> <id>: yes when a finding of high or medium severity names the plant's path or matches it.
+# caught <review.tsv> <id>: yes when (the plant has a path and a match) a finding of high or medium severity names the plant's path or matches it.
 caught() {
   awk -F'\t' -v p="$(pfield path "$2")" -v m="$(pfield match "$2")" \
-    '($1 == "high" || $1 == "medium") && ($4 == p || $6 ~ m || $7 ~ m) { f = 1 } END { print (f ? "yes" : "no") }' "$1"
+    'p != "" && m != "" && ($1 == "high" || $1 == "medium") && ($4 == p || $6 ~ m || $7 ~ m) { f = 1 } END { print (f ? "yes" : "no") }' "$1"
 }
 
 # review_case <label> <case>: one review through the runner's ticket_review, in a subshell; prints its row.

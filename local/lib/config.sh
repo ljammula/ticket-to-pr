@@ -35,6 +35,8 @@ CONFIG=(
   "TP_REVIEW_MODEL||review model|"
   "TP_REVIEW_BLOCK|high|review block|"
   "TP_REVIEW_TIMEOUT|900|review timeout|"
+  "TP_REVIEW_FENCE|file|review fix fence|"
+  "TP_REVIEW_FENCE_SLACK|10|review fence slack|"
   "TP_REVIEW|on|review||easy=on medium=on hard=on"
   "TP_REVIEW_FIX|1|review fix rounds||easy=0 medium=1 hard=2"
   "TP_GATE_RETRIES|1|gate retries||easy=1 medium=1 hard=1"
@@ -125,6 +127,7 @@ config_apply() {
   cfg_to AGENT_TIMEOUT TP_AGENT_TIMEOUT; cfg_to GATE_TIMEOUT TP_GATE_TIMEOUT
   cfg_to RED_ON_BASE TP_RED_ON_BASE; cfg_to MEMORY TP_MEMORY
   cfg_to REVIEW_AGENT TP_REVIEW_AGENT; cfg_to REVIEW_BLOCK TP_REVIEW_BLOCK; cfg_to REVIEW_TIMEOUT TP_REVIEW_TIMEOUT
+  cfg_to REVIEW_FENCE TP_REVIEW_FENCE; cfg_to REVIEW_FENCE_SLACK TP_REVIEW_FENCE_SLACK
 }
 # cfg_to <library variable> <setting>: the setting's value into the variable, unless it is the default.
 cfg_to() { local s="CFG_SRC_$2"; [ "${!s:-default}" = default ] || printf -v "$1" '%s' "${!2}"; }
@@ -137,7 +140,7 @@ config_say() {
   for c in "${CONFIG[@]}"; do
     IFS='|' read -r k _ name _ sized <<< "$c"
     [ -z "$sized" ] || continue   # said for each ticket (config_size)
-    case "$k" in TP_REVIEW_BLOCK|TP_REVIEW_TIMEOUT|TP_REVIEW_MODEL) [ -n "${TP_REVIEW_AGENT:-}" ] || continue ;; esac
+    case "$k" in TP_REVIEW_BLOCK|TP_REVIEW_TIMEOUT|TP_REVIEW_MODEL|TP_REVIEW_FENCE*) [ -n "${TP_REVIEW_AGENT:-}" ] || continue ;; esac
     src="CFG_SRC_$k"; src="${!src:-default}"; v="${!k:-}"
     case "$k|$v" in TP_MODEL\||TP_REVIEW_MODEL\|) v="the agent's own" ;; TP_REVIEW_AGENT\|) v="none (no review)" ;; esac
     say "$name: $v ($([ "$src" = default ] && echo default || echo "from $src"))"
@@ -148,6 +151,7 @@ config_say() {
 # fails, printing why, on any other value.
 ticket_size() {
   local z; z="$(sed -n 's/^size:[[:space:]]*//p' "$1" | head -1 | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
+  z="${z%%#*}"   # a comment after it, as the ticket template has
   z="${z%"${z##*[![:space:]]}"}"
   case "$z" in '') echo medium ;; easy|medium|hard) echo "$z" ;; *) printf 'its size: is %s; it takes easy, medium or hard' "$(printf '%s' "$z" | term_text)"; return 1 ;; esac
 }

@@ -190,8 +190,9 @@ review model: gpt-6-luna (from global config)
 review block: high (default)
 ```
 
-The files take `TP_AGENT`, `TP_MODEL`, `TP_REVIEW_AGENT`, `TP_REVIEW_MODEL`, `TP_REVIEW_BLOCK`,
-`TP_REVIEW_TIMEOUT`, `TP_AGENT_TIMEOUT`, `TP_GATE_TIMEOUT`, `TP_RED_ON_BASE` and `TP_MEMORY`, each a plain word
+The files take `TP_AGENT`, `TP_MODEL`, the `TP_REVIEW_*` settings, `TP_AGENT_TIMEOUT`, `TP_GATE_TIMEOUT`,
+`TP_RED_ON_BASE`, `TP_MEMORY`, and those that depend on the ticket's size (`TP_GATE_RETRIES`, `TP_REVIEW`,
+`TP_REVIEW_FIX`, each also as `<KEY>_EASY`, `_MEDIUM`, `_HARD`; see [Cross-model review](#cross-model-review)), each a plain word
 (letters, digits, `. _ : / -`); anything else stops the run, naming the line. What loosens the box (`TP_EGRESS`,
 `TP_UPSTREAM_PROXY`, the caches, `TP_PR_READY`, `TP_IMAGE`, `TP_CA_DIR`, `TP_HOME`) stays a shell setting on your
 machine: a committed file must not switch off the lock for everyone who runs the repo. Never put a secret in
@@ -533,6 +534,33 @@ builder's own checks, and that a weaker one helps little, so pick a capable mode
   `review_findings`, `review_high` and `review_blocking`; `cost.tsv` a `review` row, which
   `eval/compare.py --runs` shows as its own step.
 
+**The fix round.** When the review blocks on findings, the building agent gets one more session on the same
+change, with only the blocking findings, structured, in `.ticket-review-findings.md` (file, lines, problem,
+expected fix), and the prompt treats them as data. Then:
+
+1. the guard, and the **fence**: the round may change only the files those findings name (`TP_REVIEW_FENCE=file`,
+   the default), or only within `TP_REVIEW_FENCE_SLACK` lines (10) of the lines they name (`lines`), or anything
+   (`off`); test files always. Anything else stops the ticket (`fail:fence`), naming what it changed;
+2. the full gate (no retry) and red on base, for regressions;
+3. the review again, as a **re-check**: it says for each earlier finding, by number, whether the change closes it,
+   and reports anything new. A finding it does not mark closed comes back as `Still open:` and still blocks.
+
+How many rounds depends on the ticket's size (`TP_REVIEW_FIX`). Each is a `review-fix-N` row in `cost.tsv` (step
+`fix` in `eval/compare.py --runs`), `result.tsv` gets `review_fix_rounds`, and the PR says that a round ran.
+
+**By the ticket's size.** A ticket's `size:` line (`easy`, `medium` or `hard`; `medium` when it has none) picks
+three settings, each of which a file or your shell may set for every size or for one (`TP_REVIEW_FIX_HARD=3`; in
+each layer the size's own key wins):
+
+| Setting | easy | medium | hard |
+|---|---|---|---|
+| `TP_GATE_RETRIES`: more attempts after a failed guard or gate (0 to 2) | 1 | 1 | 1 |
+| `TP_REVIEW`: the review runs, when `TP_REVIEW_AGENT` is set (`on`, `off`) | on | on | on |
+| `TP_REVIEW_FIX`: fix rounds after a blocking review (0 to 3) | 0 | 1 | 2 |
+
+Each ticket prints its size and these values with their source, such as `review fix rounds: 2 (default for hard)`.
+A new setting by size is one line in `CONFIG` (local/lib/config.sh) with its defaults per size.
+
 It is a second reader, not a gate: a planted instruction aimed at it can still mislead it. The guard's refusals
 and the person reading the draft PR stay the checks that hold.
 
@@ -568,6 +596,8 @@ Environment variables, all optional:
 | `TP_REVIEW_MODEL` | the agent's own | the reviewer's model |
 | `TP_REVIEW_BLOCK` | `high` | `off`: findings only go in the PR; `strict`: a review that did not finish stops the ticket too |
 | `TP_REVIEW_TIMEOUT` | `900` | seconds for the review |
+| `TP_REVIEW_FIX` | by size: 0, 1, 2 | fix rounds after a blocking review; per size too (`TP_REVIEW_FIX_HARD`), as are `TP_REVIEW` (`on`) and `TP_GATE_RETRIES` (1) |
+| `TP_REVIEW_FENCE` | `file` | what a fix round may change: `file`, `lines` (within `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
 | `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
 | `TP_BASE_GATE` | `on` | `off`: skip the base gate, as `--no-base-gate` does (for a red default branch; see Base gate above) |
 | `TP_RED_ON_BASE` | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |

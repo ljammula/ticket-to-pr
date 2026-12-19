@@ -4,6 +4,7 @@ title: Short imperative title
 type: feature   # feature | bug | chore
 status: ready   # ready | in-review | done
 plan: review    # review: waits for you | auto: builds unless it touches .ticket-to-pr/plan-paths | skip
+size: medium    # easy | medium | hard: sets gate retries and review fix rounds (.ticket-to-pr/config)
 ---
 
 ## Context

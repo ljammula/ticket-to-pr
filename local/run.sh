@@ -973,22 +973,31 @@ attempt_check() {
     [ -z "$mem" ] || mem_failed "$mem" "$(mem_guard_checks "$retry")" "$work" "$base" "$tid" "$attempt" guard "$run" || true
     return 1
   fi
+  # A fix round's change (review_fix): only what its findings name (local/lib/review.sh, TP_REVIEW_FENCE).
+  if [ -n "${FENCE_FROM:-}" ] && ! review_fence "$work" "$FENCE_FROM" "$tree" "$run/review-prior.tsv" > "$run/fence.log"; then
+    why="fence"; say "the fix round changed what its findings do not name (TP_REVIEW_FENCE=$REVIEW_FENCE):"; term_text < "$run/fence.log" | sed 's/^/  /' >&2
+    return 0
+  fi
   gate_attempt
   [ "$why" != gate ]
 }
 
-# review_fix: the review's fix round (local/lib/review.sh, TP_REVIEW_FIX, default 1): while the
-# review blocks on findings and rounds are left, the agent gets them in .ticket-review-findings.md
-# and one more session on the same change, then the guard, the gate (no retry), red on base and the
-# review again. A round the guard or gate stops ends the ticket there. Fails as session does.
+# review_fix: the review's fix rounds (local/lib/review.sh; TP_REVIEW_FIX, by the ticket's size):
+# while the review blocks and rounds are left, the agent gets the blocking findings, structured, in
+# .ticket-review-findings.md and one more session on the same change. Then the guard, the fence (only
+# the files or lines those findings name, TP_REVIEW_FENCE), the full gate (no retry), red on base, and
+# the review again as a re-check: each earlier finding closed or still open, and anything new. A round
+# the guard, fence or gate stops ends the ticket there. Fails as session does.
 review_fix() {
-  local round=0
+  local round=0 FENCE_FROM
   while [ "${rev_v:-}" = block ] && [ ! -s "$run/review.why" ] && [ "$round" -lt "$REVIEW_FIX" ]; do
     round=$((round + 1)); attempt=$((attempt + 1)); REV_ROUNDS="$round"
     say "review: the agent gets its findings for one more try (fix round $round of $REVIEW_FIX)"
     notes_back
-    clear_path "$work" .ticket-review-findings.md; review_text "$run/review.tsv" > "$work/.ticket-review-findings.md"
-    cp "$run/review.tsv" "$run/review-before-fix-$round.tsv"
+    # Only the blocking findings, structured (file, lines, problem, expected fix): the fence and the re-check use them.
+    review_blocking "$run/review.tsv" > "$run/review-prior.tsv"
+    clear_path "$work" .ticket-review-findings.md; review_brief "$run/review-prior.tsv" > "$work/.ticket-review-findings.md"
+    cp "$run/review.tsv" "$run/review-before-fix-$round.tsv"; FENCE_FROM="$tree"
     session "review-fix-$round" "$(agent_prompt "$rel")$([ -z "$pdir" ] || build_with_plan "$pdir")$(review_fix_prompt)" || return 1
     gate_ok=0
     attempt_check || true

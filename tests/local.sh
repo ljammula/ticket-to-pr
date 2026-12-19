@@ -2251,7 +2251,8 @@ review_ticket() {   # review_ticket <block> [planted]: T-4 with a reviewer that 
     box() {
       case "$1" in
         tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py"
-                    [ ! -f "$2/.ticket-review-findings.md" ] || { cp "$2/.ticket-review-findings.md" "$TMP/rw-findings"; echo 'X = 2' > "$2/x.py"; }
+                    [ ! -f "$2/.ticket-review-findings.md" ] || { cp "$2/.ticket-review-findings.md" "$TMP/rw-findings"; echo 'X = 2' > "$2/x.py"
+                      [ -z "${FIX_ALSO:-}" ] || echo 'Y = 1' > "$2/other.py"; }
                     [ -z "${2:-}" ] || [ "${PLANT:-}" != 1 ] || echo '{"findings":[]}' > "$2/.ticket-review.json" ;;
         tp-review-*) ls -A "$2" > "$TMP/rw-saw"; cat "$2/.ticket-review.diff" > "$TMP/rw-diff"
                      out="$REVIEW_OUT"; [ -z "${REVIEW_OUT2:-}" ] || ! grep -q 'X = 2' "$2/x.py" || out="$REVIEW_OUT2"
@@ -2298,12 +2299,13 @@ has   "  said on the terminal" "$out" "review did not finish: it wrote no .ticke
 
 # The fix round, and settings by the ticket's size (local/lib/config.sh: config_size).
 REVIEW_OUT='{"findings":[{"severity":"high","confidence":"high","category":"secrets","file":"x.py","line":1,"title":"hard-coded key","detail":"x"}]}'
-REVIEW_OUT2='{"findings":[]}'
+REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true,"note":"key gone"}]}'
 out="$(review_ticket high)"; r="$(rrun)"
 has   "fix round: a blocking review's findings go back to the agent, and the fixed change passes" "$out" "DONE T-4"
 has   "  said on the terminal" "$out" "the agent gets its findings for one more try (fix round 1 of 1)"
 has   "  the agent's prompt names the findings file" "$(cat "$TMP/rw-prompts")" "found the problems in .ticket-review-findings.md"
-has   "  which held the findings" "$(cat "$TMP/rw-findings")" "[high severity, high confidence] secrets: x.py:1: hard-coded key"
+check "  which held the blocking findings, structured" "$(cat "$TMP/rw-findings")" "$(printf 'Finding 1\nFile: x.py\nLines: 1-1\nProblem: hard-coded key. x\nExpected fix: (none given)')"
+has   "  the re-check said how many it closed" "$out" "review re-check: 1 of 1 earlier finding(s) closed"
 check "  the commit is the fixed change, without the findings file" "$(git -C "$r/work" show HEAD:x.py),$(git -C "$r/work" show HEAD:.ticket-review-findings.md 2>/dev/null)" "X = 2,"
 check "  result.tsv: pass after one round, size medium" "$(grep -E '^(result|review|review_fix_rounds|size)	' "$r/result.tsv" | paste -sd'|' -)" \
   "$(printf 'result\tpass|review\tpass|review_fix_rounds\t1|size\tmedium')"
@@ -2351,6 +2353,32 @@ out="$(csz easy "" "TP_GATE_RETRIES=0")"
 has   "config_size: defaults for easy, yours for retries" "$out" "=on/0/0"
 has   "config_size: a value out of range fails" "$(csz medium "TP_REVIEW_FIX=7" "")" "err=TP_REVIEW_FIX takes 0 to 3 rounds, not '7'"
 rm -f "$cf/.ticket-to-pr/config" "$XDG_CONFIG_HOME/ticket-to-pr/config"
+# The re-check: an earlier finding the re-check does not close stays, as still open, and blocks.
+REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":false,"note":"still there"}]}'; sz_ticket ""
+out="$(review_ticket high)"; r="$(rrun)"
+has   "re-check: a finding not closed is still open, and the ticket stops" "$out" "NOT DONE T-4"
+has   "  said as still open" "$(cat "$r/review.tsv")" "Still open: hard-coded key"
+REVIEW_OUT2='{"findings":[]}'
+out="$(review_ticket high)"
+has   "re-check: one that names no earlier finding closes none" "$out" "review re-check: 0 of 1 earlier finding(s) closed"
+# The fence: the fix round may change only what its blocking findings name (and test files).
+fz="$TMP/fz"; git init -q "$fz"; printf 'a\n%.0s' $(seq 1 40) > "$fz/x.py"; echo b > "$fz/y.py"; git -C "$fz" add -A; git -C "$fz" commit -qm b
+fb="$(git -C "$fz" write-tree)"
+fence_after() { git -C "$fz" checkout -q -- .; for e in "$@"; do eval "$e"; done; git -C "$fz" add -A; git -C "$fz" write-tree; git -C "$fz" reset -q; }
+printf 'high\thigh\tsecrets\tx.py\t5\tt\td\t6\tf\n' > "$rv/fence.tsv"
+check "fence file: the named file passes" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "sed -i '30s/a/z/' '$fz/x.py'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
+check "  a file no finding names fails, by name" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "echo c > '$fz/y.py'")" "$rv/fence.tsv"; echo "rc=$?")" "$(printf 'y.py (no finding names it)\nrc=1')"
+check "  a test file is allowed" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "echo t > '$fz/test_x.py'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
+check "fence lines: within the slack passes" "$(REVIEW_FENCE="lines" REVIEW_FENCE_SLACK=2 review_fence "$fz" "$fb" "$(fence_after "sed -i '8s/a/z/' '$fz/x.py'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
+check "  past it fails" "$(REVIEW_FENCE="lines" REVIEW_FENCE_SLACK=2 review_fence "$fz" "$fb" "$(fence_after "sed -i '30s/a/z/' '$fz/x.py'")" "$rv/fence.tsv" >/dev/null; echo "rc=$?")" "rc=1"
+check "fence off: anything" "$(REVIEW_FENCE="off" review_fence "$fz" "$fb" "$(fence_after "echo c > '$fz/y.py'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
+# A fix round that edits another file is stopped by the fence: no gate, no PR.
+REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true}]}'
+out="$(FIX_ALSO=1 review_ticket high)"; r="$(rrun)"
+has   "fence: a fix round that changes a file no finding names stops the ticket" "$out" "the fix round changed what its findings do not name"
+has   "  naming it" "$out" "other.py (no finding names it)"
+check "  result.tsv: fail:fence" "$(grep '^result	' "$r/result.tsv")" "$(printf 'result\tfail:fence')"
+REVIEW_OUT2=""
 # Gate retries by size: 0, one attempt only; 2, three attempts.
 gr_ticket() {  # gr_ticket <retries>: T-4 with a gate that always fails; prints how many build sessions ran
   # shellcheck disable=SC2329  # called by work_ticket
