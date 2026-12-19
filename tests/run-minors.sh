@@ -558,6 +558,65 @@ has   "doctor: an odd MAKE_TARGETS is named" "$out" "MAKE_TARGETS holds characte
 hasnt "  never echoed" "$out" "touch $TMP/pwned"
 check "  no escape reaches the terminal" "$(grep -c "$(printf '\033')" <<<"$out")" 0
 
+# --- best of N (local/lib/bestof.sh): attempts at once, the pick pushed, the rest kept ---------------
+# Each attempt is work_ticket in a subshell here (the stubs reach it), as run.sh --no-pr is in a real run.
+# Attempt 1 and 4 make the same change, 2 a smaller one, 3 fails the gate on both tries: 1 wins on
+# votes over 2's smaller change; only it is pushed, with one PR, and the run folder reads as one run.
+docker() { return 0; }
+# shellcheck disable=SC2329  # called by work_ticket and best_of_ticket
+{
+guard() { git -C "$1" add -A; return 0; }
+box() {
+  case "$1" in
+    tp-agent-*) case "$BO_K" in 2) echo 'X = 1' > "$2/x.py" ;; *) printf 'X = 1\nY = 2\n' > "$2/x.py" ;; esac
+                echo 'def test_x(): pass' > "$2/test_x.py" ;;
+    tp-gate-*) [ "$BO_K" != 3 ] || return 1 ;;
+  esac; return 0
+}
+gh() { echo "gh $*" >> "$TMP/gh-bo.log"; case "$1 $2" in "pr create") echo https://github.com/o/r/pull/9 ;; esac; return 0; }
+bo_attempt() {
+  local st=0
+  (export TP_ATTEMPT_DIR="$1/attempt-$2" BO_K="$2"; BEST_OF=1; work_ticket ext "$4" "$5" 0) > "$1/attempt-$2.log" 2>&1 || st=$?
+  echo "$st" > "$1/attempt-$2.status"
+}
+}
+bog="$TMP/bo-origin.git"; git init -q --bare "$bog"
+bw="$TMP/bw"; git clone -q "$bog" "$bw" 2>/dev/null
+mkdir -p "$bw/scripts" "$bw/.claude/skills/tdd" "$bw/.claude/skills/before-done" "$bw/backlog"
+printf '#!/bin/sh\n' > "$bw/scripts/check.sh"; chmod +x "$bw/scripts/check.sh"
+echo kit > "$bw/AGENTS.md"; echo t > "$bw/.claude/skills/tdd/SKILL.md"; echo b > "$bw/.claude/skills/before-done/SKILL.md"
+printf 'id: T-3\ntitle: three\ntype: feature\nstatus: ready\nplan: skip\n' > "$bw/backlog/T-3.md"
+git -C "$bw" add -A; git -C "$bw" commit -qm init; git -C "$bw" push -q origin main
+: > "$TMP/gh-bo.log"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0 BEST_OF=4 BASE_GATE=on; best_of_ticket ext "$bw" "$bw/backlog/T-3.md" 1 2>&1)"; st=$?
+# shellcheck disable=SC2012  # run folder names are the runner's own
+borun() { ls -td "$TP_HOME"/runs/*-t-3 | head -1; }
+bocount() { find "$1" -mindepth 1 -maxdepth 1 -name "$2" | wc -l | tr -d ' '; }
+bo="$(borun)"
+check "best of 4: done" "$st" 0
+has   "best of 4: says which attempt and the PR" "$out" "attempt 1 picked"
+has   "  DONE with the PR" "$out" "DONE T-3"
+has   "  each attempt's end is said" "$out" "attempt 3: NOT DONE T-3"
+check "  the attempts sit in the run folder, not beside it" "$(bocount "$(dirname "$bo")" '*-t-3'),$(bocount "$bo" 'attempt-?')" "1,4"
+check "  bestof.tsv: votes, lines, the pick" "$(cut -f1,2,3,5,7,10 "$bo/bestof.tsv" | tail -4 | paste -sd'|' -)" "1	0	pass	2	5	yes|2	0	pass	1	4	no|3	1	fail:gate	0	-	no|4	0	pass	2	5	no"
+check "  one branch pushed, the pick's commit" "$(git -C "$bog" for-each-ref --format='%(objectname)' refs/heads/ticket/)" "$(git --git-dir="$bo/attempt-1/git" rev-parse HEAD)"
+check "  one PR" "$(grep -c 'pr create' "$TMP/gh-bo.log")" 1
+has   "  the PR body says best of 4" "$(cat "$bo/body.md")" "Best of 4 (\`TP_BEST_OF\`): 3 of 4 attempts passed the gate. This is attempt 1"
+has   "  and it opens as a draft" "$(head -3 "$bo/body.md")" "Opened as a draft"
+check "  result.tsv: the pick's result and the best_of rows" "$(grep -E '^(ticket|result|best_of|best_of_passed|best_of_pick)	' "$bo/result.tsv" | paste -sd'|' -)" "ticket	T-3|result	pass|best_of	4|best_of_passed	3|best_of_pick	1"
+check "  cost.tsv: every attempt's sessions, marked (3 has two)" "$(cut -f1 "$bo/cost.tsv" | grep -c '^a[1-4]:agent-')" 5
+check "  work is the pick's, for eval/score.sh" "$(git -C "$bo/work" rev-parse HEAD)" "$(git --git-dir="$bo/attempt-1/git" rev-parse HEAD)"
+# None passes: no push, no PR, NOT DONE.
+box() { case "$1" in tp-agent-*) echo 'X = 1' > "$2/x.py" ;; tp-gate-*) return 1 ;; esac; return 0; }
+n0="$(git -C "$bog" for-each-ref refs/heads/ticket/ | wc -l | tr -d ' ')"
+out="$(PLAN_APPROVE=0 PLAN_TO_PR=0 BEST_OF=2 BASE_GATE=on; best_of_ticket ext "$bw" "$bw/backlog/T-3.md" 1 2>&1)"; st=$?
+check "best of 2, none passes: not done, nothing pushed, no PR" "$st,$(git -C "$bog" for-each-ref refs/heads/ticket/ | wc -l | tr -d ' '),$(grep -c 'pr create' "$TMP/gh-bo.log")" "1,$n0,1"
+has   "  says so" "$out" "none of the 2 attempts passed"
+# TP_BEST_OF out of range stops before any run.
+check "TP_BEST_OF=6 refused" "$( (BEST_OF=6; bo_check) 2>&1; echo "rc=$?")" "error: TP_BEST_OF is 1 (off, the default) to 5, not '6'
+rc=1"
+unset -f bo_attempt
+
 # --- tests/complexity.py: at most 25 decision points a function; quotes, heredocs, top level don't count ---
 cx() { python3 "$ROOT/tests/complexity.py" "$@"; }
 { printf 'f() {\n'; for i in $(seq 24); do printf '  true && echo %s\n' "$i"; done; printf '}\n'; } > "$TMP/at.sh"

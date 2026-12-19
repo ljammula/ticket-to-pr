@@ -10,3 +10,4 @@ check:
 	bash tests/stacks.sh
 	bash tests/eval.sh
 	python3 tests/egress.py
+	python3 tests/bestof.py

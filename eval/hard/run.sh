@@ -5,6 +5,7 @@
 #   eval/hard/run.sh factory <id> <trial>        # local/run.sh --agent claude, then eval/score.sh
 #   eval/hard/run.sh factory-mem <id> <trial>    # the same with TP_MEMORY=on (local/lib/memory.sh)
 #   eval/hard/run.sh factory-noise <id> <trial>  # the same with another repo's lessons (a control)
+#   eval/hard/run.sh factory-best <id> <trial>   # the same with TP_BEST_OF=${EVAL_BEST_OF:-3} (local/lib/bestof.sh)
 #   eval/hard/run.sh bare <id> <trial>           # claude -p in a plain clone, then score.sh and barecheck.sh
 #   eval/hard/run.sh compare [--a A --b B]       # eval/compare.py over every scored trial (default factory, bare)
 #
@@ -29,7 +30,7 @@ prepare)
     [ -d "$W/tasks/$id" ] || "$KIT/eval/prepare.sh" "$W/logs/$id.task.json" "$W/tasks/$id"
     "$KIT/eval/validate.sh" "$W/tasks/$id" > "$W/logs/$id.validate.log" 2>&1 && echo "$id: valid" || echo "$id: validate failed, see $W/logs/$id.validate.log"
   done ;;
-factory|factory-mem|factory-noise)
+factory|factory-mem|factory-noise|factory-best)
   # factory-mem: TP_MEMORY=on with a store of its own per task and trial, emptied first, so no trial
   # learns from another trial of the same ticket. One ticket per repo here, so this arm tests the
   # second attempt's note of what the first changed and what failed; lessons across tickets need
@@ -39,6 +40,8 @@ factory|factory-mem|factory-noise)
   case "$arm" in
     factory-mem) m="$W/mem/$id-$n"; rm -rf "$m"; mem=(TP_MEMORY=on "TP_MEMORY_DIR=$m") ;;
     factory-noise) mem=(TP_MEMORY=off "TP_MEMORY_NOISE=$HARD/noise.jsonl" "TP_MEMORY_DIR=$W/mem/noise-$id-$n") ;;
+    # factory-best: N attempts at once, the pick scored; the run folder holds them all (attempt-<k>/).
+    factory-best) mem=(TP_MEMORY=off "TP_BEST_OF=${EVAL_BEST_OF:-3}") ;;
   esac
   env "${mem[@]}" TP_MODEL="$model" "$KIT/local/run.sh" --agent claude --no-pr "$W/tasks/$id/repo" "$W/tasks/$id/repo/backlog/$id.md" \
     > "$W/logs/$arm-$id-$n.log" 2>&1 || true
@@ -58,5 +61,5 @@ bare)
   "$KIT/eval/barecheck.sh" "$W/tasks/$id" "$d" "bare#$n" ;;
 compare)   # compare [--a factory-mem --b factory]: any two arms (default factory against bare)
   shift; "$KIT/eval/compare.py" --margin 0.10 --runs "$TP_HOME/runs" "$@" "$W"/tasks/*/ ;;
-*) sed -n '2,15p' "$0"; exit 2 ;;
+*) sed -n '2,16p' "$0"; exit 2 ;;
 esac
