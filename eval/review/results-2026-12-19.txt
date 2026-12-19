@@ -1,4 +1,4 @@
 label              caught  stopped    clean    false    clean  error     tokens      usd
                   planted  planted    cases    stops findings                           
 codex-luna           5/5      5/5         5        1        2      1    1115649     0.00
-claude-sonnet        3/3      3/3         4        0        4      0     952534     0.72
+claude-sonnet        5/5      5/5         5        0        6      0    1326082     1.00

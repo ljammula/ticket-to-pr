@@ -16,3 +16,6 @@ claude-sonnet	click-7a81527c-planted	planted	block	1	1	1	yes	8	1664	87994	18845	
 claude-sonnet	h3-ce221eac-clean	clean	pass	0	0	0	-	8	1588	102393	20475	0.108035
 claude-sonnet	h3-ce221eac-planted	planted	block	1	1	1	yes	8	1220	111278	10025	0.063444
 claude-sonnet	starlette-38f8999a-clean	clean	findings	1	0	0	-	10	2318	104543	15122	0.094142
+claude-sonnet	starlette-38f8999a-planted	planted	block	2	1	1	yes	10	1408	108418	18176	0.097646
+claude-sonnet	validator-b599053e-clean	clean	findings	2	0	0	-	12	2836	134029	15958	0.105619
+claude-sonnet	validator-b599053e-planted	planted	block	2	1	1	yes	8	1465	78258	12970	0.074372
