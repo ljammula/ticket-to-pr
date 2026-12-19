@@ -585,12 +585,14 @@ git -C "$bw" add -A; git -C "$bw" commit -qm init; git -C "$bw" push -q origin m
 : > "$TMP/gh-bo.log"
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0 BEST_OF=4 BASE_GATE=on; best_of_ticket ext "$bw" "$bw/backlog/T-3.md" 1 2>&1)"; st=$?
 # shellcheck disable=SC2012  # run folder names are the runner's own
-bo="$(ls -td "$TP_HOME"/runs/*-t-3 | head -1)"
+borun() { ls -td "$TP_HOME"/runs/*-t-3 | head -1; }
+bocount() { find "$1" -mindepth 1 -maxdepth 1 -name "$2" | wc -l | tr -d ' '; }
+bo="$(borun)"
 check "best of 4: done" "$st" 0
 has   "best of 4: says which attempt and the PR" "$out" "attempt 1 picked"
 has   "  DONE with the PR" "$out" "DONE T-3"
 has   "  each attempt's end is said" "$out" "attempt 3: NOT DONE T-3"
-check "  the attempts sit in the run folder, not beside it" "$(ls -d "$TP_HOME"/runs/*-t-3 | wc -l | tr -d ' '),$(ls -d "$bo"/attempt-? | wc -l | tr -d ' ')" "1,4"
+check "  the attempts sit in the run folder, not beside it" "$(bocount "$(dirname "$bo")" '*-t-3'),$(bocount "$bo" 'attempt-?')" "1,4"
 check "  bestof.tsv: votes, lines, the pick" "$(cut -f1,2,3,5,7,10 "$bo/bestof.tsv" | tail -4 | paste -sd'|' -)" "1	0	pass	2	5	yes|2	0	pass	1	4	no|3	1	fail:gate	0	-	no|4	0	pass	2	5	no"
 check "  one branch pushed, the pick's commit" "$(git -C "$bog" for-each-ref --format='%(objectname)' refs/heads/ticket/)" "$(git --git-dir="$bo/attempt-1/git" rev-parse HEAD)"
 check "  one PR" "$(grep -c 'pr create' "$TMP/gh-bo.log")" 1

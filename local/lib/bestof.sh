@@ -32,6 +32,7 @@ best_of_ticket() {
   local agent="$1" repo="$2" ticket="$3" open_pr="$4" bo stamp k p t0 win rc=0
   if [ "$PLAN_APPROVE" != 1 ] && [ "$(plan_mode "$ticket")" != skip ]; then
     say "best of $BEST_OF: the plan first, once; it waits for your review, then --approve builds it $BEST_OF times"
+    # shellcheck disable=SC2034  # plan_new (run.sh) reads it
     PLAN_WAIT=1; work_ticket "$@" || rc=$?; PLAN_WAIT=0; return "$rc"
   fi
   stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"; bo="$TP_HOME/runs/$stamp-$(ticket_slug "$ticket")"
