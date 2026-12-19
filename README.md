@@ -153,8 +153,9 @@ on hidden tests: [eval/README.md](eval/README.md).
   touch its test file and it also fails on the base; otherwise the gate fails. A test listed in
   `.ticket-to-pr/flaky-tests` is skipped (`QUARANTINED`), even when it would have caught a regression. Rules:
   [INSTALL.md step 3](INSTALL.md#3-prove-the-gate-passes).
-- **Not yet run on a Mac:** this version ran on Linux only (native Docker 29, bash 5 and 3.2). Under Colima or
-  Docker Desktop, run `egress-live.sh` first. The Node gate was last tested on a Mac before the network lock.
+- **Tested on:** a Mac Studio under Colima (ticket runs with the network lock, 12-17 and 12-18) and Linux (native
+  Docker 29, bash 5 and 3.2). Under Docker Desktop, run `egress-live.sh` first. The Node gate was last tested on a
+  Mac before the network lock.
 - **Copilot Free** has no model picker: leave `--model` empty. Paid Copilot plans are untested.
 - **Org allows only its own actions:** fork this repo into the org and point the workflows at the fork.
 
