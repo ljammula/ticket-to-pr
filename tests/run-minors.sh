@@ -99,6 +99,7 @@ fi
 # --- a failed fetch of origin stops the run before any work (review 8) ------------------------------
 git config --global commit.gpgsign false
 git -C "$wr" remote set-url origin "$TMP/gone.git"; : > "$TMP/boxes"
+# shellcheck disable=SC2329  # called by work_ticket and the runner's steps
 box() { echo "$1" >> "$TMP/boxes"; return 0; }
 n0="$(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
@@ -114,6 +115,7 @@ printf 'id: T-5\ntitle: five\ntype: feature\nstatus: ready\nplan: auto\n' > "$lk
 git -C "$lk" add -A; git -C "$lk" commit -qm init; git -C "$lk" push -q origin main
 "$ROOT/install.sh" --local --review none "$lk" >/dev/null 2>&1
 echo 'a.go' > "$lk/.ticket-to-pr/plan-paths"; : > "$TMP/boxes"
+# shellcheck disable=SC2329  # called by work_ticket and the runner's steps
 box() {
   echo "$1" >> "$TMP/boxes"
   case "$1" in tp-agent-*)
@@ -171,6 +173,7 @@ has   "  says why" "$out" "backlog/T-6.md is not status: ready"
 # PR as plain text: a line that is no plain path is dropped (and makes the plan wait), the rest are code.
 printf 'id: T-7\ntitle: seven\ntype: feature\nstatus: ready\nplan: auto\n' > "$lk/backlog/T-7.md"
 echo 'migrations/*' > "$lk/.ticket-to-pr/plan-paths"
+# shellcheck disable=SC2329  # called by work_ticket and the runner's steps
 box() {
   case "$1" in tp-agent-*)
     mkdir -p "$2/.agents/artifacts/t-7"; echo '# Outline' > "$2/.agents/artifacts/t-7/structure-outline.md"
@@ -297,6 +300,7 @@ printf '#!/bin/sh\n' > "$sr/scripts/check.sh"; chmod +x "$sr/scripts/check.sh"
 echo kit > "$sr/AGENTS.md"; echo t > "$sr/.claude/skills/tdd/SKILL.md"; echo b > "$sr/.claude/skills/before-done/SKILL.md"
 printf 'id: Documents\ntitle: tidy\ntype: chore\nstatus: ready\n' > "$sr/backlog/T-7-tidy.md"; ln -s ../../.. "$sr/.ticket-to-pr/plans"
 git -C "$sr" add -A; git -C "$sr" commit -qm init; git -C "$sr" push -q origin main
+# shellcheck disable=SC2329  # called by work_ticket and the runner's steps
 box() { echo "$1" >> "$TMP/boxes"; case "$1" in tp-agent-*) mkdir -p "$2/.agents/artifacts/documents"; echo '# Outline' > "$2/.agents/artifacts/documents/structure-outline.md" ;; esac; return 0; }
 listing() { (cd "$sl/home" && find . -path ./code -prune -o -print | LC_ALL=C sort | paste -sd, -); }
 before="$(listing)"; : > "$TMP/boxes"
@@ -318,6 +322,7 @@ agent_usage() { printf '100\t10\t0\t0\t0.01\n'; }
 box() { case "$1" in tp-agent-*) mkdir -p "$2/.agents/artifacts/t-10"; echo '# Outline' > "$2/.agents/artifacts/t-10/structure-outline.md" ;; esac; return 0; }
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-10.md" 0 2>&1)"; st=$?
 check "spend ledger: the plan waits" "$st" 2
+# shellcheck disable=SC2329  # called by work_ticket and the runner's steps
 box() { case "$1" in tp-agent-*) echo "// $RANDOM" >> "$2/a.go" ;; tp-gate-*) return 1 ;; esac; return 0; }
 out="$(PLAN_APPROVE=1 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-10.md" 0 2>&1)"; st=$?
 check "  --approve, the gate fails twice: not done" "$st" 1
