@@ -2391,5 +2391,98 @@ gr_ticket() {  # gr_ticket <retries>: T-4 with a gate that always fails; prints 
 check "gate retries 0: one attempt" "$(gr_ticket 0)" 1
 check "gate retries 2: three attempts" "$(gr_ticket 2)" 3
 
+# --- Reproduce first (local/lib/repro.sh, TP_REPRO): tests from the ticket before the build --------
+rp="$TMP/rp"; git init -q "$rp"; echo 'X = 0' > "$rp/x.py"; mkdir -p "$rp/tests"; echo 'def test_old(): pass' > "$rp/tests/test_old.py"
+git -C "$rp" add -A; git -C "$rp" commit -qm base; rpb="$(git -C "$rp" rev-parse HEAD)"
+rp_tree() { git -C "$rp" checkout -q -- .; git -C "$rp" clean -qfd; for e in "$@"; do eval "$e"; done; git -C "$rp" add -A; git -C "$rp" write-tree; git -C "$rp" reset -q; }
+check "repro_only_new: new test files pass" "$(repro_only_new "$rp" "$rpb" "$(rp_tree "echo t > '$rp/tests/test_new.py'")"; echo "rc=$?")" "rc=0"
+check "  source code does not" "$(repro_only_new "$rp" "$rpb" "$(rp_tree "echo t > '$rp/tests/test_new.py'" "echo 'X = 1' > '$rp/x.py'")"; echo "rc=$?")" "$(printf 'x.py (an existing file)\nrc=1')"
+check "  nor an existing test file" "$(repro_only_new "$rp" "$rpb" "$(rp_tree "echo t >> '$rp/tests/test_old.py'")" | head -1)" "tests/test_old.py (an existing file)"
+check "  nor a new file that is no test" "$(repro_only_new "$rp" "$rpb" "$(rp_tree "echo y > '$rp/y.py'")" | head -1)" "y.py (not a test file)"
+run="$TMP/rprun"; mkdir -p "$run"
+kt="$(rp_tree "echo 'def test_a(): assert 0' > '$rp/tests/test_new.py'")"
+gitn -C "$rp" ls-tree -r "$kt" -- tests/test_new.py > "$run/repro-files"
+check "repro_kept: the answer key as written passes" "$(repro_kept "$rp" "$kt"; echo "rc=$?")" "rc=0"
+check "  edited, it is refused by name" "$(repro_kept "$rp" "$(rp_tree "echo 'def test_a(): pass' > '$rp/tests/test_new.py'")" | grep -o 'TP_REPRO): tests/test_new.py'; echo "rc=${PIPESTATUS[0]}")" "$(printf 'TP_REPRO): tests/test_new.py\nrc=1')"
+check "  removed, too" "$(repro_kept "$rp" "$(rp_tree "true")" >/dev/null; echo "rc=$?")" "rc=1"
+check "  other files are the builder's" "$(repro_kept "$rp" "$(rp_tree "echo 'def test_a(): assert 0' > '$rp/tests/test_new.py'" "echo 'X = 1' > '$rp/x.py'" "echo t >> '$rp/tests/test_old.py'")"; echo "rc=$?")" "rc=0"
+has   "repro_build_prompt: names the files and forbids changing them" "$(repro_build_prompt)" "tests/test_new.py. They are the ticket's answer key"
+check "  nothing without an answer key" "$(rm -f "$run/repro-files"; repro_build_prompt)" ""
+check "repro_rows: nothing when it did not run" "$(REPRO_STATE=""; repro_rows)" ""
+check "config: TP_REPRO is off for every size by default" "$(config_sized TP_REPRO)" "easy=off medium=off hard=off"
+check "config_sized_set: TP_REPRO takes on or off" "$( (config_sized_set TP_REPRO on && echo "$REPRO_ON"; config_sized_set TP_REPRO maybe; echo "$CONFIG_ERR") )" "$(printf 'on\nTP_REPRO takes on or off, not '"'"'maybe'"'"'')"
+check "compare.py: the answer key's session is its own step" "$(python3 -c "import sys; sys.path.insert(0, '$ROOT/eval'); import compare; print(compare.step_of('repro'), compare.step_of('a2:repro'))")" "repro repro"
+
+# A whole ticket with TP_REPRO=on, every container stubbed: the answer-key session writes REPRO_DO,
+# red on base answers REPRO_RED, then the builder writes BUILD_DO.
+repro_ticket() {
+  # shellcheck disable=SC2329  # called by work_ticket
+  ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }
+    agent_command() { AGENT_CMD=(true); printf '%s\n---\n' "$1" >> "$TMP/rp-prompts"; }
+    docker() { return 0; }
+    box() {
+      case "$1" in
+        tp-agent-*) if grep -q 'You write tests only' "$TMP/rp-prompts" && [ ! -f "$TMP/rp-did" ]; then : > "$TMP/rp-did"; eval "$REPRO_DO"
+                    else ls -A "$2" > "$TMP/rp-saw"; eval "$BUILD_DO"; fi ;;
+      esac
+    }
+    red_on_base() { if [ -f "$TMP/rp-red-done" ]; then echo red; else : > "$TMP/rp-red-done"; printf '%s\n' "${REPRO_LOG:-}" > "$4/redbase.log"; echo "$REPRO_RED"; fi; }
+    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; export TP_REPRO=on TP_GATE_RETRIES=1; rm -f "$TMP/rp-prompts" "$TMP/rp-did" "$TMP/rp-red-done" "$TMP/rp-saw"
+    work_ticket ext "$rw" "$rw/backlog/T-4.md" 0 2>&1; echo "rc=$?" )
+}
+REPRO_DO='mkdir -p "$2/tests"; echo "def test_new(): assert 0" > "$2/tests/test_t4.py"; echo "test_new: criterion 1" > "$2/.ticket-repro.md"; echo "is 0 allowed?" > "$2/.ticket-repro-gaps.md"'
+BUILD_DO='echo "X = 1" > "$2/x.py"'
+REPRO_RED=red
+out="$(repro_ticket)"; r="$(rrun)"
+has   "repro: the answer key is written, red on base, and the build gets it" "$out" "reproduce first: 1 file(s), on the base: red"
+has   "  the builder is told not to change it" "$(cat "$TMP/rp-prompts")" "tests/test_t4.py. They are the ticket's answer key"
+check "  and gets the session's list and the gaps it found" "$(grep -c -e '^.ticket-repro.md$' -e '^.ticket-repro-gaps.md$' "$TMP/rp-saw"),$(grep -c '^tests$' "$TMP/rp-saw")" "2,1"
+has   "  told to settle each gap from the ticket, or stop for a person" "$(cat "$TMP/rp-prompts")" "where that would be a guess, do not work around it: say why in .ticket-needs-human.md and stop"
+has   "  done" "$out" "DONE T-4"
+check "  the commit carries the answer key and the code, no note file" "$(git -C "$r/work" show --name-only --format= HEAD | sort | paste -sd, -)" "backlog/T-4.md,tests/test_t4.py,x.py"
+check "  result.tsv: the repro rows" "$(grep -E '^repro' "$r/result.tsv" | paste -sd'|' -)" "$(printf 'repro\tred|repro_files\t1')"
+check "  its session is its own row in cost.tsv" "$(cut -f1 "$r/cost.tsv" | grep -E '^(repro|agent-)' | paste -sd, -)" "repro,agent-1"
+has   "  the PR names it and the gap its session found" "$(cat "$r/body.md")" "Its session named what the ticket leaves open: is 0 allowed?"
+BUILD_DO='echo "X = 1" > "$2/x.py"; echo "def test_new(): pass" > "$2/tests/test_t4.py"'
+out="$(repro_ticket)"; r="$(rrun)"
+has   "repro: a builder that edits the answer key is refused, then retried" "$out" "changed or removed tests that another session wrote from the ticket"
+has   "  and with no retry left the ticket stops" "$out" "NOT DONE T-4"
+BUILD_DO='echo "X = 1" > "$2/x.py"'
+REPRO_RED=green
+out="$(repro_ticket)"; r="$(rrun)"
+has   "repro: tests that pass on the base are dropped, the build goes on" "$out" "its tests pass on the base, so they check nothing the ticket adds"
+check "  the commit has only the builder's change" "$(git -C "$r/work" show --name-only --format= HEAD | paste -sd, -)" "backlog/T-4.md,x.py"
+REPRO_DO='echo "X = 9" > "$2/x.py"; mkdir -p "$2/tests"; echo "def test_new(): assert 0" > "$2/tests/test_t4.py"'
+REPRO_RED=red
+out="$(repro_ticket)"; r="$(rrun)"
+has   "repro: a session that edits code is dropped" "$out" "it changed more than new test files"
+check "  its edit is gone; only the builder's is committed" "$(git -C "$r/work" show HEAD:x.py)" "X = 1"
+REPRO_DO='mkdir -p "$2/tests"; echo "def test_new(): assert 0" > "$2/tests/test_t4.py"'
+BUILD_DO='echo "X = 1" > "$2/x.py"; [ -f "$TMP/rp-edited" ] || { : > "$TMP/rp-edited"; echo "def test_new(): pass" > "$2/tests/test_t4.py"; }'
+rm -f "$TMP/rp-edited"; out="$(repro_ticket)"; r="$(rrun)"
+has   "repro: after a refused attempt, the retry starts from the answer key as written" "$out" "DONE T-4"
+check "  and the commit holds it unchanged" "$(git -C "$r/work" show HEAD:tests/test_t4.py)" "def test_new(): assert 0"
+BUILD_DO=':'
+out="$(repro_ticket)"
+has   "repro: a builder that changes nothing is no change, though the key is there" "$out" "NO CHANGE T-4"
+BUILD_DO='echo "X = 1" > "$2/x.py"'
+REPRO_RED="unknown (no test failed: a build or environment error)" REPRO_LOG="E   ModuleNotFoundError: No module named 'pkg.limits'"
+out="$(repro_ticket)"
+has   "repro: unknown for want of a name the ticket adds is kept" "$out" "reproduce first: 1 file(s), on the base: unknown"
+REPRO_LOG="SyntaxError: invalid syntax"
+out="$(repro_ticket)"
+has   "repro: any other unknown is dropped" "$out" "red on base could not tell why its tests fail on the base"
+REPRO_LOG=""
+check "repro_new_api: a missing attribute" "$(printf "AttributeError: module 'x' has no attribute 'limit'\n" > "$TMP/rna"; repro_new_api "$TMP/rna"; echo "rc=$?")" "rc=0"
+check "  not an assertion" "$(printf 'assert 1 == 2\n' > "$TMP/rna"; repro_new_api "$TMP/rna"; echo "rc=$?")" "rc=1"
+check "repro_only_new: a new conftest.py is refused" "$(repro_only_new "$rp" "$rpb" "$(rp_tree "echo t > '$rp/tests/conftest.py'")")" "tests/conftest.py (test setup for every test)"
+# repro_drop keeps a plan, the plans folder and a ticket kept outside the repo.
+(work="$rp" base="$rpb" pdir=".agents/artifacts/T-9" PLANS=".ticket-to-pr/plans" tid=T-9 run="$TMP/rprun"
+ mkdir -p "$rp/$pdir" "$rp/$PLANS/T-9" "$rp/tests"; echo p > "$rp/$pdir/plan.md"; echo s > "$rp/$PLANS/T-9/x.md"; echo t > "$rp/.ticket.md"
+ echo k > "$rp/tests/test_k.py"; echo 'X = 5' > "$rp/x.py"; repro_drop "x" >/dev/null 2>&1
+ check "repro_drop: the session's files go, its edit is undone" "$([ -e "$rp/tests/test_k.py" ] && echo left),$(cat "$rp/x.py")" ",X = 0"
+ check "  the plan, the plans folder and .ticket.md stay" "$(cat "$rp/$pdir/plan.md" "$rp/$PLANS/T-9/x.md" "$rp/.ticket.md" | paste -sd, -)" "p,s,t")
+unset TP_REPRO TP_GATE_RETRIES
+
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

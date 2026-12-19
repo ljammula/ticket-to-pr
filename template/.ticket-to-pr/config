@@ -27,6 +27,9 @@
 # Per size too, such as TP_REVIEW_FIX_HARD=2 (defaults: easy 0, medium 1, hard 2), and TP_REVIEW_EASY=off,
 # TP_GATE_RETRIES_HARD=2 (gate retries after the first attempt: 0 to 2, default 1). A ticket's size is its
 # size: line (easy, medium or hard; medium when it has none).
+# on: before the build, a session writes tests from the ticket alone, in new test files; they must fail on
+# the base, and the building agent must make them pass without changing them. Per size, such as TP_REPRO_HARD=on.
+# TP_REPRO=off
 # What a fix round may change: file (only the files its findings name), lines (only near the lines they
 # name, TP_REVIEW_FENCE_SLACK lines either side) or off. Test files always.
 # TP_REVIEW_FENCE=file
