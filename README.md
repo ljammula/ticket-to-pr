@@ -78,7 +78,9 @@ Steps and options: [INSTALL.md](INSTALL.md). Or hand it to your coding agent:
 | `--model <name>` | the agent's own (Actions: the **model** field) |
 | `--no-pr` | off: stop after the commit |
 | `TP_PR_READY=1` | off: open PRs ready, not draft. Only for a repo whose CI holds no secrets. |
-| `TP_BEST_OF=3` | off: build the ticket 3 times at once (2 to 5) and push the one the gate and tests pick ([Best of N](local/README.md#best-of-n)). About 3x the tokens. |
+| `TP_BEST_OF=3` | off: build the ticket 3 times at once (2 to 5) and push the one the gate and tests pick, the reviewer's findings breaking ties when one runs ([Best of N](local/README.md#best-of-n)). About 3x the tokens. |
+| `TP_REVIEW_AGENT=codex` | off: a second agent and model reads each change after the gate; a sure, serious finding stops it, after fix rounds by the ticket's size ([Cross-model review](local/README.md#cross-model-review)). |
+| `TP_REPRO_HARD=on` | off: for `size: hard` tickets, a session writes tests from the ticket alone before the build, and the build must pass them as written ([Reproduce first](local/README.md#reproduce-first)). One more session a ticket. |
 
 Every option, setting and output: [Run tickets](local/README.md#run-tickets). Old runs: `ticket-to-pr clean`.
 
@@ -144,7 +146,9 @@ or the failure. A waiting plan comes to you in the chat; answer "go", "Q1 B, the
 Details: [What the agent can reach](local/README.md#what-the-agent-can-reach).
 
 **Worth it on your repos?** `eval/` mines tasks from a repo's history and scores the runner against a bare agent
-on hidden tests: [eval/README.md](eval/README.md).
+on hidden tests: [eval/README.md](eval/README.md). Five hard multi-file tickets with their results so far (best of N,
+reproduce first: 4 of 5 on Dec 19, starlette still missed) are in [eval/hard/README.md](eval/hard/README.md); two
+reviewers on ten planted and clean changes, in [eval/review/](eval/review/).
 
 ## Limits
 
