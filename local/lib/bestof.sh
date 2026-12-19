@@ -135,7 +135,7 @@ bo_body() {
   { [ "$3" != 1 ] || pr_draft_note   # the attempt ran with --no-pr, so its body has no draft note
     cat "$1/attempt-$2/body.md"
     echo
-    echo "Best of $BEST_OF (\`TP_BEST_OF\`): $(bo_passed "$1") of $BEST_OF attempts passed the gate. This is attempt $2, picked by red on base, then how many attempts made the same change, then fewer guard warnings, then the smaller change; the others were not pushed (\`runs/$(basename "$1")/bestof.tsv\`).${4:+ Model spend, every attempt: $4.}"
+    echo "Best of $BEST_OF (\`TP_BEST_OF\`): $(bo_passed "$1") of $BEST_OF attempts passed the gate. This is attempt $2, picked by red on base, then how many attempts made the same change, ${REVIEW_AGENT:+then fewer cross-model review findings, }then fewer guard warnings, then the smaller change; the others were not pushed (\`runs/$(basename "$1")/bestof.tsv\`).${4:+ Model spend, every attempt: $4.}"
   } > "$1/body.md.n" && mv "$1/body.md.n" "$1/body.md"
 }
 
