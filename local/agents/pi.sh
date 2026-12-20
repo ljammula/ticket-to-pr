@@ -8,9 +8,8 @@
 #                       http://host.docker.internal:8080/v1 for a server on this Mac
 #   TP_MODEL            the model id the server knows, e.g. qwen4-35b-a3b
 #   TP_LOCAL_MODEL_KEY  optional bearer key, if your proxy wants one (sent only to that server)
-# pi assumes a 128K-token context window and 16K output tokens per reply for a model it does not
-# know: serve at least that, or it compacts too late. The repo's own .pi folder (extensions, settings)
-# is never loaded (-na); its AGENTS.md is, as for every agent. The contract is in local/agents/README.md.
+# A reply may take 32K output tokens: at pi's default of 16K, builds were cut off mid-reply. The
+# window is 108K: serve at least 140K, so that a full window and a full reply both fit. The repo's own .pi folder (extensions, settings) is never loaded (-na); its AGENTS.md is, as for every agent. The contract is in local/agents/README.md.
 
 agent_check() {
   [ -n "${TP_LOCAL_MODEL_URL:-}" ] || die "set TP_LOCAL_MODEL_URL to your model server, e.g. http://host.docker.internal:8080/v1"
@@ -39,7 +38,7 @@ agent_prepare() {  # agent_prepare <home> <run>
     providers: { local: { baseUrl: $url, api: "openai-completions",
       apiKey: (if $key == "" then "none" else ($key | gsub("\\$"; "$$") | if startswith("!") then "$" + . else . end) end),
       compat: { supportsStore: false, maxTokensField: "max_tokens" },
-      models: [ { id: $model } ] } }
+      models: [ { id: $model, contextWindow: 108000, maxTokens: 32768 } ] } }
   }' > "$1/.pi/agent/models.json"
   chmod 600 "$1/.pi/agent/models.json"
   AGENT_ENV=(PI_OFFLINE=1)
