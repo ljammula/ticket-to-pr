@@ -642,6 +642,29 @@ has "compare: the factory's dollars, total and per ticket, and tokens" "$out" "s
 has "compare: the bare arm's, dollars from the trials that have them" "$out" "spend bare          \$0.3000 total, \$0.3000 per ticket (1 of 2 trials); tokens per ticket 750 in, 75 out, 2.0k cache read, 0 cache write (2 of 2 trials)"
 rm -rf "$TMP"/tasks/s1 "$TMP"/tasks/s2 "$EVAL_HIDDEN"/s1 "$EVAL_HIDDEN"/s2
 
+# --- facts_replay.py: the repo-facts replay scores an index against what each commit changed --------
+# A tiny repo: views.py and models.py change together (with their test) three times, then two
+# tickets about caching views; the second's index must name views.py from the first, and its
+# co-change pair must name models.py.
+fr="$TMP/facts"; mkdir -p "$fr/src/app" "$fr/tests"; git -C "$fr" init -q
+fcommit() {   # fcommit <subject> <file>...: append a line to each file and commit
+  local s="$1"; shift
+  for f in "$@"; do echo "x = '$s'" >> "$fr/$f"; done
+  git -C "$fr" add -A && git -C "$fr" commit -qm "$s"
+}
+fcommit "start" src/app/views.py src/app/models.py src/app/other.py tests/test_views.py
+for i in 1 2 3; do fcommit "rework records $i" src/app/views.py src/app/models.py tests/test_views.py; done
+fcommit "cache views headers" src/app/views.py src/app/models.py tests/test_views.py
+fcommit "cache views for anonymous users" src/app/views.py src/app/models.py tests/test_views.py
+out="$(python3 "$ROOT/eval/facts_replay.py" "$fr" --chain 2 --since '' --json "$TMP/facts.json")"
+has "facts: replays the chain oldest first"           "$out" "2 tickets replayed oldest first (1 scored"
+has "facts: the index names both changed files"       "$out" "recall             100%"
+has "facts: the co-change pair names the second file" "$out" "second file        2 of 2 multi-file tickets"
+has "facts: the stop rule is said"                    "$out" "stop rule"
+last="$(python3 -c 'import json,sys; t=json.load(open(sys.argv[1]))["tickets"][-1]; print(" ".join(t["words"]), "|", " ".join(t["named"]))' "$TMP/facts.json")"
+has "facts: the ticket's words are kept, stopwords dropped" "$last" "cache views anonymous users |"
+has "facts: the area map names the earlier ticket's file"   "$last" "src/app/views.py"
+
 # --- live: score.sh resets runner files and counts the tests that ran ----------------------------
 if [ "${1:-}" = --live ]; then
   t="$TMP/tasks/pkg-1"; export EVAL_MODEL=test SCORES="$TMP/live.tsv"
