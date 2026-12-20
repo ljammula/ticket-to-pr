@@ -60,7 +60,7 @@ RUN set -eu; arch="$(dpkg --print-architecture)"; \
 # npm package here, or its own RUN line, and see agents/README.md. Pinned: a new CLI version may
 # reach new hosts (the network lock refuses them) or behave differently; bump on purpose, with the
 # image tag in lib/box.sh.
-ARG AGENT_PACKAGES="@anthropic-ai/claude-code@2.1.348 @openai/codex@0.178.0 @github/copilot@1.0.127 opencode-ai@1.19.6"
+ARG AGENT_PACKAGES="@anthropic-ai/claude-code@2.1.348 @openai/codex@0.178.0 @github/copilot@1.0.127 opencode-ai@1.19.6 @earendil-works/pi-coding-agent@1.10.0"
 RUN npm install -g ${AGENT_PACKAGES} && corepack enable
 
 # Caches live in a volume mounted at /cache; HOME is a fresh folder per run.

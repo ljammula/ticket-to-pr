@@ -181,6 +181,8 @@ code, out = sh('. local/agents/copilot.sh; agent_secrets', COPILOT_GITHUB_TOKEN=
 check("agent_secrets copilot: its token", out.split(), ["github_pat_fake_123456"])
 code, out = sh('. local/agents/opencode.sh; agent_secrets; TP_LOCAL_MODEL_KEY=; agent_secrets', TP_LOCAL_MODEL_KEY="local-model-key-123")
 check("agent_secrets opencode: the server key when set, nothing when not", out.split(), ["local-model-key-123"])
+code, out = sh('. local/agents/pi.sh; agent_secrets; TP_LOCAL_MODEL_KEY=; agent_secrets', TP_LOCAL_MODEL_KEY="local-model-key-123")
+check("agent_secrets pi: the server key when set, nothing when not", out.split(), ["local-model-key-123"])
 code, out = sh('. local/agents/external.sh; agent_secrets; echo "rc=$?"; TP_EXTERNAL_SECRETS="MY_KEY bad-name" agent_secrets',
                MY_KEY="dev-set-secret-123")
 check("agent_secrets external: nothing unless the dev names env vars", out.split(), ["rc=0", "dev-set-secret-123"])

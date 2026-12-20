@@ -4,7 +4,7 @@
 # shellcheck disable=SC2034  # settings are read by the scripts that source this file
 
 TP_HOME="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
-IMAGE="${TP_IMAGE:-ticket-to-pr-agent:8}"   # bump when the Dockerfile changes
+IMAGE="${TP_IMAGE:-ticket-to-pr-agent:9}"   # bump when the Dockerfile changes
 BOX_CACHE="${BOX_CACHE:-}"                  # per repo (repo_cache) for live.sh: agents must not plant code it runs
 AGENT_CACHE_MODE="${TP_AGENT_CACHE:-run}"   # a ticket's agent box (agent_cache): its own unless shared
 GATE_CACHE_MODE="${TP_GATE_CACHE:-run}"     # the gate's (gate_cache): never mounted in an agent's box

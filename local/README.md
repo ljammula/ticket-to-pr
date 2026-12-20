@@ -147,7 +147,7 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 
 | Option | What it does |
 |---|---|
-| `--agent claude\|codex\|copilot\|opencode\|external` | Default `TP_AGENT` (your shell, then the [settings files](#settings-files)), else `claude`. `opencode` drives a model you serve yourself; `external`, an agent outside the box (see below). Add one: [agents/README.md](agents/README.md). |
+| `--agent claude\|codex\|copilot\|opencode\|pi\|external` | Default `TP_AGENT` (your shell, then the [settings files](#settings-files)), else `claude`. `opencode` and `pi` drive a model you serve yourself; `external`, an agent outside the box (see below). Add one: [agents/README.md](agents/README.md). |
 | `--model <name>` | Default `TP_MODEL` (your shell, then the settings files), else the agent's own. A name the agent does not offer fails the ticket. |
 | `--no-pr` | Stop after the commit; no push. |
 | `--no-base-gate` | Skip the base gate (below; or `TP_BASE_GATE=off`): for a ticket that makes a red default branch pass. A `TP-NOTE` line and a note in each PR's warnings say so; each ticket's own gate still runs. |
@@ -656,7 +656,7 @@ Environment variables, all optional:
 | Variable | Default | Sets |
 |---|---|---|
 | `TP_HOME` | `~/.cache/ticket-to-pr` | where runs and logs go |
-| `TP_IMAGE` | `ticket-to-pr-agent:8` | the image; for another system tool build `FROM` it and point this at yours |
+| `TP_IMAGE` | `ticket-to-pr-agent:9` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_AGENT_TIMEOUT` | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | `1800` | seconds for the gate |
 | `TP_BOX_MEMORY` | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; overrides `.ticket-to-pr/memory` |

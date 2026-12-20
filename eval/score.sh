@@ -138,7 +138,7 @@ fi
 # (EVAL_AGENT names its plug-in in local/agents/), else a factory run's cost.tsv. "-": not recorded.
 spend=$'-\t-\t-\t-\t-'
 if [ -n "${AGENT_LOG:-}" ]; then
-  case "${EVAL_AGENT:-}" in ''|*[!a-z0-9-]*) echo "AGENT_LOG needs EVAL_AGENT, the agent that wrote it: claude, codex, copilot or opencode" >&2; exit 1 ;; esac
+  case "${EVAL_AGENT:-}" in ''|*[!a-z0-9-]*) echo "AGENT_LOG needs EVAL_AGENT, the agent that wrote it: claude, codex, copilot, opencode or pi" >&2; exit 1 ;; esac
   [ -f "$KIT/local/agents/$EVAL_AGENT.sh" ] || { echo "no agent '$EVAL_AGENT' in local/agents/" >&2; exit 1; }
   [ -f "$AGENT_LOG" ] || { echo "AGENT_LOG: no file $AGENT_LOG" >&2; exit 1; }
   # shellcheck source=/dev/null
