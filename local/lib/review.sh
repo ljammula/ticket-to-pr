@@ -5,7 +5,7 @@
 # reports what it finds, security first, correctness second, as JSON. A reviewer from another model
 # family than the builder's misses less of what the builder missed. Sourced by run.sh, never run.
 #
-#   TP_REVIEW_AGENT=<name>     the reviewer's plug-in (claude, codex, copilot, opencode; not external).
+#   TP_REVIEW_AGENT=<name>     the reviewer's plug-in (claude, codex, copilot, opencode, pi; not external).
 #                              Empty, the default: no review.
 #   TP_REVIEW_MODEL=<model>    its model; empty: the plug-in's default (TP_MODEL is the builder's only)
 #   TP_REVIEW_BLOCK=high       (default) a finding of high severity and high confidence stops the
@@ -44,7 +44,7 @@ review_on() { [ -n "$REVIEW_AGENT" ]; }
 # is checked here too (in a subshell: its plug-in's functions never replace the builder's).
 review_check() {
   review_on || return 0
-  case "$REVIEW_AGENT" in external) die "TP_REVIEW_AGENT=external: the review runs in a box, so it takes an agent that does (claude, codex, copilot, opencode)" ;; esac
+  case "$REVIEW_AGENT" in external) die "TP_REVIEW_AGENT=external: the review runs in a box, so it takes an agent that does (claude, codex, copilot, opencode, pi)" ;; esac
   case "${TP_REVIEW_MODEL:-}" in *[!A-Za-z0-9._:/-]*) die "TP_REVIEW_MODEL takes a model name such as sonnet or gpt-6-luna" ;; esac
   case "$REVIEW_BLOCK" in off|high|strict) ;; *) die "TP_REVIEW_BLOCK is high (the default), strict or off, not '$REVIEW_BLOCK'" ;; esac
   case "$REVIEW_TIMEOUT" in ''|*[!0-9]*|0) die "TP_REVIEW_TIMEOUT takes seconds, such as 900" ;; esac

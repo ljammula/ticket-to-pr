@@ -74,7 +74,7 @@ Steps and options: [INSTALL.md](INSTALL.md). Or hand it to your coding agent:
 
 | Option | Default |
 |---|---|
-| `--agent claude\|codex\|copilot\|opencode\|external` | `claude` (or `TP_AGENT`). `opencode`: a model you serve yourself. `external`: any agent outside the box. |
+| `--agent claude\|codex\|copilot\|opencode\|pi\|external` | `claude` (or `TP_AGENT`). `opencode`, `pi`: a model you serve yourself. `external`: any agent outside the box. |
 | `--model <name>` | the agent's own (Actions: the **model** field) |
 | `--no-pr` | off: stop after the commit |
 | `TP_PR_READY=1` | off: open PRs ready, not draft. Only for a repo whose CI holds no secrets. |

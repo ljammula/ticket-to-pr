@@ -1560,14 +1560,19 @@ printf '{"type":"step_finish","timestamp":1,"sessionID":"s","part":{"type":"step
 check "spend opencode: tokens and its cost (0: no price configured)" "$(au opencode "$su/opencode.log")" "$(printf '4000\t70\t1000\t0\t0.000000')"
 # A box that prints a huge line: jq sums as it reads, each line cut to its first 8 MiB (cut -b: macOS fold prints nothing at that width), the figures
 # unchanged; only lines naming the event reach it.
-head -c 20000000 /dev/zero | tr '\0' x > "$su/big"; printf '"result" "turn.completed" "step_finish"\n' >> "$su/big"
+head -c 20000000 /dev/zero | tr '\0' x > "$su/big"; printf '"result" "turn.completed" "step_finish" "message_end"\n' >> "$su/big"
 { cat "$su/big"; printf 'noise\n%s\n' "$CLAUDE_OUT"; cat "$su/big"; } > "$su/claude-big.log"
 check "spend claude: a 20 MB line around the result, figures unchanged" "$(au claude "$su/claude-big.log")" "$(printf '1000\t50\t3000\t200\t0.005400')"
 { cat "$su/big" "$su/codex.log" "$su/big" "$su/codex.log"; } > "$su/codex-big.log"
 check "spend codex: two turns around 20 MB lines, summed" "$(au codex "$su/codex-big.log")" "$(printf -- '2000\t120\t6000\t0\t-')"
 { cat "$su/opencode.log" "$su/big" "$su/opencode.log"; } > "$su/opencode-big.log"
 check "spend opencode: two steps around a 20 MB line, summed" "$(au opencode "$su/opencode-big.log")" "$(printf '8000\t140\t2000\t0\t0.000000')"
-check "spend: the plug-ins read the log through a cap, never whole into jq" "$(grep -c 'tail -c 1073741824 "$1" | LC_ALL=C cut -b 1-8388608' "$ROOT"/local/agents/claude.sh "$ROOT"/local/agents/codex.sh "$ROOT"/local/agents/opencode.sh | cut -d: -f2 | paste -sd, -)" "1,1,1"
+# pi: the replies' message_end events only (turn_end and agent_end repeat them), the user's and tools' have no usage.
+printf '%s\n' '{"type":"session","version":3}' '{"type":"message_end","message":{"role":"user","content":"x"}}' '{"type":"message_end","message":{"role":"assistant","usage":{"input":4000,"output":70,"cacheRead":1000,"cacheWrite":0,"totalTokens":5070,"cost":{"total":0}}}}' '{"type":"turn_end","message":{"role":"assistant","usage":{"input":4000,"output":70,"cacheRead":1000,"cacheWrite":0,"cost":{"total":0}}}}' > "$su/pi.log"
+check "spend pi: the replies' tokens and cost, turn_end not counted again" "$(au pi "$su/pi.log")" "$(printf '4000\t70\t1000\t0\t0.000000')"
+{ cat "$su/pi.log" "$su/big" "$su/pi.log"; } > "$su/pi-big.log"
+check "spend pi: two replies around a 20 MB line, summed" "$(au pi "$su/pi-big.log")" "$(printf '8000\t140\t2000\t0\t0.000000')"
+check "spend: the plug-ins read the log through a cap, never whole into jq" "$(grep -c 'tail -c 1073741824 "$1" | LC_ALL=C cut -b 1-8388608' "$ROOT"/local/agents/claude.sh "$ROOT"/local/agents/codex.sh "$ROOT"/local/agents/opencode.sh "$ROOT"/local/agents/pi.sh | cut -d: -f2 | paste -sd, -)" "1,1,1,1"
 printf '{"totalPremiumRequestCost":0,"totalNanoAiu":0,"modelMetrics":{"gpt-4.1":{"requests":{"count":1,"cost":0},"usage":{"inputTokens":5000,"outputTokens":70,"cacheReadTokens":1000,"cacheWriteTokens":0}}}}\n' > "$su/home/.tp-copilot-usage.json"
 check "spend copilot: the usage file in the box's home, input less the cache" "$(au copilot "$su/x.log" "$su/home")" "$(printf -- '4000\t70\t1000\t0\t-')"
 check "spend copilot: read once, then removed" "$([ -e "$su/home/.tp-copilot-usage.json" ] && echo left)" ""

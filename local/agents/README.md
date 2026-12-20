@@ -32,6 +32,7 @@ keeps its sign-in in a file or env var, the only credential in the container.
 | `codex` | a copy of `~/.codex/auth.json`, never handed back; run `codex login` again if the run says the box refreshed it | `codex login` | tokens (`--json`: `turn.completed` `usage`); no dollars |
 | `copilot` | `COPILOT_GITHUB_TOKEN`: a GitHub App user token from an app with no permissions, renewed on the Mac each ticket (its refresh token stays in the keychain), or a fine-grained token with only **Copilot Requests** (classic and OAuth tokens reach your repos, so are refused) | `ticket-to-pr login --agent copilot <client id>` (macOS), or a token: the steps at the top of `copilot.sh` | tokens (`--usage-output-file`: `modelMetrics`); it bills premium requests or AI credits, so no dollars |
 | `opencode` | none: a config file naming your model server (`TP_LOCAL_MODEL_URL`, `TP_MODEL`, optional `TP_LOCAL_MODEL_KEY`) | serve an OpenAI-compatible API (MLX, vLLM, llama.cpp, LM Studio, Ollama); measure it with `eval/` first | tokens and cost (`--format json`: `step_finish`); $0 for a model with no price |
+| `pi` | none: a `models.json` naming your model server (the same `TP_LOCAL_MODEL_URL`, `TP_MODEL`, `TP_LOCAL_MODEL_KEY`); the repo's `.pi/` is not loaded | serve an OpenAI-compatible API with at least a 128K context; measure it with `eval/` first | tokens (`--mode json`: the replies' `message_end` `usage`); $0 for a model with no price |
 | `external` | none: the agent works outside the box | anything else (an IDE agent, a person): edit `<run>/work`, then create `.ticket-done` there; the guard, gate and red-on-base still decide | not reported (`eval/score.sh` takes the agent's own output as `AGENT_LOG`) |
 
 Any agent here but `external` can also be the reviewer (`TP_REVIEW_AGENT`, local/lib/review.sh): the same four
@@ -41,13 +42,12 @@ functions run for a second session in a box of its own, with `TP_REVIEW_MODEL` a
 When an agent fails with a refused host in `<run>/egress/summary.txt`, its CLI started using a new host: add it to
 `AGENT_HOSTS` in its file, and say why in the commit.
 
-## Adding an agent (pi, for example)
+## Adding an agent (aider, for example)
 
 1. `../Dockerfile`: add its install to `AGENT_PACKAGES` (npm) or a `RUN` line; then `run.sh --rebuild`.
-2. `pi.sh` here, following `codex.sh` (sign-in in a file) or `claude.sh` (in an env var). Find its
-   sign-in location, unattended flag and API hosts (`AGENT_HOSTS`) in its docs (pi: print mode, auth under
-   `~/.pi/agent/`).
-3. Prove it: `run.sh --agent pi --no-pr <repo> <ticket>`; check the Mac is still signed in.
+2. `<name>.sh` here, following `codex.sh` (sign-in in a file), `claude.sh` (in an env var) or `pi.sh` (a
+   model you serve). Find its sign-in location, unattended flag and API hosts (`AGENT_HOSTS`) in its docs.
+3. Prove it: `run.sh --agent <name> --no-pr <repo> <ticket>`; check the Mac is still signed in.
 
 Actions (`.github/workflows/ticket.yml`) has its own steps per agent: an added agent runs on the Mac only until
 it gets one.

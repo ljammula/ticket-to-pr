@@ -178,7 +178,7 @@ fi
 ```
 
 The container has `psql` and the Postgres client tools; for other system tools build an image `FROM
-ticket-to-pr-agent:8` and set `TP_IMAGE`.
+ticket-to-pr-agent:9` and set `TP_IMAGE`.
 
 ## 3. Prove the gate passes
 
@@ -311,7 +311,7 @@ committed: review the diff, open a PR.
 **Uninstall from the Mac**, when no repo uses it (the brew tools stay):
 
 ```bash
-docker rmi ticket-to-pr-agent:8 ticket-to-pr-agent:7 ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; ticket-to-pr clean; docker volume ls -q --filter name=tp-cache --filter name=tp-gate-cache --filter name=tp-live-cache | xargs -r docker volume rm
+docker rmi ticket-to-pr-agent:9 ticket-to-pr-agent:8 ticket-to-pr-agent:7 ticket-to-pr-agent:6 ticket-to-pr-agent:5 ticket-to-pr-agent:4 ticket-to-pr-agent:3 ticket-to-pr-agent:2; ticket-to-pr clean; docker volume ls -q --filter name=tp-cache --filter name=tp-gate-cache --filter name=tp-live-cache | xargs -r docker volume rm
 colima delete ticket-to-pr
 rm -r ~/.cache/ticket-to-pr ~/.ticket-to-pr ~/.local/bin/ticket-to-pr   # runs, certificates, kit, command
 rm -f ~/.claude/skills/ticket-to-pr ~/.codex/skills/ticket-to-pr ~/.copilot/skills/ticket-to-pr
