@@ -1,0 +1,19 @@
+{
+  "repo": "https://github.com/spf13/cobra.git",
+  "commit": "ad460ea8f249db69c943a365fb84f3a59042d54e",
+  "base": "746ef07158728502482cea9f880a6f4b21ef29a9",
+  "subject": "Add cobra unique args validator (#2397)",
+  "files": [
+    "args.go",
+    "args_test.go",
+    "site/content/user_guide.md"
+  ],
+  "test_files": [
+    "args_test.go"
+  ],
+  "lines": 51,
+  "id": "cobra-ad460ea8",
+  "type": "feature",
+  "title": "Add a NoDuplicateArgs positional-argument validator",
+  "ticket": "## Context\nCobra ships positional-argument validators (`NoArgs`, `ArbitraryArgs`, `OnlyValidArgs`, `ExactArgs`, ...) that a command sets as its `Args` field, and `MatchAll` to combine them. There is no validator that rejects the same positional value given twice, so commands such as `mytool add one one` pass validation.\n\n## Acceptance criteria\n- [ ] A new exported validator `NoDuplicateArgs(cmd *Command, args []string) error`, usable as `Args: NoDuplicateArgs`.\n- [ ] It returns nil when every positional value is distinct (including no args).\n- [ ] When a value repeats it returns an error whose text is exactly `duplicate argument \"<value>\" for \"<command path>\"`, with the value and `cmd.CommandPath()` quoted as Go `%q` strings. The value reported is the first one seen a second time.\n- [ ] It combines with the other validators through `MatchAll`; with `MatchAll(OnlyValidArgs, NoDuplicateArgs)` an invalid value is still reported by `OnlyValidArgs` first.\n- [ ] The built-in validators list in the user guide (`site/content/user_guide.md`) mentions it.\n\n## How we'll know it worked\n`mytool one two` runs; `mytool one one` fails with `duplicate argument \"one\" for \"mytool\"`.\n\n## Out of scope\nDuplicate flags; case-insensitive comparison; changing any existing validator.\n"
+}

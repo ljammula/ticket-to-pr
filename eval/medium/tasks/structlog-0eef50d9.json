@@ -1,0 +1,20 @@
+{
+  "repo": "https://github.com/hynek/structlog.git",
+  "commit": "0eef50d9dc1bead60be9dba02dc0caa6788c2d9f",
+  "base": "f194271d998edb9662c825adeca155e685345595",
+  "subject": "stdlib: Add snake_case shims for isEnabledFor & getEffectiveLevel (#818)",
+  "files": [
+    "CHANGELOG.md",
+    "docs/api.rst",
+    "src/structlog/stdlib.py",
+    "tests/test_stdlib.py"
+  ],
+  "test_files": [
+    "tests/test_stdlib.py"
+  ],
+  "lines": 57,
+  "id": "structlog-0eef50d9",
+  "type": "feature",
+  "title": "Add snake_case is_enabled_for and get_effective_level to the stdlib BoundLogger",
+  "ticket": "## Context\nstructlog's native logger (`structlog.typing.FilteringBoundLogger`) has snake_case `is_enabled_for(level)` and `get_effective_level()`. The standard-library wrapper `structlog.stdlib.BoundLogger` only has the camelCase `isEnabledFor(level)` and `getEffectiveLevel()`, so code written against the native logger breaks when the configuration is switched to the stdlib wrapper.\n\n## Acceptance criteria\n- [ ] `structlog.stdlib.BoundLogger.is_enabled_for(level: int) -> bool` returns what the wrapped standard-library logger's `isEnabledFor(level)` returns (so it honours things such as `Logger.disabled`, which the native one does not).\n- [ ] `structlog.stdlib.BoundLogger.get_effective_level() -> int` returns what the wrapped logger's `getEffectiveLevel()` returns.\n- [ ] Both have docstrings saying they are snake_case aliases of the camelCase methods, with `versionadded:: 26.1.0`; the stdlib API docs (`docs/api.rst`) list them and the changelog has an entry (under Added, with the PR number 818).\n- [ ] The existing camelCase methods are unchanged.\n\n## How we'll know it worked\nWith a stdlib logger at level WARN wrapped in `BoundLogger(logger, [], {})`: `is_enabled_for(WARN)` is True, `is_enabled_for(DEBUG)` is False, and `get_effective_level()` equals WARN.\n\n## Out of scope\nOther loggers (`AsyncBoundLogger`, the native one); removing the camelCase methods.\n"
+}

@@ -1,0 +1,19 @@
+{
+  "repo": "https://github.com/BurntSushi/toml.git",
+  "commit": "6a671b23e8acc83e3e3b57ebc133db1878ce5fc4",
+  "base": "eb8b9987e23e6f5aff69fb1a1d0b113840c0964e",
+  "subject": "Expand Decoder.MaxTableNesting() to arrays, rename to MaxDepth()",
+  "files": [
+    "decode.go",
+    "decode_test.go",
+    "parse.go"
+  ],
+  "test_files": [
+    "decode_test.go"
+  ],
+  "lines": 56,
+  "id": "toml-6a671b23",
+  "type": "feature",
+  "title": "Limit array nesting too: rename MaxTableNesting to MaxDepth",
+  "ticket": "## Context\n`toml.Decoder` limits how deeply tables may nest, to stop a hostile document from using unbounded resources: `Decoder.MaxTableNesting(n)` (default 128; `<= 0` disables the limit). Arrays are not limited: a document like `a = [[[[...1...]]]]` with tens of thousands of brackets can still be nested without bound.\n\n## Acceptance criteria\n- [ ] The limit also covers array nesting. An array nested more than the limit allows is a parse error; an array nested exactly to the limit is fine. With the default of 128, `a=` followed by 128 `[`, `1`, and 128 `]` decodes; 129 levels fails.\n- [ ] The method is renamed `Decoder.MaxDepth(n int)` (it now means \"table and array depth\"); same default (128) and the same `<= 0` means no limit. `MaxTableNesting` is removed.\n- [ ] Table-depth errors now read `exceeds maximum table depth of N` (was `too many nested tables: can have up to N nested tables`), still reported as `toml: line L: ...`.\n- [ ] Array-depth errors read `exceeds maximum array depth of N`, reported with the line and the key, e.g. `toml: line 1 (last key \"a\"): exceeds maximum array depth of 128`; the line number is the line where the array starts in the document.\n- [ ] Tables and arrays are counted separately: the array limit does not count table nesting and the reverse.\n\n## How we'll know it worked\nWith the default, a table chain of 129 keys (`a.a.a...=1`) and an array nested 129 deep both fail with the messages above; with `MaxDepth(5)`, 5 levels pass and 6 fail; with `MaxDepth(0)` or a negative number, 300 levels decode.\n\n## Out of scope\nChanging any other decoder setting.\n"
+}

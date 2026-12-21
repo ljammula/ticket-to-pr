@@ -1,0 +1,22 @@
+{
+  "repo": "https://github.com/ljammula/todo-kafka-service.git",
+  "commit": "d1e86487e87deecd41de497ffd7af9fc48f5d4de",
+  "base": "1031f68917a30759115762da9af19b16c05ccb0a",
+  "subject": "T-007: Add a limit query parameter to GET /todos/durable (#64)",
+  "files": [
+    "README.md",
+    "backlog/T-007-durable-limit.md",
+    "integration_test.go",
+    "main.go",
+    "main_test.go"
+  ],
+  "test_files": [
+    "integration_test.go",
+    "main_test.go"
+  ],
+  "lines": 148,
+  "id": "todo-d1e86487",
+  "type": "feature",
+  "title": "Add a limit query parameter to GET /todos/durable",
+  "ticket": "## Context\n`GET /todos` supports `limit` (`handleTodoCollection`, `TestListLimit`); `GET /todos/durable` (`handleTodosDurable`) does not. `/todos/durable` reads the Postgres-backed list through the shared Redis cache (`readDurable`, `durableStore`). Today a test of that handler has to replace the package-level `durableStore`.\n\n## Acceptance criteria\n- [ ] `GET /todos/durable?limit=N` returns the first N rows after the `done` filter is applied, oldest first. A `limit` at or above the number of rows returns all of them. No `limit` behaves as today.\n- [ ] A `limit` that is not exactly one positive integer (`0`, `-1`, `x`, empty, or given twice) returns 400 with the body text `limit must be a positive integer`, **before** the store is read; this takes precedence over a 503 for a missing store.\n- [ ] A store error with a valid `limit` still returns 500, as for a request without `limit`.\n- [ ] The handler body moves into `serveDurable(w http.ResponseWriter, r *http.Request, store DurableLister)`, which takes the store as a parameter; `handleTodosDurable` calls it with `durableStore`. The existing `readDurable` (also used by the durable stats endpoint) takes the store the same way. Unit tests call `serveDurable` with `fakeDurable` and do not touch the package-level variable.\n- [ ] A `limit` request reads through the same Redis cache key as one without it: a limited read leaves the durable-list cache key in place and does not cache the cut-down list.\n- [ ] The README's endpoint table describes `limit` for `/todos/durable`; `GET /todos`'s parsing of `limit` uses one shared helper with the durable endpoint rather than a copy.\n\n## How we'll know it worked\nWith rows a, b(done), c, d(done): `?limit=2` gives a, b; `?done=true&limit=1` gives b; `?limit=99` gives all four; `?limit=0` gives 400.\n\n## Out of scope\nOffsets or cursors; changing the cache key or its 30s lifetime; the stats endpoint's behaviour.\n"
+}

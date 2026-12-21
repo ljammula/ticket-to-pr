@@ -1,0 +1,21 @@
+{
+  "repo": "https://github.com/urfave/cli.git",
+  "commit": "12b8bd94771a1b21104b1c0b73b746c7f7021dbf",
+  "base": "bbadc66da2bc0172033bb61418522377802ae6b6",
+  "subject": "feat: support time.Duration positional arguments",
+  "files": [
+    "args.go",
+    "args_test.go",
+    "docs/v3/examples/arguments/advanced.md",
+    "godoc-current.txt",
+    "testdata/godoc-v3.x.txt"
+  ],
+  "test_files": [
+    "args_test.go"
+  ],
+  "lines": 77,
+  "id": "cli-12b8bd94",
+  "type": "feature",
+  "title": "Support time.Duration positional arguments",
+  "ticket": "## Context\nurfave/cli v3 has positional-argument types for strings, integers, unsigned integers and timestamps (`StringArg`, `IntArg`, `TimestampArg`, and the multi-value `StringArgs`, `TimestampArgs`, ...), each with a getter on `*Command` (`cmd.StringArg(name)`, `cmd.StringArgs(name)`, ...). Flags can already hold a `time.Duration` (`DurationFlag`, `cmd.Duration`), but a positional argument cannot, so a command like `retry 1m30s 250ms` has to parse durations by hand.\n\n## Acceptance criteria\n- [ ] `DurationArg`: a single `time.Duration` positional argument, configured like the other single-value arguments (`Name`, `Required`, `Destination`, ...).\n- [ ] `DurationArgs`: a multi-value argument collecting one or more `time.Duration` values, configured like the other multi-value arguments (`Min`, `Max` where `Max: -1` means unlimited, `Destination` as `*[]time.Duration`, ...).\n- [ ] Getters `(*Command).DurationArg(name string) time.Duration` and `(*Command).DurationArgs(name string) []time.Duration`.\n- [ ] Values use Go's `time.ParseDuration` syntax: `1m30s` is 90s, `250ms`, `1.5s`.\n- [ ] A value that is not a valid duration (e.g. `5minutes`) makes `Run` return an error, and the command's `Action` is not run.\n- [ ] The v3 docs list the new types next to the other argument types, and the checked-in godoc snapshots (`godoc-current.txt`, `testdata/godoc-v3.x.txt`) match what the repo's godoc generation produces for the new exported names.\n\n## How we'll know it worked\nWith arguments `timeout` (`DurationArg`, required) then `delays` (`DurationArgs`, `Max: -1`), `retry 1m30s 250ms 1.5s` gives `cmd.DurationArg(\"timeout\")` = 90s and `cmd.DurationArgs(\"delays\")` (and the destination slice) = `[250ms, 1.5s]`.\n\n## Out of scope\nChanging flags or the other argument types.\n"
+}
