@@ -367,6 +367,7 @@ has   "doctor: a merged install passes" "$out" "✅ the install is merged on mai
 has   "  with no blocker" "$out" "fails=0"
 echo "stale" > "$dr/backlog/TEMPLATE.md"
 has   "doctor: stale kit files point to update" "$(doctor_repo "$dr")" "ticket-to-pr update"
+check "  and a warning is not a failure: doctor_repo returns 0" "$(set -e; doctor_repo "$dr" >/dev/null; echo survived)" "survived"
 nk="$TMP/no-kit"; git init -q "$nk"; echo x > "$nk/a"; git -C "$nk" add -A; git -C "$nk" commit -qm init
 out="$(DOC_FAIL=0; doctor_repo "$nk" 2>&1; echo "fails=$DOC_FAIL")"
 has   "doctor: a repo with no kit is a blocker" "$out" "fails=1"

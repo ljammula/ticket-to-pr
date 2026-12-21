@@ -37,6 +37,10 @@ that work yourself skips those checks.
 
 ## Report
 
+The command exits 0 only when every ticket ended `DONE` (or a plan is waiting); any `NOT DONE` makes
+it exit non-zero. `doctor` exits 1 only for a ❌, never for a ⚠️. For numbers (minutes, cost, review
+findings) read `result.tsv` in the run folder the output names, not the prose.
+
 Read the last lines of the output. Reply with one line per ticket, then what the user can do:
 
 | Line starts with | Tell the user |

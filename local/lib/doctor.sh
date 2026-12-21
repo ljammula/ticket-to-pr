@@ -269,8 +269,9 @@ doctor_kit_files() {
   printf '%s\n' "$out" | sed -n 's/^old       //p' | while IFS= read -r l; do warn "$l"; done
   # Why an unedited file from an older kit may read as edited: update cannot see the kit's history.
   # Said only beside a file update could not match (edited, old), not after one it matched.
-  printf '%s\n' "$out" | grep -qE '^(edited    scripts/check\.sh|old       )' \
-    && printf '%s\n' "$out" | sed -n 's/^ *(\(this kit is .*\))$/\1/p' | head -1 | while IFS= read -r l; do warn "$l"; done
+  if printf '%s\n' "$out" | grep -qE '^(edited    scripts/check\.sh|old       )'; then
+    printf '%s\n' "$out" | sed -n 's/^ *(\(this kit is .*\))$/\1/p' | head -1 | while IFS= read -r l; do warn "$l"; done
+  fi
 }
 
 # doctor_gate_lint: whether the gate tickets get (gate_src: doctor_repo's) lints.
