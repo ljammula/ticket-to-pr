@@ -7,7 +7,8 @@
 # be committed, and the agent's box can read it. The network lock, caches, drafts and the image are
 # your shell's only.
 
-# The agent that plans and builds: claude, codex, copilot or opencode (external: one outside the box).
+# The agent that plans and builds: claude, codex, copilot, opencode or pi (opencode and pi: a model you
+# serve; external: one outside the box).
 # TP_AGENT=claude
 # Its model, such as sonnet or gpt-6-luna; empty: the agent's own default.
 # TP_MODEL=

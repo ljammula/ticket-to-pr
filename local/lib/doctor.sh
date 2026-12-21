@@ -183,9 +183,20 @@ doctor_image() {
 doctor_agent() {
   local msg
   if msg="$( (export TP_CHECK_ONLY=1; load_agent "$1" && agent_check) 2>&1 )"; then
-    good "agent $1 is signed in${TP_MODEL:+ (model $TP_MODEL)}$([ -n "${TP_AGENT:-}" ] && echo ", from TP_AGENT")"
+    good "agent $1 is signed in${TP_MODEL:+ (model $TP_MODEL)}$([ "${CFG_SRC_TP_AGENT:-default}" = default ] || echo ", from $CFG_SRC_TP_AGENT")"
   else
     bad "agent $1 is not ready: ${msg#error: }"
+  fi
+}
+
+# doctor_review: the cross-model reviewer's settings and sign-in, as a run checks them; nothing when none is set.
+doctor_review() {
+  local msg
+  [ -n "${REVIEW_AGENT:-}" ] || return 0
+  if msg="$( (export TP_CHECK_ONLY=1; review_check) 2>&1 )"; then
+    good "reviewer $REVIEW_AGENT is signed in${TP_REVIEW_MODEL:+ (model $TP_REVIEW_MODEL)}"
+  else
+    bad "reviewer $REVIEW_AGENT is not ready: $(printf '%s' "$msg" | sed 's/^error: //' | paste -sd' ' -)"
   fi
 }
 
@@ -788,6 +799,7 @@ doctor() {
   doctor_host "$repo" "$up"
   [ "$up" = 0 ] || doctor_leftovers
   doctor_agent "$agent"
+  doctor_review
   if [ -n "$repo" ]; then doctor_repo "$repo"; doctor_workflows "$repo"; else warn "not in a git repo: repo checks skipped (cd into the repo)"; fi
   doctor_network "$repo" "$agent"
   echo

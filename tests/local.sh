@@ -2209,6 +2209,19 @@ rm -f "$cf/.ticket-to-pr/config"; ln -s "$TMP/cf-target" "$XDG_CONFIG_HOME/ticke
 has   "config: yours may be a link (dotfiles)" "$(cf_main --)" "model=linked"
 rm -f "$XDG_CONFIG_HOME/ticket-to-pr/config"
 check "config: the agent cannot change the repo's file (a protected path)" "$(printf '.ticket-to-pr/config\n' | grep -cE "$PROTECTED")" 1
+# doctor checks the agent and the reviewer a run in that repo would use: its settings files too.
+# shellcheck disable=SC2329  # called by main
+dr_main() { ( unset TP_AGENT TP_REVIEW_AGENT REVIEW_AGENT; doctor() { echo "agent=$2 review=${REVIEW_AGENT:-}"; }; main doctor "$@" ) 2>&1; }
+printf 'TP_AGENT=pi\nTP_REVIEW_AGENT=codex\n' > "$cf/.ticket-to-pr/config"
+check "doctor: the repo's file picks the agent and the reviewer, as a run's" "$(dr_main "$cf")" "agent=pi review=codex"
+check "  --agent still wins" "$(dr_main --agent claude "$cf")" "agent=claude review=codex"
+rm -f "$cf/.ticket-to-pr/config"
+check "  none set: claude, no review" "$(dr_main "$cf")" "agent=claude review="
+# shellcheck disable=SC2329  # called by doctor_review
+out="$( (REVIEW_AGENT=codex; review_check() { die "run codex login"; }; DOC_FAIL=0; doctor_review; echo "fails=$DOC_FAIL") 2>&1)"
+has   "doctor_review: a reviewer that is not signed in is a blocker" "$out" "❌ reviewer codex is not ready: run codex login"
+has   "  counted" "$out" "fails=1"
+check "doctor_review: no reviewer, no line" "$( (REVIEW_AGENT=""; doctor_review) 2>&1)" ""
 
 # --- the cross-model review (local/lib/review.sh) --------------------------------------------------
 rv="$TMP/rv"; mkdir -p "$rv"

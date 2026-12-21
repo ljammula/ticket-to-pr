@@ -56,8 +56,9 @@
 #      (TP_PR_READY=1 opens it ready)
 # Tests that need keys never run here: run local/live.sh on a PR after you have read its diff.
 #
-# Agents are plug-ins: --agent <name> loads local/agents/<name>.sh (claude, codex; how to add one:
-# local/agents/README.md). The agent's own sign-in is the only credential inside its container.
+# Agents are plug-ins: --agent <name> loads local/agents/<name>.sh (claude, codex, copilot, opencode, pi,
+# external; how to add one: local/agents/README.md). The agent's own sign-in is the only credential inside
+# its container.
 # --model <model> (or TP_MODEL) picks the agent's model, for the plan and the build; empty = the
 # agent's default. The agent refuses a name it does not offer, and that ticket fails.
 # Optional per repo: .ticket-to-pr/compose.yml, started fresh for each agent, gate and red-on-base box (no keys).
@@ -1500,7 +1501,7 @@ need_tools() {
 # load_agent <name>: source local/agents/<name>.sh and check it defines the contract.
 load_agent() {
   local f="$HERE/agents/$1.sh" fn
-  case "$1" in ''|*[!a-z0-9-]*) die "--agent takes a name such as claude or codex" ;; esac
+  case "$1" in ''|*[!a-z0-9-]*) die "--agent takes a name such as claude, codex or pi" ;; esac
   [ -f "$f" ] || die "no agent '$1': known are $(find "$HERE/agents" -name '*.sh' -exec basename {} .sh \; | sort | tr '\n' ' ')(add one: local/agents/README.md)"
   # shellcheck source=/dev/null
   . "$f"
@@ -1566,6 +1567,8 @@ main_sub() {
   local repo
   if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift; else repo="$(repo_here 2>/dev/null)" || repo=""; fi
   [ $# = 0 ] || die "usage: ticket-to-pr $sub$([ "$sub" = doctor ] || echo ' [--check]') [<repo-dir>]"
+  # doctor checks the agent and reviewer a run here would use: the settings files too, as a run reads them.
+  if [ "$sub" = doctor ]; then config_resolve "$repo"; agent="$TP_AGENT"; fi
   sub_"$sub" "$repo" "$agent" "$check"
 }
 

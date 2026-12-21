@@ -142,7 +142,8 @@ ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App,
 ```
 
 A ticket is its id or its file: markdown with `status: ready`. A run needs `jq`, and `gh` (signed in) unless
-`--no-pr`: it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo
+`--no-pr`: it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo,
+and the agent and reviewer a run there would use (from the same flags, shell and [settings files](#settings-files)),
 and changes nothing, except renewing a Copilot app sign-in that has expired. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
 
 | Option | What it does |

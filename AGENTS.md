@@ -96,17 +96,13 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 ### Check a change
 
 ```bash
+make check               # bash -n, shellcheck and every offline test (no docker, no agent): the Makefile lists them
 actionlint .github/workflows/*.yml template/.github/workflows/*.yml
-bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
-shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
-bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/memory.sh   # offline: no docker, no agent
-python3 tests/egress.py                        # the egress proxy's host rules, offline
-python3 tests/bestof.py                        # best of N's pick and spend, offline
 bash tests/egress-live.sh                      # the network lock, live: needs docker and the image
 bash tests/examples.sh   # each example: install, expect, gate (needs go and uv; --no-gate skips the gate)
 ```
 
-CI runs the same (`lint.yml`).
+CI runs the same (`lint.yml`). A new offline test goes in both the Makefile and `lint.yml`.
 
 A change that touches how the kit reads a repo (install, the gate, the runner's checks) gets an
 example when none has that shape yet: `examples/<name>/` with the repo's files, a README naming
