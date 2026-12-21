@@ -1,0 +1,19 @@
+{
+  "repo": "https://github.com/marshmallow-code/marshmallow.git",
+  "commit": "f07eadc87dfac25ed505d5cd9d186920f2682733",
+  "base": "4acb783c73130f762aa5b0df6b65ff7685d5ff2c",
+  "subject": "Fix validate.Email to accept IDNs (#2937)",
+  "files": [
+    "CHANGELOG.rst",
+    "src/marshmallow/validate.py",
+    "tests/test_validate.py"
+  ],
+  "test_files": [
+    "tests/test_validate.py"
+  ],
+  "lines": 68,
+  "id": "marshmallow-f07eadc8",
+  "type": "feature",
+  "title": "validate.Email should accept internationalised domain names",
+  "ticket": "## Context\n`marshmallow.validate.Email` only accepts ASCII domains. An address on an internationalised domain such as `user@münchen.de` is rejected unless its domain happens to convert to ASCII with Python's `idna` codec, which fails for many real domains. `validate.URL` already accepts non-ASCII domain names.\n\n## Acceptance criteria\n- [ ] `validate.Email()` accepts a domain whose labels and top-level label contain non-ASCII letters, the way `validate.URL` already treats them: Latin, CJK, Arabic, Cyrillic and Greek examples; the local part before `@` may be non-ASCII too (the existing local-part rules are unchanged apart from that they must keep accepting what they accept now). The accepted address is returned unchanged.\n- [ ] The existing rules for the domain keep applying to non-ASCII domains: a label must not start or end with a hyphen (`user@-münchen.de` and `user@münchen-.de` are invalid), and the domain needs a dot-separated top-level label (`user@münchen` is invalid).\n- [ ] Failure raises `ValidationError` with the validator's usual message, as now.\n- [ ] Every address `Email()` accepted or rejected before is still accepted or rejected, except the new non-ASCII acceptances.\n- [ ] The changelog notes the change.\n\n## How we'll know it worked\n`validate.Email()` accepts `user@münchen.de`, `user@例え.jp`, `user@مثال.إختبار`, `user@пример.испытание`, `user@üñîçödé.com`, `δοκ.ιμή@παράδειγμα.δοκιμή` and `user@sub.münchen.de`, and rejects `user@-münchen.de`, `user@münchen-.de` and `user@münchen`.\n\n## Out of scope\nPunycode conversion; validating the local part more strictly; changing `validate.URL`.\n"
+}
