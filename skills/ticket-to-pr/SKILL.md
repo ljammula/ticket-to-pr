@@ -20,7 +20,8 @@ that work yourself skips those checks.
 
 ## Run
 
-1. In the repo's root: `ticket-to-pr doctor`. On a ❌, show its fix and stop. If it names your
+1. In the repo's root: `ticket-to-pr doctor` (with `--agent <name>` when the user names one). It checks
+   the agent and reviewer a run would use, from the same settings. On a ❌, show its fix and stop. If it names your
    terminal's sandbox, ticket-to-pr has to run outside it: ask the user to approve that. No
    `ticket-to-pr` command at all: the setup is
    `curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local`;
@@ -29,9 +30,12 @@ that work yourself skips those checks.
    `backlog/<id>-*.md`. When the user describes the work instead, write the ticket from
    `backlog/TEMPLATE.md` (or `.ticket-to-pr/kit/backlog/TEMPLATE.md`), show it, and run it only
    after they agree.
-3. Start it: `ticket-to-pr [--agent claude|codex|copilot] [--model <name>] <ticket>...`. Use the
-   agent and model the user names; otherwise leave them out (the defaults are `TP_AGENT` and
-   `TP_MODEL`). A run takes 3 to 20 minutes per ticket: start it as a background job if your
+3. Start it: `ticket-to-pr [--agent claude|codex|copilot|opencode|pi] [--model <name>] <ticket>...`.
+   Use the agent and model the user names; otherwise leave them out (the defaults are `TP_AGENT` and
+   `TP_MODEL`, from the user's shell or settings files). `opencode` and `pi` drive a model the user
+   serves (`TP_LOCAL_MODEL_URL`). Never pick `external`: it waits for someone to edit the run's clone.
+   Other settings (`TP_BEST_OF=3`, `TP_REVIEW_AGENT=codex`, `TP_REPRO=on`; the list is under Settings in
+   the kit's `local/README.md`) go before the command, and only when the user asks. A run takes 3 to 20 minutes per ticket: start it as a background job if your
    terminal can, and check back when it ends, not every few seconds. Give it a timeout of at
    least 30 minutes per ticket.
 
@@ -47,7 +51,9 @@ Read the last lines of the output. Reply with one line per ticket, then what the
 |---|---|
 | `DONE` | The PR link, and that it is a draft: after reading it they mark it ready (`gh pr ready <n>` or its Ready for review button). A draft holds back only CI jobs that check for one (`github.event.pull_request.draft == false`, as the kit's workflows do): the repo's own `pull_request` jobs without that check, and `on: push` jobs with no branch filter, run the agent's code as soon as its `ticket/<slug>-<agent>-<stamp>` branch is pushed. `(ready for review)` instead when `TP_PR_READY=1`. Reviewing and merging it is theirs. |
 | `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | The plan, in the chat: see [Review a plan](#review-a-plan). |
-| `PLANNED` | A draft PR holds the plan for a coworker. Comments there revise it; the `plan-approved` label builds it on the next run. |
+| `PLANNED`, or a `PLAN` line with a PR link (`PLAN WAITING`, `PLAN REVISED`, `PLAN UNCHANGED`) | A draft PR holds the plan for a coworker: the link. Comments there revise it on the next run; the `plan-approved` label builds it. |
+| `ALREADY BUILT` | The plan PR's ticket was built; merging or closing that PR lets it run again. |
+| `NEEDS HUMAN` | The agent stopped without a change and asks a person to decide; no PR. Show the reason printed under the line, and ask whether to change the ticket and rerun. |
 | `NOT DONE` | The reason, and the run folder it names. For a failed gate, show the end of `gate.log` there. Ask whether to change the ticket and rerun, or leave it. |
 | `BASE GATE FAILED` | No ticket ran: the gate already fails on the default branch, before any change (the base or the box, not a ticket). Show the end of the `gate.log` it names. If the user's ticket is the one that makes the base pass, offer to rerun it with `--no-base-gate`, and say its PR will note the skip; otherwise the base gets fixed first. Never add the flag to other tickets on your own. |
 
