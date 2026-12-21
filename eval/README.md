@@ -357,3 +357,35 @@ the full suite in 9 of 12 and 10 of 12.
   repo's, an audit that could not reach the network), so each task needed a hand edit to its gate.
   The kit's gates now judge only what a change adds and keep audits advisory; on these three repos
   the stock gates pass on the base without edits.
+
+## Repo-facts replay: would remembered facts point at the right files? (Dec 20 2026)
+
+`eval/facts_replay.py` is the free first check of repo-facts memory (an idea for `TP_MEMORY`: the
+runner remembers, from every run, which files earlier tickets changed and which files change
+together, and shows a short index to the next ticket's agent). It needs no agent and no network:
+it replays the newest commits `mine.py` accepts, oldest first, builds the facts a runner could
+have had before each one from git alone, renders the index from the commit's subject, and scores
+how many of the commit's changed source files the index names. Three baselines name the same
+number of files (10) with no memory: **grep** (paths that share the subject's words), **hot** (the
+source files changed most often in the 300 commits before) and **recent** (the latest earlier
+tickets' files). The stop rule: recall of 40% or more at 1,500 index tokens, and above every
+baseline.
+
+```bash
+python3 eval/facts_replay.py <clone> [--chain 20] [--since 2.years] [--json out.json]
+```
+
+| Repo (head) | Tickets | Index recall | Grep | Hot | Recent | Random 10 | Second file (index / hot) | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| pallets/werkzeug (0f43c6eb), 20 | 19 scored | 43% | 18% | **52%** | 39% | 16% | 7 / 8 of 10 | stop |
+| pallets/werkzeug, 40 over 4 years | 39 | 25% | 26% | **39%** | 32% | 16% | 15 / 16 of 19 | stop |
+| pallets/flask (49943b5a), 14 | 13 | 13% | 2% | **76%** | 33% | 23% | 4 / 4 of 4 | stop |
+| pallets/flask, 40 over 5 years | 39 | 34% | 20% | **72%** | 48% | 24% | 12 / 13 of 13 | stop |
+
+Index tokens stayed small (median 205 to 302). **What it says:** on repos this size (43 and 62
+source files) a list of the most often changed files, which needs no memory, names more of the
+files a ticket changes than remembered facts do, and names the second file of a multi-file change
+as often as co-change pairs. werkzeug's 20-ticket chain only cleared 40% because it is a burst of
+near-identical "deprecate X" commits. So no model runs were made for this idea on these repos:
+memory of where things live can only pay off where exploration is the cost, on repos far bigger
+than these, and a replay there costs nothing to try first.
