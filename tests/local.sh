@@ -2317,7 +2317,7 @@ check "  result.tsv: pass after one round, size medium" "$(grep -E '^(result|rev
 check "  cost.tsv: the fix session is its own step" "$(cut -f1 "$r/cost.tsv" | grep -c '^review-fix-1$')" 1
 has   "  the PR says a fix round ran" "$(cat "$r/body.md")" "the agent got the findings for 1 fix round(s)"
 check "compare.py: a fix round is its own step" "$(python3 -c "import sys; sys.path.insert(0, '$ROOT/eval'); import compare; print(compare.step_of('review-fix-1'))")" "fix"
-sz_ticket() { sed -i '/^size:/d' "$rw/backlog/T-4.md"; [ -z "$1" ] || sed -i "1a size: $1" "$rw/backlog/T-4.md"; git -C "$rw" commit -qam "size $1" --allow-empty; }
+sz_ticket() { awk -v z="$1" '/^size:/ {next} {print} NR==1 && z != "" {print "size: " z}' "$rw/backlog/T-4.md" > "$rw/backlog/T-4.new" && mv "$rw/backlog/T-4.new" "$rw/backlog/T-4.md"; git -C "$rw" commit -qam "size $1" --allow-empty; }
 sz_ticket easy; REVIEW_OUT2=""
 out="$(review_ticket high)"; r="$(rrun)"
 has   "size easy: no fix round, the blocking review stops it" "$out" "NOT DONE T-4"
@@ -2371,11 +2371,11 @@ fz="$TMP/fz"; git init -q "$fz"; printf 'a\n%.0s' $(seq 1 40) > "$fz/x.py"; echo
 fb="$(git -C "$fz" write-tree)"
 fence_after() { git -C "$fz" checkout -q -- .; for e in "$@"; do eval "$e"; done; git -C "$fz" add -A; git -C "$fz" write-tree; git -C "$fz" reset -q; }
 printf 'high\thigh\tsecrets\tx.py\t5\tt\td\t6\tf\n' > "$rv/fence.tsv"
-check "fence file: the named file passes" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "sed -i '30s/a/z/' '$fz/x.py'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
+check "fence file: the named file passes" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "sed -i.bak '30s/a/z/' '$fz/x.py'; rm -f '$fz/x.py.bak'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
 check "  a file no finding names fails, by name" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "echo c > '$fz/y.py'")" "$rv/fence.tsv"; echo "rc=$?")" "$(printf 'y.py (no finding names it)\nrc=1')"
 check "  a test file is allowed" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "echo t > '$fz/test_x.py'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
-check "fence lines: within the slack passes" "$(REVIEW_FENCE="lines" REVIEW_FENCE_SLACK=2 review_fence "$fz" "$fb" "$(fence_after "sed -i '8s/a/z/' '$fz/x.py'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
-check "  past it fails" "$(REVIEW_FENCE="lines" REVIEW_FENCE_SLACK=2 review_fence "$fz" "$fb" "$(fence_after "sed -i '30s/a/z/' '$fz/x.py'")" "$rv/fence.tsv" >/dev/null; echo "rc=$?")" "rc=1"
+check "fence lines: within the slack passes" "$(REVIEW_FENCE="lines" REVIEW_FENCE_SLACK=2 review_fence "$fz" "$fb" "$(fence_after "sed -i.bak '8s/a/z/' '$fz/x.py'; rm -f '$fz/x.py.bak'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
+check "  past it fails" "$(REVIEW_FENCE="lines" REVIEW_FENCE_SLACK=2 review_fence "$fz" "$fb" "$(fence_after "sed -i.bak '30s/a/z/' '$fz/x.py'; rm -f '$fz/x.py.bak'")" "$rv/fence.tsv" >/dev/null; echo "rc=$?")" "rc=1"
 check "fence off: anything" "$(REVIEW_FENCE="off" review_fence "$fz" "$fb" "$(fence_after "echo c > '$fz/y.py'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
 # A fix round that edits another file is stopped by the fence: no gate, no PR.
 REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true}]}'
