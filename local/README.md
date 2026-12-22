@@ -156,10 +156,26 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `TP_PR_READY=1` | Open PRs ready for review rather than as drafts (see [CI and drafts](#ci-and-drafts)). |
 | `--approve` | Build a plan you reviewed. |
 | `--plan-pr` | Put the plan in a draft PR for a coworker. |
+| `--revise` | Give the agent the review comments on the ticket's open PR ([Revise a PR](#revise-a-pr)). |
 | `--rebuild` | Rebuild the container image, after a kit update. |
 | `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
 | `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
 | `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. Separate from the base gate below. |
+
+### Revise a PR
+
+Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to-pr --revise T-001`.
+
+- **What the agent gets:** the PR's code and the comments since the last revision, only from people who can write to
+  the repo. A bot's review does not reach it: quote what you want done.
+- **What is checked:** the whole PR again, as a first build is: the guard, the gate with its retry, red on base, the
+  cross-model review when it is on. Commits you pushed to the branch stay, and are judged too.
+- **What it changes:** one commit on the PR's branch (never a force-push), the PR's body with this run's facts, and a
+  reply that says what was done for each comment, or answers it (`ANSWERED`: an answer and no commit). The PR goes back to a draft unless `TP_PR_READY=1`.
+- **When it stops** (`NOT DONE`): the PR is as it was, and the next `--revise` reads the same comments.
+  A PR where a person changed a protected file stops at the guard: finish that one by hand.
+- It takes the ticket's one open PR, a built plan PR included, and does not go with `--approve`, `--plan-pr`,
+  `--no-pr` or `TP_BEST_OF`. The ticket file still has to say `status: ready` on the default branch.
 
 ### Status
 

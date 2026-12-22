@@ -5,7 +5,8 @@
 # A run's record is <run>/status.tsv, "key<TAB>value" rows; no box mounts it, so an agent cannot write it:
 #   started, pid, process, repo, ticket, id, title   from run_record, when the run starts (process: when that
 #                                           pid's process started, since a pid is used again once its run is gone)
-#   state, message, url                     from ticket_end, when it ends (url: its PR, if it has one)
+#   state, message                          from ticket_end, when it ends
+#   url                                     from record_pr: its PR, once it has one
 #   settled                                 from status, once that PR is merged or closed: not asked about again
 # A record with no state is a run in progress, or one that was killed. A new state needs a line in
 # status_wait only when a person has something to do about it.
@@ -30,8 +31,12 @@ record_get() { awk -F'\t' -v k="$2" '$1 == k { v = $2 } END { print v }' "$1"; }
 ticket_end() {
   say "$(printf '%s' "$1" | tr 'a-z-' 'A-Z ') $2"
   [ -f "$RUN_RECORD" ] || return 0
-  { record_row state "$1"; record_row message "$2"; record_row url "${3:-}"; } >> "$RUN_RECORD"
+  { record_row state "$1"; record_row message "$2"; } >> "$RUN_RECORD"
+  [ -z "${3:-}" ] || record_pr "$3"
 }
+
+# record_pr <url>: the PR a run made or works on; its record keeps it however the run ends.
+record_pr() { [ ! -f "$RUN_RECORD" ] || record_row url "$1" >> "$RUN_RECORD"; }
 
 process_start() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null || true; }   # process_start <pid>: nothing when there is none
 
@@ -64,6 +69,9 @@ status_pr() {
     "$([ "$ci" != true ] || echo ", CI failed")" "$1"
 }
 
+# runner_cmd: how to start the runner from a terminal here: its command, or this file where it is not installed.
+runner_cmd() { if command -v ticket-to-pr >/dev/null; then echo ticket-to-pr; else printf '%q\n' "$HERE/run.sh"; fi; }
+
 # status_wait <run> <state>: what an ended run waits for from a person; nothing when it waits for nobody.
 status_wait() {
   local rec="$1/status.tsv" url repo ticket id pr
@@ -71,13 +79,13 @@ status_wait() {
   if [ -n "$url" ]; then
     [ -z "$(record_get "$rec" settled)" ] || return 0
     pr="$(status_pr "$url")"
-    if [ -n "$pr" ]; then printf '%s\n' "$pr"; else record_row settled yes >> "$rec"; fi
-    return 0
+    if [ -z "$pr" ]; then record_row settled yes >> "$rec"; return 0; fi
+    printf '%s\n' "$pr"
   fi
   case "$2" in
-    done) ;;   # --no-pr: its commit was all that was asked for
+    done|planned|already-built|no-comments|answered) ;;   # its PR says it all; done with no PR: --no-pr asked for no more than the commit
     plan-*)
-      ! plan_waiting "$repo" "$id" || printf 'plan to read: %s\nthen: cd %q && ticket-to-pr --approve %q\n' "$repo/$PLANS/$id" "$repo" "$ticket" ;;
+      [ -n "$url" ] || ! plan_waiting "$repo" "$id" || printf 'plan to read: %s\nthen: cd %q && %s --approve %q\n' "$repo/$PLANS/$id" "$repo" "$(runner_cmd)" "$ticket" ;;
     *)   # it did not get done: it waits until it is run again, taken off "status: ready", or gone
       grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$ticket" 2>/dev/null || return 0
       if [ "$2" = stopped ]; then echo "stopped with no result (interrupted, killed or restarted). Work kept in $1"

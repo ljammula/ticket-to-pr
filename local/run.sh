@@ -4,6 +4,7 @@
 #
 #   ticket-to-pr T-001 [T-002...]          work these tickets (an id finds backlog/<id>-*.md)
 #   ticket-to-pr --approve T-001           build a plan you have reviewed
+#   ticket-to-pr --revise T-001            give the agent your review comments on the ticket's PR; it updates that PR
 #   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
 #   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (what a commit of the working tree would hold, never
@@ -95,6 +96,8 @@ set -euo pipefail
 . "$HERE/lib/bestof.sh"
 # shellcheck source=local/lib/repro.sh
 . "$HERE/lib/repro.sh"
+# shellcheck source=local/lib/revise.sh
+. "$HERE/lib/revise.sh"
 # shellcheck source=local/lib/status.sh
 . "$HERE/lib/status.sh"
 BOX_CACHE=""   # each box's cache is named where it runs: a ticket's agent its own (agent_cache), the gate its own
@@ -576,7 +579,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   session() {
     agent_command "$2"
     [ -z "$pdir" ] || rpi_in "$work"
-    [ -z "$kit" ] || kit_in "$kit" "$kroot" "$work" "$base"
+    [ -z "$kit" ] || kit_in "$kit" "$kroot" "$work" "${built_on:-$base}"
     [ "$EGRESS" != on ] || egress_allow "$run" agent
     if ! svc up >/dev/null; then end_run; ticket_end not-done "$tid: the services in .ticket-to-pr/compose.yml did not start again for the agent ($1). Work kept in $run"; return 1; fi
     local ast=0
@@ -593,7 +596,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     if [ -n "$kit" ] && [ -n "$(attrs_changed "$work" "$base")" ]; then
       end_run; ticket_end not-done "$tid: the agent wrote a .gitattributes, and with a local kit the runner restores the kit's files with git, which would apply it: nothing of it is used. Work kept in $run"; return 1
     fi
-    if [ -n "$kit" ] && ! kit_out "$kit" "$work" "$base"; then
+    if [ -n "$kit" ] && ! kit_out "$kit" "$work" "${built_on:-$base}"; then
       end_run; ticket_end not-done "$tid: the agent replaced a kit folder with a link (see above): nothing of it is used. Work kept in $run"; return 1
     fi
   }
@@ -653,11 +656,12 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   plan_ignored "$repo"
   plan_move "$repo" "$tid" || true   # a plan still waiting in backlog/plans/ (before it moved to $PLANS); not moved: said why
   saved="$repo/$PLANS/$tid"
-  if [ "$open_pr" = 1 ] && [ -n "$origin" ]; then
+  if [ "$open_pr$REVISE" = 10 ] && [ -n "$origin" ]; then
     IFS=$'\t' read -r ppr purl approved built < <(plan_pr "$work" "$pbranch") || true
   fi
   if [ -n "$ppr" ] && [ "$built" = 1 ]; then end_run; ticket_end already-built "$tid: $purl (merge or close it to run the ticket again)" "$purl"; return 0; fi
-  ticket_plan || return $?
+  local built_on=""   # the tree the build starts from, when it is not the base's: the PR being revised
+  if [ "$REVISE" = 1 ]; then ticket_revise || return 1; else ticket_plan || return $?; fi
 
   # 3-5. the build, guard and gate, with one retry: a guard refusal or a gate failure gives the agent
   # the reasons and one more try; a gate that could not judge the change (infra) does not.
@@ -668,6 +672,12 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   ticket_build || return 1
   [ -n "$first" ] || first="$([ "$gate_ok" = 1 ] && echo pass || echo "$why")"
   [ -z "$mem" ] || mem_settle "$mem" "$gate_ok" "$attempt" || true
+  ticket_ship
+}
+
+# ticket_ship: what follows a built change (work_ticket's locals): red on base, the review and its fix
+# rounds, the result, then the PR.
+ticket_ship() {
   local red="" red_v=ok ttype rev_v="" REV_ROUNDS=0
   red_check
   ticket_review   # the cross-model review (local/lib/review.sh, TP_REVIEW_AGENT), before the network goes
@@ -675,8 +685,12 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   end_run
 
   local mins spend
-  ticket_result || return 1
-  ticket_publish
+  if ! ticket_result; then
+    if [ "$REVISE" = 1 ] && [ "$why" = no-change ]; then revise_answer; return; fi
+    return 1
+  fi
+  ticket_publish || return 1
+  [ "$REVISE" != 1 ] || revise_reply
 }
 
 # ticket_sizing: the ticket's size and what depends on it (config_size), into work_ticket's locals;
@@ -805,13 +819,12 @@ ticket_plan() {
 # plan_from_pr: the plan in the ticket's plan PR: build it once approved, else revise it from the comments.
 plan_from_pr() {
   pdir="$(plan_dir "$tid")"; reviewed=1
-  seen="$(now_utc)"   # comments made after this are read on the next run
   { git -C "$work" fetch -q origin "+refs/heads/$pbranch:refs/tp/plan" &&
     git -C "$work" checkout -q --detach refs/tp/plan &&
     base="$(git -C "$work" merge-base refs/tp/plan "origin/$default")"; } \
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
   plan_in "$work" "$tid" "$pdir" || { end_run; ticket_end not-done "$tid: the plan on $pbranch is behind a link (see above)"; return 1; }
-  plan_feedback "$work" "$ppr" "$(plan_seen "$work" "$ppr")" > "$work/.ticket-plan-feedback.md" \
+  pr_comments "$work" "$ppr" \
     || { end_run; ticket_end not-done "$tid: could not read the comments on $purl"; return 1; }
   if [ "$approved" = 1 ]; then
     # A plan that changes a protected path is never built, approved or not: a person makes that change.
@@ -939,7 +952,7 @@ ticket_build() {
     [ -z "$retry" ] || { clear_path "$work" .ticket-gate.log; tail -150 "$retry" > "$work/.ticket-gate.log"; }
     prompt="$(agent_prompt "$rel" "${retry:+$why}")"
     [ -z "$pdir" ] || prompt="$prompt$(build_with_plan "$pdir")"
-    prompt="$prompt$(mem_prompt)$(repro_build_prompt)"
+    prompt="$prompt$(mem_prompt)$(repro_build_prompt)$(revise_prompt_part)"
     session "agent-$attempt" "$prompt" || return 1
     attempt_check && break
     notes_safe "$work"   # the box ran the agent's code: a note file left as a link goes before any write
@@ -976,7 +989,7 @@ attempt_check() {
   # An editor that rewrites a file through a temp file drops its executable bit: put it back first.
   keep_exec "$work" "$base"
   # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
-  if no_change "$work" "$base" "$pdir" || repro_alone "$work" "$base"; then why="no-change"; return 0; fi
+  if no_change "$work" "${built_on:-$base}" "$pdir" || repro_alone "$work" "$base"; then why="no-change"; return 0; fi
   # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
   guard "$work" "$base" "$pdir" > "$run/guard-$attempt.log" 2>&1 || refused=1
   if [ -z "$refused" ]; then
@@ -1116,6 +1129,7 @@ ticket_result() {
   [ -z "$mem" ] || printf 'memory\t%s\nlessons_shown\t%s\nlessons_retired\t%s\nlessons_written\t%s\n' \
     "$(mem_mode)" "$(echo "$MEM_SHOWN" | wc -w | tr -d ' ')" "$MEM_RETIRED" "$MEM_WRITTEN" >> "$run/result.tsv"
   [ -z "$spend" ] || say "model spend: $spend"
+  if [ "$why" = no-change ] && [ "$REVISE" = 1 ]; then return 1; fi   # revise_answer
   if [ "$why" = no-change ]; then
     ticket_end no-change "$tid after ${mins} min: the agent changed no file, so there is no PR.$([ -s "$run/summary.md" ] && echo " Its summary (perhaps the answer to a question):")"
     [ ! -s "$run/summary.md" ] || term_text < "$run/summary.md" | sed 's/^/  /' >&2
@@ -1123,7 +1137,7 @@ ticket_result() {
     return 1
   fi
   if [ "$why" = needs-human ]; then
-    ticket_end needs-human "$tid after ${mins} min: the agent stopped without a change and asks a person to decide, so there is no PR. Its reason:"
+    ticket_end needs-human "$tid after ${mins} min: the agent stopped without a change and asks a person to decide, so $([ "$REVISE" = 1 ] && echo "the PR is as it was" || echo "there is no PR"). Its reason:"
     [ ! -s "$run/needs-human.md" ] || term_text < "$run/needs-human.md" | sed 's/^/  /' >&2
     say "Work kept in $run"
     return 1
@@ -1164,8 +1178,9 @@ ticket_publish() {
   fi
   # Signed if your git config signs (commit.gpgsign): a signer that fails stops the run here, and
   # nothing is pushed (HEAD would still be the base, or the plan's commit).
-  local head0; head0="$(git -C "$work" rev-parse HEAD)"
-  if ! git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: $title" 2>"$run/commit.log" \
+  local head0 subject="$tid: $title"; head0="$(git -C "$work" rev-parse HEAD)"
+  [ "$REVISE" != 1 ] || subject="$tid: address the review comments"
+  if ! git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$subject" 2>"$run/commit.log" \
      || [ "$(git -C "$work" rev-parse HEAD)" = "$head0" ]; then
     term_text < "$run/commit.log" | sed 's/^/  /' >&2
     ticket_end not-done "$tid after ${mins} min: git commit failed, nothing pushed$([ "$(git -C "$work" config --bool commit.gpgsign 2>/dev/null)" = true ] && echo " (commit.gpgsign is on: check your signer, e.g. git commit --allow-empty -m test in any repo)"). The change is staged in $work"
@@ -1181,7 +1196,7 @@ ticket_publish() {
   fi
   # Never a branch identical to the base: the PR would show no change.
   [ "$(git -C "$work" rev-parse HEAD)" != "$base" ] || { ticket_end not-done "$tid: the commit is the base itself; nothing pushed"; return 1; }
-  if [ -n "$ppr" ]; then publish_to_plan_pr; return; fi   # the plan's draft PR gets the code; a person marks it ready (TP_PR_READY=1: the runner)
+  if [ -n "$ppr" ]; then publish_to_open_pr; return; fi   # the plan's draft PR, or the PR being revised, gets the code; a person marks it ready (TP_PR_READY=1: the runner)
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$run/push.log" \
     || { term_text < "$run/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
   url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$run/body.md" 2>"$run/pr.log")" \
@@ -1191,21 +1206,29 @@ ticket_publish() {
   echo "$url"
 }
 
-# publish_to_plan_pr: push the code to the plan's draft PR and give it the ticket's title and body.
-publish_to_plan_pr() {
-  # Someone may have marked the plan's PR ready already: back to a draft first, so the repo's CI
+# publish_to_open_pr: push the code to the ticket's open PR (its plan's, or the one being revised) and give
+# it the ticket's title (a revised PR keeps its own) and a body with this run's facts.
+publish_to_open_pr() {
+  local pr_title=(--title "$tid: $title"); [ "$REVISE" != 1 ] || pr_title=()
+  local state draft undone=0
+  IFS=$'\t' read -r state draft < <(cd "$work" && gh pr view "$ppr" --json state,isDraft --jq '[.state, .isDraft] | @tsv') || true
+  # Merged or closed meanwhile: a push would bring its branch back, with nobody looking.
+  if [ "$state" != OPEN ]; then ticket_end not-done "$tid: $purl is no longer open (${state:-gh could not read it}), so nothing was pushed. Commit kept in $work"; return 1; fi
+  # Someone may have marked the PR ready already: back to a draft first, so the repo's CI
   # with secrets does not run the code before a person has read it.
-  if [ "${TP_PR_READY:-0}" != 1 ] && [ "$(cd "$work" && gh pr view "$ppr" --json isDraft --jq .isDraft)" != true ]; then
+  if [ "${TP_PR_READY:-0}" != 1 ] && [ "$draft" != true ]; then
+    undone=1
     (cd "$work" && gh pr ready --undo "$ppr" >/dev/null) \
       || { ticket_end not-done "$tid: $purl is marked ready for review and could not be turned back into a draft, so the code was not pushed (the repo's CI would run it before anyone read it): convert it to a draft, or run with TP_PR_READY=1. Commit kept in $work"; return 1; }
     say "$purl was marked ready for review: turned it back into a draft before pushing the code (TP_PR_READY=1 leaves it ready)"
   fi
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log" \
-    || { term_text < "$run/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
-  (cd "$work" && gh pr edit "$ppr" --title "$tid: $title" --body-file "$run/body.md" >/dev/null &&
+    || { term_text < "$run/push.log" >&2; [ "$undone" = 0 ] || (cd "$work" && gh pr ready "$ppr" >/dev/null) || true
+         ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
+  (cd "$work" && gh pr edit "$ppr" ${pr_title[@]+"${pr_title[@]}"} --body-file "$run/body.md" >/dev/null &&
     { [ "${TP_PR_READY:-0}" != 1 ] || gh pr ready "$ppr" >/dev/null; }) \
     || { ticket_end not-done "$tid: the code is pushed to $purl but the PR could not be updated"; return 1; }
-  plan_built "$work" "$pdir" "$saved" "$purl" "$run/cost.tsv"
+  [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "$purl" "$run/cost.tsv"
   ticket_end "done" "$tid in ${mins} min: $purl$(pr_state "$purl")" "$purl"
   echo "$purl"
 }
@@ -1530,6 +1553,7 @@ main_opts() {
       --rebuild) rebuild=1; shift ;;
       --approve) PLAN_APPROVE=1; shift ;;
       --plan-pr) PLAN_TO_PR=1; shift ;;
+      --revise) REVISE=1; shift ;;
       --gate-only) gate=1; shift ;;
       --older-than) older="${2:-}"; shift 2 || die "--older-than takes a number of days, such as 14d" ;;
       -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
@@ -1632,8 +1656,9 @@ main() {
   config_resolve "$repo"
   agent="$TP_AGENT"
   if [ "$gate" = 1 ]; then main_gate_only "$@"; return; fi
-  [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
+  [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr|--revise] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
+  [ "$REVISE" = 0 ] || [ "$PLAN_APPROVE$PLAN_TO_PR$open_pr$BEST_OF" = 0011 ] || die "--revise updates the ticket's open PR: it goes without --approve, --plan-pr, --no-pr and TP_BEST_OF"
   [ "$PLAN_TO_PR$open_pr" != 10 ] || die "--plan-pr opens a PR: drop --no-pr"
   need_tools "$open_pr"
   load_agent "$agent"
