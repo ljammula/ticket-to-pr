@@ -258,10 +258,10 @@ JUDGED='fails with this change|failing tests with this change|new with this chan
 gate_infra() {
   local why="" hosts
   if [ "${BOX_OOM:-0}" = 1 ]; then
-    why="a process in the box was killed for memory (exit $1): raise TP_BOX_MEMORY (now $BOX_MEMORY), or ask in .ticket-to-pr/memory"
+    why="a process in the box was killed for memory (exit $1): raise TP_BOX_MEMORY (now $BOX_MEMORY), in your shell or .ticket-to-pr/config"
   else case "$1" in
     124) why="it ran past its time limit (TP_GATE_TIMEOUT=${GATE_TIMEOUT}s)" ;;
-    137) why="it was killed (exit 137): out of memory (TP_BOX_MEMORY or .ticket-to-pr/memory, now $BOX_MEMORY), or past its time limit" ;;
+    137) why="it was killed (exit 137): out of memory (TP_BOX_MEMORY in your shell or .ticket-to-pr/config, now $BOX_MEMORY), or past its time limit" ;;
   esac; fi
   if grep -q 'no space left on device' "$2/gate.log" 2>/dev/null; then
     why="${why:+$why; }the docker VM's disk is full (no space left on device): free it (docker system prune, ticket-to-pr clean) or give the VM a bigger disk"
@@ -699,6 +699,7 @@ ticket_sizing() {
   size="$(ticket_size "$ticket")" || { end_run; ticket_end not-done "$ticket: $size. Work kept in $run"; return 1; }
   config_size "$size" "$(grep -iE '^size:' "$ticket" >/dev/null && echo "from the ticket" || echo "default")" \
     || { end_run; ticket_end not-done "$ticket: $CONFIG_ERR. Work kept in $run"; return 1; }
+  say "plan: $(plan_mode "$ticket") ($(plan_from "$ticket" "$size"))"
 }
 
 # ticket_clone: work_ticket's step 1, a fresh clone of the default branch with the kit, and the
@@ -927,7 +928,7 @@ plan_new() {
     [ "$odd" = 0 ] || risky="${risky:+$risky
 }the plan's file list has $odd line(s) that are not plain repository paths"
   fi
-  [ "$(plan_mode "$ticket")" != review ] || risky="${risky:-every plan waits for your review unless the ticket says plan: auto}"
+  [ "$(plan_mode "$ticket")" != review ] || risky="${risky:-every plan waits for your review unless the ticket says plan: auto, or TP_PLAN does}"
   [ "${PLAN_WAIT:-0}" != 1 ] || risky="${risky:-best of N (TP_BEST_OF) builds only a plan you approved: --approve builds it N times}"
   if [ "$PLAN_TO_PR" = 1 ]; then
     end_run

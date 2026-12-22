@@ -193,7 +193,7 @@ A run with `--no-pr` that ended `DONE` is not listed. Runs from before this comm
 
 ### Settings files
 
-The agent, the model, the [cross-model review](#cross-model-review) and a few limits can live in files, so you do
+The agent, the model, planning, the [cross-model review](#cross-model-review), box memory and a few limits can live in files, so you do
 not keep shell exports per repo. Each setting comes from the first of:
 
 1. a flag: `--agent`, `--model`;
@@ -222,10 +222,9 @@ review model: gpt-6-luna (from global config)
 review block: high (default)
 ```
 
-The files take `TP_AGENT`, `TP_MODEL`, the `TP_REVIEW_*` settings, `TP_AGENT_TIMEOUT`, `TP_GATE_TIMEOUT`,
-`TP_RED_ON_BASE`, `TP_MEMORY`, and those that depend on the ticket's size (`TP_GATE_RETRIES`, `TP_REVIEW`,
-`TP_REVIEW_FIX`, `TP_REPRO`, each also as `<KEY>_EASY`, `_MEDIUM`, `_HARD`; see [Cross-model review](#cross-model-review)), each a plain word
-(letters, digits, `. _ : / -`); anything else stops the run, naming the line. What loosens the box (`TP_EGRESS`,
+Which settings the files take, and which depend on the ticket's size (`<KEY>_EASY`, `_MEDIUM`, `_HARD`), is in
+the one table under [Settings](#settings). Each value is a plain word (letters, digits, `. _ : / -`); anything
+else stops the run, naming the line. What loosens the box (`TP_EGRESS`,
 `TP_UPSTREAM_PROXY`, the caches, `TP_PR_READY`, `TP_IMAGE`, `TP_CA_DIR`, `TP_HOME`) stays a shell setting on your
 machine: a committed file must not switch off the lock for everyone who runs the repo. Never put a secret in
 either file: the repo's may be committed, and the agent's box can read it. The agent cannot change the repo's
@@ -238,7 +237,7 @@ from git tags) only: no other branch or tag, stash or commit a reset dropped fro
 `--gate-only` builds its checkout the same way, from your checkout's `HEAD`, so it proves what tickets will see. Each ticket ends with one line:
 
 ```text
-PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto)
+PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto, or TP_PLAN does)
 DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42 (a draft: read it, then mark it ready with gh pr ready 42 or its Ready for review button)
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
 NOT DONE T-001 after 9 min: the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory ...
@@ -286,7 +285,7 @@ the network lock's gate list, the repo's services, the kit's gate). If it fails,
 gate fails on the base, not because of a ticket, names the log, and the run exits 1. That points at the base
 or the box (an image change, a dependency). A pass is remembered in `~/.cache/ticket-to-pr/base-gate/` for
 that commit, image, network lock (the registries, the repo's and your `allow-hosts`, `TP_UPSTREAM_PROXY`), box
-settings (`TP_BOX_MEMORY` or `.ticket-to-pr/memory`, `TP_GATE_TIMEOUT`, `TP_GATE_CACHE`, `GOPRIVATE`) and gate
+settings (`TP_BOX_MEMORY`, `TP_GATE_TIMEOUT`, `TP_GATE_CACHE`, `GOPRIVATE`) and gate
 files (`scripts/`, `.golangci.*`, a local kit's included, `compose.yml`, `allow-hosts`), so the next run on the
 same ones skips it; a failure is not remembered. On a red default branch, the ticket that fixes it runs with
 `--no-base-gate` (or `TP_BASE_GATE=off`): the run prints a `TP-NOTE: base gate skipped` line and each PR's
@@ -368,7 +367,8 @@ other branches, stash or tags the PR does not hold.
 
 ## Plan before code
 
-Every ticket gets a plan first, unless it says `plan: skip`. The agent writes only the plan: research, a design
+Every ticket gets a plan first, unless it says `plan: skip`, or has no `plan:` line and the repo's `TP_PLAN`
+says `skip` (per size too, such as `TP_PLAN_EASY=skip`; see [Settings](#settings)). The agent writes only the plan: research, a design
 discussion with open questions, an outline of testable phases.
 
 The flow and what to do in each state: [Review a plan](../README.md#review-a-plan).
@@ -615,18 +615,9 @@ How many rounds depends on the ticket's size (`TP_REVIEW_FIX`). Each is a `revie
 `fix` in `eval/compare.py --runs`), `result.tsv` gets `review_fix_rounds`, and the PR says that a round ran.
 
 **By the ticket's size.** A ticket's `size:` line (`easy`, `medium` or `hard`; `medium` when it has none) picks
-four settings, each of which a file or your shell may set for every size or for one (`TP_REVIEW_FIX_HARD=3`; in
-each layer the size's own key wins):
-
-| Setting | easy | medium | hard |
-|---|---|---|---|
-| `TP_GATE_RETRIES`: more attempts after a failed guard or gate (0 to 2) | 1 | 1 | 1 |
-| `TP_REVIEW`: the review runs, when `TP_REVIEW_AGENT` is set (`on`, `off`) | on | on | on |
-| `TP_REVIEW_FIX`: fix rounds after a blocking review (0 to 3) | 0 | 1 | 2 |
-| `TP_REPRO`: tests from the ticket before the build ([Reproduce first](#reproduce-first); `on`, `off`) | off | off | off |
-
-Each ticket prints its size and these values with their source, such as `review fix rounds: 2 (default for hard)`.
-A new setting by size is one line in `CONFIG` (local/lib/config.sh) with its defaults per size.
+`TP_REVIEW` and `TP_REVIEW_FIX` (fix rounds: easy 0, medium 1, hard 2), as it does `TP_PLAN`, `TP_GATE_RETRIES` and
+`TP_REPRO`; a file or your shell may set each for every size or for one (`TP_REVIEW_FIX_HARD=3`). Defaults and
+ranges: [Settings](#settings).
 
 With best of N (`TP_BEST_OF`), each attempt is reviewed on its own, with its own fix rounds, so the review's cost
 grows with N; an attempt the review stops is one the picker cannot ship.
@@ -683,32 +674,47 @@ volumes are its own; shared ones (`TP_AGENT_CACHE` / `TP_GATE_CACHE=shared`) are
 
 ## Settings
 
-Environment variables, all optional:
+Every setting, in one place. **file**: the [settings files](#settings-files) take it, as do your shell and,
+for the agent and model, a flag. **by size**: a ticket's `size:` line picks it, and `<KEY>_EASY`, `_MEDIUM` or
+`_HARD` sets one size (in each layer the size's own key wins; `<KEY>=` alone replaces every size's default).
+**shell**: your shell only: these loosen the box, cost more, or belong to this machine. Each ticket prints its
+size and its by-size values with their source, such as `review fix rounds: 2 (default for hard)`. A new setting is
+one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to-pr/config`) shows the file ones.
 
-| Variable | Default | Sets |
-|---|---|---|
-| `TP_HOME` | `~/.cache/ticket-to-pr` | where runs and logs go |
-| `TP_IMAGE` | `ticket-to-pr-agent:9` | the image; for another system tool build `FROM` it and point this at yours |
-| `TP_AGENT_TIMEOUT` | `3600` | seconds per agent attempt |
-| `TP_GATE_TIMEOUT` | `1800` | seconds for the gate |
-| `TP_BOX_MEMORY` | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; overrides `.ticket-to-pr/memory` |
-| `TP_CA_DIR` | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
-| `TP_EGRESS` | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
-| `TP_REVIEW_AGENT` | none | an agent that reviews each change after the gate (see [Cross-model review](#cross-model-review)); also in the [settings files](#settings-files), as are the review rows below |
-| `TP_REVIEW_MODEL` | the agent's own | the reviewer's model |
-| `TP_REVIEW_BLOCK` | `high` | `off`: findings only go in the PR; `strict`: a review that did not finish stops the ticket too |
-| `TP_REVIEW_TIMEOUT` | `900` | seconds for the review |
-| `TP_REVIEW_FIX` | by size: 0, 1, 2 | fix rounds after a blocking review; per size too (`TP_REVIEW_FIX_HARD`), as are `TP_REVIEW` (`on`) and `TP_GATE_RETRIES` (1) |
-| `TP_REPRO` | `off` | `on`: tests from the ticket before the build ([Reproduce first](#reproduce-first)); per size too (`TP_REPRO_HARD=on`) |
-| `TP_REVIEW_FENCE` | `file` | what a fix round may change: `file`, `lines` (within `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
-| `TP_UPSTREAM_PROXY` | none | `host:port` of a corporate proxy the egress proxy goes through |
-| `TP_BASE_GATE` | `on` | `off`: skip the base gate, as `--no-base-gate` does (for a red default branch; see Base gate above) |
-| `TP_RED_ON_BASE` | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
-| `TP_AGENT_CACHE` | `run` | the agent box's cache: `run`, the run's own volume, dropped at its end; `shared`, one volume per repo (`tp-cache-<repo>-<hash>`) for its runs: faster, but each agent then runs what earlier tickets' agents in that repo left in it (a hostile ticket could plant code there) |
-| `TP_GATE_CACHE` | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume per repo (`tp-gate-cache-<repo>-<hash>`) for its runs: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |
-| `TP_MEMORY` | `off` | `on`: lessons from earlier runs on the same repo. After a guard refusal or a failed gate the runner records which checks failed (a test, a lint rule, the guard's reason) in plain fields under `TP_MEMORY_DIR`; before each ticket it retires those whose file or test is gone from the base commit and shows the best five to the agent in `.ticket-lessons.md`, and the second attempt also gets what the first changed and which checks stopped it. The agent writes none of it, and the guard and gate never read it (`local/lib/memory.sh`) |
-| `TP_MEMORY_DIR` | `$TP_HOME/memory` | where the lessons live: one `lessons.jsonl` per repo |
-| `TP_BEST_OF` | `1` | `2` to `5`: build each ticket that many times at once and push the attempt the runner's checks pick (see [Best of N](#best-of-n)) |
+| Setting | Where | Default | Sets |
+|---|---|---|---|
+| `TP_AGENT` | file | `claude` | the agent that plans and builds (`--agent`): `claude`, `codex`, `copilot`, `opencode`, `pi` or `external` ([agents](agents/README.md)) |
+| `TP_MODEL` | file | the agent's own | its model (`--model`), such as `sonnet` |
+| `TP_PLAN` | file, by size | `review` | for a ticket with no `plan:` line (its own line wins): `review` (the plan waits for you), `auto` (built at once unless it touches `.ticket-to-pr/plan-paths`) or `skip` (no plan); such as `TP_PLAN_EASY=skip` ([Plan before code](#plan-before-code)) |
+| `TP_GATE_RETRIES` | file, by size | `1` | more attempts after a failed guard or gate (0 to 2) |
+| `TP_REPRO` | file, by size | `off` | `on`: tests from the ticket before the build ([Reproduce first](#reproduce-first)), such as `TP_REPRO_HARD=on` |
+| `TP_REVIEW_AGENT` | file | none | an agent that reviews each change after the gate (see [Cross-model review](#cross-model-review)) |
+| `TP_REVIEW_MODEL` | file | the reviewer's own | the reviewer's model |
+| `TP_REVIEW` | file, by size | `on` | `off`: no review for that size, when `TP_REVIEW_AGENT` is set |
+| `TP_REVIEW_BLOCK` | file | `high` | `off`: findings only go in the PR; `strict`: a review that did not finish stops the ticket too |
+| `TP_REVIEW_FIX` | file, by size | easy 0, medium 1, hard 2 | fix rounds after a blocking review (0 to 3) |
+| `TP_REVIEW_FENCE` | file | `file` | what a fix round may change: `file`, `lines` (within `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
+| `TP_REVIEW_TIMEOUT` | file | `900` | seconds for the review |
+| `TP_AGENT_TIMEOUT` | file | `3600` | seconds per agent attempt |
+| `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate |
+| `TP_BOX_MEMORY` | file | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; replaces the old `.ticket-to-pr/memory` file, which still counts, with a note, when no layer sets this |
+| `TP_RED_ON_BASE` | file | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
+| `TP_MEMORY` | file | `off` | `on`: lessons from earlier runs on the same repo. After a guard refusal or a failed gate the runner records which checks failed (a test, a lint rule, the guard's reason) in plain fields under `TP_MEMORY_DIR`; before each ticket it retires those whose file or test is gone from the base commit and shows the best five to the agent in `.ticket-lessons.md`, and the second attempt also gets what the first changed and which checks stopped it. The agent writes none of it, and the guard and gate never read it (`local/lib/memory.sh`) |
+| `TP_BEST_OF` | shell | `1` | `2` to `5`: build each ticket that many times at once and push the attempt the runner's checks pick (see [Best of N](#best-of-n)); about N times the tokens |
+| `TP_BASE_GATE` | shell | `on` | `off`: skip the base gate, as `--no-base-gate` does (for a red default branch; see Base gate above) |
+| `TP_PR_READY` | shell | off | `1`: open PRs ready for review, not as drafts; only for a repo whose CI holds no secrets ([CI and drafts](#ci-and-drafts)) |
+| `TP_EGRESS` | shell | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
+| `TP_UPSTREAM_PROXY` | shell | none | `host:port` of a corporate proxy the egress proxy goes through |
+| `TP_AGENT_CACHE` | shell | `run` | the agent box's cache: `run`, the run's own volume, dropped at its end; `shared`, one volume per repo (`tp-cache-<repo>-<hash>`) for its runs: faster, but each agent then runs what earlier tickets' agents in that repo left in it (a hostile ticket could plant code there) |
+| `TP_GATE_CACHE` | shell | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume per repo (`tp-gate-cache-<repo>-<hash>`) for its runs: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |
+| `TP_CA_DIR` | shell | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
+| `TP_IMAGE` | shell | `ticket-to-pr-agent:9` | the image; for another system tool build `FROM` it and point this at yours |
+| `TP_HOME` | shell | `~/.cache/ticket-to-pr` | where runs and logs go |
+| `TP_MEMORY_DIR` | shell | `$TP_HOME/memory` | where the lessons live: one `lessons.jsonl` per repo |
+| `TP_LOCAL_MODEL_URL` | shell | none | `opencode` and `pi`: your model server ([agents](agents/README.md)), with `TP_LOCAL_MODEL_KEY` if it takes one |
+| `TP_EXTERNAL_SECRETS` | shell | none | `external`: the names of env vars (space-separated) whose values the runner checks the commit and the PR for |
+| `TP_EXTERNAL_WAIT` | shell | the agent timeout | `external`: seconds to wait for the agent outside the box |
+| `TP_COPILOT_CONTINUES` | shell | `5` | `copilot`: its autopilot continuations per session |
 
 Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner restarts the VM with that plus 1 GB
 for services (about a minute), unless another run is going: then it stops and says to run again when none is,

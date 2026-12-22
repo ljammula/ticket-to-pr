@@ -120,11 +120,10 @@ compose_hint() {
 # doctor_host <repo or empty> <docker up 1|0>: the bash running this, Docker's runtime and memory
 # against what a box needs (repo_memory, local/lib/box.sh), and the disk the run folders take.
 doctor_host() {
-  local os name mem ver rt want="${BOX_MEMORY:-3g}" f="$1/.ticket-to-pr/memory" m need have n=0 kb=0
+  local os name mem ver rt want="${BOX_MEMORY:-3g}" m need have n=0 kb=0
   good "bash $BASH_VERSION ($BASH)"
-  if [ -n "$1" ] && [ -z "${TP_BOX_MEMORY:-}" ] && [ -f "$f" ]; then
-    m="$(tr -d ' \n' < "$f" | tr '[:upper:]' '[:lower:]')"
-    case "$m" in [1-9]g|[1-9][0-9]g) want="$m" ;; esac
+  if [ -n "$1" ] && m="$(legacy_memory "$1")" && [ -n "$m" ]; then
+    want="$m"; warn "box memory $m comes from .ticket-to-pr/memory: move it to .ticket-to-pr/config as TP_BOX_MEMORY=$m"
   fi
   if [ "${2:-1}" = 1 ]; then
     IFS='|' read -r os name mem ver <<< "$(docker info --format '{{.OperatingSystem}}|{{.Name}}|{{.MemTotal}}|{{.ServerVersion}}' 2>/dev/null)"
@@ -145,7 +144,7 @@ doctor_host() {
            case "$rt" in
              "Docker Desktop") hint "Docker Desktop > Settings > Resources > Memory: $need GB or more, or set TP_BOX_MEMORY lower" ;;
              Colima) hint "colima stop && colima start --memory $need, or set TP_BOX_MEMORY lower" ;;
-             *) hint "set TP_BOX_MEMORY lower than $want (or a smaller .ticket-to-pr/memory)" ;;
+             *) hint "set TP_BOX_MEMORY lower than $want (your shell or .ticket-to-pr/config)" ;;
            esac ;;
       esac
     fi

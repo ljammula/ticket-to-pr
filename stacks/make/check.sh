@@ -1079,7 +1079,7 @@ case "$STACK" in
     case "$vst" in
       0) ;;
       3) note "ADVISORY: govulncheck found vulnerabilities (in the gate log); the gate goes on. Fix them in their own ticket." ;;
-      *) note "ADVISORY NOT RUN: govulncheck could not run (exit $vst$([ "$vst" != 137 ] || echo ': out of memory, raise .ticket-to-pr/memory')); the gate goes on without it." ;;
+      *) note "ADVISORY NOT RUN: govulncheck could not run (exit $vst$([ "$vst" != 137 ] || echo ': out of memory, raise TP_BOX_MEMORY in .ticket-to-pr/config')); the gate goes on without it." ;;
     esac
     ;;
   python)

@@ -93,7 +93,7 @@ on, a failed or killed run. More: [Status](local/README.md#status).
 
 ### Review a plan
 
-Every ticket is planned first, on the Mac only. `plan: skip` in the ticket: no plan. `plan: auto`: no wait unless it touches a risky path.
+Every ticket is planned first, on the Mac only. `plan: skip` in the ticket: no plan. `plan: auto`: no wait unless it touches a risky path. A ticket with no `plan:` line follows the repo's `TP_PLAN` in `.ticket-to-pr/config` (review by default; per size too, such as `TP_PLAN_EASY=skip`).
 
 ```text
  ticket-to-pr <id>
