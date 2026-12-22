@@ -565,8 +565,9 @@ passes without the change does not test it. The result is one of:
 - `red (new API)`: it fails to build or import only because of a name that the change's code adds (in JS also "is not a function", a missing export, or a relative module the change adds);
 - `green`: it passes without the change. `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
   top; `block` fails the ticket instead; `off` skips the step, and the PR says so at the top;
-- `unknown (why)`: a build, import or environment error that is not the change's new name, or no runner. Never
-  a block: the PR says it was not judged.
+- `unknown (why)`: a build, import or environment error that is not the change's new name, no runner, or none of
+  the changed tests ran (Go and pytest: each was skipped, or left out by a build tag). Never a block: the PR says it
+  was not judged. For tests that need a build tag or a service's address, give the command in `.ticket-to-pr/test-cmd`.
 
 Chore, docs and refactor tickets are not judged. `red (new API)` shows the test needs the new code, not that it
 asserts anything. The base tree gets the change's test files, any data files it adds (fixtures, snapshots) and its added or

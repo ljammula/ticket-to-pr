@@ -122,8 +122,8 @@ node_test_cmd() {
 #   red (new API)  the tests fail to build or import on base only for names the change adds
 #   green          they pass on the base commit: they do not test the change
 #   none           the change touches no test file
-#   unknown (why)  no test command, or the run failed some other way (a build or environment
-#                  error, no test result): not judged; red_note says so on the PR
+#   unknown (why)  no test command, no test ran (red_ran_nothing), or the run failed some other way (a
+#                  build or environment error, no test result): not judged; red_note says so on the PR
 red_on_base() {
   local work="$1" base="$2" tree="$3" run="$4" net="$5"; shift 5
   local files dir="$run/redbase" cmd status=0 TP_AVA
@@ -148,7 +148,20 @@ red_on_base() {
   if [ -L "$dir/.tp-red" ] || [ -L "$dir/.tp-red/junit.xml" ]; then say "warning: red on base: the test run left a link as its JUnit report: not read"
   elif [ -f "$dir/.tp-red/junit.xml" ]; then cp "$dir/.tp-red/junit.xml" "$run/redbase-junit.xml"; fi
   rm -rf "$dir"
-  if [ "$status" = 0 ]; then echo green; else red_judge "$run/redbase.log" "$run/redbase-junit.xml" "$work" "$base" "$tree"; fi
+  if [ "$status" != 0 ]; then red_judge "$run/redbase.log" "$run/redbase-junit.xml" "$work" "$base" "$tree"
+  elif red_ran_nothing "$run/redbase.log" "$run/redbase-junit.xml"; then echo "unknown (none of the changed tests ran there: each was skipped, or left out by a build tag)"
+  else echo green; fi
+}
+
+# red_ran_nothing <log> <junit>: whether a run that passed says itself that no test ran: go test -json
+# with no test's pass, or a JUnit report whose every test was skipped. A runner that reports
+# neither is taken at its exit status.
+red_ran_nothing() {
+  if [ -f "$2" ]; then
+    [ "$(grep -o '<testcase' "$2" | wc -l)" -le "$(grep -o '<skipped' "$2" | wc -l)" ]
+  else
+    grep -q '^{.*"Action":"' "$1" && ! grep -qE '"Action":"pass"[^}]*"Test":"' "$1"
+  fi
 }
 
 # no_ansi: stdin without the colour and cursor codes a test runner prints (vitest's "Tests  1 failed"
