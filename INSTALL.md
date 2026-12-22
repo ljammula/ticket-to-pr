@@ -24,9 +24,10 @@ a folder for a repository of its own unless you name it (`--git-dir`). A folder 
 its config can run a program (`core.fsmonitor`) on your next `git status` there.
 The guard refuses such folders in a change; this setting covers a branch that reached you some other way.
 
-The scripts are written for the bash macOS ships (3.2). Not yet run on a Mac: under bash 3.2.57 on Linux, the
-runner's test suites (`tests/local.sh`, `install.sh`, `gates.sh`, `stacks.sh` with `STACKS_WHERE=host ... --live`, the
-gates on the host as a pre-push hook runs them, and `eval.sh`), `ticket-to-pr --gate-only` and a ticket run passed.
+The scripts are written for the bash macOS ships (3.2) and run on a Mac: under bash 3.2.57 on macOS 26 (Apple
+silicon), the runner's test suites (`tests/local.sh`, `install.sh`, `gates.sh`, `eval.sh`, and `stacks.sh --live` with
+`STACKS_WHERE=host`, the gates on the host as a pre-push hook runs them), `ticket-to-pr --gate-only` and ticket runs
+passed.
 
 ## 1. Add the kit
 
