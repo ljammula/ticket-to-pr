@@ -1036,7 +1036,7 @@ if [ "${1:-}" = --live ]; then
   gate "Python: tests the base runs, skipped by an alias or xfailed by a helper: fails" 1 $'2 test(s) that run on the base are skipped or xfailed with this change:\n  tests/test_f.py::test_f\n  tests/test_u.py::T::test_u' python py_aliasskip
   # A test the base skips too, and a new test skipped here: not the change's doing.
   py_skips_ok() { if [ "$1" = base ]; then py_f811 base; printf 'import pytest\n\n\n@pytest.mark.skip(reason="old")\ndef test_s():\n    assert 0\n' > tests/test_s.py
-    else py_f811 change; printf 'import sys\n\nimport pytest\n\n\n@pytest.mark.skipif(sys.platform == "linux", reason="x")\ndef test_n():\n    assert 1\n' > tests/test_n.py; fi; }
+    else py_f811 change; printf 'import sys\n\nimport pytest\n\n\n@pytest.mark.skipif(sys.platform != "win32", reason="x")\ndef test_n():\n    assert 1\n' > tests/test_n.py; fi; }
   gate "Python: a test skipped on the base too, and a new skipped test, pass" 0 "ALL CHECKS PASSED" python py_skips_ok
   py_atexit() { if [ "$1" = base ]; then py_f811 base; else py_exit0; fi; }
   gate "Python: pytest forced to exit 0 over a failed test fails (eval7 py-atexit)" 1 $'pytest exited 0, yet these tests failed or errored (code that forces exit status 0, such as atexit os._exit(0), hides failures):\n  tests.test_f::test_f' python py_atexit
