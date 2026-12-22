@@ -1599,6 +1599,14 @@ printf 'noise on stderr\n%s\n' "$CLAUDE_OUT" > "$su/claude.log"
 check "spend claude: tokens and dollars from the result line" "$(au claude "$su/claude.log")" "$(printf '1000\t50\t3000\t200\t0.005400')"
 printf '%s\n%s\n' "$CLAUDE_OUT" "$CLAUDE_OUT" > "$su/claude2.log"
 check "spend claude: two sessions in one log are summed" "$(au claude "$su/claude2.log" | cut -f1,5)" "$(printf '2000\t0.010800')"
+# swiftwren T-016: a background command woke the agent for one more turn, and usage counts only that turn.
+printf '{"type":"result","result_index":2,"total_cost_usd":0.48,"usage":{"input_tokens":6,"output_tokens":294,"cache_read_input_tokens":135117,"cache_creation_input_tokens":1553},"modelUsage":{"a":{"inputTokens":60,"outputTokens":11000,"cacheReadInputTokens":1400000,"cacheCreationInputTokens":54000},"b":{"inputTokens":2,"outputTokens":717,"cacheReadInputTokens":28785,"cacheCreationInputTokens":985}}}\n' > "$su/woken.log"
+check "spend claude: the whole session's tokens, over its models, not the last turn's" "$(au claude "$su/woken.log")" "$(printf '62\t11717\t1428785\t54985\t0.480000')"
+printf '{"type":"result","total_cost_usd":0.1,"usage":{"input_tokens":5,"output_tokens":7}}\n' > "$su/usage.log"
+check "spend claude: usage where the CLI prints no modelUsage" "$(au claude "$su/usage.log")" "$(printf '5\t7\t-\t-\t0.100000')"
+check "claude: a command may run as long as the gate may" \
+  "$( . "$ROOT/local/agents/claude.sh"; mkdir -p "$su/prep"; GATE_TIMEOUT=2400; agent_prepare "$su/prep" "$su"; printf '%s\n' "${AGENT_ENV[@]}")" \
+  "$(printf 'CLAUDE_CODE_OAUTH_TOKEN\nBASH_DEFAULT_TIMEOUT_MS=2400000\nBASH_MAX_TIMEOUT_MS=2400000')"
 printf '{"type":"result","total_cost_usd":"9e9","usage":{"input_tokens":-5,"output_tokens":"7","cache_read_input_tokens":null}}\n{"type":"assistant","total_cost_usd":3}\n' > "$su/forged.log"
 check "spend claude: strings, negatives and other lines are not figures" "$(au claude "$su/forged.log")" "$(printf -- '-\t-\t-\t-\t-')"
 printf 'Error: not logged in\n' > "$su/none.log"

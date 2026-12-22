@@ -17,7 +17,9 @@ agent_secrets() { [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || printf '%s\n' "$CLAUD
 agent_prepare() {  # agent_prepare <home> <run>
   box_path_ok "$1" .claude.json || die "$1/.claude.json leads through a link: not written"
   jq -n '{projects: {"/work": {hasTrustDialogAccepted: true}}}' > "$1/.claude.json"
-  AGENT_ENV=(CLAUDE_CODE_OAUTH_TOKEN)
+  # A command may run as long as the gate may. Past its limit (2 minutes by default) Claude Code moves
+  # a command to the background, and an agent that waits there for a slow gate can idle for as long again.
+  AGENT_ENV=(CLAUDE_CODE_OAUTH_TOKEN "BASH_DEFAULT_TIMEOUT_MS=$((GATE_TIMEOUT * 1000))" "BASH_MAX_TIMEOUT_MS=$((GATE_TIMEOUT * 1000))")
   # The hosts its box may reach (local/lib/egress.sh): the API, and the sign-in's token refresh.
   AGENT_HOSTS=(api.anthropic.com platform.claude.com)
 }
@@ -30,17 +32,19 @@ agent_command() {  # agent_command <prompt>
   AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
 }
 
-# agent_usage <log>: the spend in claude -p --output-format json's result line (usage and
-# total_cost_usd; summed if the log holds several), for local/lib/spend.sh. Numbers only. The box
+# agent_usage <log>: the spend in claude -p --output-format json's result line (total_cost_usd and
+# modelUsage, the whole session's; usage, only the last turn's when a background command woke the
+# agent again, where there is no modelUsage; summed if the log holds several), for local/lib/spend.sh. Numbers only. The box
 # wrote the log, of any size: only its last GiB is read, in lines of at most 8 MiB, only those that
 # can hold a result reach jq, and jq sums as it reads (the result line ends the log).
 agent_usage() {
   tail -c 1073741824 "$1" | LC_ALL=C cut -b 1-8388608 | LC_ALL=C grep -aF '"result"' | jq -R -n -r \
    'def v(f): [(try f catch empty) | numbers | select(. >= 0)] | add;
+    def tokens(m; u): v(.modelUsage[] | m) // v(.usage | u);
     def plus($a; $b): if $b == null then $a elif $a == "-" then $b else $a + $b end;
     def sum(f): reduce f as $x (null; [(. // [$x[] | "-"]), $x] | transpose | map(plus(.[0]; .[1])));
-    sum(inputs | fromjson? | objects | select(.type == "result") | [v(.usage.input_tokens), v(.usage.output_tokens),
-      v(.usage.cache_read_input_tokens), v(.usage.cache_creation_input_tokens), v(.total_cost_usd)]) | values | @tsv'
+    sum(inputs | fromjson? | objects | select(.type == "result") | [tokens(.inputTokens; .input_tokens), tokens(.outputTokens; .output_tokens),
+      tokens(.cacheReadInputTokens; .cache_read_input_tokens), tokens(.cacheCreationInputTokens; .cache_creation_input_tokens), v(.total_cost_usd)]) | values | @tsv'
 }
 
 agent_finish() {  # agent_finish <home> <run>
