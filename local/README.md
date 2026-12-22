@@ -697,7 +697,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_REVIEW_FENCE` | file | `file` | what a fix round may change: `file`, `lines` (within `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
 | `TP_REVIEW_TIMEOUT` | file | `900` | seconds for the review |
 | `TP_AGENT_TIMEOUT` | file | `3600` | seconds per agent attempt |
-| `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate |
+| `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate; also the longest one command of the `claude` agent may run |
 | `TP_BOX_MEMORY` | file | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; replaces the old `.ticket-to-pr/memory` file, which still counts, with a note, when no layer sets this |
 | `TP_RED_ON_BASE` | file | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
 | `TP_MEMORY` | file | `off` | `on`: lessons from earlier runs on the same repo. After a guard refusal or a failed gate the runner records which checks failed (a test, a lint rule, the guard's reason) in plain fields under `TP_MEMORY_DIR`; before each ticket it retires those whose file or test is gone from the base commit and shows the best five to the agent in `.ticket-lessons.md`, and the second attempt also gets what the first changed and which checks stopped it. The agent writes none of it, and the guard and gate never read it (`local/lib/memory.sh`) |
