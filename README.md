@@ -154,7 +154,7 @@ Details: [What the agent can reach](local/README.md#what-the-agent-can-reach).
 **Worth it on your repos?** `eval/` mines tasks from a repo's history and scores the runner against a bare agent
 on hidden tests: [eval/README.md](eval/README.md). Five hard multi-file tickets with their results so far (best of N,
 reproduce first: 4 of 5 on Dec 19, starlette still missed) are in [eval/hard/README.md](eval/hard/README.md); two
-reviewers on ten planted and clean changes, in [eval/review/](eval/review/). Six small tickets with a local Qwen4
+reviewers on ten planted and clean changes, and on four real misses, in [eval/review/](eval/review/README.md). Six small tickets with a local Qwen4
 against Haiku 5.5 (Dec 20: 6 of 6 against 5 of 6), in [eval/medium/README.md](eval/medium/README.md).
 
 ## Limits
