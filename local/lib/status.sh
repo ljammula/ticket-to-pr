@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# What became of each ticket, and ticket-to-pr status: the tickets on this machine that are running or
+# wait for a person, over all repos. Sourced by run.sh, never run.
+#
+# A run's record is <run>/status.tsv, "key<TAB>value" rows; no box mounts it, so an agent cannot write it:
+#   started, pid, process, repo, ticket, id, title   from run_record, when the run starts (process: when that
+#                                           pid's process started, since a pid is used again once its run is gone)
+#   state, message, url                     from ticket_end, when it ends (url: its PR, if it has one)
+#   settled                                 from status, once that PR is merged or closed: not asked about again
+# A record with no state is a run in progress, or one that was killed. A new state needs a line in
+# status_wait only when a person has something to do about it.
+
+RUN_RECORD=""   # the current run's record
+
+# run_record <run> <repo> <ticket>: start the run's record. An attempt of best of N is part of its run's.
+run_record() {
+  ! bo_own || return 0
+  local id; id="$(field id "$3" | tr -cd '[:alnum:]-')"
+  RUN_RECORD="$1/status.tsv"
+  { record_row started "$(date +%s)"; record_row pid "$$"; record_row process "$(process_start "$$")"
+    record_row repo "$2"; record_row ticket "$3"
+    record_row id "${id:-$(basename "$3" .md | tr -cd '[:alnum:]-')}"; record_row title "$(field title "$3")"; } > "$RUN_RECORD"
+}
+record_row() { printf '%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '\t\n' '  ')"; }
+record_get() { awk -F'\t' -v k="$2" '$1 == k { v = $2 } END { print v }' "$1"; }   # record_get <record> <key>: its last value
+
+# ticket_end <state> <message> [<PR url>]: how a ticket ended: its result line ("NOT DONE T-1 ...": the
+# state in capitals, then the message) on the terminal, and the same in the run's record. Every end
+# of a ticket goes through here. A run folder already removed keeps no record.
+ticket_end() {
+  say "$(printf '%s' "$1" | tr 'a-z-' 'A-Z ') $2"
+  [ -f "$RUN_RECORD" ] || return 0
+  { record_row state "$1"; record_row message "$2"; record_row url "${3:-}"; } >> "$RUN_RECORD"
+}
+
+process_start() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null || true; }   # process_start <pid>: nothing when there is none
+
+# status_alive <record>: the process that started the run is still there.
+status_alive() {
+  local was; was="$(record_get "$1" process)"
+  [ -n "$was" ] && [ "$(process_start "$(record_get "$1" pid)")" = "$was" ]
+}
+
+# status_running <run>: how long a run has been going, and its current step's log: the one last written to.
+status_running() {
+  local log
+  # shellcheck disable=SC2012  # the runner's own file names
+  log="$(ls -t "$1"/*.log "$1"/attempt-*/*.log 2>/dev/null | head -1)"
+  printf '%s min so far%s\n' "$(( ($(date +%s) - $(record_get "$1/status.tsv" started)) / 60 ))" "${log:+, now: tail -f $log}"
+}
+
+# status_pr <url>: what a PR waits for; nothing only when gh says that it is merged or closed.
+status_pr() {
+  local state draft ci row
+  row="$(gh pr view "$1" --json state,isDraft,statusCheckRollup --jq '[.state, .isDraft,
+    ([.statusCheckRollup[]? | .conclusion // .state] | any(IN("FAILURE", "ERROR", "TIMED_OUT")))] | @tsv' 2>/dev/null)" || row=""
+  IFS=$'\t' read -r state draft ci <<< "$row"
+  case "$state" in
+    OPEN) ;;
+    MERGED|CLOSED) return 0 ;;
+    *) echo "PR, state unknown (gh could not read it): $1"; return 0 ;;
+  esac
+  printf '%s%s: %s\n' "$([ "$draft" = true ] && echo "draft PR to read" || echo "PR ready for review")" \
+    "$([ "$ci" != true ] || echo ", CI failed")" "$1"
+}
+
+# status_wait <run> <state>: what an ended run waits for from a person; nothing when it waits for nobody.
+status_wait() {
+  local rec="$1/status.tsv" url repo ticket id pr
+  url="$(record_get "$rec" url)"; repo="$(record_get "$rec" repo)"; ticket="$(record_get "$rec" ticket)"; id="$(record_get "$rec" id)"
+  if [ -n "$url" ]; then
+    [ -z "$(record_get "$rec" settled)" ] || return 0
+    pr="$(status_pr "$url")"
+    if [ -n "$pr" ]; then printf '%s\n' "$pr"; else record_row settled yes >> "$rec"; fi
+    return 0
+  fi
+  case "$2" in
+    done) ;;   # --no-pr: its commit was all that was asked for
+    plan-*)
+      ! plan_waiting "$repo" "$id" || printf 'plan to read: %s\nthen: cd %q && ticket-to-pr --approve %q\n' "$repo/$PLANS/$id" "$repo" "$ticket" ;;
+    *)   # it did not get done: it waits until it is run again, taken off "status: ready", or gone
+      grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$ticket" 2>/dev/null || return 0
+      if [ "$2" = stopped ]; then echo "stopped with no result (interrupted, killed or restarted). Work kept in $1"
+      else echo "$(printf '%s' "$2" | tr - ' '): $(record_get "$rec" message)"; fi
+      [ ! -s "$1/needs-human.md" ] || head -3 "$1/needs-human.md" ;;
+  esac
+}
+
+# status_entry <run> <text>: a ticket's lines in the list.
+status_entry() {
+  local rec="$1/status.tsv"
+  printf '  %s  %s  %s\n' "$(record_get "$rec" id)" "$(basename "$(record_get "$rec" repo)")" "$(record_get "$rec" title)"
+  printf '%s\n' "$2" | sed 's/^/      /'
+}
+
+# sub_status: ticket-to-pr status: the last run of each ticket, newest first.
+# Changes nothing but a record's settled row.
+sub_status() {
+  local run rec key state text seen=$'\n' running="" waiting=""
+  while IFS= read -r run; do
+    rec="$run/status.tsv"; [ -f "$rec" ] || continue
+    key="$(record_get "$rec" ticket)"
+    case "$seen" in *$'\n'"$key"$'\n'*) continue ;; esac
+    seen="$seen$key"$'\n'
+    state="$(record_get "$rec" state)"
+    if [ -z "$state" ] && status_alive "$rec"; then
+      running="$running$(status_entry "$run" "$(status_running "$run")")"$'\n'; continue
+    fi
+    text="$(status_wait "$run" "${state:-stopped}")"
+    [ -z "$text" ] || waiting="$waiting$(status_entry "$run" "$text")"$'\n'
+  done < <(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | LC_ALL=C sort -r)
+  { [ -z "$running" ] || printf 'RUNNING\n%s\n' "$running"
+    [ -z "$waiting" ] || printf 'NEEDS YOU\n%s\n' "$waiting"
+    [ -n "$running$waiting" ] || echo "nothing is running and nothing waits for you"; } | term_text
+}

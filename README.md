@@ -84,6 +84,12 @@ Steps and options: [INSTALL.md](INSTALL.md). Or hand it to your coding agent:
 
 Every option, setting and output: [Run tickets](local/README.md#run-tickets). Old runs: `ticket-to-pr clean`.
 
+### See what needs you
+
+`ticket-to-pr status`, from any folder, lists every ticket on this machine, over all repos, that is running (with the
+log to follow) or waits for you: a plan to read, a draft PR and whether its CI failed, a question the agent stopped
+on, a failed or killed run. More: [Status](local/README.md#status).
+
 ### Review a plan
 
 Every ticket is planned first, on the Mac only. `plan: skip` in the ticket: no plan. `plan: auto`: no wait unless it touches a risky path.

@@ -57,6 +57,9 @@ Read the last lines of the output. Reply with one line per ticket, then what the
 | `NOT DONE` | The reason, and the run folder it names. For a failed gate, show the end of `gate.log` there. Ask whether to change the ticket and rerun, or leave it. |
 | `BASE GATE FAILED` | No ticket ran: the gate already fails on the default branch, before any change (the base or the box, not a ticket). Show the end of the `gate.log` it names. If the user's ticket is the one that makes the base pass, offer to rerun it with `--no-base-gate`, and say its PR will note the skip; otherwise the base gets fixed first. Never add the flag to other tickets on your own. |
 
+Asked what is running, or what waits for them ("what needs me?"): run `ticket-to-pr status` and show its list. It
+covers every repo on the machine and starts nothing.
+
 ## Review a plan
 
 Every plan waits for the user unless the ticket says `plan: auto` or `plan: skip`. The plan is in

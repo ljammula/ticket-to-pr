@@ -174,9 +174,9 @@ plan_list() {
   rm -f "$2/$PLAN_LIST"; plan_files "$1" "$2/$PLAN_LIST" >/dev/null
 }
 
-# plan_protected_stop <tid> <protected files> <dir>: the line that ends a run whose plan needs a person.
+# plan_protected_stop <tid> <protected files> <dir>: the not-done outcome's text when a plan needs a person.
 plan_protected_stop() {
-  printf 'NOT DONE %s: the plan changes protected paths (%s): a person makes this change; the plan is in %s' \
+  printf '%s: the plan changes protected paths (%s): a person makes this change; the plan is in %s' \
     "$1" "$(printf '%s\n' "$2" | paste -sd, - | sed 's/,/, /g')" "$3"
 }
 

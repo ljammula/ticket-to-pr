@@ -136,6 +136,7 @@ remove it: `security delete-generic-password -s ticket-to-pr -a COPILOT_GITHUB_T
 ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, default model
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
 ticket-to-pr --gate-only                 # just the gate
+ticket-to-pr status                      # what is running and what waits for you, over all repos
 ticket-to-pr clean --older-than 14d      # remove run folders not changed for 14 days (the default; 0d: all), and Docker leftovers of ended runs
 ticket-to-pr prune --days 30 [--check]   # run folders only, older than 30 days, naming each (--check: only list them)
 ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App, not a token (above)
@@ -159,6 +160,20 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
 | `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
 | `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. Separate from the base gate below. |
+
+### Status
+
+`ticket-to-pr status` shows the last run of each ticket, from the records in the run folders (`status.tsv`):
+
+| It shows | Until |
+|---|---|
+| Under `RUNNING`: the minutes so far and the log being written | the run ends |
+| A plan to read, with the command that builds it | it is built |
+| A PR (draft or ready, `CI failed` when a check did), read with `gh` | it is merged or closed |
+| Any other end (`not done`, `needs human`, `no change`, `stopped`), with the reason | the ticket runs again, or is no longer `status: ready` |
+
+A run with `--no-pr` that ended `DONE` is not listed. Runs from before this command have no record, and `clean` and
+`prune` remove a run's record with its folder.
 
 ### Settings files
 
