@@ -584,7 +584,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   }
   [ ! -f "$run/box.env" ] || { env_args+=(--env-file "$run/box.env"); gate_env+=(--env-file "$run/box.env"); }
 
-  # session <log name> <prompt>: one agent run in the box (rpi copied in when there is a plan).
+  # session <log name> <prompt> [box option...]: one agent run in the box (rpi copied in when there is a plan).
   # Fails, the run ended and said why, when the services did not come back or the agent replaced a
   # kit folder with a link (kit_out).
   session() {
@@ -594,7 +594,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     [ "$EGRESS" != on ] || egress_allow "$run" agent
     if ! svc up >/dev/null; then end_run; ticket_end not-done "$tid: the services in .ticket-to-pr/compose.yml did not start again for the agent ($1). Work kept in $run"; return 1; fi
     local ast=0
-    BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
+    BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} "${@:3}" -- \
       "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || { ast=$?; say "agent exited non-zero ($1); see $run/$1.log"; }
     notes_safe "$work"   # a note file the box left as a link is never read or written through
     # cost.tsv: what the session cost (local/lib/spend.sh); SPEND_RUNS: the run folders, for main's total.
@@ -959,13 +959,20 @@ ticket_build() {
   ticket_repro || return 1   # the answer key first, when TP_REPRO is on for the ticket's size
   # The first attempt, and as many more as the ticket's size allows (GATE_RETRIES, config_size).
   for attempt in $(seq 1 $(( ${GATE_RETRIES:-1} + 1 ))); do
-    local prompt
+    local prompt quick=()
     # clear_path first: the agent had /work, and a link there would aim the host's write elsewhere.
     [ -z "$retry" ] || { clear_path "$work" .ticket-gate.log; tail -150 "$retry" > "$work/.ticket-gate.log"; }
     prompt="$(agent_prompt "$rel" "${retry:+$why}")"
     [ -z "$pdir" ] || prompt="$prompt$(build_with_plan "$pdir")"
     prompt="$prompt$(mem_prompt)$(repro_build_prompt)$(revise_prompt_part)"
-    session "agent-$attempt" "$prompt" || return 1
+    # The gate tests everything, so the agent's own check may test only what it changed
+    # (stacks/go/check.sh), while a failed gate leaves another attempt. Never after the gate failed: a
+    # failure in a package the change does not touch would look fixed.
+    if [ "$attempt" -le "${GATE_RETRIES:-1}" ] && [ "${why:-}" != gate ]; then
+      quick=(-e TICKET_AUTHOR_CHECK=quick)
+      prompt="$prompt In this session ./scripts/check.sh may test only the packages you changed; the runner's gate tests all of them. Where your change can break code in another package, run that package's tests too."
+    fi
+    session "agent-$attempt" "$prompt" ${quick[@]+"${quick[@]}"} || return 1
     attempt_check && break
     notes_safe "$work"   # the box ran the agent's code: a note file left as a link goes before any write
     [ "$attempt" -le "${GATE_RETRIES:-1}" ] || break

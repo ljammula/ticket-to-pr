@@ -250,7 +250,10 @@ agent cannot do without guessing (unclear, contradicting the code or its tests, 
 `NEEDS HUMAN`, with the reason it wrote in `.ticket-needs-human.md`: no guard, gate or retry runs, and
 `result.tsv` records `fail:needs-human`. When the
 guard refuses a change or the gate fails it, the agent gets the reasons (the guard's, or the end of the gate's
-log) and one more attempt. A gate that ran past `TP_GATE_TIMEOUT` (124), had a process killed for memory (the
+log) and one more attempt. While a failed gate leaves another attempt, the agent's own run of
+`scripts/check.sh` gets `TICKET_AUTHOR_CHECK=quick` (the Go gate then tests only the changed packages); after a
+failed gate, on the last attempt and in a review's fix round it is the full check, and the gate that judges the
+change always is. A gate that ran past `TP_GATE_TIMEOUT` (124), had a process killed for memory (the
 box's own count, whatever the exit code) or hit a host the network lock refused is not the agent's to fix: the
 run stops there, names the cause, and spends no second attempt. A host your own `TP_UPSTREAM_PROXY` refused
 (the lock allowed it) is named apart, as your proxy's refusal: `allow-hosts` will not help there. A refused host does not excuse a failure the
