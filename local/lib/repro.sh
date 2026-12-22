@@ -99,7 +99,7 @@ ticket_repro() {
   rm -f "$work/.ticket-summary.md"
   [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
   if [ -n "$(attrs_changed "$work" "$base" "$pdir")" ]; then
-    end_run; say "NOT DONE $tid: the session that wrote tests from the ticket wrote a .gitattributes, which git would apply: nothing of it is used. Work kept in $run"; return 1
+    end_run; ticket_end not-done "$tid: the session that wrote tests from the ticket wrote a .gitattributes, which git would apply: nothing of it is used. Work kept in $run"; return 1
   fi
   keep_exec "$work" "$base"
   if no_change "$work" "$base" "$pdir"; then git -C "$work" reset -q; REPRO_STATE="none: it wrote no test"; say "reproduce first: no test written"

@@ -39,6 +39,7 @@ best_of_ticket() {
   stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"; bo="$TP_HOME/runs/$stamp-$(ticket_slug "$ticket")"
   mkdir -p "$bo"; chmod 700 "$bo"; t0=$(date +%s)
   say "== $ticket ($agent, best of $BEST_OF at once) -> $bo"
+  run_record "$bo" "$repo" "$ticket"
   for k in $(seq "$BEST_OF"); do bo_attempt "$bo" "$k" "$agent" "$repo" "$ticket" & BO_PIDS="$BO_PIDS $!"; done
   for p in $BO_PIDS; do wait "$p" || true; done
   BO_PIDS=""
@@ -108,7 +109,7 @@ bo_ship() {
   spend="$([ ! -f "$bo/cost.tsv" ] || spend_text "$bo/cost.tsv")"
   if [ "$w" = 0 ]; then
     [ "$PLAN_APPROVE" != 1 ] || plan_ledger "$bo" "$repo/$PLANS/$tid"   # a rerun's spend starts from all of it
-    say "NOT DONE $tid after $mins min: none of the $BEST_OF attempts passed (each one's end above; $bo/bestof.tsv)${spend:+. Model spend, every attempt: $spend}. Work kept in $bo"
+    ticket_end not-done "$tid after $mins min: none of the $BEST_OF attempts passed (each one's end above; $bo/bestof.tsv)${spend:+. Model spend, every attempt: $spend}. Work kept in $bo"
     return 1
   fi
   work="$bo/attempt-$w/work"; title="$(field title "$ticket")"; title="${title:-$(basename "$ticket" .md)}"
@@ -116,17 +117,17 @@ bo_ship() {
   say "best of $BEST_OF: attempt $w picked ($bo/bestof.tsv)${spend:+; model spend, every attempt: $spend}"
   if [ "$open_pr" != 1 ]; then
     bo_built "$bo" "$w" "$repo" "$tid" "commit in $work (--no-pr)"
-    say "DONE $tid in ${mins} min (no PR: --no-pr): attempt $w of $BEST_OF. Commit in $work, body $bo/body.md"
+    ticket_end "done" "$tid in ${mins} min (no PR: --no-pr): attempt $w of $BEST_OF. Commit in $work, body $bo/body.md"
     return 0
   fi
   default="$(base_branch "$repo")"; branch="ticket/$(ticket_slug "$ticket")-$agent-$7"
   local pr_draft=(--draft); [ "${TP_PR_READY:-0}" != 1 ] || pr_draft=()   # as work_ticket's
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$bo/push.log" \
-    || { term_text < "$bo/push.log" >&2; say "NOT DONE $tid: push failed. Commit kept in $work"; return 1; }
+    || { term_text < "$bo/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
   url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$bo/body.md" 2>"$bo/pr.log")" \
-    || { term_text < "$bo/pr.log" >&2; say "NOT DONE $tid: gh pr create failed (branch $branch is pushed)$(draft_hint)"; return 1; }
+    || { term_text < "$bo/pr.log" >&2; ticket_end not-done "$tid: gh pr create failed (branch $branch is pushed)$(draft_hint)"; return 1; }
   bo_built "$bo" "$w" "$repo" "$tid" "$url"
-  say "DONE $tid in ${mins} min: $url$(pr_state "$url")"
+  ticket_end "done" "$tid in ${mins} min: $url$(pr_state "$url")" "$url"
   echo "$url"
 }
 

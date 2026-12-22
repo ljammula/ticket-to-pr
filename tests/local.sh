@@ -268,7 +268,7 @@ check "plan_protected: a plan with none gives nothing" "$(plan_protected "$TMP/p
 check "plan_protected: no list gives nothing" "$(plan_protected "$TMP/none")" ""
 printf 'ok.go\n.gitattributes\n%s\n' $'\033[2Jscripts/x' > "$TMP/pf-odd"
 check "plan_protected: GIT_META too, and only plain paths are named" "$(plan_protected "$TMP/pf-odd")" ".gitattributes"
-check "plan_protected_stop: the NOT DONE line" "$(plan_protected_stop T-9 "$pbad" /d)" \
+check "plan_protected_stop: the NOT DONE line" "$(ticket_end not-done "$(plan_protected_stop T-9 "$pbad" /d)" 2>&1)" \
   "NOT DONE T-9: the plan changes protected paths (.github/workflows/ticket.yml, scripts/check.sh): a person makes this change; the plan is in /d"
 mkdir -p "$TMP/pw/.agents/artifacts/t-9" "$TMP/pr"; echo plan > "$TMP/pw/.agents/artifacts/t-9/plan.md"; cp "$TMP/pf-bad" "$TMP/pr/plan-files"
 save_plan "$TMP/pw" .agents/artifacts/t-9 "$TMP/pr" "$TMP/saved9"
@@ -507,6 +507,48 @@ has   "prune says what it removed" "$out" "old-a"
 check "prune removes the old run, keeps the new" "$(ls "$pr/runs")" "new-b"
 out="$(TP_HOME="$TMP/no-such-home" "$ROOT/local/run.sh" prune --days 7 2>&1)"
 has   "prune with no runs folder" "$out" "nothing to remove"
+
+# status: the last run of each ticket, by what it waits for. gh is a stub: PR 1 is an open draft, 2 merged.
+sh="$TMP/status-home"; sr="$TMP/status-repo"; mkdir -p "$sr/backlog" "$sh/runs" "$TMP/status-bin"; git init -q "$sr"
+printf '#!/bin/sh\ncase "$3" in */1) echo "OPEN	true	true" ;; */2) echo "MERGED	false	false" ;; *) exit 1 ;; esac\n' > "$TMP/status-bin/gh"
+chmod +x "$TMP/status-bin/gh"
+st_run() {  # st_run <run> <id> [<state> <message> [<url>]]: a run recorded as work_ticket records it
+  mkdir -p "$sh/runs/$1"; printf 'id: %s\ntitle: title %s\nstatus: ready\n' "$2" "$2" > "$sr/backlog/$2.md"
+  (run_record "$sh/runs/$1" "$sr" "$sr/backlog/$2.md"; [ $# -lt 3 ] || ticket_end "${@:3}" 2>/dev/null)
+}
+st_out() { TP_HOME="$sh" PATH="$TMP/status-bin:$PATH" "$ROOT/local/run.sh" status 2>&1; }
+check "status: nothing yet" "$(st_out)" "nothing is running and nothing waits for you"
+st_run 01-a T-1 not-done "T-1 after 2 min: gate failed"
+st_run 02-a T-1 "done" "T-1 in 3 min: a draft" https://github.com/o/r/pull/1
+st_run 03-b T-2 "done" "T-2 in 3 min: a draft" https://github.com/o/r/pull/2
+st_run 04-c T-3 plan-ready "T-3: it needs your review"; mkdir -p "$sr/.ticket-to-pr/plans/T-3"; echo p > "$sr/.ticket-to-pr/plans/T-3/p.md"
+st_run 05-d T-4 needs-human "T-4 after 1 min: the agent stopped"; echo "criterion 2 contradicts 4" > "$sh/runs/05-d/needs-human.md"
+st_run 06-e T-5 not-done "T-5 after 1 min: gate failed"; sed -i.bak 's/ready/done/' "$sr/backlog/T-5.md"
+st_run 07-f T-6; sed -i.bak "s/^process.*/process	Mon Jan  1 00:00:00 2024/" "$sh/runs/07-f/status.tsv"   # its pid is another process now
+st_run 08-g T-7 "done" "T-7 in 3 min: a draft" https://github.com/o/r/pull/3
+out="$(st_out)"
+has   "status: an open draft PR, and that its CI failed" "$out" "draft PR to read, CI failed: https://github.com/o/r/pull/1"
+has   "status: a waiting plan, with the command that builds it" "$out" "ticket-to-pr --approve $sr/backlog/T-3.md"
+has   "status: why the agent asks for a person" "$out" "criterion 2 contradicts 4"
+has   "status: a run that died is stopped, not running" "$out" "stopped with no result"
+has   "status: a PR gh cannot read is said, not dropped" "$out" "state unknown (gh could not read it): https://github.com/o/r/pull/3"
+check "status: an older run, a merged PR and a ticket no longer ready are left out; nothing runs" \
+  "$(printf '%s\n' "$out" | grep -cE 'T-1 after|title T-2|title T-5|RUNNING')" 0
+check "status: a merged PR is not asked about again" "$(grep -c '^settled' "$sh/runs/03-b/status.tsv")$(st_out >/dev/null; grep -c '^settled' "$sh/runs/03-b/status.tsv")" 11
+echo "Built: x" > "$sr/.ticket-to-pr/plans/T-3/built.md"
+check "status: a plan that was built no longer waits" "$(st_out | grep -c 'title T-3')" 0
+# This test's own process stands for a live run.
+st_run 09-h T-6; echo x > "$sh/runs/09-h/agent-1.log"
+has   "status: a live run names its log" "$(st_out)" "now: tail -f $sh/runs/09-h/agent-1.log"
+# The same ticket id in another repo is another ticket.
+sr2="$TMP/status-repo2"; mkdir -p "$sr2/backlog"; git init -q "$sr2"
+(sr="$sr2"; st_run 10-i T-1 not-done "T-1 after 9 min: gate failed")
+out="$(st_out)"
+check "status: two repos' T-1 are two tickets" "$(printf '%s\n' "$out" | grep -c '^  T-1  ')" 2
+# What gh prints while it fails, or with no state in it, never settles a PR.
+printf '#!/bin/sh\necho "HTTP 502"\nexit 1\n' > "$TMP/status-bin/gh"; st_out >/dev/null
+printf '#!/bin/sh\necho null\n' > "$TMP/status-bin/gh"
+has   "status: an open PR stays listed through gh's failures" "$(st_out)" "state unknown (gh could not read it): https://github.com/o/r/pull/1"
 
 # --- the local kit in a run: kit_in, kit_out, and what a run commits ---------------------------
 lr="$(cd "$TMP" && pwd -P)/lk-repo"; git init -q "$lr"
