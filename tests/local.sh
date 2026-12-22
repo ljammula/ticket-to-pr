@@ -1105,6 +1105,7 @@ guard() {
 }
 box() {
   echo "$1|$(cat "$2/.ticket-gate.log" 2>/dev/null)" >> "$dk/box"
+  case " $* " in *" TICKET_AUTHOR_CHECK=quick "*) echo "${1%%-2*} quick" ;; *) echo "${1%%-2*} full" ;; esac >> "$dk/check"
   case "$1" in
     tp-agent-*) echo 'X = 1' > "$2/x.py"; printf 'def test_x():\n    assert 1 == 1  # ```<!-- @team\n' > "$2/test_x.py" ;;
     tp-gate-*) local r="${GATE_RC%% *}"; GATE_RC="${GATE_RC#* }"; return "$r" ;;
@@ -1132,6 +1133,17 @@ GUARD_RC="1 1"; : > "$dk/box"
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "guard refusal twice: not done, two attempts, no gate run" "$st,$(tsv result),$(tsv attempts),$(tsv first_attempt),$(grep -c '^tp-gate' "$dk/box")" "1,fail:guard,2,guard,0"
 has   "guard refusal twice: says so" "$out" "guard failed (the first attempt: guard)"
+# The agent's own check may be the quick one only while a failed gate leaves another attempt, and never
+# after the gate failed: it would not show a failure in a package the change does not touch.
+checks_run() {  # checks_run <retries> <guard results> <gate results>: the check each box ran
+  : > "$dk/check"; GUARD_RC="$2"; GATE_RC="$3"
+  ( export TP_GATE_RETRIES="$1"; EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 ) >/dev/null 2>&1
+  paste -sd, - < "$dk/check"
+}
+check "quick check: the agent's first attempt, never the gate or red on base" "$(checks_run 1 "0" "0")" "tp-agent quick,tp-gate full,tp-red full"
+check "quick check: not after a failed gate, though an attempt is left" "$(checks_run 2 "0 0" "1 0")" "tp-agent quick,tp-gate full,tp-agent full,tp-gate full,tp-red full"
+check "quick check: still on after a guard refusal with an attempt left" "$(checks_run 2 "1 0" "0")" "tp-agent quick,tp-agent quick,tp-gate full,tp-red full"
+check "quick check: not on the last attempt" "$(checks_run 0 "0" "0")" "tp-agent full,tp-gate full,tp-red full"
 # The agent stops and asks for a person: no guard, no gate, no retry, no PR, its reason printed.
 GUARD_RC="0"; GATE_RC="0"; : > "$dk/box"
 box() {
