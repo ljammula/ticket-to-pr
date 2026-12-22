@@ -101,6 +101,19 @@ test_cmd() {
   return 1
 }
 
+# red_cmd <dir> <files...>: the command that runs the change's test files on the base tree. Go files
+# and the others each get their own (pytest given a Go file runs nothing at all); both run, and the
+# whole fails if either did.
+red_cmd() {
+  local dir="$1" f go=() rest=() g o; shift
+  for f in "$@"; do case "$f" in *.go) go+=("$f") ;; *) rest+=("$f") ;; esac; done
+  if [ -f "$dir/.ticket-to-pr/test-cmd" ] || [ "${#go[@]}" = 0 ]; then test_cmd "$dir" "$@"; return; fi
+  if [ "${#rest[@]}" = 0 ]; then go_test_cmd "$dir" 1 "$@" || test_cmd "$dir" "$@"; return; fi
+  g="$(go_test_cmd "$dir" 1 "${go[@]}")" && o="$(test_cmd "$dir" "${rest[@]}")" || return 1
+  # shellcheck disable=SC2016  # $s is the box's
+  printf 's=0; ( %s) || s=1; ( %s) || s=1; (exit $s)' "$g" "$o"
+}
+
 # node_test_cmd <dir> <files>: install with the repo's package manager (its lockfile says which;
 # pnpm and yarn through the image's corepack), then its test script on the files.
 node_test_cmd() {
@@ -135,9 +148,7 @@ red_on_base() {
   rm -rf "$dir" "$run/redbase-junit.xml"; mkdir -p "$dir"
   red_tree "$work" "$base" "$tree" "$dir" "$files"
   # shellcheck disable=SC2086  # one test path per word: the repo's own file names
-  if [ -f "$dir/.ticket-to-pr/test-cmd" ] || ! cmd="$(go_test_cmd "$dir" 1 $files)"; then
-    cmd="$(test_cmd "$dir" $files)" || { rm -rf "$dir"; echo "unknown (no test command)"; return; }
-  fi
+  cmd="$(red_cmd "$dir" $files)" || { rm -rf "$dir"; echo "unknown (no test command)"; return; }
   git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local -c commit.gpgsign=false commit -qm base
   mkdir -p "$run/redbase-home"
   # pytest, however the command starts it, writes a JUnit report: where a failure reads as a test's.
@@ -154,15 +165,20 @@ red_on_base() {
   else echo green; fi
 }
 
-# red_ran_nothing <log> <junit>: whether a run that passed says itself that no test ran: go test -json
-# with no test's pass, or a JUnit report whose every test was skipped. A runner that reports
-# neither is taken at its exit status.
+# red_ran_nothing <log> <junit>: whether a run that passed says itself that no test ran: a JUnit
+# report whose every test was skipped, go test -json with no test's pass, or both. A runner that
+# reports neither is taken at its exit status.
 red_ran_nothing() {
+  local said=1
   if [ -f "$2" ]; then
-    [ "$(grep -o '<testcase' "$2" | wc -l)" -le "$(grep -o '<skipped' "$2" | wc -l)" ]
-  else
-    grep -q '^{.*"Action":"' "$1" && ! grep -qE '"Action":"pass"[^}]*"Test":"' "$1"
+    [ "$(grep -o '<testcase' "$2" | wc -l)" -le "$(grep -o '<skipped' "$2" | wc -l)" ] || return 1
+    said=0
   fi
+  if grep -q '^{.*"Action":"' "$1"; then
+    ! grep -qE '"Action":"pass"[^}]*"Test":"' "$1" || return 1
+    said=0
+  fi
+  return "$said"
 }
 
 # no_ansi: stdin without the colour and cursor codes a test runner prints (vitest's "Tests  1 failed"

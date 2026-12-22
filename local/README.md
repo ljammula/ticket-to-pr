@@ -577,7 +577,8 @@ asserts anything. The base tree gets the change's test files, any data files it 
 changed `conftest.py` and test-folder helpers, so a test that only reads its own new fixture comes out `green`, not `red`; code and build files stay at base.
 Go runs from the nearest `go.mod`, with only the tests the changed files define; Python runs `pytest` on the
 files; Node runs the repo's package manager (from its lockfile; `npm install` with none) and `npm test`; or
-`.ticket-to-pr/test-cmd` (the test files are appended as arguments).
+`.ticket-to-pr/test-cmd` (the test files are appended as arguments). A change with Go tests and others runs both, and
+one that fails is enough for `red`.
 
 ### Cross-model review
 

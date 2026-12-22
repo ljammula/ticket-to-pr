@@ -625,6 +625,18 @@ rm "$g/go.mod"
 check "go_test_cmd: a test outside any module has no command" "$(go_test_cmd "$g" 0 pkg/a/x_test.go; echo "st=$?")" "st=1"
 check "test_cmd: Java has no command" "$(test_cmd "$g" src/test/java/FooTest.java; echo "st=$?")" "st=1"
 
+# --- red_cmd: a change with Go and other tests (agent-approval-gate T-016) ----------------------
+printf '[project]\nname="p"\nversion="0"\n' > "$g/pyproject.toml"; printf 'module m\n' > "$g/go.mod"
+both="$(red_cmd "$g" pkg/a/x_test.go tests/test_p.py sub/pkg/s_test.go)"
+has   "red_cmd: go test gets the Go files" "$both" "s=0; ( $(go_test_cmd "$g" 1 pkg/a/x_test.go sub/pkg/s_test.go)) || s=1"
+has   "red_cmd: pytest gets the Python files only" "$both" "-p no:cacheprovider tests/test_p.py) || s=1"
+check "red_cmd: the command is one the shell can read" "$(bash -n -c "$both" 2>&1; echo "st=$?")" "st=0"
+check "red_cmd: Go alone is as before" "$(red_cmd "$g" pkg/a/x_test.go)" "$(go_test_cmd "$g" 1 pkg/a/x_test.go)"
+check "red_cmd: Python alone is as before" "$(red_cmd "$g" tests/test_p.py)" "$(test_cmd "$g" tests/test_p.py)"
+mkdir -p "$g/.ticket-to-pr"; echo 'make some-tests' > "$g/.ticket-to-pr/test-cmd"
+check "red_cmd: the repo's own command gets every file" "$(red_cmd "$g" pkg/a/x_test.go tests/test_p.py)" "make some-tests pkg/a/x_test.go tests/test_p.py"
+rm -r "$g/pyproject.toml" "$g/.ticket-to-pr"
+
 # --- test_cmd: Node's package manager, by its lockfile (ops2 #5) ---------------------------------
 n="$TMP/node"; mkdir -p "$n"; echo '{}' > "$n/package.json"
 has "test_cmd: Node with no lockfile installs with npm install" "$(test_cmd "$n" a.test.js)" "npm install --ignore-scripts --no-audit --no-fund -s && npm test -s -- a.test.js"
@@ -680,6 +692,8 @@ check "red_on_base: pytest skipped every test" \
   "$(passed '2 skipped' '<testsuite><testcase name="a"><skipped message="no db"/></testcase><testcase name="b"><skipped message="no db"/></testcase></testsuite>')" "$nothing"
 check "red_on_base: pytest ran one of two" \
   "$(passed '1 passed, 1 skipped' '<testsuite><testcase name="a"/><testcase name="b"><skipped message="no db"/></testcase></testsuite>')" green
+check "red_on_base: Go tests passed though pytest skipped its own" \
+  "$(passed '{"Action":"pass","Package":"m/a","Test":"TestB","Elapsed":0}' '<testsuite><testcase name="a"><skipped message="no db"/></testcase></testsuite>')" green
 check "red_on_base: a runner with no report of its tests stays green" "$(passed 'Tests:       2 passed, 2 total')" green
 
 # --- red_judge: what a failed run on base means (logs as the box writes them) -----------------
@@ -814,6 +828,14 @@ if [ "${1:-}" = --live ]; then
          printf 'import pytest\n@pytest.fixture\ndef want():\n    return 2\n' > tests/conftest.py
          printf 'import p\ndef test_f(want):\n    assert p.f() == want\n' > tests/test_f.py; fi; }
   live "Python test of a new conftest fixture fails on base (eval3 fp-conftest)" bridge red py_conftest
+  mixed() { if [ "$1" = base ]; then gomod m go.mod; printf 'package m\nfunc F() int { return 1 }\n' > m.go; py_base
+    else printf 'package m\nimport "testing"\nfunc TestF(t *testing.T){ if F()!=%s { t.Fatal() } }\n' "$2" > m_test.go
+         printf 'package m\nfunc F() int { return %s }\n' "$2" > m.go; printf 'def f(): return %s\n' "$3" > p/__init__.py
+         printf 'import p\ndef test_f():\n    assert p.f() == %s\n' "$3" > tests/test_f.py; fi; }
+  mixed_go() { mixed "$1" 2 1; }; mixed_py() { mixed "$1" 1 2; }; mixed_none() { mixed "$1" 1 1; }
+  live "Go and Python tests, the Go one fails on base"     bridge red mixed_go
+  live "Go and Python tests, the Python one fails on base" bridge red mixed_py
+  live "Go and Python tests, both pass on base"            bridge green mixed_none
   node_base() { printf '{"name":"n","version":"0.0.0","scripts":{"test":"node --test"}}\n' > package.json; printf 'exports.f = () => 1\n' > m.js; }
   node_assert() { if [ "$1" = base ]; then node_base; else printf 'exports.f = () => 2\n' > m.js
          printf 'const t = require("node:test"), a = require("node:assert")\nt.test("f", () => a.strictEqual(require("./m").f(), 2))\n' > m.test.js; fi; }
