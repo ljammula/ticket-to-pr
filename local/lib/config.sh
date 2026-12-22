@@ -3,7 +3,7 @@
 # The local runner's settings, resolved in one place (config_resolve), each from the first of:
 #   1. a flag: --agent, --model
 #   2. your shell's environment (a variable set there, even empty, wins)
-#   3. <repo>/.ticket-to-pr/config: this repo's (in your checkout, as .ticket-to-pr/memory is)
+#   3. <repo>/.ticket-to-pr/config: this repo's (in your checkout, as .ticket-to-pr/plans is)
 #   4. ${XDG_CONFIG_HOME:-~/.config}/ticket-to-pr/config: yours, for every repo on this machine
 #   5. the runner's default
 # Each run of tickets starts by printing what it chose and where from (config_say), such as
@@ -14,17 +14,19 @@
 # writes both with every setting commented out (yours once, when it is missing), and never replaces
 # either, so a repo follows your file until a line in its own says otherwise.
 #
-# Only the settings in CONFIG: which agents and models, the review, time limits, red on base and
-# memory. What loosens the box (TP_EGRESS, TP_UPSTREAM_PROXY, the caches, TP_PR_READY, TP_IMAGE,
-# TP_CA_DIR, TP_HOME) stays a setting of your shell, on this machine: a committed file must not be able
-# to switch off the lock for everyone who runs the repo. A value is a plain word (letters, digits,
-# . _ : / -), never a secret: the repo's file may be committed, and the agent's box may read it. The
-# agent cannot change it: the guard refuses any change under .ticket-to-pr/ (local/lib/guard.sh).
+# Only the settings in CONFIG: which agents and models, planning, the review, time limits, the box's
+# memory, red on base and lessons. What loosens the box (TP_EGRESS, TP_UPSTREAM_PROXY, the caches,
+# TP_PR_READY, TP_IMAGE, TP_CA_DIR, TP_HOME) stays a setting of your shell, on this machine: a
+# committed file must not be able to switch off the lock for everyone who runs the repo. A value is
+# a plain word (letters, digits, . _ : / -), never a secret: the repo's file may be committed, and the
+# agent's box may read it. The agent cannot change it: the guard refuses any change under
+# .ticket-to-pr/ (local/lib/guard.sh).
 #
 # Some settings depend on the ticket's size, its "size:" line (easy, medium or hard; medium when it
 # has none): a file or your shell may set one for every size (TP_REVIEW_FIX=1) or for one size
 # (TP_REVIEW_FIX_HARD=2), and within a layer the size's own wins. They are resolved for each ticket
-# (config_size), which prints the size and each such value with its source.
+# (config_size), which prints the size and each such value with its source. TP_PLAN is one: a
+# ticket's own plan: line wins over it (plan_mode, local/lib/plan.sh).
 #
 # Adding a setting is one line here: "<variable>|<default>|<name on the terminal>|<flag, if any>|
 # <defaults per size, for a setting that depends on the size>".
@@ -37,14 +39,16 @@ CONFIG=(
   "TP_REVIEW_TIMEOUT|900|review timeout|"
   "TP_REVIEW_FENCE|file|review fix fence|"
   "TP_REVIEW_FENCE_SLACK|10|review fence slack|"
+  "TP_PLAN|review|plan||easy=review medium=review hard=review"
   "TP_REVIEW|on|review||easy=on medium=on hard=on"
   "TP_REVIEW_FIX|1|review fix rounds||easy=0 medium=1 hard=2"
   "TP_GATE_RETRIES|1|gate retries||easy=1 medium=1 hard=1"
   "TP_REPRO|off|reproduce first||easy=off medium=off hard=off"
   "TP_AGENT_TIMEOUT|3600|agent timeout|"
   "TP_GATE_TIMEOUT|1800|gate timeout|"
+  "TP_BOX_MEMORY|3g|box memory|"
   "TP_RED_ON_BASE|warn|red on base|"
-  "TP_MEMORY|off|memory|"
+  "TP_MEMORY|off|lessons|"
 )
 
 SIZES="easy medium hard"
@@ -126,6 +130,7 @@ config_resolve() {
 # memory.sh, review.sh), read again from those config_resolve did not leave at their default.
 config_apply() {
   cfg_to AGENT_TIMEOUT TP_AGENT_TIMEOUT; cfg_to GATE_TIMEOUT TP_GATE_TIMEOUT
+  cfg_to BOX_MEMORY TP_BOX_MEMORY
   cfg_to RED_ON_BASE TP_RED_ON_BASE; cfg_to MEMORY TP_MEMORY
   cfg_to REVIEW_AGENT TP_REVIEW_AGENT; cfg_to REVIEW_BLOCK TP_REVIEW_BLOCK; cfg_to REVIEW_TIMEOUT TP_REVIEW_TIMEOUT
   cfg_to REVIEW_FENCE TP_REVIEW_FENCE; cfg_to REVIEW_FENCE_SLACK TP_REVIEW_FENCE_SLACK
@@ -157,27 +162,36 @@ ticket_size() {
   case "$z" in '') echo medium ;; easy|medium|hard) echo "$z" ;; *) printf 'its size: is %s; it takes easy, medium or hard' "$(printf '%s' "$z" | term_text)"; return 1 ;; esac
 }
 
-# config_size <size> [<from>]: each setting that depends on the size, for a ticket of that size, into
-# its library variable (REVIEW_ON, REVIEW_FIX, GATE_RETRIES), from the first layer that sets it (your
-# shell, the repo's file, yours; in each, <KEY>_<SIZE> before <KEY>), else the size's default; prints
-# the size (<from>: "from the ticket" or "default") and each value with its source.
-config_size() {
-  local z="$1" Z c k name sized v src p var n
+# config_value <KEY> <size>: "<value><tab><source>" for a setting that depends on the size, for a
+# ticket of that size: from the first layer that sets it (your shell, the repo's file, yours; in each,
+# <KEY>_<SIZE> before <KEY>), else the size's default. The files are config_resolve's.
+config_value() {
+  local k="$1" z="$2" Z v src p var n
   Z="$(printf '%s' "$z" | tr '[:lower:]' '[:upper:]')"
+  v="$(config_sized "$k" | tr ' ' '\n' | sed -n "s/^$z=//p")" src="default for $z"
+  for p in "${k}_$Z:your shell" "$k:your shell" "CFG_REPO_${k}_$Z:repo config" "CFG_REPO_$k:repo config" \
+           "CFG_GLOBAL_${k}_$Z:global config" "CFG_GLOBAL_$k:global config"; do
+    var="${p%%:*}"
+    [ -n "${!var+x}" ] || continue
+    n="${var#CFG_REPO_}"; v="${!var}" src="from ${p#*:}: ${n#CFG_GLOBAL_}"; break
+  done
+  printf '%s\t%s\n' "$v" "$src"
+}
+
+# config_size <size> [<from>]: each setting that depends on the size, for a ticket of that size, into
+# its library variable (REVIEW_ON, REVIEW_FIX, GATE_RETRIES, REPRO_ON; TP_PLAN is only checked: a
+# ticket's own plan: line wins, plan_mode), from config_value; prints the size (<from>: "from the
+# ticket" or "default") and each value with its source.
+config_size() {
+  local z="$1" c k name sized vs v
   say "size: $z (${2:-from the ticket})"
   for c in "${CONFIG[@]}"; do
     IFS='|' read -r k _ name _ sized <<< "$c"
     [ -n "$sized" ] || continue
-    v="$(tr ' ' '\n' <<< "$sized" | sed -n "s/^$z=//p")" src="default for $z"
-    for p in "${k}_$Z:your shell" "$k:your shell" "CFG_REPO_${k}_$Z:repo config" "CFG_REPO_$k:repo config" \
-             "CFG_GLOBAL_${k}_$Z:global config" "CFG_GLOBAL_$k:global config"; do
-      var="${p%%:*}"
-      [ -n "${!var+x}" ] || continue
-      n="${var#CFG_REPO_}"; v="${!var}" src="from ${p#*:}: ${n#CFG_GLOBAL_}"; break
-    done
+    vs="$(config_value "$k" "$z")"; v="${vs%%$'\t'*}"
     config_sized_set "$k" "$v" || return 1
-    case "$k" in TP_REVIEW|TP_REVIEW_FIX) [ -n "${REVIEW_AGENT:-}" ] || continue ;; esac
-    say "$name: $v ($src)"
+    case "$k" in TP_PLAN) continue ;; TP_REVIEW|TP_REVIEW_FIX) [ -n "${REVIEW_AGENT:-}" ] || continue ;; esac
+    say "$name: $v (${vs#*$'\t'})"
   done
 }
 
@@ -189,6 +203,8 @@ config_sized_set() {
     TP_REVIEW_FIX\|[0-3]) REVIEW_FIX="$2" ;;
     TP_GATE_RETRIES\|[0-2]) GATE_RETRIES="$2" ;;
     TP_REPRO\|on|TP_REPRO\|off) REPRO_ON="$2" ;;
+    TP_PLAN\|review|TP_PLAN\|auto|TP_PLAN\|skip) ;;   # read by plan_mode, for each ticket
+    TP_PLAN\|*) CONFIG_ERR="TP_PLAN takes review, auto or skip, not '$2'"; return 1 ;;
     TP_REPRO\|*) CONFIG_ERR="TP_REPRO takes on or off, not '$2'"; return 1 ;;
     TP_REVIEW\|*) CONFIG_ERR="TP_REVIEW takes on or off, not '$2'"; return 1 ;;
     TP_REVIEW_FIX\|*) CONFIG_ERR="TP_REVIEW_FIX takes 0 to 3 rounds, not '$2'"; return 1 ;;
