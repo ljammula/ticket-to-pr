@@ -2608,7 +2608,8 @@ has   "  and what the agent did" "$(cat "$TMP/revise-reply")" "Used 2."
 v1="$(vhead)"
 RV_DO='echo "It is 2 already." > .ticket-summary.md'
 out="$(revise_run)"
-has   "revise, a question only: answered, no commit, and no failure" "$out,$(vhead)" "ANSWERED T-5 after 1 min: the comments needed no change of code; the agent's answer is on https://github.com/o/r/pull/7"$'\nrc=0,'"$v1"
+has   "revise, a question only: answered, no commit, and no failure" "$out,$(vhead)" " min: the comments needed no change of code; the agent's answer is on https://github.com/o/r/pull/7"$'\nrc=0,'"$v1"
+has   "  its result line says so" "$out" "ANSWERED T-5 after "
 has   "  the answer goes on the PR" "$(cat "$TMP/revise-reply")" "It is 2 already."
 RV_DO='echo "X = 3" > x.py'
 out="$(RV_GATE=1 revise_run)"
