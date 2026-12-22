@@ -412,51 +412,71 @@ plan_pr() {  # plan_pr <work> <branch>
   printf '%s\t%s\t%s\t%s\n' "$n" "$url" "$lab" "$built"
 }
 
-# plan_seen <work> <pr>: when the runner last read the PR's comments (its "seen" marker, in a
-# comment by someone who can write to the repo: anyone else's could skip comments), or 1970.
+# plan_seen <work> <pr>: up to when the runner has read the PR's comments: the newest time its own replies
+# there name, or 1970. Only a reply by someone who can write to the repo counts: anyone can post the marker.
 plan_seen() {
   local repo all writers="" u t
-  repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)"
+  repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)" || return 1
   all="$(gh api --paginate "repos/$repo/issues/$2/comments" \
-    --jq '.[] | {u: .user.login, t: (.body | capture("<!-- ticket-to-pr seen=(?<t>[0-9TZ:-]+) -->")? | .t)} | "\(.u)\t\(.t)"' 2>/dev/null)"
+    --jq '.[] | {u: .user.login, t: (.body | capture("<!-- ticket-to-pr seen=(?<t>[0-9TZ:-]+) -->")? | .t)} | "\(.u)\t\(.t)"' 2>/dev/null)" || return 1
   # shellcheck disable=SC2046  # one login per word
-  [ -z "$all" ] || writers="$(plan_writers "$repo" $(printf '%s\n' "$all" | cut -f1 | sort -u))"
+  [ -z "$all" ] || writers="$(plan_writers "$repo" $(printf '%s\n' "$all" | cut -f1 | sort -u))" || return 1
   printf '%s\n' "$all" | while IFS=$'\t' read -r u t; do
     [ -z "$u" ] || ! printf '%s\n' "$writers" | grep -qxF -- "$u" || printf '%s\n' "$t"
   done | sort | tail -1 | grep . || echo 1970-01-01T00:00:00Z
 }
 
-now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-
-# plan_writers <repo> <login>...: the logins that can write to the repo (admin, maintain, write).
+# plan_writers <repo> <login>...: the logins that can write to the repo (admin, maintain, write). Fails when
+# GitHub could not say for one of them (a login that is no user, 404, cannot).
 plan_writers() {
-  local repo="$1" u p; shift
+  local repo="$1" u p err; shift
+  err="$(mktemp)"
   for u in "$@"; do
-    p="$(gh api "repos/$repo/collaborators/$u/permission" --jq .permission 2>/dev/null || true)"
+    if ! p="$(gh api "repos/$repo/collaborators/$u/permission" --jq .permission 2>"$err")"; then
+      grep -q 'HTTP 404' "$err" || { rm -f "$err"; return 1; }
+      p=""
+    fi
     case "$p" in admin|maintain|write) printf '%s\n' "$u" ;; esac
   done
+  rm -f "$err"
 }
 
-# plan_feedback <work> <pr> <since>: comments on the PR newer than <since> (ISO time), from people
-# who can write to the repo, as markdown on stdout. Nobody else's comments are passed: they reach
-# an agent that runs unattended. The runner's own comments are skipped.
-plan_feedback() {
-  local work="$1" pr="$2" since="$3" repo all writers
-  repo="$(cd "$work" && gh repo view --json nameWithOwner --jq .nameWithOwner)"
-  local norm='{user: .user.login, at: (.created_at // .submitted_at), body: (.body // ""), path, line: (.line // .original_line)}'
-  all="$( {
-    gh api --paginate "repos/$repo/pulls/$pr/comments" --jq ".[] | $norm | .kind = \"inline\""
-    gh api --paginate "repos/$repo/pulls/$pr/reviews" --jq ".[] | $norm | .kind = \"review\""
-    gh api --paginate "repos/$repo/issues/$pr/comments" --jq ".[] | $norm | .kind = \"comment\""
-  } 2>/dev/null | jq -c --arg since "$since" --arg mark "$PLAN_MARK" \
-      'select(.at > $since and .body != "" and (.body | startswith($mark) | not))' )"
-  [ -n "$all" ] || return 0
-  # shellcheck disable=SC2046  # one login per word
-  writers="$(plan_writers "$repo" $(printf '%s\n' "$all" | jq -r .user | sort -u) | jq -R . | jq -sc .)"
-  printf '%s\n' "$all" | jq -r --argjson ok "$writers" 'select(.user as $u | $ok | index($u)) |
+# pr_comments <work> <pr>: the PR's comments since the runner last read them, from people who can write to
+# the repo, as markdown in <work>/.ticket-plan-feedback.md for the agent; nobody else's: the agent runs
+# unattended. Sets seen to the time of the newest one, which the runner's reply names (plan_seen). Fails
+# when GitHub did not answer in full: a comment missed here would count as read.
+# The PR's branch is checked out in <work>: a link it holds under the note's name goes first, or it would
+# aim the write elsewhere on this Mac.
+pr_comments() {
+  local since new
+  clear_path "$1" .ticket-plan-feedback.md
+  since="$(plan_seen "$1" "$2")" && new="$(pr_comments_since "$1" "$2" "$since")" || return 1
+  # shellcheck disable=SC2034  # work_ticket's, for the reply
+  seen="$(printf '%s\n' "$new" | jq -rs 'map(.at) | max // ""')"
+  printf '%s\n' "$new" | jq -r '
     if .kind == "inline" then "### On `\(.path)` line \(.line) (\(.user))\n\n\(.body)\n"
     elif .kind == "review" then "### Review (\(.user))\n\n\(.body)\n"
-    else "### Comment (\(.user))\n\n\(.body)\n" end'
+    else "### Comment (\(.user))\n\n\(.body)\n" end' > "$1/.ticket-plan-feedback.md"
+}
+
+# pr_comments_since <work> <pr> <since>: those comments, one JSON object a line: kind, user, at, body, path,
+# line. A comment on a line counts from when its review was sent, not from when it was drafted. The
+# runner's own comments are left out.
+pr_comments_since() {
+  local repo reviews inline below all writers
+  repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)" &&
+    reviews="$(gh api --paginate "repos/$repo/pulls/$2/reviews" --jq '.[] | {kind: "review", id} + .' 2>/dev/null)" &&
+    inline="$(gh api --paginate "repos/$repo/pulls/$2/comments" --jq '.[] | {kind: "inline"} + .' 2>/dev/null)" &&
+    below="$(gh api --paginate "repos/$repo/issues/$2/comments" --jq '.[] | {kind: "comment"} + .' 2>/dev/null)" || return 1
+  all="$(printf '%s\n' "$reviews" "$inline" "$below" | jq -cs --arg since "$3" --arg mark "$PLAN_MARK" '
+    (map(select(.kind == "review") | {key: (.id | tostring), value: .submitted_at}) | from_entries) as $sent | .[]
+    | {kind, user: .user.login, body: (.body // ""), path, line: (.line // .original_line),
+       at: ([.submitted_at, .created_at, $sent[.pull_request_review_id // "" | tostring]] | map(strings) | max)}
+    | select(.at != null and .at > $since and .body != "" and (.body | startswith($mark) | not))')" || return 1
+  [ -n "$all" ] || return 0
+  # shellcheck disable=SC2046  # one login per word
+  writers="$(plan_writers "$repo" $(printf '%s\n' "$all" | jq -r '.user // empty' | sort -u))" || return 1
+  printf '%s\n' "$all" | jq -c --arg ok "$writers" 'select(.user as $u | $ok | split("\n") | index([$u]))'
 }
 
 ensure_plan_label() {  # ensure_plan_label <work>

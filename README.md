@@ -67,7 +67,8 @@ Steps and options: [INSTALL.md](INSTALL.md). Or hand it to your coding agent:
    - **Mac:** `ticket-to-pr T-001`
    - **Actions:** **Actions > Ticket to PR > Run workflow**, or
      `gh workflow run ticket.yml -f ticket=backlog/T-001-short-name.md -f agent=claude`
-3. Read the draft PR, mark it ready (`gh pr ready <n>`), merge.
+3. Read the draft PR. Want something changed? Comment on it, then `ticket-to-pr --revise T-001` (Mac): the agent
+   works your comments and updates the same PR. Then mark it ready (`gh pr ready <n>`) and merge.
 
 > **Drafts still run your CI.** Make jobs that hold secrets or run the change's code skip drafts, and limit
 > `on: push` to `main`: [CI and drafts](local/README.md#ci-and-drafts). `ticket-to-pr doctor` names jobs that don't.
@@ -117,7 +118,7 @@ Every ticket is planned first, on the Mac only. `plan: skip` in the ticket: no p
 |---|---|
 | `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | Edit the plan files, then `ticket-to-pr --approve <id>`. |
 | `PLANNED` (plan in a draft PR, via `--plan-pr`) | Add the `plan-approved` label, then `ticket-to-pr <id>`. |
-| `DONE` | Review the draft PR, mark it ready, merge. |
+| `DONE` | Review the draft PR. Changes: comment on it, then `ticket-to-pr --revise <id>`. Else mark it ready, merge. |
 | `NOT DONE` | Read the reason and the run folder it names. Fix the ticket, rerun. |
 
 Each waiting plan's folder has a `REVIEW.md` with these steps. The folder is gitignored: a PR carries code, never

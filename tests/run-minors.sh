@@ -244,7 +244,7 @@ gh() {
     api) case "$p" in */permission) echo write ;; */events) jq -r "$q" <<< "$GH_EVENTS" ;;
            */issues/*/comments) jq -r "$q" <<< "$GH_COMMENTS" ;; *) jq -r "$q" <<< '[]' ;; esac ;;
     *) case "$1 $2 ${3:-}" in
-         "pr list "*) jq -r "$q" <<< "$GH_PRS" ;; "repo view "*) echo o/r ;; "pr view "*) echo "$GH_DRAFT" ;;
+         "pr list "*) jq -r "$q" <<< "$GH_PRS" ;; "repo view "*) echo o/r ;; "pr view "*) printf 'OPEN\t%s\n' "$GH_DRAFT" ;;
          "pr ready --undo") git --git-dir="$lo2" rev-parse refs/heads/ticket/t-7-plan > "$TMP/at-undo"; return "$GH_UNDO" ;;
        esac ;;
   esac
