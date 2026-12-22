@@ -111,6 +111,12 @@ agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stoppe
   printf '%s' "$p"
 }
 
+# services_prompt: the sentence for an agent in a repo with services: without it, one looks for docker
+# or localhost, finds neither, and leaves the tests that need them unrun.
+services_prompt() {
+  printf '%s' " The repo's services are running for you: the ones listed in .ticket-to-pr/compose.yml, each reachable by its service name and its container port (a service named db: db:5432), never on localhost. There is no docker here and you need none. ./scripts/check.sh shows how the gate runs the tests that use them: run those tests the same way for what you change, and never report them as impossible to run."
+}
+
 # closes <ticket>: the ticket's "Closes #N" lines, so the merge closes the issue and moves the board.
 # A blank line first, by awk: sed's \n in a replacement is GNU's (BSD sed writes an n).
 closes() { grep -Eio '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' "$1" | sort -u | awk 'NR == 1 { print "" } 1' || true; }
@@ -247,9 +253,14 @@ refused_since() {
     | select((.reason == "upstream refused") == ($up != "")) | (.host // .target // "-")' 2>/dev/null | safe_hosts
 }
 
-# A failure the gate judged in its log: a stack gate's verdict on the change, or a test that ran and
-# failed. One of these is the change's to fix, whatever else went wrong while the gate ran.
-JUDGED='fails with this change|failing tests with this change|new with this change|^new since the base|^new [A-Za-z-]+ (issues|errors)|^not gofmt|^--- FAIL: |^FAILED |^=+ .*[0-9]+ failed|^ *Tests:? +[0-9]+ failed'
+# A failure the gate judged in its log: a test that ran and failed, or a stack gate's verdict on the
+# change. One of these is the change's to fix, whatever host was refused while the gate ran. A process
+# killed for memory can cause a verdict, but not a test's own failure.
+TEST_FAILED='^--- FAIL: |^FAILED |^=+ .*[0-9]+ failed|^ *Tests:? +[0-9]+ failed'
+JUDGED="fails with this change|failing tests with this change|new with this change|^new since the base|^new [A-Za-z-]+ (issues|errors)|^not gofmt|$TEST_FAILED"
+
+# gate_log_has <run> <pattern>: whether the run's gate log, without colours, has a line like it.
+gate_log_has() { [ "$(no_ansi 2>/dev/null < "$1/gate.log" | grep -cE "$2")" -gt 0 ]; }
 
 # gate_infra <status> <run> <log lines before the gate>: why a failed gate could not judge the change,
 # or nothing: its time limit, its memory (BOX_OOM, from box), or hosts the network lock refused while
@@ -257,7 +268,7 @@ JUDGED='fails with this change|failing tests with this change|new with this chan
 # cost it no second attempt.
 gate_infra() {
   local why="" hosts
-  if [ "${BOX_OOM:-0}" = 1 ]; then
+  if [ "${BOX_OOM:-0}" = 1 ] && ! gate_log_has "$2" "$TEST_FAILED"; then
     why="a process in the box was killed for memory (exit $1): raise TP_BOX_MEMORY (now $BOX_MEMORY), in your shell or .ticket-to-pr/config"
   else case "$1" in
     124) why="it ran past its time limit (TP_GATE_TIMEOUT=${GATE_TIMEOUT}s)" ;;
@@ -266,7 +277,7 @@ gate_infra() {
   if grep -q 'no space left on device' "$2/gate.log" 2>/dev/null; then
     why="${why:+$why; }the docker VM's disk is full (no space left on device): free it (docker system prune, ticket-to-pr clean) or give the VM a bigger disk"
   fi
-  local judged=0 up; [ "$(no_ansi 2>/dev/null < "$2/gate.log" | grep -cE "$JUDGED")" -gt 0 ] && judged=1
+  local judged=0 up; gate_log_has "$2" "$JUDGED" && judged=1
   hosts="$(refused_since "$2/egress/log.jsonl" "$3")"
   if [ -n "$hosts" ] && { [ -n "$why" ] || [ "$judged" = 0 ]; }; then
     why="${why:+$why; }the network lock refused $hosts (if the gate needs them: .ticket-to-pr/allow-hosts as committed on the default branch, or your checkout's copy when the repo keeps a local kit, never the agent's; or $TP_HOME/allow-hosts)"
@@ -577,7 +588,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # Fails, the run ended and said why, when the services did not come back or the agent replaced a
   # kit folder with a link (kit_out).
   session() {
-    agent_command "$2"
+    agent_command "$2$([ -z "$proj" ] || services_prompt)"
     [ -z "$pdir" ] || rpi_in "$work"
     [ -z "$kit" ] || kit_in "$kit" "$kroot" "$work" "${built_on:-$base}"
     [ "$EGRESS" != on ] || egress_allow "$run" agent
@@ -1076,6 +1087,7 @@ gate_attempt() {
   infra="$(gate_infra "$gs" "$run" "${lines0:-0}")"
   if [ -n "$infra" ]; then why="infra"; say "gate failed (attempt $attempt), not for the change: $infra; log $run/gate-$attempt.log"; return; fi
   why="gate"; retry="$run/gate-$attempt.log"; say "gate failed (attempt $attempt); log $run/gate-$attempt.log"
+  [ "${BOX_OOM:-0}" != 1 ] || say "TP-NOTE: a process in the gate's box was also killed for memory: raise TP_BOX_MEMORY (now $BOX_MEMORY) if it happens again"
   [ -z "$mem" ] || mem_failed "$mem" "$(mem_checks "$retry")" "$work" "$base" "$tid" "$attempt" gate "$run" || true
 }
 

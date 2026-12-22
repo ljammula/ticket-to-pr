@@ -960,6 +960,11 @@ printf 'github.com/x/y: mkdir /tmp/go-build1/b505/: no space left on device\n' >
 has   "gate_infra: a full disk in the docker VM is not the change's" "$(gate_infra 1 "$gt" 3)" "disk is full"
 rm -f "$gt/gate.log"
 has   "gate_infra: a process the box killed for memory, whatever the exit code" "$(BOX_OOM=1 BOX_MEMORY=300m gate_infra 2 "$gt" 3)" "killed for memory (exit 2): raise TP_BOX_MEMORY (now 300m)"
+printf -- '--- FAIL: TestLevel (0.00s)\n' > "$gt/gate.log"
+check "gate_infra: a memory kill does not hide a test that ran and failed (swiftwren T-015)" "$(BOX_OOM=1 BOX_MEMORY=300m gate_infra 2 "$gt" 3)" ""
+printf 'make test passes on the base and fails with this change\n' > "$gt/gate.log"
+has   "gate_infra: a target that died of a memory kill is still not the change's" "$(BOX_OOM=1 BOX_MEMORY=300m gate_infra 2 "$gt" 3)" "killed for memory"
+rm -f "$gt/gate.log"
 # A listed host the dev's own upstream proxy refused is that proxy's refusal, not the lock's.
 printf '{"decision": "deny", "reason": "upstream refused", "host": "pkg.example.com", "upstream_status": "403", "t": 4}\n' >> "$gt/egress/log.jsonl"
 out="$(gate_infra 1 "$gt" 3)"
@@ -1672,6 +1677,20 @@ sw3="$TMP/sw3"; mkdir -p "$sw3"; echo 'Error: killed' > "$sw3/agent-1.log"
 check "spend: only a stopped session: said so, not as the CLI's" "$(spend_text "$sw3/cost.tsv")" "not reported (the session was stopped, at its time limit or killed, before the agent's CLI printed its figures)"
 printf '%s\n' "$CLAUDE_OUT" > "$sw3/agent-2.log"; ( . "$ROOT/local/agents/claude.sh"; spend_step "$sw3" agent-2 "" 0 )
 has   "spend: some reported: the rest named" "$(spend_text "$sw3/cost.tsv")" "(1 of 2 agent sessions reported; 1 stopped (time limit or killed) before its CLI reported)"
+# The agent is told of the repo's services: T-015's looked for docker and localhost, found neither, and
+# never ran the Postgres tests it broke.
+told() {   # told: the prompt T-3's agent gets
+  # shellcheck disable=SC2329  # called by work_ticket
+  ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }
+    agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" > "$TMP/told"; }
+    docker() { return 0; }; compose_up() { echo net; }; services_down() { :; }; box() { return 0; }
+    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket external "$sw" "$sw/backlog/T-3.md" 0 ) >/dev/null 2>&1
+  cat "$TMP/told"
+}
+case "$(told)" in *"services are running"*) fail "services: a repo without any is told of none" ;; *) ok "services: a repo without any is told of none" ;; esac
+mkdir -p "$sw/.ticket-to-pr"; printf 'services:\n  db:\n    image: postgres:16\n' > "$sw/.ticket-to-pr/compose.yml"
+git -C "$sw" add -A; git -C "$sw" commit -qm services
+has   "services: the agent is told they run, and by what name" "$(told)" "The repo's services are running"
 # need_docker: a DOCKER_HOST that does not answer is to check or unset, not "set DOCKER_HOST".
 out="$( (HOME="$TMP/nohome"; DOCKER_HOST=tcp://127.0.0.1:1; docker() { return 1; }; need_docker) 2>&1)"
 has   "need_docker: a DOCKER_HOST that does not answer: check it or unset it" "$out" "not reachable at DOCKER_HOST=tcp://127.0.0.1:1: check that address, or unset DOCKER_HOST"

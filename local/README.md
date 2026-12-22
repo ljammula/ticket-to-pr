@@ -255,7 +255,7 @@ box's own count, whatever the exit code) or hit a host the network lock refused 
 run stops there, names the cause, and spends no second attempt. A host your own `TP_UPSTREAM_PROXY` refused
 (the lock allowed it) is named apart, as your proxy's refusal: `allow-hosts` will not help there. A refused host does not excuse a failure the
 gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
-is the change's. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
+is the change's. Nor does a memory kill excuse a test that ran and failed. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
 `gate`, `infra`, `needs-human`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. It also records model spend where the agent's CLI reports it (`cost_usd`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_sessions` as "k of n" sessions reported, else `not reported`); `cost.tsv` holds one row per agent session (plan, build attempts) and the PR's details section has one "Model spend" line. A plan you reviewed was made in an earlier run: its sessions (and its revisions') are kept in the plan folder's `cost.tsv` and start the build's, marked `saved:`, so the ticket's figures cover its planning; each build session of that plan is added there too, so a build that ends `NOT DONE` and is run again still counts every attempt; the run's last line counts only the sessions it ran. A session with no figures says why: stopped at its time limit or killed before the CLI printed them (`ended`), a CLI that printed none (`no`), or an agent whose plug-in reads none, such as `external` (`none`: not recorded). It is bookkeeping only: there is no spend limit, and the box writes the figures, so treat them as the agent's own report. Ctrl-C, a closed terminal or `kill` stops a
 run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is removed from the
 box's home (nothing the box wrote is ever copied back to this Mac: if Codex refreshed its sign-in inside the
@@ -549,7 +549,7 @@ split or otherwise transformed copy passes, so it catches mistakes, not an agent
 ### Services
 
 `.ticket-to-pr/compose.yml` (from the default branch) may start what the tests need, such as a database, locked in
-like the boxes. Each service runs a published `image`: `build` is refused (this machine's Docker would run it
+like the boxes. The agent is told they run and are reached by service name. Each service runs a published `image`: `build` is refused (this machine's Docker would run it
 outside the lock), as is anything that reaches past a container: host namespaces, `privileged`, `cap_add`,
 `devices`, `device_cgroup_rules`, `cgroup_parent`, `security_opt`, `sysctls`, `extra_hosts`, `dns`, a `logging`
 driver, `container_name`, a `network_mode` other than `none`, a named or external volume or network (any volume
