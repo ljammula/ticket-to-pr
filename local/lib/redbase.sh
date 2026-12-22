@@ -119,7 +119,8 @@ node_test_cmd() {
 
 # red_on_base <work> <base> <tree> <run> <net> [docker args...]: prints one line:
 #   red            a changed test runs and fails on the base commit (what we want)
-#   red (new API)  the tests fail to build or import on base only for names the change adds
+#   red (new API)  the tests fail to build or import on base only for names the change adds, or Go
+#                  functions and methods whose signature it changes
 #   green          they pass on the base commit: they do not test the change
 #   none           the change touches no test file
 #   unknown (why)  no test command, no test ran (red_ran_nothing), or the run failed some other way (a
@@ -177,10 +178,11 @@ red_judge() {
 }
 red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
   local log="$1" junit="$2" work="$3" base="$4" tree="$5" names n failed="" added="" code
-  # Names the base lacks: Go's build errors, Python's import, attribute and name errors, JS's
+  # Names the base lacks, or has with another signature (Go): Go's build errors, Python's import, attribute and name errors, JS's
   # "X is not a function / not defined", missing ES exports and TypeScript's missing names, and
   # modules (Python's, and JS's by path: "Cannot find module './x'"; a package's is the box's setup).
   names="$( { grep -oE 'undefined: [A-Za-z_][A-Za-z0-9_.]*|has no field or method [A-Za-z_][A-Za-z0-9_]*' "$log" | sed -E 's/.* //; s/.*\.//'
+              grep -oE '(too many|not enough) arguments in call to [A-Za-z_][A-Za-z0-9_.]*|\((wrong type for|missing) method [A-Za-z_][A-Za-z0-9_]*|but [A-Za-z_][A-Za-z0-9_.]* returns [0-9]+ value' "$log" | sed -E 's/ returns .*//; s/.* //; s/.*\.//'
               grep -oE "(has no attribute|cannot import name|NameError: name) '[A-Za-z_][A-Za-z0-9_]*'" "$log" | sed -E "s/.* '//; s/'\$//"
               grep -oE "No module named '[A-Za-z_][A-Za-z0-9_.]*'" "$log" | sed -E "s/.* '//; s/'\$//; s/^/module:/"
               grep -oE '[A-Za-z0-9_$.]+\)? is not (a function|a constructor|defined)' "$log" | sed -E 's/\)? is not .*//; s/.*\.//'

@@ -562,7 +562,7 @@ After the gate passes, the change's test files run against the base commit. They
 passes without the change does not test it. The result is one of:
 
 - `red`: a changed test ran and failed (a Go test-level failure, a pytest failure in the JUnit report);
-- `red (new API)`: it fails to build or import only because of a name that the change's code adds (in JS also "is not a function", a missing export, or a relative module the change adds);
+- `red (new API)`: it fails to build or import only because of a name that the change's code adds, or a Go function or method whose signature it changes (in JS also "is not a function", a missing export, or a relative module the change adds);
 - `green`: it passes without the change. `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
   top; `block` fails the ticket instead; `off` skips the step, and the PR says so at the top;
 - `unknown (why)`: a build, import or environment error that is not the change's new name, no runner, or none of

@@ -702,6 +702,16 @@ check "red_judge: Go fails to build for a name the change does not add" \
   "$(judge './m_test.go:3:33: undefined: Nope\nFAIL\tex.com/m [build failed]\n')" "unknown (no test failed: a build or environment error)"
 check "red_judge: one name added, one not: not judged" \
   "$(judge './m_test.go:3:33: undefined: New\n./m_test.go:4:3: undefined: Nope\n')" "unknown (no test failed: a build or environment error)"
+# A signature the change alters: the tests call it as it is now, so they cannot build on base (approval-gate T-015).
+wrongtype='cannot use cs (variable of type *lost) as Store value in argument to env: *lost does not implement Store'
+for m in './m_test.go:3:67: too many arguments in call to s.New' './m_test.go:3:67: not enough arguments in call to New' \
+    "./m_test.go:3:21: $wrongtype (wrong type for method New)" "./m_test.go:3:21: $wrongtype (missing method New)" \
+    './m_test.go:3:9: assignment mismatch: 2 variables but s.New returns 1 value'; do
+  check "red_judge: Go, a signature the change alters: ${m#*: }" "$(judge "$m\n")" "red (new API)"
+  check "red_judge: Go, a signature it leaves alone: ${m#*: }" "$(judge "${m/New/Old}\n")" "unknown (no test failed: a build or environment error)"
+done
+check "red_judge: Go, one signature altered, one not: not judged" \
+  "$(judge './m_test.go:3:9: too many arguments in call to s.New\n./m_test.go:4:9: too many arguments in call to Old\n')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a nested module run from the root" \
   "$(judge 'main module (ex.com/root) does not contain package ex.com/root/sub/pkg\nFAIL\n')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a pytest assertion" \
