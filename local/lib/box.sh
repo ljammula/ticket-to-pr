@@ -10,7 +10,7 @@ AGENT_CACHE_MODE="${TP_AGENT_CACHE:-run}"   # a ticket's agent box (agent_cache)
 GATE_CACHE_MODE="${TP_GATE_CACHE:-run}"     # the gate's (gate_cache): never mounted in an agent's box
 AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
 GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
-BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; a repo may ask for more in .ticket-to-pr/memory
+BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; also a setting of .ticket-to-pr/config (config_apply)
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
 
 say() { printf '%s\n' "$*" >&2; }
@@ -42,10 +42,6 @@ need_docker() {
   die "docker is not reachable. Run: $(docker_hint 2>/dev/null || echo 'colima start ticket-to-pr (Mac) or start the docker service (Linux)') (see local/README.md, Set up)"
 }
 
-# repo_memory <dir>: the box memory a repo asks for in .ticket-to-pr/memory (e.g. 6g), unless
-# TP_BOX_MEMORY is set; then make sure the runner's VM has that plus 1 GB for the repo's services.
-# The VM only grows (colima restarts it, about a minute); shrink it by hand:
-#   colima stop ticket-to-pr && colima start ticket-to-pr --memory 4
 # repo_volume <dir> <prefix>: the repo's own volume name, <prefix>-<name>-<16 hex digits of git's hash
 # of its real path>, so no two repos share one (an agent would see the other's private modules).
 repo_volume() {
@@ -58,12 +54,32 @@ repo_cache() {
   BOX_CACHE="$(repo_volume "$1" "${2:-tp-cache}")"
 }
 
-repo_memory() {
+# box_memory_set: whether TP_BOX_MEMORY was set: by a flag, your shell or a settings file when
+# config_resolve ran, else by your shell.
+box_memory_set() {
+  if [ -n "${CFG_SRC_TP_BOX_MEMORY:-}" ]; then [ "$CFG_SRC_TP_BOX_MEMORY" != default ]; else [ -n "${TP_BOX_MEMORY:-}" ]; fi
+}
+# legacy_memory <dir>: the size in the repo's .ticket-to-pr/memory (whole GB, such as 6g), from before
+# TP_BOX_MEMORY was a setting of .ticket-to-pr/config; nothing when it has none or TP_BOX_MEMORY is set.
+# Fails, printing why, on a size it cannot take.
+legacy_memory() {
   local f="$1/.ticket-to-pr/memory" want
-  # TP_BOX_MEMORY is checked by mem_bytes below (sizes such as 512m too); the repo's file takes whole GB.
-  if [ -z "${TP_BOX_MEMORY:-}" ] && [ -f "$f" ]; then
-    want="$(tr -d ' \n' < "$f" | tr '[:upper:]' '[:lower:]')"
-    case "$want" in [1-9]g|[1-9][0-9]g) BOX_MEMORY="$want" ;; *) die "$f must hold a size in GB such as 6g, not '$want'" ;; esac
+  if box_memory_set || [ ! -f "$f" ]; then return 0; fi
+  want="$(tr -d ' \n' < "$f" | tr '[:upper:]' '[:lower:]')"
+  case "$want" in [1-9]g|[1-9][0-9]g) echo "$want" ;; *) echo "$f must hold a size in GB such as 6g, not '$want'"; return 1 ;; esac
+}
+
+# repo_memory <dir>: make sure the runner's VM has the box's memory (BOX_MEMORY: TP_BOX_MEMORY, from
+# your shell or a settings file) plus 1 GB for the repo's services. A repo's old .ticket-to-pr/memory
+# file (e.g. 6g) still counts when no layer sets TP_BOX_MEMORY (legacy_memory).
+# The VM only grows (colima restarts it, about a minute); shrink it by hand:
+#   colima stop ticket-to-pr && colima start ticket-to-pr --memory 4
+repo_memory() {
+  local want
+  want="$(legacy_memory "$1")" || die "$want"
+  if [ -n "$want" ]; then
+    BOX_MEMORY="$want"
+    say "TP-NOTE: box memory $want from .ticket-to-pr/memory: move it to .ticket-to-pr/config as TP_BOX_MEMORY=$want"
   fi
   local bytes need have
   bytes="$(mem_bytes "$BOX_MEMORY")" || die "TP_BOX_MEMORY must be a size such as 3g or 512m (k, m or g, or plain bytes), not '$BOX_MEMORY'"

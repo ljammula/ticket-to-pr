@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The planning phase: before code, an agent writes a plan with HumanLayer's rpi skill (vendored in
-# local/vendor/rpi). Every ticket gets one unless it says "plan: skip", and every plan waits in the
+# local/vendor/rpi). Every ticket gets one unless it says "plan: skip" (with no plan: line, TP_PLAN
+# decides, review by default), and every plan waits in the
 # repo's .ticket-to-pr/plans/<ticket id>/ (uncommitted, gitignored) for the person at this Mac:
 # run.sh --approve builds it. With --plan-pr it waits in a draft PR until someone adds the
 # plan-approved label. A ticket that says "plan: auto" is built straight away, unless its plan
@@ -25,12 +26,24 @@ PLAN_MARK='<!-- ticket-to-pr'   # starts the runner's own comments, so they are 
 
 plan_dir() { printf '.agents/artifacts/%s' "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"; }  # plan_dir <tid>
 
-# plan_mode <ticket>: review (the default: wait for a person), auto (wait only when the plan touches
-# a risky path) or skip (no plan). "false" and "no" mean skip; anything else, or no field, is review.
+# plan_mode <ticket>: review (wait for a person), auto (wait only when the plan touches a risky path)
+# or skip (no plan). The ticket's plan: line, else TP_PLAN for the ticket's size (config_value: your
+# shell, the repo's .ticket-to-pr/config, yours; review by default). "false" and "no" mean skip; any
+# other word is review.
 plan_mode() {
-  case "$(field plan "$1" | sed 's/[[:space:]]*#.*//' | tr '[:upper:]' '[:lower:]')" in
-    skip|false|no) echo skip ;; auto) echo auto ;; *) echo review ;;
-  esac
+  local v z; v="$(plan_field "$1")"
+  if [ -z "$v" ]; then
+    z="$(ticket_size "$1" 2>/dev/null)" || z=medium
+    v="$(config_value TP_PLAN "$z")"; v="$(printf '%s' "${v%%$'\t'*}" | tr '[:upper:]' '[:lower:]')"
+  fi
+  case "$v" in skip|false|no) echo skip ;; auto) echo auto ;; *) echo review ;; esac
+}
+# plan_field <ticket>: its plan: line's word, lower case, without a comment; empty when it has none.
+plan_field() { field plan "$1" | sed 's/[[:space:]]*#.*//' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'; }
+# plan_from <ticket> <size>: where plan_mode's answer came from, as config_size says a setting's source.
+plan_from() {
+  local v
+  if [ -n "$(plan_field "$1")" ]; then echo "from the ticket"; else v="$(config_value TP_PLAN "$2")"; echo "${v#*$'\t'}"; fi
 }
 
 # risky_files <patterns file>: the paths on stdin that match a pattern (one shell glob per line,

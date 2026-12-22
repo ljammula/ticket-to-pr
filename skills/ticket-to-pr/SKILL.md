@@ -59,7 +59,7 @@ Read the last lines of the output. Reply with one line per ticket, then what the
 
 ## Review a plan
 
-Every plan waits for the user unless the ticket says `plan: auto` or `plan: skip`. The plan is in
+Every plan waits for the user unless the ticket says `plan: auto` or `plan: skip`, or, for a ticket with no `plan:` line, the repo's `TP_PLAN` says so. The plan is in
 `.ticket-to-pr/plans/<id>/`: `summary.md`, a design discussion (`04-*`) and an outline (`05-*`). The
 user reviews it here, so bring it to them; don't just name the folder. In at most 25 lines:
 

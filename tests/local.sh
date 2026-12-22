@@ -2150,14 +2150,14 @@ git -C "$gv/repo" init -q && git -C "$gv/repo" add -A && git -C "$gv/repo" -c us
 # shellcheck disable=SC2031  # the fake go is on PATH for this subshell only
 out="$(cd "$gv/repo" && PATH="$gv/bin:$PATH" ./scripts/check.sh 2>&1)"; st=$?
 check "govulncheck out of memory: the gate goes on" "$st" 0
-has   "  and says why" "$out" "ADVISORY NOT RUN: govulncheck could not run (exit 137: out of memory, raise .ticket-to-pr/memory); the gate goes on"
+has   "  and says why" "$out" "ADVISORY NOT RUN: govulncheck could not run (exit 137: out of memory, raise TP_BOX_MEMORY in .ticket-to-pr/config); the gate goes on"
 printf '#!/bin/sh\ncase "$1 $2" in "env GOBIN") echo %s ;; "install golang.org/x/vuln/cmd/govulncheck@v1.11.0") exit 1 ;; esac\n' "$gv/bin" > "$gv/bin/go"
 # shellcheck disable=SC2031  # the fake go is on PATH for this subshell only
 out="$(cd "$gv/repo" && PATH="$gv/bin:$PATH" ./scripts/check.sh 2>&1)"; st=$?
 check "govulncheck that cannot be installed: the gate goes on" "$st" 0
 has   "  and says so" "$out" "ADVISORY NOT RUN: govulncheck could not run (exit 1); the gate goes on"
 check "stacks: the go and make gates treat govulncheck the same" \
-  "$(grep -c 'could not run (exit $vst$(\[ "$vst" != 137 \] || echo .: out of memory, raise .ticket-to-pr/memory.)); the gate goes on without it' "$ROOT/stacks/go/check.sh" "$ROOT/stacks/make/check.sh" | cut -d: -f2 | paste -sd, -)" "1,1"
+  "$(grep -c 'could not run (exit $vst$(\[ "$vst" != 137 \] || echo .: out of memory, raise TP_BOX_MEMORY in .ticket-to-pr/config.)); the gate goes on without it' "$ROOT/stacks/go/check.sh" "$ROOT/stacks/make/check.sh" | cut -d: -f2 | paste -sd, -)" "1,1"
 
 # --- settings files: flags, then the shell, then the repo's .ticket-to-pr/config, then yours, then defaults ---
 cf="$TMP/cf"; git init -q "$cf"; kit_files "$cf"; mkdir -p "$cf/.ticket-to-pr" "$XDG_CONFIG_HOME/ticket-to-pr"
@@ -2371,6 +2371,43 @@ has   "config_size: your shell's general key over the repo's size key" "$out" "=
 out="$(csz easy "" "TP_GATE_RETRIES=0")"
 has   "config_size: defaults for easy, yours for retries" "$out" "=on/0/0"
 has   "config_size: a value out of range fails" "$(csz medium "TP_REVIEW_FIX=7" "")" "err=TP_REVIEW_FIX takes 0 to 3 rounds, not '7'"
+has   "config_size: TP_PLAN takes review, auto or skip" "$(csz medium "TP_PLAN=maybe" "")" "err=TP_PLAN takes review, auto or skip, not 'maybe'"
+# TP_PLAN: a ticket with no plan: line follows it, by its size; a ticket's own line wins.
+cpm() {  # cpm <repo file> <ticket lines> [env...]: plan_mode and plan_from for that ticket
+  local rf="$1" tl="$2"; shift 2
+  ( unset TP_PLAN TP_PLAN_EASY TP_PLAN_MEDIUM TP_PLAN_HARD
+    printf '%s\n' "$rf" > "$cf/.ticket-to-pr/config"; : > "$XDG_CONFIG_HOME/ticket-to-pr/config"
+    { printf -- '---\nid: T-1\n'; [ -z "$tl" ] || printf '%s\n' "$tl"; printf -- '---\n'; } > "$TMP/cpm.md"
+    for e in "$@"; do export "${e?}"; done
+    config_resolve "$cf"; echo "$(plan_mode "$TMP/cpm.md") ($(plan_from "$TMP/cpm.md" "$(ticket_size "$TMP/cpm.md")"))" )
+}
+check "TP_PLAN: no setting, no line: review" "$(cpm "" "")" "review (default for medium)"
+check "TP_PLAN_EASY=skip: an easy ticket skips the plan" "$(cpm "TP_PLAN_EASY=skip" "size: easy")" "skip (from repo config: TP_PLAN_EASY)"
+check "  a medium one still waits for review" "$(cpm "TP_PLAN_EASY=skip" "")" "review (default for medium)"
+check "TP_PLAN=auto for every size; your shell's TP_PLAN_HARD over it" "$(cpm "TP_PLAN=auto" "size: hard" TP_PLAN_HARD=skip)" "skip (from your shell: TP_PLAN_HARD)"
+check "a ticket's own plan: line wins over TP_PLAN" "$(cpm "TP_PLAN=skip" "plan: review")" "review (from the ticket)"
+check "  any other word in the line is the ticket's review" "$(cpm "TP_PLAN=skip" "plan: maybe")" "review (from the ticket)"
+check "  and its auto, beside its size" "$(cpm "TP_PLAN_EASY=skip" "$(printf 'size: easy\nplan: auto')")" "auto (from the ticket)"
+check "the ticket template leaves the plan to TP_PLAN" "$( (printf 'TP_PLAN=auto\n' > "$cf/.ticket-to-pr/config"; config_resolve "$cf"; plan_mode "$ROOT/template/backlog/TEMPLATE.md") )" auto
+# TP_BOX_MEMORY: a setting of the files too; a repo's old .ticket-to-pr/memory counts only when no layer sets it.
+cbm() {  # cbm <repo file> [env...]: BOX_MEMORY after config_resolve, then legacy_memory's answer
+  local rf="$1"; shift
+  ( unset TP_BOX_MEMORY; printf '%s\n' "$rf" > "$cf/.ticket-to-pr/config"; : > "$XDG_CONFIG_HOME/ticket-to-pr/config"
+    for e in "$@"; do export "${e?}"; done
+    config_resolve "$cf"; echo "$BOX_MEMORY ($CFG_SRC_TP_BOX_MEMORY) legacy=$(legacy_memory "$cf")" )
+}
+echo 8g > "$cf/.ticket-to-pr/memory"
+check "TP_BOX_MEMORY from the repo's file; the old memory file is not read" "$(cbm "TP_BOX_MEMORY=6g")" "6g (repo config) legacy="
+check "  your shell over it" "$(cbm "TP_BOX_MEMORY=6g" TP_BOX_MEMORY=4g)" "4g (your shell) legacy="
+check "  no layer sets it: the old file still counts" "$(cbm "")" "3g (default) legacy=8g"
+rm -f "$cf/.ticket-to-pr/memory"
+check "  no old file: nothing" "$(cbm "")" "3g (default) legacy="
+# Every setting the template shows, its # taken off, is a line the files take.
+bad=""; n=0
+while IFS= read -r l; do
+  n=$((n + 1)); ( config_line template "$n" "${l#\# }" >/dev/null ) 2>/dev/null || bad="$bad ${l#\# }"
+done < <(grep -E '^# TP_[A-Z_]+=' "$ROOT/template/.ticket-to-pr/config")
+check "template config: each commented setting is one the files take" "${bad:-none} ($n lines)" "none ($(grep -cE '^# TP_[A-Z_]+=' "$ROOT/template/.ticket-to-pr/config") lines)"
 rm -f "$cf/.ticket-to-pr/config" "$XDG_CONFIG_HOME/ticket-to-pr/config"
 # The re-check: an earlier finding the re-check does not close stays, as still open, and blocks.
 REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":false,"note":"still there"}]}'; sz_ticket ""
