@@ -662,6 +662,26 @@ out="$( GATE_TIMEOUT=60
 check "red_on_base: a link left as the JUnit report is not copied" "$([ -e "$lr/run/redbase-junit.xml" ] && echo copied || echo no)" no
 has "red_on_base: and says so" "$out" "left a link as its JUnit report"
 
+# --- red_on_base: a run that passes says "green" only when a test ran ----------------------------
+passed() {  # passed <log line> [<junit>]: red_on_base's word for a run on base that exits 0 with them
+  ( GATE_TIMEOUT=60; P_LOG="$1" P_JUNIT="${2:-}"
+    box() { printf '%s\n' "$P_LOG"; [ -z "$P_JUNIT" ] || { mkdir -p "$2/.tp-red"; printf '%s' "$P_JUNIT" > "$2/.tp-red/junit.xml"; }; }
+    red_on_base "$r" "$rb" "$rt" "$lr/run" none )
+}
+nothing="unknown (none of the changed tests ran there: each was skipped, or left out by a build tag)"
+check "red_on_base: Go tests behind a build tag did not run (todo-kafka T-012)" \
+  "$(passed '{"Action":"output","Package":"m/a","Output":"testing: warning: no tests to run\n"}
+{"Action":"pass","Package":"m/a","Elapsed":0.003}')" "$nothing"
+check "red_on_base: a Go test that only skipped did not run" \
+  "$(passed '{"Action":"skip","Package":"m/a","Test":"TestDB","Elapsed":0}
+{"Action":"pass","Package":"m/a","Elapsed":0.003}')" "$nothing"
+check "red_on_base: a Go test that passed is green" "$(passed '{"Action":"pass","Package":"m/a","Test":"TestB","Elapsed":0}')" green
+check "red_on_base: pytest skipped every test" \
+  "$(passed '2 skipped' '<testsuite><testcase name="a"><skipped message="no db"/></testcase><testcase name="b"><skipped message="no db"/></testcase></testsuite>')" "$nothing"
+check "red_on_base: pytest ran one of two" \
+  "$(passed '1 passed, 1 skipped' '<testsuite><testcase name="a"/><testcase name="b"><skipped message="no db"/></testcase></testsuite>')" green
+check "red_on_base: a runner with no report of its tests stays green" "$(passed 'Tests:       2 passed, 2 total')" green
+
 # --- red_judge: what a failed run on base means (logs as the box writes them) -----------------
 j="$TMP/judge"; git init -q "$j"
 printf 'package m\nfunc Old() int { return 1 }\n' > "$j/m.go"; printf 'x = 1\n' > "$j/p.py"
