@@ -885,6 +885,21 @@ echo '* filter=tpdemo' > "$ft/.gitattribute$LS"
 check "attrs_changed: a tracked .gitattribute(long s) changed is listed" "$(attrs_changed "$ft" "$ftb")" ".gitattribute$LS"
 check "revise_attrs: lists the tracked .gitattribute(long s)" "$(revise_attrs "$ft" "$ftb" | cut -f2)" ".gitattribute$LS"
 check "revise_attrs: names with (long s) that are not it stay out" "$(git -C "$fs" ls-tree -r -z "$fsb" >/dev/null; revise_attrs "$fs" "$fsb")" ""
+# A name that ends in a cut-off character (x and byte C5) must not swallow the NUL after it where bash reads it as UTF-8.
+U8="$(locale -a 2>/dev/null | grep -ixE 'C\.utf-?8' | head -1)"
+CUT="x$(printf '\305')"
+if [ -z "$U8" ]; then ok "attrs_changed: cut-off names, skipped: no UTF-8 locale here"
+elif ! mkdir "$TMP/cut-probe-$CUT" 2>/dev/null; then ok "attrs_changed: cut-off names, skipped: this disk refuses such names (a Mac's)"
+else
+  fc="$TMP/fc"; git init -q "$fc"; echo a > "$fc/a"; git -C "$fc" add -A; git -C "$fc" commit -qm a; fcb="$(git -C "$fc" rev-parse HEAD)"
+  mkdir "$fc/$CUT"; echo '* filter=tpdemo' > "$fc/$CUT/.gitattributes"; echo '* filter=tpdemo' > "$fc/$CUT.txt"
+  mkdir "$fc/zz"; echo '* filter=tpdemo' > "$fc/zz/.gitattributes"
+  check "attrs_changed: a folder named x and byte C5 hides no later .gitattributes (UTF-8 locale)" "$(LC_ALL=$U8 attrs_changed "$fc" "$fcb" | LC_ALL=C sort | paste -sd, -)" "x$(printf '\305')/.gitattributes,zz/.gitattributes"
+fi
+# revise_attrs on a tree that holds such a name, made from objects (any disk).
+fcr="$TMP/fcr"; git init -q "$fcr"; fcblob="$(echo '* -diff' | git -C "$fcr" hash-object -w --stdin)"
+printf '100644 blob %s\t%s\n100644 blob %s\t.gitattributes\n' "$fcblob" "x$(printf '\305')" "$fcblob" | git -C "$fcr" mktree > "$TMP/fcr.tree"
+check "revise_attrs: a name ending in byte C5 hides no .gitattributes (UTF-8 locale)" "$(LC_ALL="${U8:-C}" revise_attrs "$fcr" "$(cat "$TMP/fcr.tree")" | cut -f2)" ".gitattributes"
 check "repo_shaped: HEAD with object(long s) is one, with obje((long s))ts that is not objects is not" "$(printf 'a/HEAD\na/object%s\nb/HEAD\nb/obje%sts\n' "$LS" "$LS" | repo_shaped | paste -sd, -)" "a"
 check "repo_shaped: re(long s)s and Head hold a repository ((long s) is s)" "$(printf 'a/HEAD\na/ref%s\nb/head\n' "$LS" | repo_shaped | paste -sd, -)" "a"
 check "repo_shaped: names that fold to no guarded one are not" "$(printf 'a/HEAD\na/rex%s\n' "$LS" | repo_shaped)" ""

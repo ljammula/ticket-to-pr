@@ -544,7 +544,7 @@ insert_files() {
 # running git there, and git's own test (HEAD, then refs and objects here or under commondir) needs
 # no more than these names.
 repo_shaped() {
-  fold_pairs | awk 'NR % 2 { fo = $0; next } { n = split($0, c, "/"); split(fo, f, "/"); d = c[1]
+  fold_pairs | LC_ALL=C awk 'NR % 2 { fo = $0; next } { n = split($0, c, "/"); split(fo, f, "/"); d = c[1]
          for (i = 2; i <= n; i++) { k = f[i]; dirs[d] = 1; if (k ~ /^(head|refs|objects|commondir|gitdir)$/) has[d, k] = 1; d = d "/" c[i] } }
        END { for (d in dirs) if (has[d, "head"] && (has[d, "refs"] || has[d, "objects"] || has[d, "commondir"] || has[d, "gitdir"])) print d }' | LC_ALL=C sort
 }
@@ -552,7 +552,7 @@ repo_shaped() {
 # repo_names <dir> [path]: the paths below <dir> (or below <dir>/<path>), relative to <dir>, that
 # repo_shaped looks at.
 repo_names() {
-  fold_find "$1" "${2:-.}" -iname head -o -iname refs -o -iname objects -o -iname commondir -o -iname gitdir | tr '\0' '\n' | sed 's|^\./||'
+  fold_find "$1" "${2:-.}" -iname head -o -iname refs -o -iname objects -o -iname commondir -o -iname gitdir | LC_ALL=C tr '\0' '\n' | LC_ALL=C sed 's|^\./||'
 }
 
 # secret_in <file>...: "<file>\t<source>" for the first file that holds one of SECRETS, else fails
@@ -621,9 +621,9 @@ attrs_changed() {
   # A folder find cannot read could still hide one that git opens by name.
   fold_find "$1" . -iname .gitattributes > "$found" 2>/dev/null || echo "(a folder the runner cannot read)"
   all="$(gitn -C "$1" ls-tree -r --name-only "$2")"
-  want="$(gitn -C "$1" ls-tree -r -z "$2" | tr '\0' '\n' | fold_pairs | awk -F'\t' 'NR % 2 { n = $0; sub(/^[^\t]*\t/, "", n); sub(/.*\//, "", n); next }
+  want="$(gitn -C "$1" ls-tree -r -z "$2" | LC_ALL=C tr '\0' '\n' | fold_pairs | LC_ALL=C awk -F'\t' 'NR % 2 { n = $0; sub(/^[^\t]*\t/, "", n); sub(/.*\//, "", n); next }
     n == ".gitattributes" { split($1, a, " "); p = $0; sub(/^[^\t]*\t/, "", p); print a[3] " " p }')"
-  while IFS= read -r -d '' f; do
+  while IFS= LC_ALL=C read -r -d '' f; do
     is_attrs_name "${f##*/}" || continue
     f="${f#./}"; d="$(dirname "$f")"; skip=0
     # A control character in a name would split the lists here: shown with ?, and changed.

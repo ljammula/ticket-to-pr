@@ -232,7 +232,7 @@ plain_tree() {
 plan_md_only() {
   local gone folded f
   # agents.md also by its folded name (agent(long s).md): a Mac's disk reads that as the file.
-  folded="$(cd "$1" && LC_ALL=C find . -mindepth 1 -type f -iname "*$(printf '\305\277')*.md" -print0 | while IFS= read -r -d '' f; do
+  folded="$(cd "$1" && LC_ALL=C find . -mindepth 1 -type f -iname "*$(printf '\305\277')*.md" -print0 | while IFS= LC_ALL=C read -r -d '' f; do
     [ "$(printf '%s\n' "${f##*/}" | fold_name)" = agents.md ] && rm -f "$f" && printf '%s\n' "$f"; done | cut -c3- | term_text)"
   gone="$(cd "$1" && find . -mindepth 1 \( -name '.*' -o ! -type d \( ! -iname '*.md' -o -iname claude.md \
     -o -iname agents.md -o -iname agent.md -o -iname gemini.md -o -iname '*.local.md' -o -iname '*.override.md' \) \) -prune -print -exec rm -rf {} + | cut -c3- | term_text)"
