@@ -13,7 +13,8 @@
 # the gate, red on base and the review judge the change against it, and nothing from the default branch is
 # the agent's. A conflict marker left in a file that conflicted refuses the change (revise_markers). With
 # no new comment, a conflict alone still runs the agent. The merge commit is made at publish (MERGE_HEAD).
-# A PR that still conflicts when a run ends (pr_conflicts) is said so: last line, PR body, status.
+# A file git makes up for a clash (f~refs_tp_pr) is dropped at bring-in and again before the guard ($run/made-up). A
+# resolution equal to the default's own tree ends ANSWERED, nothing left to add. A PR that still conflicts when a run ends (pr_conflicts) is said so: last line, PR body, status.
 # Sourced by run.sh, never run.
 
 REVISE=0   # 1: --revise
@@ -82,12 +83,65 @@ revise_attrs() { git -C "$1" ls-tree -r -z "$2" | tr '\0' '\n' | grep -iE '(^|[/
 # revise_git <args>: git with none of the host's config (no merge driver of it runs): for merge-tree only.
 revise_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
 
-# revise_side <work> <base> <side> <file>: what a side did to <file> since <base>: deleted, added, changed or kept.
+# revise_kind <work> <rev> <file>: what <file> is at <rev>: file, link or folder; nothing when it is not there.
+revise_kind() {
+  case "$(git -C "$1" ls-tree "$2" -- "$3" 2>/dev/null | cut -c1-6)" in
+    120000) echo link ;; 040000) echo folder ;; 16*) echo submodule ;; ?*) echo file ;; esac
+}
+
+# revise_moved <work> <base> <side> <file>: where <side> moved <file> to since <base>; nothing when it did not.
+revise_moved() {
+  git -C "$1" diff --name-status -z -M "$2" "$3" 2>/dev/null | tr '\0' '\n' | awk -v f="$4" '
+    need == 0 { st = $0; need = (st ~ /^[RC]/) ? 2 : 1; k = 0; next }
+    { k++; if (k == 1) from = $0; else to = $0
+      if (k == need) { if (st ~ /^R/ && from == f) { print to; exit } need = 0 } }'
+}
+
+# revise_side <work> <base> <side> <file>: what a side did to <file> since <base>, as the end of a sentence:
+# kept it, never had it, deleted it, renamed it to X, added a file (link, folder), changed it.
 revise_side() {
-  local b s
+  local b s to
   b="$(git -C "$1" rev-parse -q --verify "$2:$4" 2>/dev/null)" || b=""
   s="$(git -C "$1" rev-parse -q --verify "$3:$4" 2>/dev/null)" || s=""
-  if [ "$b" = "$s" ]; then echo kept; elif [ -z "$s" ]; then echo deleted; elif [ -z "$b" ]; then echo added; else echo changed; fi
+  if [ -z "$b" ] && [ -z "$s" ]; then echo "never had it"   # a new name of the other side's rename
+  elif [ "$b" = "$s" ]; then echo "kept it"
+  elif [ -z "$s" ]; then
+    to="$(revise_moved "$1" "$2" "$3" "$4")"
+    if [ -n "$to" ]; then echo "renamed it to $(code_span "$to")"; else echo "deleted it"; fi
+  elif [ -z "$b" ]; then echo "added a $(revise_kind "$1" "$3" "$4")"
+  else echo "changed it"; fi
+}
+
+# revise_names <work> <rev>...: the files of each <rev>, one a line, sorted.
+revise_names() {
+  local r
+  for r in "${@:2}"; do git -C "$1" ls-tree -r -z --name-only "$r" | tr '\0' '\n'; done | LC_ALL=C sort -u
+}
+
+# revise_made_up <work> <tree> <head> <tip>: the files of the merged <tree> that neither side has: git's own
+# (f~refs_tp_pr, or f~<the tip's full id>, each with an optional _<number>). Any other name is a side's, a renamed
+# folder's new files included, so it stays.
+revise_made_up() {
+  local id; id="$(git -C "$1" rev-parse "$4^{commit}")"
+  LC_ALL=C comm -23 <(revise_names "$1" "$2") <(revise_names "$1" "$3" "$4") | grep -E -- "~(refs_tp_pr|$id)(_[0-9]+)?\$" || true
+}
+
+# revise_drop <work> <names>: those files (one a line) out of the work tree and the index.
+revise_drop() {
+  local f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    box_rm "$1" "$f" || true; git -C "$1" rm -rq --cached --ignore-unmatch -- "$f" 2>/dev/null || true
+  done < "$2"
+}
+
+# revise_conflicts <conflicts> <made-up>: the conflicting files, a made-up one (f~refs_tp_pr) named as the file it came
+# from (f), each once.
+revise_conflicts() {
+  local f
+  while IFS= read -r f; do
+    if grep -qxF -- "$f" "$2"; then printf '%s\n' "${f%\~*}"; else printf '%s\n' "$f"; fi
+  done < "$1" | awk '!seen[$0]++'
 }
 
 # revise_unmarked <work> <head> <tip> <tree> <files>: the conflicting files (one a line) that hold no marker in
@@ -98,7 +152,7 @@ revise_unmarked() {
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     ! git -C "$1" show "$4:$f" 2>/dev/null | LC_ALL=C has_line "$REVISE_MARKER" || continue
-    printf '%s: the PR %s it, the default branch %s it\n' "$f" "$(revise_side "$1" "$mb" "$2" "$f")" "$(revise_side "$1" "$mb" "$3" "$f")"
+    printf '%s: the PR %s, the default branch %s\n' "$f" "$(revise_side "$1" "$mb" "$2" "$f")" "$(revise_side "$1" "$mb" "$3" "$f")"
   done < "$5"
 }
 
@@ -110,10 +164,13 @@ revise_bring_in() {
   out="$(revise_merge "$work" refs/tp/pr "$tip")" || rc=$?
   [ "$rc" -le 1 ] || return 1
   git -C "$work" read-tree -u --reset "$(printf '%s\n' "$out" | head -1)" || return 1
-  printf '%s\n' "$out" | tail -n +2 > "$run/conflicts"
+  # A file git made up for a clash is dropped, and its conflict named by the file it came from.
+  revise_made_up "$work" "$(printf '%s\n' "$out" | head -1)" refs/tp/pr "$tip" > "$run/made-up"
+  revise_drop "$work" "$run/made-up"
+  printf '%s\n' "$out" | tail -n +2 > "$run/conflicts.raw"; revise_conflicts "$run/conflicts.raw" "$run/made-up" > "$run/conflicts"
   revise_unmarked "$work" refs/tp/pr "$tip" "$(printf '%s\n' "$out" | head -1)" "$run/conflicts" > "$run/unmarked"
   # The files that hold markers: the rest of the conflicts.
-  sed 's/: the PR [a-z]* it, the default branch [a-z]* it$//' "$run/unmarked" > "$run/unmarked.names"; grep -vxF -f "$run/unmarked.names" "$run/conflicts" > "$run/marked" || true
+  sed 's/: the PR .*, the default branch .*$//' "$run/unmarked" > "$run/unmarked.names"; grep -vxF -f "$run/unmarked.names" "$run/conflicts" > "$run/marked" || true
   base="$tip"; merge_tip="$tip"
   say "$default has moved: merged into the PR$([ -s "$run/conflicts" ] && echo ", with conflicts in $(paste -sd' ' "$run/conflicts" | term_text)")"
 }
@@ -183,6 +240,11 @@ revise_prompt_part() {
 # revise_answer: a revision whose comments needed no change of code: the agent's answer on the PR ends it.
 revise_answer() {
   revise_reply || return 1
+  # The default branch is in, and the PR's tree is its tree: the PR adds nothing to it.
+  if [ -n "${merge_tip:-}" ]; then
+    ticket_end answered "$tid after ${mins} min: the PR has nothing left to add to $default; a person can close $purl"
+    return
+  fi
   ticket_end answered "$tid after ${mins} min: the comments needed no change of code; the agent's answer is on $purl"
 }
 
@@ -190,7 +252,8 @@ revise_answer() {
 revise_reply() {
   local l
   { echo "<!-- ticket-to-pr seen=$seen -->"
-    if [ "$why" = no-change ]; then echo "Read the comments; the code did not change."
+    if [ "$why" = no-change ] && [ -n "${merge_tip:-}" ]; then echo "Read the comments. The PR has nothing left to add to $default: what it changed is already there, or was resolved to $default's version. A person can close it."
+    elif [ "$why" = no-change ]; then echo "Read the comments; the code did not change."
     elif [ -e "$run/no-comment" ]; then echo "No new comment; brought $default into the PR. The guard and the gate passed on the whole change."
     else echo "Revised from the comments since the last version. The guard and the gate passed on the whole change."; fi
     # GitHub takes 65,536 characters; a reply it refuses would leave the comments unread.

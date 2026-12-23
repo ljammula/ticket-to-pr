@@ -286,6 +286,6 @@ box_path_ok() {
 # box_rm <home> <path under it>: remove it, never through a link above it (rm does not follow the
 # last part itself, so a link there is removed, not its target). Warns and leaves it otherwise.
 box_rm() {
-  if box_path_ok "$1" "$(dirname "$2")"; then rm -rf "${1:?}/$2"
+  if box_path_ok "$1" "$(dirname -- "$2")"; then rm -rf "${1:?}/$2"
   else say "warning: the box left a link in the path $2 of $1: left as it is, nothing followed"; return 1; fi
 }

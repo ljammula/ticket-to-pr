@@ -300,7 +300,7 @@ check "ca_dir: an existing folder is the person's choice, left as is" "$(find "$
 unset -f security
 check "ca_id: no certificates" "$(ca_id "$TMP/ca3")" none
 check "ca_id: a missing folder" "$(ca_id "$TMP/nope")" none
-id1="$(ca_id "$TMP/ca1")"; echo extra > "$TMP/ca1/other.txt"
+id1="$(ca_id "$TMP/ca1")"; echo extra > "$TMP/ca1/other.cfg"
 check "ca_id: only .crt files count" "$(ca_id "$TMP/ca1")" "$id1"
 echo "$FAKE_PEM" > "$TMP/ca1/b.crt"
 case "$(ca_id "$TMP/ca1")" in none|"$id1") fail "ca_id: changes when a certificate is added" ;; *) ok "ca_id: changes when a certificate is added" ;; esac
@@ -2820,7 +2820,7 @@ has   "revise does not go with --no-pr" "$(cd "$vr" && "$ROOT/local/run.sh" --re
 rv_fixture() {
   rm -rf "$TMP/rm-origin.git" "$TMP/rm" "$TMP/rm-mover"; vo="$TMP/rm-origin.git"; vr="$TMP/rm"; vm="$TMP/rm-mover"
   git init -q --bare "$vo"; git clone -q "$vo" "$vr" 2>/dev/null; kit_files "$vr"
-  printf 'id: T-5\ntitle: five\nstatus: ready\nplan: skip\n' > "$vr/backlog/T-5.md"; printf 'X = 0\n' > "$vr/x.py"
+  printf 'id: T-5\ntitle: five\nstatus: ready\nplan: skip\n' > "$vr/backlog/T-5.md"; printf 'X = 0\n' > "$vr/x.py"; printf 'R = 1\n' > "$vr/r.cfg"
   [ "$1" != 1 ] || printf '* merge=evil\n*.txt filter=evil\n' > "$vr/.gitattributes"
   git -C "$vr" add -A; git -C "$vr" commit -qm base; git -C "$vr" push -q origin main
   git -C "$vr" checkout -qb "$vb"; echo 'X = 1' > "$vr/x.py"; echo 'W = 1' > "$vr/w.py"
@@ -2885,6 +2885,77 @@ RV_DO='echo "X = 1" > x.py; echo ok > .ticket-summary.md'
 out="$(revise_run)"
 has   "revise, a file main deleted and the PR changed: the prompt says how" "$(cat "$TMP/revise-prompt")" "x.py: the PR changed it, the default branch deleted it"
 has   "  and the PR's reply says so" "$(cat "$TMP/revise-reply")" "- \` x.py \`: the PR changed it, the default branch deleted it"
+
+# Git's own files: a link against a folder, a rename against a rename. The file git made up (ln~refs_tp_pr) is never
+# pushed, also when the agent leaves it or makes it; a file whose own name holds a ~ stays; the reply says what each side did.
+rv_clash() {
+  rv_fixture 0; git -C "$vr" checkout -q "$vb"; ln -s x.py "$vr/ln"; echo kept > "$vr/a~b"; git -C "$vr" mv r.cfg r1.cfg; git -C "$vr" add -A
+  git -C "$vr" commit -qm 'pr: link, a~b, rename'; git -C "$vr" push -q origin "$vb"; git -C "$vr" checkout -q main
+  git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main; mkdir "$vm/ln"; echo z > "$vm/ln/z"; git -C "$vm" mv r.cfg r2.cfg
+  git -C "$vm" add -A; git -C "$vm" commit -qm 'main: folder, rename'; git -C "$vm" push -q origin main
+}
+rv_clash
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+has   "revise, a link against a folder: the prompt says what each side did" "$(cat "$TMP/revise-prompt")" "ln: the PR added a link, the default branch added a folder"
+has   "  a rename against a rename: where each went" "$(cat "$TMP/revise-prompt")" "r.cfg: the PR renamed it to \` r1.cfg \`, the default branch renamed it to \` r2.cfg \`"
+has   "  the reply says so" "$(cat "$TMP/revise-reply")" "- \` ln \`: the PR added a link, the default branch added a folder"
+check "  no file git made up is pushed, a file with a ~ in its name is" "$(git -C "$vo" ls-tree -r --name-only "$(vhead)" | grep -c 'refs_tp_pr' || true),$(git -C "$vo" show "$(vhead):a~b")" "0,kept"
+rv_clash
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md; echo made > "ln~refs_tp_pr"'; out="$(revise_run)"
+check "  the agent making it does not get it pushed" "$(git -C "$vo" ls-tree -r --name-only "$(vhead)" | grep -c 'refs_tp_pr' || true)" "0"
+has   "  and the run is done" "$out" "min: https://github.com/o/r/pull/7"
+
+# A folder renamed on one side and a file added to it on the other: git puts the file in the new folder. It is a side's, not made up.
+rv_dirrename() { # <who renames: pr|main>
+  rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+  mkdir "$vr/a" "$vm/a"; echo 1 > "$vr/a/old.txt"; cp "$vr/a/old.txt" "$vm/a/old.txt"
+  git -C "$vr" checkout -q main; mkdir -p "$vr/a"; echo 1 > "$vr/a/old.txt"; git -C "$vr" add -A; git -C "$vr" commit -qm 'a/'; git -C "$vr" push -q origin main
+  git -C "$vm" fetch -q origin; git -C "$vm" reset -q --hard origin/main; git -C "$vr" checkout -q "$vb"; git -C "$vr" merge -q main -m m 2>/dev/null
+  if [ "$1" = pr ]; then git -C "$vr" mv a b; git -C "$vr" commit -qm 'pr: a to b'; echo new > "$vm/a/new.txt"; git -C "$vm" add -A; git -C "$vm" commit -qm 'main: a/new'
+  else echo pr > "$vr/a/pr.txt"; echo 'def test_pr(): pass' > "$vr/a/test_pr.py"; git -C "$vr" add -A; git -C "$vr" commit -qm 'pr: files in a'; git -C "$vm" mv a b; git -C "$vm" commit -qm 'main: a to b'; fi
+  git -C "$vr" push -q origin "$vb"; git -C "$vm" push -q origin main
+}
+rv_dirrename pr
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+check "revise, the PR renamed a folder, main added a file to it: the file is kept at the new name" "$(git -C "$vo" show "$(vhead):b/new.txt" 2>&1)" "new"
+rv_dirrename main
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+check "  main renamed it, the PR added files: they are kept" "$(git -C "$vo" ls-tree -r --name-only "$(vhead)" | grep -c '^b/\(pr.txt\|test_pr.py\)$')" "2"
+
+# A non-ASCII name both sides renamed reads as a rename, not a deletion; the side that never had the new name never had it.
+rv_fixture 0; git -C "$vr" checkout -q "$vb"; echo u > "$vr/é.cfg"; git -C "$vr" add -A; git -C "$vr" commit -qm u; git -C "$vr" push -q origin "$vb"
+git -C "$vr" checkout -q "$vb"; git -C "$vr" mv é.cfg é1.cfg; git -C "$vr" commit -qm r
+check "revise_moved: a non-ASCII name" "$(revise_moved "$vr" "$vb~1" "$vb" é.cfg)" "é1.cfg"
+check "revise_side: a name the side never had" "$(revise_side "$vr" "$vb~1" "$vb" none.cfg)" "never had it"
+
+# revise_drop goes through box_rm: a link the box planted in a folder on the way is not followed.
+mkdir -p "$TMP/rd/w" "$TMP/rd/out"; echo keep > "$TMP/rd/out/f"; ln -s "$TMP/rd/out" "$TMP/rd/w/d"; echo gone > "$TMP/rd/w/g"; printf 'd/f\ng\n' > "$TMP/rd/list"
+git init -q "$TMP/rd/w"; out="$(revise_drop "$TMP/rd/w" "$TMP/rd/list" 2>&1)"
+check "revise_drop: nothing through a link, the plain file is removed" "$(cat "$TMP/rd/out/f"),$([ -e "$TMP/rd/w/g" ] && echo there || echo gone)" "keep,gone"
+has   "  and says so" "$out" "left a link"
+# A name that starts with a dash is a name, not an option to dirname.
+mkdir -p "$TMP/rd/w/-d"; echo x > "$TMP/rd/w/-d/f"; box_rm "$TMP/rd/w" "-d/f"
+check "box_rm: a name that starts with a dash is removed" "$([ -e "$TMP/rd/w/-d/f" ] && echo there || echo gone)" "gone"
+
+# The agent resolves the conflict to the default branch's own version: the PR has nothing left to add.
+rv_fixture 0; rv_main x.py 'X = 9'; v0="$(vhead)"
+RV_DO='echo "X = 9" > x.py; rm w.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+has   "revise, resolved to main's version: the last line says nothing is left" "$(printf '%s\n' "$out" | grep ANSWERED)" "the PR has nothing left to add to main; a person can close https://github.com/o/r/pull/7"
+has   "  and the reply" "$(cat "$TMP/revise-reply")" "nothing left to add to main"
+check "  nothing is pushed" "$(vhead)" "$v0"
+
+# A folder git takes for a bare repository (a test fixture of main's, HEAD and refs): not the box's. One the agent adds or changes is.
+rv_fix_main() { git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main; mkdir -p "$vm/fx/refs"; echo h > "$vm/fx/HEAD"; echo r > "$vm/fx/refs/x"; git -C "$vm" add -A; git -C "$vm" commit -qm 'main: fixture'; git -C "$vm" push -q origin main; }
+rv_fixture 0; rv_fix_main
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+has   "revise, main added a fixture folder with HEAD and refs: done" "$out" "min: https://github.com/o/r/pull/7"
+rv_fixture 0; rv_fix_main; v0="$(vhead)"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md; echo changed > fx/HEAD'; out="$(revise_run)"
+has   "  a fixture the agent changed stops the run" "$out" "NOT DONE"
+check "  and nothing is pushed" "$(vhead)" "$v0"
+rv_fixture 0; rv_fix_main
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md; mkdir -p fy/refs; echo h > fy/HEAD; echo r > fy/refs/x'; out="$(revise_run)"
+has   "  a folder the agent added stops it" "$out" "NOT DONE"
 
 # Main moves while the agent works, into a conflict: the run says so.
 rv_fixture 0; RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md; rv_main x.py "X = 5"'
