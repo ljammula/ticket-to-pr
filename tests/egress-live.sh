@@ -77,7 +77,7 @@ run="$(mktemp -d "$tpt/test.XXXXXX")"; stamp="t$$"; proj="tp-live-$$"
 AGENT_HOSTS=(api.anthropic.com)
 # A throwaway listener on every address of this machine: what the box must not reach past the proxy.
 hport=18090; python3 -m http.server "$hport" --bind 0.0.0.0 --directory "$run" >/dev/null 2>&1 & hsrv=$!
-trap 'kill "$hsrv" 2>/dev/null; egress_down "$run" "$stamp" "$proj"; services_down "$run/compose.yml" "$proj"; rm -rf "$run"' EXIT
+trap 'set -- $?; kill "$hsrv" 2>/dev/null; egress_down "$run" "$stamp" "$proj"; services_down "$run/compose.yml" "$proj"; rm -rf "$run"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT
 sleep 1   # listening before the service below tries it
 mkdir -p "$run/repo/.ticket-to-pr"
 # Services from a repo's compose file, as run.sh starts them (compose_up): checked first, and a
@@ -235,4 +235,5 @@ egress_summary "$run" | sed 's/^/     /'
 [ -z "$nas" ] || printf 'not applicable on this machine (not counted):%s\n' "$nas"
 # Failures first, so "0 failed" at the start of the line is the whole verdict ("10 failed" is not).
 echo "$fails failed, $oks ok"
+TP_END=1
 [ "$fails" -eq 0 ]

@@ -11,7 +11,7 @@ set -uo pipefail
 unset TP_CHECK_QUIET TICKET_AUTHOR_CHECK LINT_BASE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$TMP"' EXIT   # pwd -P: macOS /var is /private/var to node and git
+TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT   # pwd -P: macOS /var is /private/var to node and git
 # The gates call python inside their venv; the functions tested alone here run outside it. A Mac has python3
 # only, and a link to it named python fails (its launcher goes by the name): a script, not a link.
 if ! python -c '' >/dev/null 2>&1; then mkdir -p "$TMP/pyshim"; printf '#!/bin/sh\nexec python3 "$@"\n' > "$TMP/pyshim/python"; chmod +x "$TMP/pyshim/python"; PATH="$TMP/pyshim:$PATH"; fi
@@ -1241,5 +1241,6 @@ lcase "  ... also when the base has lint issues of its own"        1 "lint now" 
 lcase "the base itself, lint that cannot run: an old failure"      0 "OLD FAILURE, NOT JUDGED" 3 0 isbase
 
 downgrades
+TP_END=1
 echo
 if [ "$fails" = 0 ]; then echo "all stack gate tests passed"; else echo "$fails stack gate test(s) FAILED"; exit 1; fi
