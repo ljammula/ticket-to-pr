@@ -55,6 +55,23 @@ status_running() {
   printf '%s min so far%s\n' "$(( ($(date +%s) - $(record_get "$1/status.tsv" started)) / 60 ))" "${log:+, now: tail -f $log}"
 }
 
+# ci_billing <pr url>: succeeds when every failed check of the PR is a job GitHub did not start for billing
+# (its annotation says so). Fails when any other check failed or when gh cannot tell.
+ci_billing() {
+  local repo urls u id n=0
+  repo="$(printf '%s' "$1" | sed -E 's#^https?://[^/]+/([^/]+/[^/]+)/pull/.*#\1#')"
+  urls="$(gh pr view "$1" --json statusCheckRollup --jq '.statusCheckRollup[]?
+    | select((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT")) | .detailsUrl // "-"' 2>/dev/null)" || return 1
+  while IFS= read -r u; do
+    [ -n "$u" ] || continue
+    id="${u##*/job/}"; case "$id" in ''|*[!0-9]*) return 1 ;; esac
+    gh api "repos/$repo/check-runs/$id/annotations" --jq '.[].message' 2>/dev/null \
+      | grep 'The job was not started because recent account payments have failed or your spending limit needs to be increased' >/dev/null || return 1   # reads all: grep -q would SIGPIPE gh
+    n=$((n + 1))
+  done <<< "$urls"
+  [ "$n" -gt 0 ]
+}
+
 # status_pr <url> [<files>]: what a PR waits for; nothing only when gh says that it is merged or closed.
 # <files>: those the run's record says it conflicted in; GitHub says whether it still does.
 status_pr() {
@@ -67,8 +84,13 @@ status_pr() {
     MERGED|CLOSED) return 0 ;;
     *) echo "PR, state unknown (gh could not read it): $1"; return 0 ;;
   esac
-  printf '%s%s%s: %s\n' "$([ "$draft" = true ] && echo "draft PR to read" || echo "PR ready for review")" \
-    "$([ "$ci" != true ] || echo ", CI failed")" \
+  [ "$ci" != true ] || if ci_billing "$1"; then ci=billing; fi
+  local ci_text=""
+  case "$ci" in
+    true) ci_text=", CI failed" ;;
+    billing) ci_text=", CI did not start (GitHub billing)" ;;
+  esac
+  printf '%s%s%s: %s\n' "$([ "$draft" = true ] && echo "draft PR to read" || echo "PR ready for review")" "$ci_text" \
     "$([ "$merge" != CONFLICTING ] || echo ", conflicts with the default branch${2:+ ($2)}")" "$1"
 }
 

@@ -199,7 +199,7 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
 |---|---|
 | Under `RUNNING`: the minutes so far and the log being written | the run ends |
 | A plan to read, with the command that builds it | it is built |
-| A PR (draft or ready, `CI failed` when a check did, `conflicts with the default branch` with the files the run recorded when GitHub says so), read with `gh` | it is merged or closed |
+| A PR (draft or ready, `CI failed` when a check did, `CI did not start (GitHub billing)` when every failed check's annotation says GitHub kept the job from starting for billing, `conflicts with the default branch` with the files the run recorded when GitHub says so), read with `gh` | it is merged or closed |
 | Any other end (`not done`, `needs human`, `no change`, `stopped`), with the reason | the ticket runs again, or is no longer `status: ready` |
 
 A run with `--no-pr` that ended `DONE` is not listed. Runs from before this command have no record, and `clean` and
