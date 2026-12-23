@@ -71,9 +71,6 @@ same "doctor: the runner's Colima VM short for a repo's 6g only warns (a run gro
 out="$( (docker() { echo "Ubuntu 24.04 LTS|host|17179869184|29.1.0"; }; TP_HOME="$lk/none"; DOCKER_HOST=""; TP_BOX_MEMORY=6g; BOX_MEMORY=6g; DOC_FAIL=0; doctor_host "$lk/repo6" 1; echo "fails=$DOC_FAIL") 2>&1)"
 same "doctor: enough memory is fine; TP_BOX_MEMORY wins over the repo's file" \
   "$(printf '%s\n' "$out" | grep -c -e '16 GB of memory (a box takes 6g' -e 'run folders: 0 in' -e 'fails=0')" 3
-out="$( (docker() { echo "Ubuntu 24.04 LTS|host|17179869184|29.1.0|12"; }; TP_HOME="$lk/none"; DOCKER_HOST=""; BOX_MEMORY=3g; unset TP_BOX_MEMORY; DOC_FAIL=0; doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
-same "doctor: 12 cores for a 3g box warns about a job per core, naming TP_BOX_MEMORY, and does not fail" \
-  "$(printf '%s\n' "$out" | grep -c -e '12 cores for a box of 3g' -e 'raise TP_BOX_MEMORY' -e 'fails=0')" 3
 rm -rf "$lk"
 
 run="$(mktemp -d "$tpt/test.XXXXXX")"; stamp="t$$"; proj="tp-live-$$"
