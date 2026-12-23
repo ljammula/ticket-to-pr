@@ -2868,6 +2868,9 @@ mkdir -p "$TMP/rd/w" "$TMP/rd/out"; echo keep > "$TMP/rd/out/f"; ln -s "$TMP/rd/
 git init -q "$TMP/rd/w"; out="$(revise_drop "$TMP/rd/w" "$TMP/rd/list" 2>&1)"
 check "revise_drop: nothing through a link, the plain file is removed" "$(cat "$TMP/rd/out/f"),$([ -e "$TMP/rd/w/g" ] && echo there || echo gone)" "keep,gone"
 has   "  and says so" "$out" "left a link"
+# A name that starts with a dash is a name, not an option to dirname.
+mkdir -p "$TMP/rd/w/-d"; echo x > "$TMP/rd/w/-d/f"; box_rm "$TMP/rd/w" "-d/f"
+check "box_rm: a name that starts with a dash is removed" "$([ -e "$TMP/rd/w/-d/f" ] && echo there || echo gone)" "gone"
 
 # The agent resolves the conflict to the default branch's own version: the PR has nothing left to add.
 rv_fixture 0; rv_main x.py 'X = 9'; v0="$(vhead)"
