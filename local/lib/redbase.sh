@@ -159,11 +159,19 @@ js_pkg() {
   [ -f "$1/package.json" ] && ! py_repo "$1" && printf '.'
 }
 
-# js_group <dir> <file>: js, or none when no package takes the file or its package manager cannot pass it:
-# old pnpm (8.15, 9.0) hands the arguments to a second shell in double quotes, where "$" and a backtick act.
+# js_barred <dir> <package folder> <file, relative to the package>: whether the package's runner cannot be
+# given that name: old pnpm (8.15, 9.0) hands the arguments to a second shell in double quotes, where "$" and
+# a backtick act; node --test reads a name that starts with a dash as its own option (even as ./-d.test.js).
+js_barred() {
+  if [[ "$3" == *[\$\`]* ]] && [ -f "$1/$(js_lock "$1" "$2")/pnpm-lock.yaml" ]; then return 0; fi
+  [[ "$3" == -* ]] && [[ " $(js_script "$1" "$2") " == *" --test "* ]]
+}
+
+# js_group <dir> <file>: js, or none when no package takes the file or its runner cannot be given its name (js_barred).
 js_group() {
-  local pkg; pkg="$(js_pkg "$1" "$2")" || { echo none; return; }
-  if [[ "$2" == *[\$\`]* ]] && [ -f "$1/$(js_lock "$1" "$pkg")/pnpm-lock.yaml" ]; then echo none; else echo js; fi
+  local pkg rel; pkg="$(js_pkg "$1" "$2")" || { echo none; return; }
+  if [ "$pkg" = . ]; then rel="$2"; else rel="${2#"$pkg"/}"; fi
+  if js_barred "$1" "$pkg" "$rel"; then echo none; else echo js; fi
 }
 
 # test_group <dir> <file>: go | py | js | none: the runner a changed test file gets. Go needs a go.mod
@@ -201,15 +209,20 @@ red_cmd() {
   printf 's=0;%s (exit $s)' "$out"
 }
 
-# red_norun <dir> <files...>: the test files no runner takes, one line, when others have one (red_cmd
-# splits the files); nothing otherwise. Worked out here, not read from the box's log.
-red_norun() {
-  local dir="$1" f ran=0 left=""; shift
+# red_none <dir> <files...>: the test files no runner takes, one line; nothing with a repo's own test-cmd.
+# Worked out here, not read from the box's log.
+red_none() {
+  local dir="$1" f left=""; shift
   [ ! -f "$dir/.ticket-to-pr/test-cmd" ] || return 0
-  for f in "$@"; do
-    if [ "$(test_group "$dir" "$f")" = none ]; then left="$left${left:+ }$f"; else ran=1; fi
-  done
-  [ "$ran" = 0 ] || printf '%s' "$left"
+  for f in "$@"; do [ "$(test_group "$dir" "$f")" != none ] || left="$left${left:+ }$f"; done
+  printf '%s' "$left"
+}
+
+# red_norun <dir> <files...>: red_none, when others have a runner (red_cmd splits the files); nothing otherwise.
+red_norun() {
+  local dir="$1" left; shift
+  left="$(red_none "$dir" "$@")"
+  [ "$left" = "$*" ] || printf '%s' "$left"
 }
 
 # js_test_cmds <dir> <files...>: node_test_cmd for each package.json folder that holds some of the
@@ -241,8 +254,17 @@ js_lock() {
   printf '%s' "$lk"
 }
 
-# js_script <dir> <package folder>: the package's test script (what the runner is read from).
-js_script() { jq -r '.scripts.test // empty' "$1/$2/package.json" 2>/dev/null; }
+# js_script <dir> <package folder>: the package's test script (what the runner is read from). A script that
+# only calls another script of the package (npm run unit, pnpm unit, yarn unit) gives that one: one step, no more.
+js_script() {
+  local s re='^(npm run|pnpm run|pnpm|yarn run|yarn)( -s| --silent)? +([A-Za-z0-9:_.-]+)$' next
+  s="$(jq -r '.scripts.test // empty' "$1/$2/package.json" 2>/dev/null)"
+  if [[ "$s" =~ $re ]]; then
+    next="$(jq -r --arg k "${BASH_REMATCH[3]}" '.scripts[$k] // empty | strings' "$1/$2/package.json" 2>/dev/null)"
+    [ -z "$next" ] || s="$next"
+  fi
+  printf '%s\n' "$s"
+}
 
 # js_regex_names <dir> <package folder> <files...>: the names as the package's runner reads them, one
 # per line, read from the test script: jest takes each as a regular expression, so its own characters
@@ -261,9 +283,10 @@ js_regex_names() {
 # node_test_cmd <dir> <package folder> <files...>: install with the repo's package manager (its
 # lockfile says which: the package folder's or the nearest one above it, where a workspace keeps
 # its only one; pnpm and yarn through the image's corepack), then its test script on the files,
-# run from the package folder (. for the root), each file one quoted word.
+# run from the package folder (. for the root), each file one quoted word. Fails for a name js_barred.
 node_test_cmd() {
   local pre='' dir="$1" pkg="$2" lk inst tst f names=() list; shift 2
+  for f in "$@"; do ! js_barred "$dir" "$pkg" "$f" || return 1; done
   while IFS= read -r f; do names+=("$f"); done < <(js_regex_names "$dir" "$pkg" "$@")
   list="$(sh_paths ${names[@]+"${names[@]}"})"
   lk="$(js_lock "$dir" "$pkg")"
@@ -293,15 +316,18 @@ node_test_cmd() {
 #                  build or environment error, no test result): not judged; red_note says so on the PR
 red_on_base() {
   local work="$1" base="$2" tree="$3" run="$4" net="$5"; shift 5
-  local files dir="$run/redbase" cmd norun status=0 TP_AVA
+  local files dir="$run/redbase" cmd norun none status=0 TP_AVA
   # shellcheck disable=SC2034  # read by test_kind (guard.sh) in red_tree
   TP_AVA="$(ava_repo "$work" "$base")"
   files="$(changed_tests "$work" "$base" "$tree")"
   [ -n "$files" ] || { echo none; return; }
   rm -rf "$dir" "$run/redbase-junit.xml"; mkdir -p "$dir"
   red_tree "$work" "$base" "$tree" "$dir" "$files"
-  cmd="$(lines_run red_cmd "$dir" "$files")" || { rm -rf "$dir"; echo "unknown (no test command)"; return; }
   norun="$(lines_run red_norun "$dir" "$files")"
+  if ! cmd="$(lines_run red_cmd "$dir" "$files")"; then
+    none="$(lines_run red_none "$dir" "$files")"; rm -rf "$dir"
+    echo "unknown (${none:+no runner for: $none}${none:-no test command})"; return
+  fi
   git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local -c commit.gpgsign=false commit -qm base
   mkdir -p "$run/redbase-home"
   # pytest, however the command starts it, writes a JUnit report: where a failure reads as a test's.

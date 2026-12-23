@@ -756,6 +756,33 @@ rm "$pp/pnpm-lock.yaml"; : > "$pp/package-lock.json"
 check "test_group: npm and a \$ in the name is js" "$(test_group "$pp" 'app/$id.test.ts')" "js"
 # A folder with a leading dash or ~ is one word for cd.
 check "node_test_cmd: a package folder with a leading dash gets ./ in cd" "$(node_test_cmd "$pp" -w a.test.ts | grep -o 'cd [^ ]*' | head -1)" "cd ./-w"
+# A $ or a backtick in the only changed file's name under pnpm: no runner, alone too; nothing of the name runs.
+rm -f "$pp/package-lock.json"; : > "$pp/pnpm-lock.yaml"
+check "red_cmd: pnpm and a lone \$ name: no command" "$(red_cmd "$pp" 'a$b.test.ts' 2>&1; echo "st=$?")" "st=1"
+check "test_cmd: and no command from it either" "$(test_cmd "$pp" 'a$b.test.ts' 'c.test.ts' 2>&1; echo "st=$?")" "st=1"
+check "red_cmd: next to another file the name is not in the command" "$(red_cmd "$pp" 'a`b.test.ts' c.test.ts | grep -c 'a`b' || true)" "0"
+check "red_norun: and it is named" "$(red_norun "$pp" 'a`b.test.ts' c.test.ts)" 'a`b.test.ts'
+check "red_none: also alone" "$(red_none "$pp" 'a`b.test.ts')" 'a`b.test.ts'
+# A test script that only calls another script of the package: one step is followed, not more.
+js_pk() { rm -f "$pp/pnpm-lock.yaml"; printf '%s\n' "$1" > "$pp/package.json"; }
+js_pk '{"scripts":{"test":"npm run unit","unit":"jest"}}'
+check "js_script: npm run unit is followed" "$(js_script "$pp" .)" "jest"
+check "  so jest's names are escaped" "$(js_regex_names "$pp" . 'a+b.test.js')" 'a\+b.test.js'
+js_pk '{"scripts":{"test":"pnpm -s unit","unit":"yarn inner","inner":"jest"}}'
+check "js_script: only one step: the script it reaches is not read" "$(js_script "$pp" .)" "yarn inner"
+js_pk '{"scripts":{"test":"yarn run unit"}}'
+check "js_script: a script that is not there stays as it is" "$(js_script "$pp" .)" "yarn run unit"
+js_pk '{"scripts":{"test":"npm run unit -- --x","unit":"jest"}}'
+check "js_script: extra arguments are not followed" "$(js_script "$pp" .)" "npm run unit -- --x"
+# node --test reads a name with a leading dash as its own option, even as ./-d.test.js: no runner.
+js_pk '{"scripts":{"test":"node --test"}}'
+check "test_group: node --test and a leading dash has none" "$(test_group "$pp" -d.test.js)" "none"
+check "  also under a package folder" "$(mkdir -p "$pp/w"; cp "$pp/package.json" "$pp/w/"; test_group "$pp" w/-d.test.js)" "none"
+check "node_test_cmd: it is refused" "$(node_test_cmd "$pp" . -d.test.js; echo "st=$?")" "st=1"
+check "test_group: a name with a dash inside is js" "$(test_group "$pp" a-d.test.js)" "js"
+js_pk '{"scripts":{"test":"jest"}}'
+check "test_group: jest and a leading dash is js" "$(test_group "$pp" -d.test.js)" "js"
+rm -rf "$pp/w"
 # Mixed: the groups each keep their names.
 mx="$TMP/mx"; mkdir -p "$mx/pkg" "$mx/.venv/bin" "$mx/web"; : > "$mx/.venv/bin/activate"; printf 'module m\n' > "$mx/go.mod"; printf '[project]\nname="p"\n' > "$mx/pyproject.toml"
 printf '{"scripts":{"test":"jest"},"devDependencies":{"jest":"1"}}\n' > "$mx/web/package.json"
