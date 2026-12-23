@@ -267,13 +267,17 @@ gate_log_has() { [ "$(no_ansi 2>/dev/null < "$1/gate.log" | grep -cE "$2")" -gt 
 # it ran, unless its log ($run/gate.log) shows a judged failure. The agent cannot fix these, so they
 # cost it no second attempt.
 gate_infra() {
-  local why="" hosts
+  local why="" hosts oom=""
   if [ "${BOX_OOM:-0}" = 1 ] && ! gate_log_has "$2" "$TEST_FAILED"; then
-    why="a process in the box was killed for memory (exit $1): raise TP_BOX_MEMORY (now $BOX_MEMORY), in your shell or .ticket-to-pr/config"
+    why="a process in the box was killed for memory (exit $1): raise TP_BOX_MEMORY (now $BOX_MEMORY), in your shell or .ticket-to-pr/config"; oom=1
   else case "$1" in
     124) why="it ran past its time limit (TP_GATE_TIMEOUT=${GATE_TIMEOUT}s)" ;;
-    137) why="it was killed (exit 137): out of memory (TP_BOX_MEMORY in your shell or .ticket-to-pr/config, now $BOX_MEMORY), or past its time limit" ;;
+    137) why="it was killed (exit 137): out of memory (TP_BOX_MEMORY in your shell or .ticket-to-pr/config, now $BOX_MEMORY), or past its time limit"; oom=1 ;;
   esac; fi
+  if [ -n "$oom" ]; then
+    local cores; cores="$(docker info --format '{{.NCPU}}' 2>/dev/null)"
+    case "$cores" in ''|*[!0-9]*) ;; *) why="$why; the box had $BOX_MEMORY and the VM gives it $cores cores: build tools start a job per core, so more cores need more memory" ;; esac
+  fi
   if grep -q 'no space left on device' "$2/gate.log" 2>/dev/null; then
     why="${why:+$why; }the docker VM's disk is full (no space left on device): free it (docker system prune, ticket-to-pr clean) or give the VM a bigger disk"
   fi
