@@ -47,17 +47,20 @@ pr_conflicts() {
 }
 
 # A conflict marker line: seven or more < or > (a .gitattributes conflict-marker-size makes them longer), then a space or the end.
-REVISE_MARKER='^(<{7,}|>{7,})( |$)'
-REVISE_SEP='^={7,}$'
+# A line may end in a carriage return (a file with Windows line endings).
+REVISE_MARKER='^(<{7,}|>{7,})( |'$'\r''?$)'
+REVISE_SEP='^={7,}'$'\r''?$'
 
 # revise_eqs <work> <rev> <file>: how many lines of <file> at <rev> are a conflict marker's separator.
 revise_eqs() { git -C "$1" show "$2:$3" 2>/dev/null | LC_ALL=C grep -acE "$REVISE_SEP" || true; }
 
 # revise_markers <work> <tree> <files> <marked> <tip>: a conflict marker left in any of <files> (one a line) in <tree>,
-# or more separator lines (=======) than either side had in one of <marked>, those that held markers: each such
+# or more separator lines (=======) than the two sides had together in one of <marked>, those that held markers
+# (the PR's count plus the default branch's, less the merge base's): each such
 # file is named, and the call fails.
 revise_markers() {
-  local f bad="" more
+  local f bad="" allowed mb
+  mb="$(git -C "$1" merge-base refs/tp/pr "$5" 2>/dev/null || true)"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     if git -C "$1" show "$2:$f" 2>/dev/null | LC_ALL=C has_line "$REVISE_MARKER"; then bad="$bad $f"; fi
@@ -65,8 +68,9 @@ revise_markers() {
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case " $bad " in *" $f "*) continue ;; esac
-    more="$(revise_eqs "$1" refs/tp/pr "$f")"; [ "$more" -ge "$(revise_eqs "$1" "$5" "$f")" ] || more="$(revise_eqs "$1" "$5" "$f")"
-    [ "$(revise_eqs "$1" "$2" "$f")" -le "$more" ] || bad="$bad $f"
+    allowed=$(( $(revise_eqs "$1" refs/tp/pr "$f") + $(revise_eqs "$1" "$5" "$f") ))
+    [ -z "$mb" ] || allowed=$(( allowed - $(revise_eqs "$1" "$mb" "$f") ))
+    [ "$(revise_eqs "$1" "$2" "$f")" -le "$allowed" ] || bad="$bad $f"
   done < "$4"
   [ -z "$bad" ] || { echo "a conflict marker (<<<<<<<, ======= or >>>>>>>) is left in:$bad. Resolve the conflict with the default branch: keep what both sides meant, and leave no marker."; return 1; }
 }

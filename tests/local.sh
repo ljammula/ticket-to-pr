@@ -2833,6 +2833,24 @@ check "  a separator left alone in a file that held markers is refused" "$(revis
 check "  and not in a file that held none" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-none" "$tip" >/dev/null; echo $?)" "0"
 t="$(rv_tree x.py 'X = 1')"
 check "  a resolved file passes" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-files" "$tip" >/dev/null; echo $?)" "0"
+# A file with its own ======= lines: both sides add a heading, the resolution keeps both.
+sr="$TMP/rv-sep"; rm -rf "$sr"; git init -q "$sr"; git -C "$sr" config user.email a@b; git -C "$sr" config user.name n
+sep_commit() { printf '%s' "$2" > "$sr/$3"; git -C "$sr" add -A; git -C "$sr" commit -qm c; git -C "$sr" rev-parse HEAD; }
+sep_tree() { git -C "$sr" rev-parse "$1^{tree}"; }
+printf 'c.rst\nn.rst\n' > "$TMP/rv-sepfiles"
+sep_base="$(sep_commit x $'v0\n=======\n' c.rst)"
+printf 'v2\n=======\nv1\n=======\n' > "$sr/c.rst"; printf 'p\n=======\n' > "$sr/n.rst"; git -C "$sr" add -A; git -C "$sr" commit -qm pr; git -C "$sr" update-ref refs/tp/pr HEAD
+git -C "$sr" checkout -q "$sep_base"; printf 'v3\n=======\nv0\n=======\n' > "$sr/c.rst"; printf 'q\n=======\n' > "$sr/n.rst"; git -C "$sr" add -A; git -C "$sr" commit -qm main; sep_main="$(git -C "$sr" rev-parse HEAD)"
+sep_res() { git -C "$sr" checkout -q "$sep_main"; printf '%s' "$1" > "$sr/c.rst"; printf '%s' "$2" > "$sr/n.rst"; git -C "$sr" add -A; git -C "$sr" commit -qm res; sep_tree HEAD; }
+sep_try() { revise_markers "$sr" "$1" "$TMP/rv-sepfiles" "$TMP/rv-sepfiles" "$sep_main" >/dev/null; echo $?; }
+check "revise_markers: both sides' ======= kept (file from before, file both added): passes" "$(sep_try "$(sep_res $'a\n=======\nb\n=======\nc\n=======\n' $'p\n=======\nq\n=======\n')")" "0"
+check "  a separator left alone in a file from before is refused" "$(sep_try "$(sep_res $'a\n=======\nb\n=======\nc\n=======\n=======\n' $'p\n=======\nq\n=======\n')")" "1"
+check "  a separator left alone in a file both added is refused" "$(sep_try "$(sep_res $'a\n=======\nb\n=======\nc\n=======\n' $'p\n=======\nq\n=======\n=======\n')")" "1"
+# Windows line endings: a marker and a lone separator are seen.
+t="$(rv_tree x.py $'X = 1\r\n<<<<<<< HEAD\r\nX = 2\r\n')"
+check "  a marker line ending in CR is found" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-none" "$tip" >/dev/null; echo $?)" "1"
+t="$(rv_tree x.py $'X = 1\r\n=======\r\nX = 2\r\n')"
+check "  a separator left alone, line ending in CR, is refused" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-files" "$tip" >/dev/null; echo $?)" "1"
 big="$(rv_big '<<<<<<< HEAD')"; t="$(rv_tree x.py "$big")"
 check "revise_unmarked: a big file with a marker is a marked one" "$(revise_unmarked "$vr" refs/tp/pr "$tip" "$t" "$TMP/rv-files")" ""
 
@@ -2869,7 +2887,7 @@ echo 'X = 0' > "$TMP/bs/x.py"; printf 'id: T-5\ntitle: five\nstatus: ready\n' > 
 mkdir -p "$TMP/bs-bo/attempt-1"; git clone -q "$TMP/bs-origin.git" "$TMP/bs-bo/attempt-1/work" 2>/dev/null; echo 'X = 1' > "$TMP/bs-bo/attempt-1/work/x.py"; git -C "$TMP/bs-bo/attempt-1/work" commit -qam attempt
 echo body > "$TMP/bs-bo/attempt-1/body.md"; printf 'ticket\tT-5\nminutes\t3\n' > "$TMP/bs-bo/result.tsv"; printf 'attempt\texit\tresult\n1\t0\tpass\n' > "$TMP/bs-bo/bestof.tsv"
 git clone -q "$TMP/bs-origin.git" "$TMP/bs-mover" 2>/dev/null; echo 'X = 9' > "$TMP/bs-mover/x.py"; git -C "$TMP/bs-mover" commit -qam 'main moved'; git -C "$TMP/bs-mover" push -q origin main
-out="$( (gh() { case "$1 $2" in "pr create") cp "${@: -1}" "$TMP/bs-body"; echo https://github.com/o/r/pull/9 ;; *) return 0 ;; esac; }
+out="$( (gh() { case "$1 $2" in ("pr create") cp "${@: -1}" "$TMP/bs-body"; echo https://github.com/o/r/pull/9 ;; (*) return 0 ;; esac; }
   # shellcheck disable=SC2329
   pr_state() { :; }; BEST_OF=1 PLAN_APPROVE=0 bo_ship "$TMP/bs-bo" 1 claude "$TMP/bs" "$TMP/bs/T-5.md" 1 20260101-120000-1 2>&1) )"
 has   "best of N, main moved into a conflict: the last line says so" "$out" "CONFLICTS with main, so it cannot be merged yet: x.py"
