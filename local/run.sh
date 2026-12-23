@@ -216,13 +216,14 @@ rm_tree() { [ ! -e "$1" ] || { chmod -R u+rwx "$1" 2>/dev/null; rm -rf "$1"; }; 
 # git diff is empty. Nothing git ignores in <src> comes along: an agent's planted .venv, or a module
 # in a gitignored build/ folder, would otherwise pass a gate on files the PR does not carry.
 checkout_tree() {
-  local src="$1" base="$2" tree="$3" dir="$4" ex
+  local src="$1" base="$2" tree="$3" dir="$4" ex g=git
+  [ "$REVISE" != 1 ] || g=revise_git   # a revision runs no filter of the host's
   rm_tree "$dir"
   { git clone -q --no-checkout "$src" "$dir" && git -C "$dir" update-ref --no-deref HEAD "$base"; } >/dev/null 2>&1 || return 1
   # The files come from <src>'s objects, through an index of their own (<src>'s is not touched).
   local st=0
   GIT_INDEX_FILE="$dir.index" git -C "$src" read-tree "$tree" &&
-    GIT_INDEX_FILE="$dir.index" git -C "$src" checkout-index -a --prefix="$dir/" || st=1
+    GIT_INDEX_FILE="$dir.index" $g -C "$src" checkout-index -a --prefix="$dir/" || st=1
   rm -f "$dir.index"; [ "$st" = 0 ] || return 1
   git -C "$dir" read-tree "$tree" >/dev/null 2>&1 || return 1
   git -C "$dir" update-index -q --refresh >/dev/null 2>&1 || true   # the files' stat data: git diff stays cheap
@@ -730,7 +731,7 @@ ticket_clone() {
     ticket_end not-done "$ticket: could not copy $default from $repo"; rm -rf "$run"; return 1
   fi
   git -C "$work" remote add origin "${origin:-$repo}"
-  git -C "$work" checkout -q --detach "$base"
+  if [ "$REVISE" = 1 ]; then revise_git -C "$work" checkout -q --detach "$base"; else git -C "$work" checkout -q --detach "$base"; fi   # a revision runs no filter of the host's
   # Push where the checkout pushes: a repo may fetch over one URL (a read-only deploy key) and
   # push over another (git remote set-url --push origin <url>).
   local push_url; push_url="$(git -C "$repo" remote get-url --push origin 2>/dev/null || true)"

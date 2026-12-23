@@ -56,6 +56,29 @@ revise_markers() {
   [ -z "$bad" ] || { echo "a conflict marker (<<<<<<< or >>>>>>>) is left in:$bad. Resolve the conflict with the default branch: keep what both sides meant, and leave no marker."; return 1; }
 }
 
+# revise_git <args>: git with none of the host's config (no filter, merge driver or hook of it runs).
+revise_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
+
+# revise_side <work> <base> <side> <file>: what a side did to <file> since <base>: deleted, added, changed or kept.
+revise_side() {
+  local b s
+  b="$(git -C "$1" rev-parse -q --verify "$2:$4" 2>/dev/null)" || b=""
+  s="$(git -C "$1" rev-parse -q --verify "$3:$4" 2>/dev/null)" || s=""
+  if [ "$b" = "$s" ]; then echo kept; elif [ -z "$s" ]; then echo deleted; elif [ -z "$b" ]; then echo added; else echo changed; fi
+}
+
+# revise_unmarked <work> <head> <tip> <tree> <files>: the conflicting files (one a line) that hold no marker in
+# <tree> (one side deleted what the other changed, a binary file, a link): one line each, with what each side did.
+revise_unmarked() {
+  local f mb
+  mb="$(git -C "$1" merge-base "$2" "$3")" || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    ! git -C "$1" show "$4:$f" 2>/dev/null | grep -aqE '^(<<<<<<<|>>>>>>>)( |$)' || continue
+    printf '%s: the PR %s it, the default branch %s it\n' "$f" "$(revise_side "$1" "$mb" "$2" "$f")" "$(revise_side "$1" "$mb" "$3" "$f")"
+  done < "$5"
+}
+
 # revise_bring_in: the default's tip is not in the PR: merge it in (revise_merge), the merged tree into the work
 # folder, and the tip the base. Sets base, merge_tip and $run/conflicts (work_ticket's).
 revise_bring_in() {
@@ -63,8 +86,9 @@ revise_bring_in() {
   tip="$(git -C "$work" rev-parse "refs/remotes/origin/$default")" || return 1
   out="$(revise_merge "$work" refs/tp/pr "$tip")" || rc=$?
   [ "$rc" -le 1 ] || return 1
-  git -C "$work" read-tree -u --reset "$(printf '%s\n' "$out" | head -1)" || return 1
+  revise_git -C "$work" read-tree -u --reset "$(printf '%s\n' "$out" | head -1)" || return 1
   printf '%s\n' "$out" | tail -n +2 > "$run/conflicts"
+  revise_unmarked "$work" refs/tp/pr "$tip" "$(printf '%s\n' "$out" | head -1)" "$run/conflicts" > "$run/unmarked"
   base="$tip"; merge_tip="$tip"
   say "$default has moved: merged into the PR$([ -s "$run/conflicts" ] && echo ", with conflicts in $(paste -sd' ' "$run/conflicts" | term_text)")"
 }
@@ -82,10 +106,10 @@ ticket_revise() {
   record_pr "$purl"
   REPRO_ON=off   # its tests are written before a first build
   { git -C "$work" fetch -q origin "+refs/heads/$pbranch:refs/tp/pr" &&
-    git -C "$work" checkout -q --detach refs/tp/pr &&
+    revise_git -C "$work" checkout -q --detach refs/tp/pr &&
     base="$(git -C "$work" merge-base refs/tp/pr "origin/$default")"; } \
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
-  : > "$run/conflicts"
+  : > "$run/conflicts"; : > "$run/unmarked"
   if [ "$base" != "$(git -C "$work" rev-parse "refs/remotes/origin/$default")" ]; then
     revise_bring_in || { end_run; ticket_end not-done "$tid: could not bring $default into $pbranch"; return 1; }
   fi
@@ -96,7 +120,7 @@ ticket_revise() {
   {
     # The ticket as the base has it: the runner itself set it to in-review in the PR (ticket_publish does so
     # again), and the guard lets no change under backlog/ through.
-    { [ -z "$in_repo" ] || git -C "$work" checkout -q "$base" -- "$in_repo"; } &&
+    { [ -z "$in_repo" ] || revise_git -C "$work" checkout -q "$base" -- "$in_repo"; } &&
     built_on="$(git -C "$work" write-tree)"; } \
     || { end_run; ticket_end not-done "$tid: could not take the ticket's own file back to its base"; return 1; }
   # With the default branch merged in, the merge itself is a change to push, so an answer alone is not the end.
@@ -119,7 +143,10 @@ revise_prompt_part() {
   if [ -n "$merge_tip" ]; then
     printf '%s' " The default branch ($default) was merged into the PR's code in the working tree."
     if [ -s "$run/conflicts" ]; then
-      printf '%s' " These files conflict and hold conflict markers (<<<<<<<, =======, >>>>>>>): $(paste -sd' ' "$run/conflicts"). Resolve each: keep what both sides meant, remove every marker, and make the code fit what the default branch changed."
+      printf '%s' " These files conflict: $(paste -sd' ' "$run/conflicts"). Where one holds conflict markers (<<<<<<<, =======, >>>>>>>), resolve it: keep what both sides meant, remove every marker, and make the code fit what the default branch changed."
+      if [ -s "$run/unmarked" ]; then
+        printf '%s' " These conflict with no marker, so decide each by hand (the working tree holds one side's version; delete or keep the file as the comments and the code need): $(paste -sd';' "$run/unmarked")."
+      fi
     fi
   fi
   printf '%s' " This ticket was already built: its change is in the working tree (the commits since $base), and a person reviewed it. Their comments are in .ticket-plan-feedback.md. Do what each comment asks, with a test where it changes behavior, and change nothing else. Where a comment asks a question, or is wrong, answer it instead of changing code. In .ticket-summary.md say, for each comment, what you did or your answer."
@@ -137,6 +164,10 @@ revise_reply() {
     if [ "$why" = no-change ]; then echo "Read the comments; the code did not change."
     else echo "Revised from the comments since the last version. The guard and the gate passed on the whole change."; fi
     # GitHub takes 65,536 characters; a reply it refuses would leave the comments unread.
+    if [ -s "$run/unmarked" ]; then
+      echo; echo "The default branch conflicted with the PR in files with no conflict marker, which the guard cannot check; please read how each ended:"
+      sed 's/^/- /' "$run/unmarked"
+    fi
     echo; [ ! -s "$run/summary.md" ] || { head -c 20000 "$run/summary.md" | iconv -c -f utf-8 -t utf-8 > "$run/reply.md"; inert "$run/reply.md"; }; } > "$run/comment.md"
   if leak_stop "$run/comment.md"; then return 1; fi
   (cd "$work" && gh pr comment "$ppr" --body-file "$run/comment.md" >/dev/null) \

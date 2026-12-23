@@ -178,6 +178,8 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
   prompt asks it to keep what both sides meant. A marker left in a file that conflicted refuses the change, like a
   guard refusal (one retry). The guard, gate, red on base and review then judge the change against the new base, so
   nothing from the default branch counts as the agent's, and the PR's diff on GitHub holds only the ticket's change.
+  A file that conflicts with no marker (one side deleted what the other changed, a binary file, a link) is named to
+  the agent with what each side did, and the PR's reply lists it, so the reader looks there.
   A conflict alone, with no new comment, is enough to run.
 - **A PR that conflicts:** a run that ends with a PR that conflicts with the default branch (it moved while the run
   worked) says so in its last line (`CONFLICTS with main ...`, with the files) and at the top of the PR's warnings;

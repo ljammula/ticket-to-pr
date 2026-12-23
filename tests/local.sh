@@ -2743,7 +2743,7 @@ rv_fixture() {
   rm -rf "$TMP/rm-origin.git" "$TMP/rm" "$TMP/rm-mover"; vo="$TMP/rm-origin.git"; vr="$TMP/rm"; vm="$TMP/rm-mover"
   git init -q --bare "$vo"; git clone -q "$vo" "$vr" 2>/dev/null; kit_files "$vr"
   printf 'id: T-5\ntitle: five\nstatus: ready\nplan: skip\n' > "$vr/backlog/T-5.md"; printf 'X = 0\n' > "$vr/x.py"
-  [ "$1" != 1 ] || echo '* merge=evil' > "$vr/.gitattributes"
+  [ "$1" != 1 ] || printf '* merge=evil\n*.txt filter=evil\n' > "$vr/.gitattributes"
   git -C "$vr" add -A; git -C "$vr" commit -qm base; git -C "$vr" push -q origin main
   git -C "$vr" checkout -qb "$vb"; echo 'X = 1' > "$vr/x.py"; echo 'W = 1' > "$vr/w.py"
   sed -i.bak 's/ready/in-review/' "$vr/backlog/T-5.md"; rm -f "$vr/backlog/T-5.md.bak"
@@ -2769,7 +2769,7 @@ has   "revise, main moved, nothing to merge but no comment: no run" "$(RV_COMMEN
 rv_fixture 0; rv_main x.py 'X = 9'; v0="$(vhead)"; mtip="$(git -C "$vo" rev-parse main)"
 RV_DO='echo "X = 9" > x.py; echo "Kept main." > .ticket-summary.md'; out="$(revise_run)"
 has   "revise, a conflict the agent resolves: done" "$out" "min: https://github.com/o/r/pull/7"
-has   "  the prompt names the file and the markers" "$(cat "$TMP/revise-prompt")" "These files conflict and hold conflict markers (<<<<<<<, =======, >>>>>>>): x.py. Resolve each: keep what both sides meant"
+has   "  the prompt names the file and the markers" "$(cat "$TMP/revise-prompt")" "These files conflict: x.py. Where one holds conflict markers (<<<<<<<, =======, >>>>>>>), resolve it: keep what both sides meant"
 check "  the gate judged the resolution, and the push is a merge" "$(cat "$TMP/revise-gated"),$(git -C "$vo" log -1 --format=%P "$(vhead)")" "X = 9,$v0 $mtip"
 RV_DO='echo "Kept." > .ticket-summary.md'; v0="$(vhead)"
 git -C "$vr" push -q -f origin "$(git -C "$vo" rev-parse "$vb^1"):refs/heads/$vb"; v0="$(vhead)"
@@ -2785,6 +2785,21 @@ RV_DO='echo "X = 9" > x.py; echo ok > .ticket-summary.md'
 out="$(GIT_CONFIG_GLOBAL="$TMP/rv-gitconfig" revise_run)"
 check "revise, a merge driver named in .gitattributes does not run" "$([ -e "$TMP/driver-ran" ] && echo ran)" ""
 has   "  and the revision still goes" "$out" "min: https://github.com/o/r/pull/7"
+
+# A filter named in .gitattributes, defined in the host's own git config: never run, on a file only main has.
+rv_fixture 1; rv_main z.txt 'only main'
+printf "[user]\n\tname = t\n\temail = t@example.com\n[filter \"evil\"]\n\tsmudge = pwd >> %s/smudge-ran; cat\n" "$TMP" > "$TMP/rv-gitconfig"; rm -f "$TMP/smudge-ran"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'
+out="$(GIT_CONFIG_GLOBAL="$TMP/rv-gitconfig" revise_run)"
+check "revise, a filter named in .gitattributes does not run" "$([ -e "$TMP/smudge-ran" ] && echo ran)" ""
+has   "  and the revision still goes" "$out" "min: https://github.com/o/r/pull/7"
+
+# One side deletes a file the other changes: no marker, so the agent and the PR are told.
+rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" rm -q x.py; git -C "$vm" commit -qm 'main: rm x'; git -C "$vm" push -q origin main
+RV_DO='echo "X = 1" > x.py; echo ok > .ticket-summary.md'
+out="$(revise_run)"
+has   "revise, a file main deleted and the PR changed: the prompt says how" "$(cat "$TMP/revise-prompt")" "x.py: the PR changed it, the default branch deleted it"
+has   "  and the PR's reply says so" "$(cat "$TMP/revise-reply")" "- x.py: the PR changed it, the default branch deleted it"
 
 # Main moves while the agent works, into a conflict: the run says so.
 rv_fixture 0; RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md; rv_main x.py "X = 5"'
