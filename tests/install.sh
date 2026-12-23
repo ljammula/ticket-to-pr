@@ -2,6 +2,8 @@
 # Offline tests for install.sh's gate choice: the repo's make targets or the kit's stack gate.
 #   bash tests/install.sh
 set -uo pipefail
+# The agent's session sets these; the gates under test must see them only where a test sets them.
+unset TP_CHECK_QUIET TICKET_AUTHOR_CHECK LINT_BASE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
