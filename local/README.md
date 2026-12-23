@@ -744,7 +744,9 @@ Each container gets 3 GB in a 4 GB VM. When a repo asks for more, the runner res
 for services (about a minute), unless another run is going: then it stops and says to run again when none is,
 or to set a smaller `TP_BOX_MEMORY`. It never shrinks it; to shrink, run `colima stop ticket-to-pr`, then
 `colima start ticket-to-pr --memory 4`. When the kernel kills a process in the gate's box for memory, the run
-says so and names `TP_BOX_MEMORY`, whatever exit code the gate passed on.
+says so and names `TP_BOX_MEMORY`, whatever exit code the gate passed on, with the box's limit and the
+VM's cores: build tools start a job per core, so more cores need more memory. `doctor` warns when the VM has
+more than about 2 cores per GB of box memory.
 
 **What fresh caches cost.** With `TP_GATE_CACHE=run` every gate attempt and red on base download the
 repo's dependencies again: on uber-go/zap about 490 MB and 85 s per gate run, against 5 s with a warm cache.
