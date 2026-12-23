@@ -288,6 +288,8 @@ So does a folder git may take for a repository with no `.git` at all (`HEAD` wit
 it is the repo's own, unchanged; a plan folder holding one is not copied to `.ticket-to-pr/plans/`.
 Four checks compare names as a Mac's disk does (`.gitattributes`; `HEAD`, `refs`, `objects`, `commondir` and `gitdir` of a folder shaped like a repository; a plan's protected paths; `agents.md` in a plan folder): after U+017F (long s) is read as `s` and U+212A (the Kelvin sign) as `k`, so `.gitattributeſ` is refused as `.gitattributes` is. Any other name with those letters is allowed.
 
+**Names the guard compares.** A Mac's disk takes names that differ in letter case for one file, so the guard compares folded names (`fold_name` in `local/lib/guard.sh`): A-Z as a-z, U+017F (long s) as `s`, U+212A (Kelvin sign) as `k`, the ligatures U+FB01 as `fi` and U+FB02 as `fl`, and U+00DF and U+1E9E as `ss`. Nothing else is folded (U+FB00 stays as it is). The protected paths, `.gitmodules`, a `.gitattributes` and the folder it sits in (against the base's tracked folders and the plan folder) are all read this way, so `claude.md`, `.Claude/x` and `Makeﬁle` are refused, `docs/Scripts.md` is not, and the refusal names the path as written.
+
 **Temp files and git glitches.** `/work`, the home and `/tp-git` are folders of the Mac, and under Colima git there now and then
 cannot read an object it has just written (`loose object ... is corrupt`, `... is not a valid object`). So every box gets
 `TMPDIR=/tmp` and, with no cache volume, `XDG_CACHE_HOME=/tmp/xdg`: the container's own disk, gone with the box. The repo's `.ticket-to-pr/env`

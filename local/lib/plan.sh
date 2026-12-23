@@ -176,8 +176,7 @@ plan_protected() {
   local ok
   [ -s "$1" ] || return 0
   ok="$(mktemp)"; plan_files "$1" "$ok" >/dev/null
-  # Line numbers of the folded names that match; the names are printed as written.
-  awk 'NR == FNR { w[$0] = 1; next } FNR in w' <(fold_name < "$ok" | grep -niE "$PROTECTED|$GIT_META" | cut -d: -f1) "$ok" || true
+  fold_match "$PROTECTED|$GIT_META" < "$ok"
   rm -f "$ok"
 }
 

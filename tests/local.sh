@@ -926,6 +926,64 @@ count_odd() {
   wc -l < "$calls" | tr -d ' '
 }
 check "attrs_changed: processes started do not grow with names holding (long s) or K" "$(count_odd 3)" "$(count_odd 60)"
+# --- T-128: protected names and folders compared as a Mac's disk does ---------------------------------
+FI="$(printf '\357\254\201')"; FL="$(printf '\357\254\202')"; SZ="$(printf '\303\237')"; CSZ="$(printf '\341\272\236')"
+check "fold_name: the ligatures fi and fl, and both sharp s, are two letters" "$(printf 'a%sb\nc%sd\ne%sf\ng%sh\n' "$FI" "$FL" "$SZ" "$CSZ" | fold_name | paste -sd, -)" "afib,cfld,essf,gssh"
+check "fold_name: U+FB00 and other letters stay" "$(printf 'x\357\254\200y\n' | fold_name)" "$(printf 'x\357\254\200y')"
+check "fold_match: the folded names that match, as written" "$(printf 'claude.md\n.Claude/x\nScripts/c.sh\n.GitModules\nMake%sle\neslint.con%sg.js\ndocs/Scripts.md\nsrc/claude.md.go\n' "$FI" "$FI" | fold_match "$PROTECTED|$GIT_META" | wc -l | tr -d ' ')" 6
+check "fold_match: nothing matching gives nothing" "$(printf 'docs/Scripts.md\nsrc/claude.md.go\n' | fold_match "$PROTECTED|$GIT_META")" ""
+gp="$TMP/gp"; git init -q "$gp"; mkdir -p "$gp/Scripts" "$gp/docs"; echo a > "$gp/a"; echo a > "$gp/Scripts/x"; git -C "$gp" add -A; git -C "$gp" commit -qm a; gpb="$(git -C "$gp" rev-parse HEAD)"
+: > "$fr"
+for gpn in claude.md .Claude/settings.json Scripts/check.sh .GitModules "Make${FI}le" "ESLINT.con${FI}g.js" ".ESLINTRC.json" "Design-Guide/x" "Engineering-Standards.md"; do
+  mkdir -p "$gp/$(dirname "$gpn")"; echo x > "$gp/$gpn"
+  gpo="$( (cd "$gp" && guard "$gp" "$gpb" 2>&1) )"
+  check "guard refuses $gpn, with the reason and the name" "$(printf '%s' "$gpo" | grep -c "protected paths: .*$(printf '%s' "$gpn" | sed 's/[.[\*^$/]/\\&/g')")" 1
+  rm -f "$gp/$gpn"; git -C "$gp" reset -q; git -C "$gp" clean -qfd
+done
+check "  and no filter ran" "$(cat "$fr")" ""
+mkdir -p "$gp/docs" "$gp/src"; echo x > "$gp/docs/Scripts.md"; echo x > "$gp/src/claude.md.go"; echo y >> "$gp/Scripts/x"
+check "guard: a protected folder's name in another place, and a tracked Scripts/x changed in a repo that tracks it, are judged by the fold" "$( (cd "$gp" && guard "$gp" "$gpb" 2>&1) | grep -c 'protected paths: Scripts/x')" 1
+git -C "$gp" reset -q; git -C "$gp" checkout -q -- Scripts/x
+check "guard: docs/Scripts.md and src/claude.md.go pass" "$( (cd "$gp" && guard "$gp" "$gpb" 2>&1); echo $?)" 0
+# A folder named in another case, a .gitattributes in it: the base ignores build/ and tracks a file in it.
+fi2="$TMP/fi2"; git init -q "$fi2"; git -C "$fi2" config core.ignorecase true; printf 'build/\nnode_modules/\n' > "$fi2/.gitignore"
+mkdir -p "$fi2/build"; echo k > "$fi2/build/keep.txt"; git -C "$fi2" add -A; git -C "$fi2" add -f build/keep.txt; git -C "$fi2" commit -qm a; fi2b="$(git -C "$fi2" rev-parse HEAD)"
+for fi2n in BUILD Build; do
+  rm -rf "$fi2/BUILD" "$fi2/Build"; mkdir -p "$fi2/$fi2n"; echo '* filter=tpdemo' > "$fi2/$fi2n/.gitattributes"
+  check "attrs_changed: a .gitattributes in $fi2n, the base's ignored build/ with a tracked file" "$(attrs_changed "$fi2" "$fi2b" | grep -c gitattributes)" 1
+done
+rm -rf "$fi2/BUILD" "$fi2/Build"; mkdir -p "$fi2/BUILD" "$fi2/node_modules/z"; echo '* filter=tpdemo' > "$fi2/BUILD/.gitattributes"; echo '* filter=tpdemo' > "$fi2/node_modules/z/.gitattributes"
+check "attrs_changed: an untracked ignored folder is still skipped" "$(attrs_changed "$fi2" "$fi2b" | grep -c node_modules)" 0
+check "attrs_changed: the plan folder in another case, ignored, is listed" "$(attrs_changed "$fi2" "$fi2b" NODE_modules/z | grep -c node_modules)" 1
+check "guard refuses it before the filter runs" "$( (cd "$fi2" && guard "$fi2" "$fi2b" 2>&1) | grep -c gitattributes | sed 's/[1-9].*/1/')" 1
+check "  and the filter never ran" "$(cat "$fr")" ""
+# revise_attrs and attrs_changed with folders named with a newline, a tab, invalid bytes: the exact answers.
+fo="$TMP/fo"; rm -rf "$fo"; git init -q "$fo"; echo a > "$fo/a"
+NLF="$(printf 'n\nl')"; BADB="$(printf 'b\377d')"
+for fod in "$NLF" "$TABN" "$BADB" zz; do mkdir -p "$fo/$fod"; echo '*.bin -diff' > "$fo/$fod/.gitattributes"; done
+git -C "$fo" add -A; git -C "$fo" commit -qm a; fob="$(git -C "$fo" rev-parse HEAD)"
+check "revise_attrs: every one is found, one a line, whatever the folder holds" "$(revise_attrs "$fo" "$fob" | wc -l | tr -d ' ')" 4
+check "revise_attrs: the line after a newline folder is whole" "$(revise_attrs "$fo" "$fob" | grep -c "$(printf '\tzz/.gitattributes$')")" 1
+# A name with a newline or tab is always reported (guard refuses control characters); the others exactly.
+check "attrs_changed: unchanged ones under invalid bytes and plain folders are no change" "$(attrs_changed "$fo" "$fob" | grep -c "b.d/\|zz/")" 0
+for fod in "$NLF" "$TABN" "$BADB"; do echo '* filter=tpdemo' > "$fo/$fod/.gitattributes"; done
+check "attrs_changed: a changed one under invalid bytes is found" "$(attrs_changed "$fo" "$fob" | grep -c "$(printf 'b\377d')/.gitattributes")" 1
+check "attrs_changed: a changed one under a newline or tab folder is found" "$(attrs_changed "$fo" "$fob" | grep -c 'n?l/\|t?b/')" 2
+git -C "$fo" checkout -q -- .; rm -f "$fo/$BADB/.gitattributes" "$fo/zz/.gitattributes"
+check "attrs_changed: removed ones under invalid bytes and a plain folder are found" "$(attrs_changed "$fo" "$fob" | grep -c "b.d/\|zz/")" 2
+git -C "$fo" checkout -q -- .; mkdir -p "$fo/new${NLF}" "$fo/new${BADB}"; echo '* filter=tpdemo' > "$fo/new${NLF}/.gitattributes"; echo '* filter=tpdemo' > "$fo/new${BADB}/.gitattributes"
+check "attrs_changed: new ones under a newline folder and invalid bytes are found" "$(attrs_changed "$fo" "$fob" | grep -c 'new')" 2
+check "  and the filter never ran" "$(cat "$fr")" ""
+count_fold() {
+  local d="$TMP/fold$1" i; rm -rf "$d"; git init -q "$d"; echo a > "$d/a"; git -C "$d" add -A; git -C "$d" commit -qm a
+  for ((i = 0; i < $1; i++)); do : > "$d/Fi${FI}$i.txt"; : > "$d/${SZ}${i}.md"; mkdir -p "$d/f$i${NLF}"; echo '*.bin -diff' > "$d/f$i${NLF}/.gitattributes"; done
+  git -C "$d" add -A; git -C "$d" commit -qm b
+  : > "$calls"; real="$PATH"; PATH="$shim:$real" TP_REAL_PATH="$real" attrs_changed "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null
+  printf '%s\n' "claude.md" > "$d/names"; for ((i = 0; i < $1; i++)); do echo "Scripts/${FI}$i" >> "$d/names"; done
+  PATH="$shim:$real" TP_REAL_PATH="$real" fold_match "$PROTECTED|$GIT_META" < "$d/names" > /dev/null
+  wc -l < "$calls" | tr -d ' '
+}
+check "attrs_changed, fold_match: processes started do not grow with ligatures, sharp s or newline folders" "$(count_fold 3)" "$(count_fold 60)"
 pl="$TMP/pl"; printf '.claude/x\nCLAUDE.md\nMa%sefile\n.clau%se/x\nsrc/ok.go\nsrc/Ma%sefile\n' "$KS" "$KS" "$KS" > "$pl.in"
 check "plan_protected: names with the Kelvin sign are as their folds, near names are not" "$(plan_protected "$pl.in" | paste -sd, -)" "$(printf '.claude/x,CLAUDE.md')"
 pa="$TMP/pa"; mkdir -p "$pa/p"; echo x > "$pa/p/agent$LS.md"; echo x > "$pa/p/AGENT$LS.MD"; echo x > "$pa/p/keep$LS.md"; echo x > "$pa/p/ok.md"
