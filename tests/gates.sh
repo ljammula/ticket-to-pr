@@ -860,6 +860,16 @@ rm "$jp/package.json"
 check "js_pkg: no test script anywhere and no root package.json: none" "$(js_pkg "$jp" packages/b/m.test.js; echo "st=$?")" "st=1"
 echo '{}' > "$jp/package.json"
 check "js_pkg: no test script anywhere: the root, as before" "$(js_pkg "$jp" packages/b/m.test.js)" "."
+mkdir -p "$jp/packages/d"; echo '{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}' > "$jp/packages/d/package.json"
+echo '{"scripts":{"test":"node --test"}}' > "$jp/package.json"
+check "js_pkg: npm init's placeholder script is skipped like a missing one" "$(js_pkg "$jp" packages/d/m.test.js)" "."
+check "red_cmd: a placeholder script runs the root's, so a failing test is red" "$(red_cmd "$jp" packages/d/m.test.js)" "$(node_test_cmd "$jp" packages/d/m.test.js .)"
+# A Python repo's root package.json is no fallback: nothing there runs the test.
+jy="$TMP/jy"; rm -rf "$jy"; mkdir -p "$jy/tests"; printf '[project]\nname="p"\nversion="0"\n' > "$jy/pyproject.toml"
+echo '{"name":"r"}' > "$jy/package.json"; : > "$jy/pnpm-lock.yaml"
+check "js_pkg: a Python repo's root package.json is no fallback" "$(js_pkg "$jy" a.test.js; echo "st=$?")" "st=1"
+check "test_group: JS in a Python repo with no test script has no runner" "$(test_group "$jy" a.test.js)" "none"
+check "red_norun: JS with no runner next to Python is named" "$(red_norun "$jy" tests/test_f.py a.test.js)" "a.test.js"
 
 # --- red_ran_nothing: JS summaries (T-114 review 5) -----------------------------------------------
 jl="$TMP/jlog"

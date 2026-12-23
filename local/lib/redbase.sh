@@ -116,16 +116,17 @@ up_dir() {
 }
 
 # js_pkg <dir> <file>: the folder a JS test file runs from: the nearest package.json above it that has
-# a test script (a nested one with none, or only {"type":"commonjs"}, is skipped); when none has, the
-# root's package.json as before; fails when there is no root one either.
+# a test script (a nested one with none, only {"type":"commonjs"}, or npm init's placeholder
+# "echo ... && exit 1" is skipped); when none has, the root's package.json unless the repo is a Python
+# one; fails when there is none.
 js_pkg() {
   local m; m="$(dirname "$2")"
   while :; do
-    if [ -f "$1/$m/package.json" ] && jq -e '(.scripts.test | type) == "string"' "$1/$m/package.json" >/dev/null 2>&1; then printf '%s' "$m"; return; fi
+    if [ -f "$1/$m/package.json" ] && jq -e '(.scripts.test | type) == "string" and (.scripts.test | test("^echo .*exit 1$") | not)' "$1/$m/package.json" >/dev/null 2>&1; then printf '%s' "$m"; return; fi
     [ "$m" != . ] || break
     m="$(dirname "$m")"
   done
-  [ -f "$1/package.json" ] && printf '.'
+  [ -f "$1/package.json" ] && ! py_repo "$1" && printf '.'
 }
 
 # test_group <dir> <file>: go | py | js | none: the runner a changed test file gets. Go needs a go.mod
