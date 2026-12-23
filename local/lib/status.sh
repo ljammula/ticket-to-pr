@@ -66,7 +66,7 @@ ci_billing() {
     [ -n "$u" ] || continue
     id="${u##*/job/}"; case "$id" in ''|*[!0-9]*) return 1 ;; esac
     gh api "repos/$repo/check-runs/$id/annotations" --jq '.[].message' 2>/dev/null \
-      | grep -q 'The job was not started because recent account payments have failed or your spending limit needs to be increased' || return 1
+      | grep 'The job was not started because recent account payments have failed or your spending limit needs to be increased' >/dev/null || return 1   # reads all: grep -q would SIGPIPE gh
     n=$((n + 1))
   done <<< "$urls"
   [ "$n" -gt 0 ]
