@@ -222,6 +222,20 @@ BOX_WAIT=0   # 1 where a signal trap takes the box down (run.sh): see box
 # Run in the box after the command: the box's count of such kills (cgroup v2, else v1) into $HOME.
 # shellcheck disable=SC2016  # expanded in the box, not here
 OOM_PROBE='"$@"; s=$?; k="$(sed -n "s/^oom_kill //p" /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null | head -1)"; rm -rf "$HOME/.tp-oom"; echo "${k:-0}" > "$HOME/.tp-oom"; exit "$s"'
+# box_env_set <name> <box args...>: succeeds when the args set <name> (-e name, -e name=..., or a name=
+# line in an --env-file). Docker's -e beats --env-file, so a default must step aside for either.
+box_env_set() {
+  local n="$1" prev="" a f; shift
+  for a in "$@"; do
+    f=""
+    case "$prev" in -e|--env) case "$a" in "$n"|"$n="*) return 0 ;; esac ;; --env-file) f="$a" ;; esac
+    case "$a" in -e"$n"|-e"$n="*|--env="$n"|--env="$n="*) return 0 ;; --env-file=*) f="${a#--env-file=}" ;; esac
+    [ -z "$f" ] || [ ! -f "$f" ] || ! grep -qE "^[[:space:]]*(export +)?$n(=|[[:space:]]*$)" "$f" || return 0
+    prev="$a"
+  done
+  return 1
+}
+
 box() {
   local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
   local scratch="$home.git" ids="$home.ids" gd="${BOX_GIT:-$work/.git}" gitm
@@ -242,6 +256,10 @@ box() {
   local extra=()
   while [ "$1" != -- ]; do extra+=("$1"); shift; done; shift
   [ -z "$BOX_CACHE" ] || extra+=(-v "$BOX_CACHE:/cache")
+  # Temp and cache files on the container's own disk: the shared folders now and then misread a
+  # git object just written. The repo's own env wins.
+  box_env_set TMPDIR ${extra[@]+"${extra[@]}"} || extra+=(-e TMPDIR=/tmp)
+  [ -n "$BOX_CACHE" ] || box_env_set XDG_CACHE_HOME ${extra[@]+"${extra[@]}"} || extra+=(-e XDG_CACHE_HOME=/tmp/xdg)
   local status=0 drun=(docker run --rm --name "$name" --init)
   # Under run.sh's signal trap (BOX_WAIT=1) docker runs in the background and the shell waits: a
   # Ctrl-C reaches the trap at once, which removes the box (docker's own client would take three).

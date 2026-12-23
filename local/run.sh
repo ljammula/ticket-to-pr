@@ -257,6 +257,15 @@ refused_since() {
 # change. One of these is the change's to fix, whatever host was refused while the gate ran. A process
 # killed for memory can cause a verdict, but not a test's own failure.
 TEST_FAILED='^--- FAIL: |^FAILED |^=+ .*[0-9]+ failed|^ *Tests:? +[0-9]+ failed'
+# Git on the shared folder now and then cannot read an object it just wrote; the next read is fine.
+GIT_GLITCH='loose object [0-9a-f]+ .*is corrupt|is not a valid object'
+GLITCH_NOTE="the gate ran again once: git could not read an object on the shared folder"
+# glitch_rerun <status> <run>: whether a failed gate's log shows the glitch, and the failure is not a
+# time limit, a kill or a memory kill (those are not it).
+glitch_rerun() {
+  case "$1" in 0|124|137) return 1 ;; esac
+  [ "${BOX_OOM:-0}" != 1 ] && gate_log_has "$2" "$GIT_GLITCH"
+}
 JUDGED="fails with this change|failing tests with this change|new with this change|^new since the base|^new [A-Za-z-]+ (issues|errors)|^not gofmt|$TEST_FAILED"
 
 # gate_log_has <run> <pattern>: whether the run's gate log, without colours, has a line like it.
@@ -681,7 +690,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
 
   # 3-5. the build, guard and gate, with one retry: a guard refusal or a gate failure gives the agent
   # the reasons and one more try; a gate that could not judge the change (infra) does not.
-  local attempt gate_ok=0 why="" tree="" infra="" gl retry="" first="" glogs=""
+  local attempt gate_ok=0 why="" tree="" infra="" gl retry="" first="" glogs="" rerun=""
   local TP_GUARD_SHOW; export TP_GUARD_SHOW   # guard.sh lists there the changed files a reviewer should read
   local mem=""; mem_start
   local REPRO_STATE="" REPRO_CHECK=""   # reproduce first (local/lib/repro.sh, TP_REPRO; off by default), ticket_build's first step
@@ -1071,23 +1080,21 @@ review_fix() {
   done
 }
 
-# gate_attempt: the gate on the guarded tree, fresh. Sets why to gate when the agent gets another try,
-# and gate_ok=1 when it passed.
-gate_attempt() {
-  local gs=0 gc lines0 gsvc=0
+# gate_once: the gate on a fresh checkout of the guarded tree, in a box. Sets gs to its status (and gsvc
+# to 1 when the services did not start); returns 1, with why set, when it could not be run at all.
+gate_once() {
+  gs=0
   rm -f "$run/guard-$attempt.log"
   # The gate judges a fresh checkout of exactly that tree, never the work folder (what git ignores
   # there would pass a gate the PR does not carry), with a fresh home and cache volume each time.
-  if ! checkout_tree "$work" "$base" "$tree" "$run/gate-tree"; then say "could not check out the change for the gate"; why="checkout"; return; fi
+  if ! checkout_tree "$work" "$base" "$tree" "$run/gate-tree"; then say "could not check out the change for the gate"; why="checkout"; return 1; fi
   # The kit's gate, fresh (not the agent's copy), and none of the kit's files for the agent.
   [ -z "$kit" ] || kit_in "$kit" "$kroot" "$run/gate-tree" "$base" gate
   rm_tree "$run/gate-home"; mkdir -p "$run/gate-home"
   gc="$(gate_cache "$stamp-g$attempt")"
-  gate_cache_fresh "$GATE_CACHE" "$gc" >/dev/null 2>&1 || { infra="no cache volume for the gate"; why="infra"; return; }
+  gate_cache_fresh "$GATE_CACHE" "$gc" >/dev/null 2>&1 || { infra="no cache volume for the gate"; why="infra"; return 1; }
   [ "$EGRESS" != on ] || egress_allow "$run" gate
   lines0="$(cat "$run/egress/log.jsonl" 2>/dev/null | wc -l | tr -d ' ')"
-  # Each attempt's log is kept (gate-<attempt>.log); gate.log is the last one's.
-  glogs="${glogs:+$glogs, }gate-$attempt.log"
   gsvc=1
   if svc up >/dev/null; then
     gsvc=0; BOX_CACHE="$gc" box "tp-gate-$stamp" "$run/gate-tree" "$run/gate-home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
@@ -1095,6 +1102,23 @@ gate_attempt() {
   else gs=1; echo "the repo's services (.ticket-to-pr/compose.yml) did not start again for the gate" > "$run/gate-$attempt.log"; fi
   svc down || true; cp "$run/gate-$attempt.log" "$run/gate.log"   # services never see the work folder; checked before the commit
   cache_drop "$gc"; rm_tree "$run/gate-tree"
+  return 0
+}
+
+# gate_attempt: the gate on the guarded tree, fresh. Sets why to gate when the agent gets another try,
+# and gate_ok=1 when it passed. A gate whose log shows git's read glitch (GIT_GLITCH) runs once more,
+# at no cost to the agent's attempts; the PR says so.
+gate_attempt() {
+  local gs=0 gc lines0 gsvc=0
+  # Each attempt's log is kept (gate-<attempt>.log); gate.log is the last one's.
+  glogs="${glogs:+$glogs, }gate-$attempt.log"
+  gate_once || return 0
+  if [ "$gsvc" = 0 ] && glitch_rerun "$gs" "$run"; then
+    say "gate failed with a git read glitch (attempt $attempt): running it once more"
+    mv "$run/gate-$attempt.log" "$run/gate-$attempt-glitch.log"
+    rerun="$GLITCH_NOTE"   # work_ticket's: the PR's warnings, even when attempt 2 passes
+    gate_once || return 0
+  fi
   if [ "$gs" = 0 ]; then gate_ok=1; return; fi
   if [ "$gsvc" = 1 ]; then
     infra="the repo's services did not start again for the gate"; why="infra"; say "gate not run (attempt $attempt): $infra"; return
@@ -1306,6 +1330,8 @@ ticket_body() {
   gw="$(gate_notes "$run/gate.log")"
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
+  [ -z "$rerun" ] || warn="${warn:+$warn
+}Gate note: $(code_span "$rerun")"
   [ -z "$conflicts" ] || warn="$(conflict_warn)${warn:+
 $warn}"
   [ -z "${BASE_NOTE:-}" ] || warn="${warn:+$warn
@@ -1384,8 +1410,26 @@ gate_tree() {
 # modules, a cache volume of its own. The log is <run>/gate.log; returns the gate's status. When the
 # gate could not start, <run>/gate-not-run says why and the status is 125.
 gate_run() {
+  local run="$1" stamp="$2" status=0
+  rm -f "$run/gate-not-run"
+  gate_run_once "$run" "$stamp" || status=$?
+  # A git read glitch: once more on a fresh tree, home, cache volume and services, as gate_once does.
+  if [ ! -f "$run/gate-not-run" ] && glitch_rerun "$status" "$run"; then
+    say "gate failed with a git read glitch: running it once more"
+    mv "$run/gate.log" "$run/gate-glitch.log"; status=0
+    rm_tree "$run/work"; rm_tree "$run/home"; mkdir -p "$run/home"
+    if gate_tree "$3" "$run" "$4" "$5" "${6:-}"; then
+      gate_run_once "$run" "$stamp" || status=$?
+      [ -f "$run/gate-not-run" ] || echo "$GLITCH_NOTE" >> "$run/gate.log"
+    else echo "could not copy the tree again for the second gate run" > "$run/gate-not-run"; status=125; fi
+  fi
+  return "$status"
+}
+
+# gate_run_once <run> <stamp>: one run of the gate, with its network, services and cache volume (gate_run).
+gate_run_once() {
   local run="$1" stamp="$2" net="bridge" proj="" status=0 GATE_CACHE
-  GATE_CACHE="$(gate_cache "$stamp")"; rm -f "$run/gate-not-run"
+  GATE_CACHE="$(gate_cache "$stamp")"
   local EGRESS_ENV=()
   if [ "$EGRESS" = on ]; then
     [ ! -f "$run/work/.ticket-to-pr/allow-hosts" ] || repo_hosts "$run/work/.ticket-to-pr/allow-hosts" > "$run/allow-hosts"
@@ -1436,7 +1480,7 @@ gate_only() {  # gate_only <repo>
   # would satisfy, fails here as it would for a ticket.
   { tree="$(worktree_tree "$repo" "$run/index")" && gate_tree "$repo" "$run" "$base" HEAD "$tree"; } \
     || { say "GATE NOT RUN: could not copy the working tree of $repo"; return 1; }
-  gate_run "$run" "$stamp" || status=$?
+  gate_run "$run" "$stamp" "$repo" "$base" HEAD "$tree" || status=$?
   [ ! -f "$run/gate-not-run" ] || { say "GATE NOT RUN: $(cat "$run/gate-not-run")"; return 1; }
   gate_show "$run"
   local infra=""; [ "$status" = 0 ] || infra="$(gate_infra "$status" "$run" 0)"
@@ -1475,7 +1519,7 @@ base_gate() {
   mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$fp" | tr -c 'A-Za-z0-9._-' '_')"
   if [ -f "$mark" ]; then say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
   say "base gate: running the gate on ${sha:0:9} ($default) before any ticket"
-  gate_run "$run" "$stamp" || status=$?
+  gate_run "$run" "$stamp" "$repo" "$sha" "$ref" || status=$?
   CUR_STAMP=""
   if [ "$status" = 0 ]; then
     mkdir -p "$TP_HOME/base-gate"; touch "$mark"; rm_tree "$run"; return 0
