@@ -1003,6 +1003,9 @@ echo '* filter=tpdemo' > "$fo/zz/.gitattributes"; rm -f "$fr"
 for n in 1 2 3; do
   check "attrs_changed: awk failing on call $n is named, not 'no change'" "$(fails_nth awk "$n" attrs_changed "$fo" "$fob" 2>/dev/null | grep -c 'could not')" 1
 done
+for t in grep sed; do for n in 1 2 3 4 5 6; do
+  check "attrs_changed: $t failing on call $n is named, not 'no change'" "$(fails_nth "$t" "$n" attrs_changed "$fo" "$fob" 2>/dev/null | grep -c 'could not\|zz/')" 1
+done; done
 check "attrs_changed: those failures ran no filter" "$(test -e "$fr" && echo ran || echo none)" none
 check "revise_attrs: git failing is a failure" "$(fails_nth git 1 revise_attrs "$fo" "$fob" >/dev/null 2>&1; echo $?)" 1
 check "revise_attrs: the tree of the base reads" "$(revise_attrs "$fo" "$fob" >/dev/null 2>&1; echo $?)" 0

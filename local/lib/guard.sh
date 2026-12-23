@@ -668,6 +668,12 @@ attrs_same_folder() {
   return 1
 }
 
+# attrs_unread <work> <class> <file> <dirs>: 0 for an ignored folder that is not the base's (class
+# other than k) and that git reads no attributes of for the plan: such a file is never read.
+attrs_unread() {
+  [ "$2" != k ] && git -C "$1" check-ignore -q -- "${3%/*}/" 2>/dev/null && ! attrs_same_folder "$1" "${3%/*}" "$4"
+}
+
 # attrs_changed <work> <base> [plan dir]: the .gitattributes files (any letter case, any depth) in the
 # work tree that are not <base>'s as plain files, and <base>'s that are gone, one a line. Asked before
 # any git call that reads the tree's files (add -A, diff against the work tree): an attribute the
@@ -693,11 +699,11 @@ attrs_changed() {
     [ "$dirs" != FAILED ] || { echo "(the runner could not sort the .gitattributes files it found)"; return 0; }
   fi
   while IFS= read -r c; do
+    [ -n "$c" ] || continue
     f="${c#? }"
-    # An ignored folder that is not the base's is never read, unless git reads its attributes for the plan.
-    [ "${c%% *}" = k ] || ! git -C "$1" check-ignore -q -- "${f%/*}/" 2>/dev/null || attrs_same_folder "$1" "${f%/*}" "$dirs" || continue
+    attrs_unread "$1" "${c%% *}" "$f" "$dirs" && continue
     { [ ! -L "$1/$f" ] && [ -f "$1/$f" ] && grep -qxF "$(git -C "$1" hash-object --no-filters -- "$f") $f" < <(printf '%s\n' "$want"); } || echo "$f"
-  done < <(printf '%s\n' "$classes" | LC_ALL=C grep .)
+  done < <(printf '%s\n' "$classes")
   printf '%s\n' "$want" | sed 's/^[^ ]* //' | while IFS= read -r f; do
     [ -z "$f" ] || { [ -f "$1/$f" ] && [ ! -L "$1/$f" ]; } || echo "$f"
   done
