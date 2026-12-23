@@ -631,7 +631,7 @@ check "test_cmd: Java has no command" "$(test_cmd "$g" src/test/java/FooTest.jav
 # --- red_cmd: a change with Go and other tests (agent-approval-gate T-016) ----------------------
 printf '[project]\nname="p"\nversion="0"\n' > "$g/pyproject.toml"; printf 'module m\n' > "$g/go.mod"
 both="$(red_cmd "$g" pkg/a/x_test.go tests/test_p.py sub/pkg/s_test.go)"
-has   "red_cmd: go test gets the Go files" "$both" "s=0; ( $(go_test_cmd "$g" 1 pkg/a/x_test.go sub/pkg/s_test.go)) || s=1"
+has   "red_cmd: go test gets the Go files" "$both" "echo '::tp-red:: group go'; ( $(go_test_cmd "$g" 1 pkg/a/x_test.go sub/pkg/s_test.go)) || s=1"
 has   "red_cmd: pytest gets the Python files only" "$both" "-p no:cacheprovider tests/test_p.py) || s=1"
 check "red_cmd: the command is one the shell can read" "$(bash -n -c "$both" 2>&1; echo "st=$?")" "st=0"
 check "red_cmd: Go alone is as before" "$(red_cmd "$g" pkg/a/x_test.go)" "$(go_test_cmd "$g" 1 pkg/a/x_test.go)"
@@ -639,6 +639,34 @@ check "red_cmd: Python alone is as before" "$(red_cmd "$g" tests/test_p.py)" "$(
 mkdir -p "$g/.ticket-to-pr"; echo 'make some-tests' > "$g/.ticket-to-pr/test-cmd"
 check "red_cmd: the repo's own command gets every file" "$(red_cmd "$g" pkg/a/x_test.go tests/test_p.py)" "make some-tests pkg/a/x_test.go tests/test_p.py"
 rm -r "$g/pyproject.toml" "$g/.ticket-to-pr"
+
+# --- red_cmd: Python and JS each get their own command (T-114) ------------------------------------
+printf '[project]\nname="p"\nversion="0"\n' > "$g/pyproject.toml"; printf 'module m\n' > "$g/go.mod"
+mkdir -p "$g/web/src" "$g/ui" "$g/tests"; echo '{}' > "$g/web/package.json"; : > "$g/web/pnpm-lock.yaml"; echo '{}' > "$g/ui/package.json"
+pj="$(red_cmd "$g" tests/test_p.py web/src/a.test.ts)"
+has   "red_cmd: py and js: pytest gets the Python file only" "$pj" "echo '::tp-red:: group py'; ( $(py_test_cmd "$g" tests/test_p.py)) || s=1"
+has   "red_cmd: py and js: the JS file runs from web/, relative, with pnpm" "$pj" "(cd web && pnpm test src/a.test.ts)) || s=1"
+has   "red_cmd: py and js: the exit status is the worst" "$pj" "|| s=1; (exit \$s)"
+check "red_cmd: py and js: the shell can read it" "$(bash -n -c "$pj" 2>&1; echo "st=$?")" "st=0"
+check "red_cmd: py and js: pytest is not given the JS file" "$(case "$pj" in *"pytest -q -p no:cacheprovider tests/test_p.py web"*) echo bad ;; *) echo good ;; esac)" "good"
+all3="$(red_cmd "$g" pkg/a/x_test.go tests/test_p.py web/src/a.test.ts)"
+has   "red_cmd: go, py and js each in their own group" "$all3" "group go'; ( go test"
+has   "red_cmd: go, py and js: js after py" "$all3" "group py'; ( $(py_test_cmd "$g" tests/test_p.py)) || s=1; echo '::tp-red:: group js'"
+check "red_cmd: a lone JS file in a Python repo runs with the package manager" "$(red_cmd "$g" web/src/a.test.ts)" "$(js_test_cmds "$g" web/src/a.test.ts)"
+has   "red_cmd: a lone JS file in a Python repo is no pytest" "$(red_cmd "$g" web/src/a.test.ts)" "pnpm test src/a.test.ts"
+two="$(red_cmd "$g" web/src/a.test.ts ui/b.test.js)"
+has   "red_cmd: two packages each run from their folder" "$two" "(cd web && pnpm test src/a.test.ts)"
+has   "red_cmd: two packages: ui has no lockfile, npm install there" "$two" "(cd ui && npm test -s -- b.test.js)"
+nr="$(red_cmd "$g" tests/test_p.py src/test/java/x/FooTest.java)"
+has   "red_cmd: a file with no runner is named, the others still run" "$nr" "echo '::tp-red:: no runner: src/test/java/x/FooTest.java'"
+has   "red_cmd: a file with no runner: pytest still runs" "$nr" "group py'; ( $(py_test_cmd "$g" tests/test_p.py))"
+gj="$(red_cmd "$g" pkg/a/x_test.go src/test/java/x/FooTest.java)"
+has   "red_cmd: Go and Java: Go runs, Java is named" "$gj" "group go'; ( go test"
+check "red_cmd: only files with no runner is as test_cmd" "$(red_cmd "$g" src/test/java/x/FooTest.java)" "$(test_cmd "$g" src/test/java/x/FooTest.java)"
+check "red_cmd: JS alone at a root package.json is as test_cmd" "$(red_cmd "$n" a.test.js)" "$(test_cmd "$n" a.test.js)"
+mkdir -p "$g/.ticket-to-pr"; echo 'make some-tests' > "$g/.ticket-to-pr/test-cmd"
+check "red_cmd: test-cmd still gets every file, Java and JS too" "$(red_cmd "$g" web/src/a.test.ts tests/test_p.py src/test/java/x/FooTest.java)" "make some-tests web/src/a.test.ts tests/test_p.py src/test/java/x/FooTest.java"
+rm -r "$g/pyproject.toml" "$g/.ticket-to-pr" "$g/web" "$g/ui"
 
 # --- test_cmd: Node's package manager, by its lockfile (ops2 #5) ---------------------------------
 n="$TMP/node"; mkdir -p "$n"; echo '{}' > "$n/package.json"
@@ -649,6 +677,18 @@ rm "$n/package-lock.json"; : > "$n/yarn.lock"
 has "test_cmd: Node with yarn.lock runs yarn" "$(test_cmd "$n" a.test.js)" "&& yarn test a.test.js"
 rm "$n/yarn.lock"; : > "$n/pnpm-lock.yaml"
 has "test_cmd: Node with pnpm-lock.yaml runs pnpm" "$(test_cmd "$n" a.test.js)" "pnpm install --frozen-lockfile --ignore-scripts && pnpm test a.test.js"
+check "node_test_cmd: a root package is one install and one test" "$(node_test_cmd "$n" a.test.js .)" "$(test_cmd "$n" a.test.js)"
+mkdir -p "$n/web"; echo '{}' > "$n/web/package.json"
+check "node_test_cmd: a package folder with no lockfile above takes the root's pnpm lock" "$(node_test_cmd "$n" a.test.js web)" \
+  "export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; pnpm install --frozen-lockfile --ignore-scripts && (cd web && pnpm test a.test.js)"
+: > "$n/web/package-lock.json"
+check "node_test_cmd: the package's own lockfile installs there" "$(node_test_cmd "$n" a.test.js web)" "(cd web && npm ci --ignore-scripts -s) && (cd web && npm test -s -- a.test.js)"
+rm "$n/web/package-lock.json" "$n/pnpm-lock.yaml"
+check "node_test_cmd: no lockfile anywhere installs in the package" "$(node_test_cmd "$n" a.test.js web)" \
+  "(cd web && npm install --ignore-scripts --no-audit --no-fund -s) && (cd web && npm test -s -- a.test.js)"
+check "test_group: JS with no package.json above has no runner" "$(test_group "$TMP/tc" x/a.test.js)" "none"
+check "test_group: Java has none" "$(test_group "$n" A.java)" "none"
+check "test_group: JS under web/ is js" "$(test_group "$n" web/a.test.js)" "js"
 
 # --- red_tree: the base tree holds the change's tests and the fixtures it adds (eval2 datafile) ---
 r="$(repo)"; rb="$(git -C "$r" rev-parse HEAD)"; mkdir -p "$r/tests/data" "$r/tests/__snapshots__"
@@ -776,6 +816,28 @@ check "red_note: a chore is not judged"        "$(red_note green chore)$(red_not
 has   "red_note: off is named on the PR"       "$(RED_ON_BASE=off; red_note red feature)" "TP_RED_ON_BASE=off"
 check "red_note: off, a chore still says nothing" "$(RED_ON_BASE=off; red_note green chore)" ""
 
+# --- red_result: which group ran nothing, which file had no runner (T-114) -----------------------
+rl="$TMP/rlog"; rj="$TMP/rjunit"; rm -f "$rj"
+M='::tp-red::'
+printf '%s group go\n{"Action":"pass","Test":"TestA"}\n%s group py\n1 passed\n' "$M" "$M" > "$rl"
+printf '<testsuite><testcase name="a"/></testsuite>' > "$rj"
+check "red_result: every group ran: green" "$(red_result 0 "$rl" "$rj" x x x)" "green"
+printf '%s group go\n{"Action":"skip","Test":"TestA"}\n%s group py\n1 passed\n' "$M" "$M" > "$rl"
+has   "red_result: Go ran nothing: unknown naming Go" "$(red_result 0 "$rl" "$rj" x x x)" "unknown (the Go tests ran nothing there"
+printf '%s group go\n{"Action":"pass","Test":"TestA"}\n%s group py\n1 skipped\n' "$M" "$M" > "$rl"
+printf '<testsuite><testcase name="a"><skipped/></testcase></testsuite>' > "$rj"
+has   "red_result: Python ran nothing: unknown naming Python" "$(red_result 0 "$rl" "$rj" x x x)" "unknown (the Python tests ran nothing there"
+printf '%s group py\n1 passed\n%s group js\nok\n%s no runner: A.java\n' "$M" "$M" "$M" > "$rl"; printf '<testsuite><testcase name="a"/></testsuite>' > "$rj"
+check "red_result: green with a file no runner took is unknown" "$(red_result 0 "$rl" "$rj" x x x)" "unknown (no runner for: A.java; the others pass on base)"
+printf '%s group js\nTests: 1 failed\n%s no runner: A.java B.rs\n' "$M" "$M" > "$rl"; rm -f "$rj"
+check "red_result: red names the files no runner took" "$(red_result 1 "$rl" "$rj" "$TMP/tc" HEAD HEAD)" "red (no runner for: A.java B.rs)"
+printf 'ok\n' > "$rl"
+check "red_result: no markers, a passing run is green as before" "$(red_result 0 "$rl" "$rj" x x x)" "green"
+printf '{"Action":"skip","Test":"TestA"}\n' > "$rl"
+has   "red_result: no markers: nothing ran as before" "$(red_result 0 "$rl" "$rj" x x x)" "unknown (none of the changed tests ran there"
+printf 'Tests: 1 failed\n' > "$rl"
+check "red_result: no markers, red is plain red" "$(red_result 1 "$rl" "$rj" "$TMP/tc" HEAD HEAD)" "red"
+
 # --- live: red on base in the box (ops/scripts/redcases.sh plus assertion and new-API cases) ----
 if [ "${1:-}" = --live ]; then
   export TP_HOME="$TMP/tp-home"; mkdir -p "$TP_HOME"
@@ -846,6 +908,17 @@ if [ "${1:-}" = --live ]; then
          printf 'const t = require("node:test"), a = require("node:assert")\nt.test("f", () => a.strictEqual(require("./m").f(), 1))\n' > m.test.js; fi; }
   live "Node with no lockfile: node:test fails on base" bridge red node_assert
   live "Node with no lockfile: passes on base"          bridge green node_plain
+  # Python and a frontend in web/ together: each runs its own command.
+  web_base() { py_base; mkdir -p web; printf '{"name":"w","version":"0.0.0","scripts":{"test":"node --test"}}\n' > web/package.json; printf 'exports.f = () => 1\n' > web/m.js; }
+  webpy() { if [ "$1" = base ]; then web_base; else printf 'def f(): return %s\n' "$3" > p/__init__.py
+         printf 'import p\ndef test_f():\n    assert p.f() == %s\n' "$3" > tests/test_f.py
+         printf 'exports.f = () => %s\n' "$2" > web/m.js
+         printf 'const t = require("node:test"), a = require("node:assert")\nt.test("f", () => a.strictEqual(require("./m").f(), %s))\n' "$2" > web/m.test.js; fi; }
+  webpy_js() { webpy "$1" 2 1; }; webpy_py() { webpy "$1" 1 2; }; webpy_both() { webpy "$1" 2 2; }; webpy_none() { webpy "$1" 1 1; }
+  live "Python and a frontend in web/: only the JS one fails on base"     bridge red webpy_js
+  live "Python and a frontend in web/: only the Python one fails on base" bridge red webpy_py
+  live "Python and a frontend in web/: both fail on base"                 bridge red webpy_both
+  live "Python and a frontend in web/: both pass on base"                 bridge green webpy_none
   docker volume rm -f "$BOX_CACHE" >/dev/null 2>&1 || true
 else
   echo "(live red-on-base cases skipped: bash tests/gates.sh --live)"
