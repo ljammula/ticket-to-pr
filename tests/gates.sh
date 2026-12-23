@@ -770,6 +770,23 @@ for m in './m_test.go:3:67: too many arguments in call to s.New' './m_test.go:3:
 done
 check "red_judge: Go, one signature altered, one not: not judged" \
   "$(judge './m_test.go:3:9: too many arguments in call to s.New\n./m_test.go:4:9: too many arguments in call to Old\n')" "unknown (no test failed: a build or environment error)"
+# Go iota constants and struct fields the change adds (issue #164).
+k="$TMP/judge-iota"; git init -q "$k"
+printf 'package m\n\nconst (\n\tFirst = iota\n)\n\ntype Opt struct {\n\tOld int\n}\n\nfunc Use() {\n\tf(\n\t\tOld,\n\t)\n}\n' > "$k/m.go"
+git -C "$k" add -A; git -C "$k" commit -qm base; kb="$(git -C "$k" rev-parse HEAD)"
+printf 'package m\n\nconst (\n\tFirst = iota\n\tSecond\n\tThird // after\n\tFourth, Fifth\n)\n\ntype Opt struct {\n\tOld int\n\tLimit int\n}\n\nfunc Use() {\n\tf(\n\t\tOld,\n\t\tArg,\n\t)\n}\n' > "$k/m.go"
+printf 'package m\nfunc TestX(t *testing.T){}\n' > "$k/m_test.go"
+git -C "$k" add -A; kt="$(git -C "$k" write-tree)"
+judgek() { printf '%b' "$1" > "$TMP/log"; rm -f "$TMP/junit"; red_judge "$TMP/log" "$TMP/junit" "$k" "$kb" "$kt"; }
+unk="unknown (no test failed: a build or environment error)"
+check "red_judge: Go, an iota constant alone on its line" "$(judgek './m_test.go:3:9: undefined: Second\n')" "red (new API)"
+check "red_judge: Go, a constant with a comment, and a pair on one line" \
+  "$(judgek './m_test.go:3:9: undefined: Third\n./m_test.go:4:9: undefined: Fourth\n./m_test.go:5:9: undefined: Fifth\n')" "red (new API)"
+check "red_judge: Go, a name alone on a line outside a const block" "$(judgek './m_test.go:3:9: undefined: Arg\n')" "$unk"
+check "red_judge: Go, a name alone in a block, not the change's" "$(judgek './m_test.go:3:9: undefined: Old\n')" "$unk"
+check "red_judge: Go, a struct field the change adds" "$(judgek './m_test.go:3:9: unknown field Limit in struct literal of type Opt\n')" "red (new API)"
+check "red_judge: Go, a struct field nobody adds" "$(judgek './m_test.go:3:9: unknown field Nope in struct literal of type Opt\n')" "$unk"
+check "red_judge: Go, a name nobody defines" "$(judgek './m_test.go:3:9: undefined: Sixth\n')" "$unk"
 check "red_judge: a nested module run from the root" \
   "$(judge 'main module (ex.com/root) does not contain package ex.com/root/sub/pkg\nFAIL\n')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a pytest assertion" \

@@ -335,11 +335,11 @@ red_judge() {
   v="$(red_judged "$plain" "$2" "$3" "$4" "$5")"; rm -f "$plain"; printf '%s\n' "$v"
 }
 red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
-  local log="$1" junit="$2" work="$3" base="$4" tree="$5" names n failed="" added="" code
+  local log="$1" junit="$2" work="$3" base="$4" tree="$5" names n failed="" added="" code consts=""
   # Names the base lacks, or has with another signature (Go): Go's build errors, Python's import, attribute and name errors, JS's
   # "X is not a function / not defined", missing ES exports and TypeScript's missing names, and
   # modules (Python's, and JS's by path: "Cannot find module './x'"; a package's is the box's setup).
-  names="$( { grep -oE 'undefined: [A-Za-z_][A-Za-z0-9_.]*|has no field or method [A-Za-z_][A-Za-z0-9_]*' "$log" | sed -E 's/.* //; s/.*\.//'
+  names="$( { grep -oE 'undefined: [A-Za-z_][A-Za-z0-9_.]*|has no field or method [A-Za-z_][A-Za-z0-9_]*|unknown field [A-Za-z_][A-Za-z0-9_]*' "$log" | sed -E 's/.* //; s/.*\.//'
               grep -oE '(too many|not enough) arguments in call to [A-Za-z_][A-Za-z0-9_.]*|\((wrong type for|missing) method [A-Za-z_][A-Za-z0-9_]*|but [A-Za-z_][A-Za-z0-9_.]* returns [0-9]+ value' "$log" | sed -E 's/ returns .*//; s/.* //; s/.*\.//'
               grep -oE "(has no attribute|cannot import name|NameError: name) '[A-Za-z_][A-Za-z0-9_]*'" "$log" | sed -E "s/.* '//; s/'\$//"
               grep -oE "No module named '[A-Za-z_][A-Za-z0-9_.]*'" "$log" | sed -E "s/.* '//; s/'\$//; s/^/module:/"
@@ -356,6 +356,7 @@ red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
     code="$(gitn -C "$work" diff --no-renames --name-only "$base" "$tree" | grep -vxF -f <(changed_tests "$work" "$base" "$tree"; echo /) || true)"
     # shellcheck disable=SC2086  # one path per word: the repo's own file names
     [ -z "$code" ] || added="$(git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "$base" "$tree" -- $code | grep -E '^\+' | grep -vE '^\+\+\+ ')"
+    consts="$(go_const_names "$work" "$base" "$tree" "$code")"
     # Every missing name must be one the change's code (not its tests) defines.
     while IFS= read -r n; do
       case "$n" in
@@ -363,14 +364,36 @@ red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
                   printf '%s\n' "$code" | grep -qE "(^|/)$n(\.py|/__init__\.py)\$" || { names=""; break; } ;;
         jsmod:*) js_module_added "${n#jsmod:}" "$code" || { names=""; break; } ;;
         *[!A-Za-z0-9_]*|'') names=""; break ;;
-        # A definition: Go, Python, JS (function, method, export list, exports.n =) and the like.
-        *) grep -qE "^\+.*\b(func|def|class|type|var|const|interface|struct|enum|fn|let|val|function\*?)[[:space:]]+(\([^)]*\)[[:space:]]*)?${n}\b|^\+[[:space:]]*${n}[[:space:]]*(:?=|:|[[:space:]]+[A-Za-z*([])|^\+[[:space:]]*((static|async|get|set|public|private|protected)[[:space:]]+)*${n}[[:space:]]*\([^)]*\)[[:space:]]*(:[^{]*)?\{|^\+.*\.${n}[[:space:]]*=[^=]|^\+.*\b(export|exports)\b.*[{,][[:space:]]*([A-Za-z_][A-Za-z0-9_]*[[:space:]]+as[[:space:]]+)?${n}[[:space:]]*[,}]" <<<"$added" \
+        # A definition: Go, Python, JS (function, method, export list, exports.n =) and the like; or a
+        # name alone in a Go const block the change adds to (iota's).
+        *) grep -qxF "$n" <<<"$consts" || grep -qE "^\+.*\b(func|def|class|type|var|const|interface|struct|enum|fn|let|val|function\*?)[[:space:]]+(\([^)]*\)[[:space:]]*)?${n}\b|^\+[[:space:]]*${n}[[:space:]]*(:?=|:|[[:space:]]+[A-Za-z*([])|^\+[[:space:]]*((static|async|get|set|public|private|protected)[[:space:]]+)*${n}[[:space:]]*\([^)]*\)[[:space:]]*(:[^{]*)?\{|^\+.*\.${n}[[:space:]]*=[^=]|^\+.*\b(export|exports)\b.*[{,][[:space:]]*([A-Za-z_][A-Za-z0-9_]*[[:space:]]+as[[:space:]]+)?${n}[[:space:]]*[,}]" <<<"$added" \
              || { names=""; break; } ;;
       esac
     done <<< "$names"
     [ -z "$names" ] || { echo "red (new API)"; return; }
   fi
   if [ -n "$failed" ]; then echo red; else echo "unknown (no test failed: a build or environment error)"; fi
+}
+
+# go_const_names <work> <base> <tree> <changed code paths>: the names the change adds on a line inside
+# a Go const ( ... ) block, one per line. In a block, a constant after the first stands alone (iota's
+# implicit repetition), so no `const` or `=` marks it; the same name alone elsewhere is no definition.
+go_const_names() {
+  local gofiles; gofiles="$(grep '\.go$' <<<"$4" || true)"
+  [ -n "$gofiles" ] || return 0
+  # shellcheck disable=SC2086  # one path per word: the repo's own file names
+  git -C "$1" diff --no-ext-diff --no-textconv --no-color --no-renames -U1000000 "$2" "$3" -- $gofiles | awk '
+    /^diff / { hunk = 0; in_c = 0; next }
+    /^@@/ { hunk = 1; in_c = 0; next }
+    !hunk || /^-/ { next }
+    { t = substr($0, 2) }
+    t ~ /^[ \t]*const[ \t]*\([ \t]*(\/\/.*)?$/ { in_c = 1; next }
+    in_c && t ~ /^[ \t]*\)/ { in_c = 0; next }
+    in_c && /^\+/ {
+      sub(/\/\/.*/, "", t); sub(/=.*/, "", t)
+      k = split(t, a, ",")
+      for (i = 1; i <= k; i++) { split(a[i], w, /[ \t]+/); n = (w[1] == "") ? w[2] : w[1]; if (n ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print n }
+    }'
 }
 
 # js_module_added <specifier> <changed code paths>: whether a relative or absolute JS module path
