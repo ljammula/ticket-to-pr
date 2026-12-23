@@ -648,7 +648,7 @@ has   "red_cmd: py and js: pytest gets the Python file only" "$pj" "echo '::tp-r
 has   "red_cmd: py and js: the JS file runs from web/, relative, with pnpm" "$pj" "(cd web && pnpm test src/a.test.ts)) || s=1"
 has   "red_cmd: py and js: the exit status is the worst" "$pj" "|| s=1; (exit \$s)"
 check "red_cmd: py and js: the shell can read it" "$(bash -n -c "$pj" 2>&1; echo "st=$?")" "st=0"
-check "red_cmd: py and js: pytest is not given the JS file" "$(case "$pj" in *"pytest -q -p no:cacheprovider tests/test_p.py web"*) echo bad ;; *) echo good ;; esac)" "good"
+check "red_cmd: py and js: pytest is not given the JS file" "$(case "$pj" in (*"pytest -q -p no:cacheprovider tests/test_p.py web"*) echo bad ;; (*) echo good ;; esac)" "good"
 all3="$(red_cmd "$g" pkg/a/x_test.go tests/test_p.py web/src/a.test.ts)"
 has   "red_cmd: go, py and js each in their own group" "$all3" "group go'; ( go test"
 has   "red_cmd: go, py and js: js after py" "$all3" "group py'; ( $(py_test_cmd "$g" tests/test_p.py)) || s=1; echo '::tp-red:: group js'"
