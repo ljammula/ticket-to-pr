@@ -287,7 +287,7 @@ it is the repo's own, unchanged; a plan folder holding one is not copied to `.ti
 cannot read an object it has just written (`loose object ... is corrupt`, `... is not a valid object`). So every box gets
 `TMPDIR=/tmp` and, with no cache volume, `XDG_CACHE_HOME=/tmp/xdg`: the container's own disk, gone with the box. The repo's `.ticket-to-pr/env`
 (or an `-e`) wins. The home stays on the Mac: the agent's session files and sign-in outlive the box. A gate (also `--gate-only` and the
-base gate) whose log has one of those two messages runs once more by itself, on a fresh tree and cache. The PR says so
+base gate) whose log has one of those two messages runs once more by itself, on a fresh tree, home, cache and services (not after the time limit, a kill or a memory kill). The PR says so
 (`TP-NOTE`), it does not use up one of the agent's attempts, and a second failure counts as any gate failure.
 
 **What the gate judges.** Each gate run, and red on base, gets a fresh checkout of exactly the tree the PR will

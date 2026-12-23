@@ -1111,10 +1111,18 @@ GATE_OUT="fatal: loose object 0123456789abcdef0123456789abcdef01234567 (stored i
 GATE_RC="1 0"; gl_run
 check "git glitch: the gate runs again and the ticket is done" "$st|$(grep -c '^tp-gate' "$dk/box")|$(grep -c '^tp-agent' "$dk/box")" "0|2|1"
 check "git glitch: the first log is kept" "$(grep -c corrupt "$(lastrun)/gate-1-glitch.log")" 1
-has   "git glitch: said in the PR" "$(cat "$(lastrun)/gate.log")" "TP-NOTE: the gate ran again once"
+has   "git glitch: said in the PR" "$(grep '^> Gate note' "$(lastrun)/body.md")" "the gate ran again once"
+GATE_OUT="$(printf 'fatal: loose object 0123456789abcdef0123456789abcdef01234567 is corrupt')"; GATE_RC="1 0"; gl_run   # no newline at the end of the log
+has   "git glitch: said in the PR, the log with no final newline" "$(grep '^> Gate note' "$(lastrun)/body.md")" "the gate ran again once"
+GATE_OUT="$(for i in 1 2 3 4 5 6 7 8 9 10; do echo "TP-NOTE: other $i"; done; echo "fatal: loose object 0123456789abcdef0123456789abcdef01234567 is corrupt")"; GATE_RC="1 0"; gl_run
+has   "git glitch: said in the PR after ten other notes" "$(grep '^> Gate note' "$(lastrun)/body.md")" "the gate ran again once"
+GATE_OUT="fatal: loose object 0123456789abcdef0123456789abcdef01234567 is corrupt"
+GATE_RC="124 0"; gl_run
+check "git glitch, but the time limit: no rerun" "$(grep -c '^tp-gate' "$dk/box")" 1
 check "git glitch: no gate checkout or volume left" "$([ -e "$(lastrun)/gate-tree" ] && echo left)$(cat "$dk/vols")" ""
 GATE_RC="1 1 0"; gl_run
 check "git glitch twice: the agent gets its retry as today" "$(grep -c '^tp-agent' "$dk/box")" 2
+has   "git glitch in attempt 1, attempt 2 passes: still said in the PR" "$(grep '^> Gate note' "$(lastrun)/body.md")" "the gate ran again once"
 GATE_OUT=$'--- FAIL: TestX (0.00s)\nfatal: loose object 0123456789abcdef0123456789abcdef01234567 is corrupt'
 GATE_RC="1 1 1 1"; gl_run
 check "a test that prints it and fails: still a failure" "$st" 1
@@ -1538,6 +1546,19 @@ check "gate-only: passes, the gate run on the would-be commit with the kit and c
   "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|gate|new||compose|A  new.py"
 rm -f "$lr/new.py"; : > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
 check "gate-only: nothing changed, so git sees no change (the kit's files are not one)" "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f6)" "0|"
+# A glitch in --gate-only: the second run gets a fresh tree and home, and the services again.
+rm -f "$lr/.ticket-to-pr/env"; echo 'y = 2' > "$lr/new.py"; : > "$dk/box"
+# shellcheck disable=SC2329  # called by gate_only
+box() {
+  echo "$1|$([ -e "$2/left" ] && echo tree)|$([ -e "$3/left" ] && echo home)" >> "$dk/box"
+  if [ ! -e "$2/left" ] && [ ! -e "$3/left" ] && [ ! -e "$dk/second" ]; then touch "$2/left" "$3/left" "$dk/second"; echo "error: object 0123 is not a valid object"; return 1; fi
+}
+out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?; rm -f "$dk/second" "$lr/new.py"
+check "gate-only glitch: rerun passes, nothing the first run left is there, services started twice" \
+  "$st|$(grep -c '^services' "$dk/box")|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2- | paste -sd, -)" "0|2||,|"
+# box_env_set: blanks before the name are allowed in an env file.
+printf '  TMPDIR=/x\n' > "$TMP/blank.env"
+check "box_env_set: blanks before the name" "$(box_env_set TMPDIR --env-file "$TMP/blank.env" && echo set)" set
 # Your checkout's settings are copied, never followed: a linked env would carry its target into the box.
 echo 'GH_TOKEN=x' > "$TMP/go-host.env"; ln -s "$TMP/go-host.env" "$lr/.ticket-to-pr/env"
 # shellcheck disable=SC2329  # called by gate_only

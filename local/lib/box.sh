@@ -230,7 +230,7 @@ box_env_set() {
     f=""
     case "$prev" in -e|--env) case "$a" in "$n"|"$n="*) return 0 ;; esac ;; --env-file) f="$a" ;; esac
     case "$a" in -e"$n"|-e"$n="*|--env="$n"|--env="$n="*) return 0 ;; --env-file=*) f="${a#--env-file=}" ;; esac
-    [ -z "$f" ] || [ ! -f "$f" ] || ! grep -qE "^(export +)?$n(=|[[:space:]]*$)" "$f" || return 0
+    [ -z "$f" ] || [ ! -f "$f" ] || ! grep -qE "^[[:space:]]*(export +)?$n(=|[[:space:]]*$)" "$f" || return 0
     prev="$a"
   done
   return 1
