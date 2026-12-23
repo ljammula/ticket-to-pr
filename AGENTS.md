@@ -104,7 +104,10 @@ bash tests/egress-live.sh                      # the network lock, live: needs d
 bash tests/examples.sh   # each example: install, expect, gate (needs go and uv; --no-gate skips the gate)
 ```
 
-CI runs the same (`lint.yml`). A new offline test goes in both the Makefile and `lint.yml`.
+CI runs the same (`lint.yml`), on Linux and on a Mac. A new offline test goes in the Makefile and in both of `lint.yml`'s jobs.
+
+The scripts run with a Mac's bash 3.2 and BSD tools: no `case ... in x)` inside `$( )` (write `(x)` or use a function), no
+`awk -v RS='\0'`, no GNU-only options.
 
 A change that touches how the kit reads a repo (install, the gate, the runner's checks) gets an
 example when none has that shape yet: `examples/<name>/` with the repo's files, a README naming
