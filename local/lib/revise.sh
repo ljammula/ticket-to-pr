@@ -129,7 +129,7 @@ revise_made_up() {
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     st="$(printf '%s' "$f" | sed -E "s/~(refs_tp_pr|$id)(_[0-9]+)?\$//")"
-    if git -C "$1" cat-file -e "$2:$st" 2>/dev/null || [ "$(printf '%s\n' "$all" | sed -E "s/~(refs_tp_pr|$id)(_[0-9]+)?\$//" | grep -cxF -- "$st")" -gt 1 ]; then printf '%s\n' "$f"; fi
+    if git -C "$1" rev-parse -q --verify "$2:$st" >/dev/null 2>&1 || [ "$(printf '%s\n' "$all" | sed -E "s/~(refs_tp_pr|$id)(_[0-9]+)?\$//" | grep -cxF -- "$st")" -gt 1 ]; then printf '%s\n' "$f"; fi
   done <<<"$all"
 }
 
@@ -177,7 +177,7 @@ revise_bring_in() {
   # A link against a submodule: dropping the made-up one would drop the submodule, or the link: a person decides.
   while IFS= read -r f; do
     [ -n "$f" ] && [ "$(revise_kind "$work" "$(printf '%s\n' "$out" | head -1)" "$f")" = submodule ] || continue
-    say "$default has a submodule where the PR has a link ($(code_span "${f%\~*}")): a person has to finish this PR"; return 3
+    say "a submodule clashes with a file, link or folder ($(code_span "${f%\~*}")): a person has to finish this PR"; return 3
   done < "$run/made-up"
   revise_drop "$work" "$run/made-up"
   revise_conflicts "$run/conflicts.raw" "$run/made-up" > "$run/conflicts"
@@ -212,7 +212,7 @@ ticket_revise() {
   : > "$run/conflicts"; : > "$run/unmarked"
   if [ "$base" != "$(git -C "$work" rev-parse "refs/remotes/origin/$default")" ]; then
     revise_bring_in || { rc=$?; end_run
-      if [ "$rc" = 3 ]; then ticket_end not-done "$tid: $default has a submodule where $purl has a link: a person has to finish this PR"
+      if [ "$rc" = 3 ]; then ticket_end not-done "$tid: a submodule on one side of $default and $purl clashes with a file, link or folder on the other: a person has to finish this PR"
       else ticket_end not-done "$tid: could not bring $default into $pbranch"; fi
       return 1; }
   fi

@@ -326,7 +326,8 @@ red_on_base() {
   norun="$(lines_run red_norun "$dir" "$files")"
   if ! cmd="$(lines_run red_cmd "$dir" "$files")"; then
     none="$(lines_run red_none "$dir" "$files")"; rm -rf "$dir"
-    echo "unknown (${none:+no runner for: $none}${none:-no test command})"; return
+    if [ -n "$none" ]; then echo "unknown (no runner for: $none)"; else echo "unknown (no test command)"; fi
+    return
   fi
   git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local -c commit.gpgsign=false commit -qm base
   mkdir -p "$run/redbase-home"

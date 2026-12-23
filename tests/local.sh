@@ -2938,6 +2938,16 @@ RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
 has   "revise, a link against a submodule: NOT DONE, a person has to finish the PR" "$out" "a person has to finish this PR"
 has   "  not done" "$out" "NOT DONE"
 check "  and nothing is pushed" "$(vhead)" "$v0"
+has   "  the text names a submodule against a file, link or folder, not only a link" "$out" "a submodule on one side of"
+
+# The same with a file, and a submodule whose commit is not in the clone: git made up a file, it is not pushed.
+rv_fixture 0; git -C "$vr" checkout -q "$vb"; echo f > "$vr/sm"; git -C "$vr" add -A; git -C "$vr" commit -qm 'pr: file'; git -C "$vr" push -q origin "$vb"
+git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+git -C "$vm" update-index --add --cacheinfo "160000,1234567890123456789012345678901234567890,sm"; git -C "$vm" commit -qm 'main: submodule'; git -C "$vm" push -q origin main
+v0="$(vhead)"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+check "revise, a file against a submodule whose commit is not in the clone: no made-up file is pushed" "$(git -C "$vo" ls-tree -r --name-only "$(vhead)" | grep -c 'refs_tp_pr' || true)" "0"
+has   "  and the run is done, the clash named" "$out" "conflicts in sm"
 
 # A non-ASCII name both sides renamed reads as a rename, not a deletion; the side that never had the new name never had it.
 rv_fixture 0; git -C "$vr" checkout -q "$vb"; echo u > "$vr/é.cfg"; git -C "$vr" add -A; git -C "$vr" commit -qm u; git -C "$vr" push -q origin "$vb"

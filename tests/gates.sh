@@ -829,6 +829,16 @@ passed() {  # passed <log line> [<junit>]: red_on_base's word for a run on base 
     box() { printf '%s\n' "$P_LOG"; [ -z "$P_JUNIT" ] || { mkdir -p "$2/.tp-red"; printf '%s' "$P_JUNIT" > "$2/.tp-red/junit.xml"; }; }
     red_on_base "$r" "$rb" "$rt" "$lr/run" none )
 }
+noruns() {  # noruns <test files...>: red_on_base's word when no runner takes any of them
+  local f; for f in "$@"; do mkdir -p "$r/$(dirname "$f")"; echo 'class T {}' > "$r/$f"; done
+  git -C "$r" add -A; local t; t="$(git -C "$r" write-tree)"; git -C "$r" reset -q
+  ( GATE_TIMEOUT=60
+    # shellcheck disable=SC2329  # called by red_on_base
+    red_cmd() { return 1; }; red_on_base "$r" "$rb" "$t" "$lr/run" none ); for f in "$@"; do rm -f "$r/$f"; done
+}
+check "red_on_base: no runner for one file names it once" "$(noruns FooTest.java)" "unknown (no runner for: FooTest.java)"
+check "  for two files, each once" "$(noruns FooTest.java BarTest.java)" "unknown (no runner for: BarTest.java FooTest.java)"
+check "  a change with no test file is none" "$(red_on_base "$r" "$rb" "$rb^{tree}" "$lr/run" none)" "none"
 nothing="unknown (none of the changed tests ran there: each was skipped, or left out by a build tag)"
 check "red_on_base: Go tests behind a build tag did not run (todo-kafka T-012)" \
   "$(passed '{"Action":"output","Package":"m/a","Output":"testing: warning: no tests to run\n"}
