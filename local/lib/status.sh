@@ -85,8 +85,12 @@ status_pr() {
     *) echo "PR, state unknown (gh could not read it): $1"; return 0 ;;
   esac
   [ "$ci" != true ] || if ci_billing "$1"; then ci=billing; fi
-  printf '%s%s%s: %s\n' "$([ "$draft" = true ] && echo "draft PR to read" || echo "PR ready for review")" \
-    "$(case "$ci" in true) echo ", CI failed" ;; billing) echo ", CI did not start (GitHub billing)" ;; esac)" \
+  local ci_text=""
+  case "$ci" in
+    true) ci_text=", CI failed" ;;
+    billing) ci_text=", CI did not start (GitHub billing)" ;;
+  esac
+  printf '%s%s%s: %s\n' "$([ "$draft" = true ] && echo "draft PR to read" || echo "PR ready for review")" "$ci_text" \
     "$([ "$merge" != CONFLICTING ] || echo ", conflicts with the default branch${2:+ ($2)}")" "$1"
 }
 
