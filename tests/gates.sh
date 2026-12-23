@@ -738,7 +738,9 @@ check "js_test_cmds: that left no file" "$(pwned "$jq_")" "0"
 nj="$TMP/nj"; mkdir -p "$nj/web/app/(auth)" "$nj/web/app/[id]"; printf '{"scripts":{"test":"node --test"},"devDependencies":{"eslint-plugin-jest":"1"}}\n' > "$nj/package.json"
 : > "$nj/web/app/(auth)/m.test.js"; : > "$nj/web/app/[id]/m.test.js"
 check "js_regex_names: node --test with eslint-plugin-jest keeps the name as it is" "$(js_regex_names "$nj" . 'web/app/(auth)/m.test.js')" 'web/app/(auth)/m.test.js'
-check "js_regex_names: node --test reads [ as a glob, so it is written [[]" "$(js_regex_names "$nj" . 'web/app/[id]/m.test.js')" 'web/app/[[]id]/m.test.js'
+check "js_regex_names: node --test reads [ as a glob, so it is written ?" "$(js_regex_names "$nj" . 'web/app/[id]/m.test.js')" 'web/app/?id]/m.test.js'
+vt="$TMP/vt"; mkdir -p "$vt"; printf '{"scripts":{"test":"vitest run --testTimeout=5000"}}\n' > "$vt/package.json"
+check "js_regex_names: vitest with --testTimeout keeps the name as it is" "$(js_regex_names "$vt" . 'web/app/[id]/m.test.js')" 'web/app/[id]/m.test.js'
 if command -v node >/dev/null 2>&1; then
   printf "require('node:test').test('x',()=>{})\n" > "$nj/web/app/[id]/m.test.js"
   out="$(cd "$nj" && PATH="$PATH" /bin/bash -c "$(red_cmd "$nj" 'web/app/[id]/m.test.js' | sed 's/^.*&& npm test/npm test/;s/npm test -s --/node --test/')" 2>&1)"

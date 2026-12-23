@@ -246,14 +246,14 @@ js_script() { jq -r '.scripts.test // empty' "$1/$2/package.json" 2>/dev/null; }
 
 # js_regex_names <dir> <package folder> <files...>: the names as the package's runner reads them, one
 # per line, read from the test script: jest takes each as a regular expression, so its own characters
-# are escaped (a "." stays: it matches itself); node --test takes a glob, so "[" is written "[[]";
+# are escaped (a "." stays: it matches itself); node --test takes a glob, so "[" is written "?" (npm and yarn 1 pass the name on unquoted, which turns "[[]" back into "[");
 # vitest and the rest take a name as it is.
 js_regex_names() {
   local dir="$1" pkg="$2" f script; shift 2
   script="$(js_script "$dir" "$pkg")"
   for f in "$@"; do
     if [[ "$script" == *jest* && "$script" != *vitest* ]]; then printf '%s\n' "$f" | sed 's/[][(){}*+?^$|\\]/\\&/g'
-    elif [[ "$script" == *--test* ]]; then printf '%s\n' "${f//\[/[[]}"   # node --test reads a name as a glob
+    elif [[ " $script " == *" --test "* ]]; then printf '%s\n' "${f//\[/?}"   # node --test reads a name as a glob
     else printf '%s\n' "$f"; fi
   done
 }
