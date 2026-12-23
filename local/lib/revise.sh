@@ -5,6 +5,15 @@
 # and checks as a first build, over the whole PR, then onto the PR's branch as one more commit.
 # Only comments from people who can write to the repo reach the agent (pr_comments, plan.sh), each once:
 # the runner's reply on the PR names the newest it has read (plan_seen).
+# When the default branch has moved since the PR was branched, the revision brings it in, as a merge
+# commit on the PR's branch (never a rebase, never a force-push): git merge-tree makes the merged tree,
+# with no host git config (so no merge driver runs; a PR that changed a .gitattributes is not revised, see
+# revise_attrs, so the host's own filters, such as LFS, can run everywhere else); a clean one goes to the agent as it is, a conflicting
+# one with its markers and the files named in the prompt. The default's tip is then the base, so the guard,
+# the gate, red on base and the review judge the change against it, and nothing from the default branch is
+# the agent's. A conflict marker left in a file that conflicted refuses the change (revise_markers). With
+# no new comment, a conflict alone still runs the agent. The merge commit is made at publish (MERGE_HEAD).
+# A PR that still conflicts when a run ends (pr_conflicts) is said so: last line, PR body, status.
 # Sourced by run.sh, never run.
 
 REVISE=0   # 1: --revise
@@ -16,6 +25,97 @@ code_prs() {
     | select((.isCrossRepository | not) and (.title | startswith(\"Plan: \") | not))
     | select(.headRefName | test(\"^ticket/$2-(plan|[a-z0-9]+-[0-9]{8}-[0-9]{6}-[0-9]+)\$\"))
     | [.number, .url, .headRefName] | @tsv")
+}
+
+# revise_merge <work> <head> <tip>: merge the two without a work tree or any host config; prints the merged
+# tree, then the files that conflict, one a line. Returns 0 clean, 1 with conflicts, 2 when git could not.
+revise_merge() {
+  local out rc=0
+  out="$(revise_git -C "$1" merge-tree -z --write-tree --name-only --no-messages "$2" "$3" 2>/dev/null | tr '\0' '\n')" || rc=$?
+  [ "$rc" -le 1 ] && [ -n "$out" ] || return 2
+  printf '%s\n' "$out"; return "$rc"
+}
+
+# pr_conflicts <work> <head> <default>: the files a PR's head conflicts with the default branch's tip in
+# (fetched again), one a line; nothing when it merges or git could not tell.
+pr_conflicts() {
+  local out rc=0
+  git -C "$1" fetch -q origin "+refs/heads/$3:refs/remotes/origin/$3" 2>/dev/null || return 0
+  out="$(revise_merge "$1" "$2" "refs/remotes/origin/$3")" || rc=$?
+  [ "$rc" = 1 ] && printf '%s\n' "$out" | tail -n +2
+  return 0
+}
+
+# A conflict marker line: seven or more < or > (a .gitattributes conflict-marker-size makes them longer), then a space or the end.
+# A line may end in a carriage return (a file with Windows line endings).
+REVISE_MARKER='^(<{7,}|>{7,})( |'$'\r''?$)'
+REVISE_SEP='^={7,}'$'\r''?$'
+
+# revise_eqs <work> <rev> <file>: how many lines of <file> at <rev> are a conflict marker's separator.
+revise_eqs() { git -C "$1" show "$2:$3" 2>/dev/null | LC_ALL=C grep -acE "$REVISE_SEP" || true; }
+
+# revise_markers <work> <tree> <files> <marked> <tip>: a conflict marker left in any of <files> (one a line) in <tree>,
+# or more separator lines (=======) than the two sides had together in one of <marked>, those that held markers
+# (the PR's count plus the default branch's, less the merge base's): each such
+# file is named, and the call fails.
+revise_markers() {
+  local f bad="" allowed mb
+  mb="$(git -C "$1" merge-base refs/tp/pr "$5" 2>/dev/null || true)"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if git -C "$1" show "$2:$f" 2>/dev/null | LC_ALL=C has_line "$REVISE_MARKER"; then bad="$bad $f"; fi
+  done < "$3"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case " $bad " in *" $f "*) continue ;; esac
+    allowed=$(( $(revise_eqs "$1" refs/tp/pr "$f") + $(revise_eqs "$1" "$5" "$f") ))
+    [ -z "$mb" ] || allowed=$(( allowed - $(revise_eqs "$1" "$mb" "$f") ))
+    [ "$(revise_eqs "$1" "$2" "$f")" -le "$allowed" ] || bad="$bad $f"
+  done < "$4"
+  [ -z "$bad" ] || { echo "a conflict marker (<<<<<<<, ======= or >>>>>>>) is left in:$bad. Resolve the conflict with the default branch: keep what both sides meant, and leave no marker."; return 1; }
+}
+
+# revise_attrs <work> <rev>: the .gitattributes files (any depth, any letter case) of <rev>, from its objects alone:
+# mode, blob and name, one a line.
+revise_attrs() { git -C "$1" ls-tree -r -z "$2" | tr '\0' '\n' | grep -iE '(^|[/	])\.gitattributes$' | sort || true; }
+
+# revise_git <args>: git with none of the host's config (no merge driver of it runs): for merge-tree only.
+revise_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
+
+# revise_side <work> <base> <side> <file>: what a side did to <file> since <base>: deleted, added, changed or kept.
+revise_side() {
+  local b s
+  b="$(git -C "$1" rev-parse -q --verify "$2:$4" 2>/dev/null)" || b=""
+  s="$(git -C "$1" rev-parse -q --verify "$3:$4" 2>/dev/null)" || s=""
+  if [ "$b" = "$s" ]; then echo kept; elif [ -z "$s" ]; then echo deleted; elif [ -z "$b" ]; then echo added; else echo changed; fi
+}
+
+# revise_unmarked <work> <head> <tip> <tree> <files>: the conflicting files (one a line) that hold no marker in
+# <tree> (one side deleted what the other changed, a binary file, a link): one line each, with what each side did.
+revise_unmarked() {
+  local f mb
+  mb="$(git -C "$1" merge-base "$2" "$3")" || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    ! git -C "$1" show "$4:$f" 2>/dev/null | LC_ALL=C has_line "$REVISE_MARKER" || continue
+    printf '%s: the PR %s it, the default branch %s it\n' "$f" "$(revise_side "$1" "$mb" "$2" "$f")" "$(revise_side "$1" "$mb" "$3" "$f")"
+  done < "$5"
+}
+
+# revise_bring_in: the default's tip is not in the PR: merge it in (revise_merge), the merged tree into the work
+# folder, and the tip the base. Sets base, merge_tip and $run/conflicts (work_ticket's).
+revise_bring_in() {
+  local out rc=0 tip
+  tip="$(git -C "$work" rev-parse "refs/remotes/origin/$default")" || return 1
+  out="$(revise_merge "$work" refs/tp/pr "$tip")" || rc=$?
+  [ "$rc" -le 1 ] || return 1
+  git -C "$work" read-tree -u --reset "$(printf '%s\n' "$out" | head -1)" || return 1
+  printf '%s\n' "$out" | tail -n +2 > "$run/conflicts"
+  revise_unmarked "$work" refs/tp/pr "$tip" "$(printf '%s\n' "$out" | head -1)" "$run/conflicts" > "$run/unmarked"
+  # The files that hold markers: the rest of the conflicts.
+  sed 's/: the PR [a-z]* it, the default branch [a-z]* it$//' "$run/unmarked" > "$run/unmarked.names"; grep -vxF -f "$run/unmarked.names" "$run/conflicts" > "$run/marked" || true
+  base="$tip"; merge_tip="$tip"
+  say "$default has moved: merged into the PR$([ -s "$run/conflicts" ] && echo ", with conflicts in $(paste -sd' ' "$run/conflicts" | term_text)")"
 }
 
 # ticket_revise: ticket_plan's place in work_ticket: the ticket's PR checked out, its new comments in
@@ -31,9 +131,18 @@ ticket_revise() {
   record_pr "$purl"
   REPRO_ON=off   # its tests are written before a first build
   { git -C "$work" fetch -q origin "+refs/heads/$pbranch:refs/tp/pr" &&
-    git -C "$work" checkout -q --detach refs/tp/pr &&
     base="$(git -C "$work" merge-base refs/tp/pr "origin/$default")"; } \
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
+  # Before its files are checked out, with your git config (a filter of yours, LFS, runs on them): a PR that
+  # changed a .gitattributes could name a filter of that config, so a person finishes it (the guard refuses it too).
+  if [ "$(revise_attrs "$work" refs/tp/pr)" != "$(revise_attrs "$work" "$base")" ]; then
+    end_run; ticket_end not-done "$tid: $purl changed a .gitattributes, which the runner will not check out with your git config: a person has to finish this PR"; return 1
+  fi
+  git -C "$work" checkout -q --detach refs/tp/pr || { end_run; ticket_end not-done "$tid: could not check out $pbranch"; return 1; }
+  : > "$run/conflicts"; : > "$run/unmarked"
+  if [ "$base" != "$(git -C "$work" rev-parse "refs/remotes/origin/$default")" ]; then
+    revise_bring_in || { end_run; ticket_end not-done "$tid: could not bring $default into $pbranch"; return 1; }
+  fi
   # A ticket committed after the PR was opened is not in its base: the agent gets yours, as one never committed.
   if [ -n "$in_repo" ] && ! git -C "$work" cat-file -e "$base:$in_repo" 2>/dev/null; then
     clear_path "$work" .ticket.md; cp "$ticket" "$work/.ticket.md"; rel=.ticket.md in_repo=""
@@ -46,6 +155,9 @@ ticket_revise() {
     || { end_run; ticket_end not-done "$tid: could not take the ticket's own file back to its base"; return 1; }
   pr_comments "$work" "$ppr" \
     || { end_run; ticket_end not-done "$tid: could not read the comments on $purl"; return 1; }
+  if [ ! -s "$work/.ticket-plan-feedback.md" ] && [ -s "$run/conflicts" ]; then
+    echo "No new comment; the PR conflicts with $default (see the prompt)." > "$work/.ticket-plan-feedback.md"; : > "$run/no-comment"
+  fi
   if [ ! -s "$work/.ticket-plan-feedback.md" ]; then
     end_run; ticket_end no-comments "$tid: $purl has no new comment from someone who can write to the repo"; return 1
   fi
@@ -56,6 +168,15 @@ ticket_revise() {
 # revise_prompt_part: added to the build prompt.
 revise_prompt_part() {
   [ "$REVISE" = 1 ] || return 0
+  if [ -n "$merge_tip" ]; then
+    printf '%s' " The default branch ($default) was merged into the PR's code in the working tree."
+    if [ -s "$run/conflicts" ]; then
+      printf '%s' " These files conflict: $(paste -sd' ' "$run/conflicts"). Where one holds conflict markers (<<<<<<<, =======, >>>>>>>), resolve it: keep what both sides meant, remove every marker, and make the code fit what the default branch changed."
+      if [ -s "$run/unmarked" ]; then
+        printf '%s' " These conflict with no marker, so decide each by hand (the working tree holds one side's version; delete or keep the file as the comments and the code need): $(paste -sd';' "$run/unmarked")."
+      fi
+    fi
+  fi
   printf '%s' " This ticket was already built: its change is in the working tree (the commits since $base), and a person reviewed it. Their comments are in .ticket-plan-feedback.md. Do what each comment asks, with a test where it changes behavior, and change nothing else. Where a comment asks a question, or is wrong, answer it instead of changing code. In .ticket-summary.md say, for each comment, what you did or your answer."
 }
 
@@ -67,10 +188,16 @@ revise_answer() {
 
 # revise_reply: what the agent did for the comments, or its answer, on the PR, marked with when they were read.
 revise_reply() {
+  local l
   { echo "<!-- ticket-to-pr seen=$seen -->"
     if [ "$why" = no-change ]; then echo "Read the comments; the code did not change."
+    elif [ -e "$run/no-comment" ]; then echo "No new comment; brought $default into the PR. The guard and the gate passed on the whole change."
     else echo "Revised from the comments since the last version. The guard and the gate passed on the whole change."; fi
     # GitHub takes 65,536 characters; a reply it refuses would leave the comments unread.
+    if [ -s "$run/unmarked" ]; then
+      echo; echo "The default branch conflicted with the PR in files with no conflict marker, which the guard cannot check; please read how each ended:"
+      while IFS= read -r l; do printf -- '- %s%s\n' "$(code_span "${l%: the PR *}")" "${l#"${l%: the PR *}"}"; done < "$run/unmarked"
+    fi
     echo; [ ! -s "$run/summary.md" ] || { head -c 20000 "$run/summary.md" | iconv -c -f utf-8 -t utf-8 > "$run/reply.md"; inert "$run/reply.md"; }; } > "$run/comment.md"
   if leak_stop "$run/comment.md"; then return 1; fi
   (cd "$work" && gh pr comment "$ppr" --body-file "$run/comment.md" >/dev/null) \

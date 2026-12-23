@@ -2674,7 +2674,9 @@ revise_run() {
     box() {
       case "$1" in
         tp-agent-*) cp "$2/.ticket-plan-feedback.md" "$TMP/revise-note"; ( cd "$2" && eval "$RV_DO" ) ;;
-        tp-gate-*) cp "$2/x.py" "$TMP/revise-gated"; return "${RV_GATE:-0}" ;;
+        tp-gate-*) cp "$2/x.py" "$TMP/revise-gated"; ! [ -e "$2/y.py" ] || cp "$2/y.py" "$TMP/revise-gated-y"
+          if [ -n "${RV_GATE_ONCE:-}" ] && [ ! -e "$TMP/rv-gated-once" ]; then : > "$TMP/rv-gated-once"; return 1; fi
+          return "${RV_GATE:-0}" ;;
       esac
     }
     EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0 REVISE=1
@@ -2737,7 +2739,7 @@ vl="ticket/t-5-late-claude-20260101-120000-44"; git -C "$vr" checkout -q -b "$vl
 git -C "$vr" commit -qam 'T-5: late'; git -C "$vr" push -q origin "$vl"; git -C "$vr" checkout -q main
 RV_PRS="${RV_PRS/"$vb"/$vl}" out="$(revise_run T-5-late)"
 has   "revise, a ticket committed after its PR: done" "$out" "min: https://github.com/o/r/pull/7"
-check "  no empty ticket file goes with it" "$(git -C "$vo" ls-tree --name-only "refs/heads/$vl" backlog/ | paste -sd, -)" "backlog/T-1.md,backlog/T-5.md"
+check "  no empty ticket file goes with it (main's own T-5-late.md came in with the merge)" "$(git -C "$vo" ls-tree --name-only "refs/heads/$vl" backlog/ | paste -sd, -)" "backlog/T-1.md,backlog/T-5-late.md,backlog/T-5.md"
 has   "revise, no open PR: says so" "$(RV_PRS='[]' revise_run)" "--revise takes one open PR of the ticket, and it has 0"
 # A link pushed to the PR's branch under the note's name: the comments are not written through it.
 git -C "$vr" fetch -q origin; git -C "$vr" checkout -q "$vb"; git -C "$vr" reset -q --hard "origin/$vb"; echo mine > "$TMP/revise-mine"
@@ -2746,6 +2748,162 @@ git -C "$vr" push -q origin "$vb"; git -C "$vr" checkout -q main
 out="$(revise_run)"
 check "revise: comments never go through a link in the PR's branch" "$(cat "$TMP/revise-mine")" "mine"
 has   "revise does not go with --no-pr" "$(cd "$vr" && "$ROOT/local/run.sh" --revise --no-pr T-5 2>&1)" "--revise updates the ticket's open PR"
+
+# --- revise, the default branch moved: merged into the PR, judged on, and a conflict said -----------------
+# rv_fixture <attrs>: a fresh origin (vo), checkout (vr) and PR branch (vb) as above; <attrs> 1 puts a merge
+# driver's attribute in the base. $vm is a second clone that moves main.
+rv_fixture() {
+  rm -rf "$TMP/rm-origin.git" "$TMP/rm" "$TMP/rm-mover"; vo="$TMP/rm-origin.git"; vr="$TMP/rm"; vm="$TMP/rm-mover"
+  git init -q --bare "$vo"; git clone -q "$vo" "$vr" 2>/dev/null; kit_files "$vr"
+  printf 'id: T-5\ntitle: five\nstatus: ready\nplan: skip\n' > "$vr/backlog/T-5.md"; printf 'X = 0\n' > "$vr/x.py"
+  [ "$1" != 1 ] || printf '* merge=evil\n*.txt filter=evil\n' > "$vr/.gitattributes"
+  git -C "$vr" add -A; git -C "$vr" commit -qm base; git -C "$vr" push -q origin main
+  git -C "$vr" checkout -qb "$vb"; echo 'X = 1' > "$vr/x.py"; echo 'W = 1' > "$vr/w.py"
+  sed -i.bak 's/ready/in-review/' "$vr/backlog/T-5.md"; rm -f "$vr/backlog/T-5.md.bak"
+  git -C "$vr" add -A; git -C "$vr" commit -qm 'T-5: five'; git -C "$vr" push -q origin "$vb"; git -C "$vr" checkout -q main
+  git clone -q "$vo" "$vm" 2>/dev/null
+}
+rv_main() { git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main; echo "$2" > "$vm/$1"; git -C "$vm" add -A; git -C "$vm" commit -qm "main: $1"; git -C "$vm" push -q origin main; }
+RV_PRS="[{\"number\":7,\"url\":\"https://github.com/o/r/pull/7\",\"headRefName\":\"$vb\",\"title\":\"T-5: five\",\"isCrossRepository\":false}]"
+RV_COMMENTS='[{"user":{"login":"dev"},"created_at":"2026-01-02T00:00:00Z","body":"use 2, please"}]'
+
+rv_fixture 0; rv_main y.py 'Y = 1'; v0="$(vhead)"; mtip="$(git -C "$vo" rev-parse main)"
+RV_DO='echo "X = 2" > x.py; echo "Used 2." > .ticket-summary.md'; out="$(revise_run)"
+has   "revise, main moved, clean merge: done" "$out" "min: https://github.com/o/r/pull/7"
+check "  a merge commit: the PR's head and main's tip, pushed on top" "$(git -C "$vo" log -1 --format='%P' "$(vhead)")" "$v0 $mtip"
+check "  against main it holds the ticket's change only" "$(git -C "$vo" diff --name-only "$mtip" "$(vhead)" | paste -sd, -)" "backlog/T-5.md,w.py,x.py"
+check "  the gate judged the merged code" "$(cat "$TMP/revise-gated-y")" "Y = 1"
+hasnt "  no marker, no conflict said" "$out" "CONFLICTS"
+has   "  the prompt says main came in" "$(cat "$TMP/revise-prompt")" "was merged into the PR's code"
+check "  a person's commit on the PR stays an ancestor" "$(git -C "$vo" merge-base --is-ancestor "$v0" "$(vhead)" && echo yes)" "yes"
+rv_main z.txt 'only main'
+has   "revise, main moved, nothing to merge but no comment: no run" "$(RV_COMMENTS='[]' revise_run)" "NO COMMENTS T-5"
+
+rv_fixture 0; rv_main x.py 'X = 9'; v0="$(vhead)"; mtip="$(git -C "$vo" rev-parse main)"
+RV_DO='echo "X = 9" > x.py; echo "Kept main." > .ticket-summary.md'; out="$(revise_run)"
+has   "revise, a conflict the agent resolves: done" "$out" "min: https://github.com/o/r/pull/7"
+has   "  the prompt names the file and the markers" "$(cat "$TMP/revise-prompt")" "These files conflict: x.py. Where one holds conflict markers (<<<<<<<, =======, >>>>>>>), resolve it: keep what both sides meant"
+check "  the gate judged the resolution, and the push is a merge" "$(cat "$TMP/revise-gated"),$(git -C "$vo" log -1 --format=%P "$(vhead)")" "X = 9,$v0 $mtip"
+RV_DO='echo "Kept." > .ticket-summary.md'; v0="$(vhead)"
+git -C "$vr" push -q -f origin "$(git -C "$vo" rev-parse "$vb^1"):refs/heads/$vb"; v0="$(vhead)"
+out="$(revise_run)"
+has   "revise, a marker left in the conflicted file: refused" "$out" "a conflict marker (<<<<<<<, ======= or >>>>>>>) is left in: x.py"
+check "  the branch is as it was" "$(vhead)" "$v0"
+has   "revise, a conflict and no comment: the agent runs" "$(RV_DO='echo "X = 9" > x.py; echo ok > .ticket-summary.md' RV_COMMENTS='[]' revise_run)" "min: https://github.com/o/r/pull/7"
+
+# A merge driver named in .gitattributes, defined in the host's own git config: never run.
+rv_fixture 1; rv_main x.py 'X = 9'
+printf "[user]\n\tname = t\n\temail = t@example.com\n[merge \"evil\"]\n\tdriver = touch %s/driver-ran %%A\n" "$TMP" > "$TMP/rv-gitconfig"; rm -f "$TMP/driver-ran"
+RV_DO='echo "X = 9" > x.py; echo ok > .ticket-summary.md'
+out="$(GIT_CONFIG_GLOBAL="$TMP/rv-gitconfig" revise_run)"
+check "revise, a merge driver named in .gitattributes does not run" "$([ -e "$TMP/driver-ran" ] && echo ran)" ""
+has   "  and the revision still goes" "$out" "min: https://github.com/o/r/pull/7"
+
+# A filter named in .gitattributes (the PR left every .gitattributes as its base has it), defined in the person's
+# own git config (LFS, encryption): it runs, as everywhere else the runner checks the code out.
+rv_fixture 1; rv_main z.txt 'only main'
+printf "[user]\n\tname = t\n\temail = t@example.com\n[filter \"evil\"]\n\tsmudge = pwd >> %s/smudge-ran && cat\n\tclean = cat\n" "$TMP" > "$TMP/rv-gitconfig"; rm -f "$TMP/smudge-ran"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'
+out="$(GIT_CONFIG_GLOBAL="$TMP/rv-gitconfig" revise_run)"
+check "revise, a filter of the person's own git config runs on the files" "$([ -e "$TMP/smudge-ran" ] && echo ran)" "ran"
+has   "  and the revision goes" "$out" "min: https://github.com/o/r/pull/7"
+# A PR that changed a .gitattributes (any depth, any case) is not checked out: a person finishes it.
+rv_fixture 1; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q "$vb"; mkdir -p "$vm/sub"; echo '*.py filter=evil' > "$vm/sub/.GitAttributes"
+git -C "$vm" add -A; git -C "$vm" commit -qm 'attrs'; git -C "$vm" push -q origin "$vb"; v0="$(vhead)"; rm -f "$TMP/smudge-ran"
+out="$(GIT_CONFIG_GLOBAL="$TMP/rv-gitconfig" revise_run)"
+has   "revise, a PR that changed a .gitattributes: a person has to finish it" "$out" "changed a .gitattributes, which the runner will not check out with your git config: a person has to finish this PR"
+check "  nothing ran, nothing pushed" "$([ -e "$TMP/smudge-ran" ] && echo ran),$(vhead)" ",$v0"
+
+# One side deletes a file the other changes: no marker, so the agent and the PR are told.
+rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" rm -q x.py; git -C "$vm" commit -qm 'main: rm x'; git -C "$vm" push -q origin main
+RV_DO='echo "X = 1" > x.py; echo ok > .ticket-summary.md'
+out="$(revise_run)"
+has   "revise, a file main deleted and the PR changed: the prompt says how" "$(cat "$TMP/revise-prompt")" "x.py: the PR changed it, the default branch deleted it"
+has   "  and the PR's reply says so" "$(cat "$TMP/revise-reply")" "- \` x.py \`: the PR changed it, the default branch deleted it"
+
+# Main moves while the agent works, into a conflict: the run says so.
+rv_fixture 0; RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md; rv_main x.py "X = 5"'
+out="$(revise_run)"
+has   "revise, the PR conflicts when it ends: the last line says so, with the files" "$out" "CONFLICTS with main, so it cannot be merged yet: x.py"
+has   "status, a PR GitHub calls conflicting: says so, with the files" "$( (gh() { printf 'OPEN\tfalse\tfalse\tCONFLICTING\n'; }; status_pr https://github.com/o/r/pull/7 x.py))" "conflicts with the default branch (x.py): https://github.com/o/r/pull/7"
+hasnt "  not when it is mergeable" "$( (gh() { printf 'OPEN\tfalse\tfalse\tMERGEABLE\n'; }; status_pr https://github.com/o/r/pull/7 x.py))" "conflicts"
+
+# --- revise: the review's findings --------------------------------------------------------------------------
+# 1. A marker is found in a file of any size (grep -q under pipefail read a big file's match as none), at any size
+# of marker, and a separator left alone in a file that held markers is refused.
+rv_fixture 0; git -C "$vr" update-ref refs/tp/pr "$(git -C "$vr" rev-parse "$vb")"; tip="$(git -C "$vr" rev-parse main)"
+rv_tree() { ( cd "$vr" && printf '%s' "$2" > "$TMP/rv-conf"; cp "$TMP/rv-conf" "$1"; GIT_INDEX_FILE="$TMP/rv-idx" git read-tree HEAD && GIT_INDEX_FILE="$TMP/rv-idx" git update-index --add --cacheinfo "100644,$(git hash-object -w "$1"),$1" && GIT_INDEX_FILE="$TMP/rv-idx" git write-tree ); }
+rv_big() { { printf '%s\n' "$1"; yes 'a line of ordinary text to fill up the file' | head -c 400000; } ; }
+printf 'x.py\n' > "$TMP/rv-files"; : > "$TMP/rv-none"
+t="$(rv_tree x.py "$(rv_big '<<<<<<< HEAD')")"
+check "revise_markers: a marker on line 1 of a file of 400 KB is found" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-none" "$tip" >/dev/null; echo $?)" "1"
+t="$(rv_tree x.py "$(rv_big '>>>>>>>>>>> theirs')")"
+check "  a longer marker (conflict-marker-size) is found" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-none" "$tip" >/dev/null; echo $?)" "1"
+t="$(rv_tree x.py $'X = 1\n=======\nX = 2')"
+check "  a separator left alone in a file that held markers is refused" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-files" "$tip" >/dev/null; echo $?)" "1"
+check "  and not in a file that held none" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-none" "$tip" >/dev/null; echo $?)" "0"
+t="$(rv_tree x.py 'X = 1')"
+check "  a resolved file passes" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-files" "$tip" >/dev/null; echo $?)" "0"
+# A file with its own ======= lines: both sides add a heading, the resolution keeps both.
+sr="$TMP/rv-sep"; rm -rf "$sr"; git init -q "$sr"; git -C "$sr" config user.email a@b; git -C "$sr" config user.name n
+sep_commit() { printf '%s' "$2" > "$sr/$3"; git -C "$sr" add -A; git -C "$sr" commit -qm c; git -C "$sr" rev-parse HEAD; }
+sep_tree() { git -C "$sr" rev-parse "$1^{tree}"; }
+printf 'c.rst\nn.rst\n' > "$TMP/rv-sepfiles"
+sep_base="$(sep_commit x $'v0\n=======\n' c.rst)"
+printf 'v2\n=======\nv1\n=======\n' > "$sr/c.rst"; printf 'p\n=======\n' > "$sr/n.rst"; git -C "$sr" add -A; git -C "$sr" commit -qm pr; git -C "$sr" update-ref refs/tp/pr HEAD
+git -C "$sr" checkout -q "$sep_base"; printf 'v3\n=======\nv0\n=======\n' > "$sr/c.rst"; printf 'q\n=======\n' > "$sr/n.rst"; git -C "$sr" add -A; git -C "$sr" commit -qm main; sep_main="$(git -C "$sr" rev-parse HEAD)"
+sep_res() { git -C "$sr" checkout -q "$sep_main"; printf '%s' "$1" > "$sr/c.rst"; printf '%s' "$2" > "$sr/n.rst"; git -C "$sr" add -A; git -C "$sr" commit -qm res; sep_tree HEAD; }
+sep_try() { revise_markers "$sr" "$1" "$TMP/rv-sepfiles" "$TMP/rv-sepfiles" "$sep_main" >/dev/null; echo $?; }
+check "revise_markers: both sides' ======= kept (file from before, file both added): passes" "$(sep_try "$(sep_res $'a\n=======\nb\n=======\nc\n=======\n' $'p\n=======\nq\n=======\n')")" "0"
+check "  a separator left alone in a file from before is refused" "$(sep_try "$(sep_res $'a\n=======\nb\n=======\nc\n=======\n=======\n' $'p\n=======\nq\n=======\n')")" "1"
+check "  a separator left alone in a file both added is refused" "$(sep_try "$(sep_res $'a\n=======\nb\n=======\nc\n=======\n' $'p\n=======\nq\n=======\n=======\n')")" "1"
+# Windows line endings: a marker and a lone separator are seen.
+t="$(rv_tree x.py $'X = 1\r\n<<<<<<< HEAD\r\nX = 2\r\n')"
+check "  a marker line ending in CR is found" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-none" "$tip" >/dev/null; echo $?)" "1"
+t="$(rv_tree x.py $'X = 1\r\n=======\r\nX = 2\r\n')"
+check "  a separator left alone, line ending in CR, is refused" "$(revise_markers "$vr" "$t" "$TMP/rv-files" "$TMP/rv-files" "$tip" >/dev/null; echo $?)" "1"
+big="$(rv_big '<<<<<<< HEAD')"; t="$(rv_tree x.py "$big")"
+check "revise_unmarked: a big file with a marker is a marked one" "$(revise_unmarked "$vr" refs/tp/pr "$tip" "$t" "$TMP/rv-files")" ""
+
+# 3. A local kit: a person's edit of a tracked AGENTS.md on the PR is not dropped when main moved; the guard refuses it.
+rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q "$vb"; echo 'a rule of a person' >> "$vm/AGENTS.md"; git -C "$vm" commit -qam 'agents'; git -C "$vm" push -q origin "$vb"
+rv_main y.py 'Y = 1'; v0="$(vhead)"; kit_files "$vr/$LOCAL_KIT"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+has   "revise, a local kit, main moved, a person edited AGENTS.md: the guard refuses it" "$out" "the agent changed protected paths: AGENTS.md"
+check "  and nothing is pushed" "$(vhead)" "$v0"
+rm -rf "${vr:?}/$LOCAL_KIT"
+
+# 4. A file of main's that .gitignore covers stays after a retry.
+rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" reset -q --hard origin/main; echo 'build/' > "$vm/.gitignore"; mkdir -p "$vm/build"; echo keep > "$vm/build/keep.txt"
+git -C "$vm" add .gitignore; git -C "$vm" add -f build/keep.txt; git -C "$vm" commit -qm 'main: build'; git -C "$vm" push -q origin main
+rm -f "$TMP/rv-gated-once"; RV_GATE_ONCE=1 RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(RV_GATE_ONCE=1 revise_run)"
+has   "revise, a retry after a failed gate: done" "$out" "min: https://github.com/o/r/pull/7"
+check "  main's ignored but tracked file is not deleted by the PR" "$(git -C "$vo" diff --name-only "$(git -C "$vo" rev-parse main)" "$(vhead)" | grep -c build/ || true)" "0"
+RV_GATE_ONCE=""
+
+# 6. The reply: file names are code, a name cannot be the runner's marker or a mention; no comment, no "Revised from the comments".
+rp="$TMP/rv-reply-run"; mkdir -p "$rp"
+printf '%s\n' '@bob <!-- ticket-to-pr seen=2030-01-01T00:00:00Z -->.txt: the PR changed it, the default branch deleted it' > "$rp/unmarked"
+( run="$rp"; work="$vr"; ppr=7; purl=u; seen=2026-01-02T00:00:00Z; why=""; gh() { cp "$5" "$TMP/rv-reply-body"; }; revise_reply )
+check "revise_reply: the runner's marker is there once, a name cannot be one" "$(grep -c '<!-- ticket-to-pr seen=' "$TMP/rv-reply-body")" "1"
+hasnt "  no raw mention" "$(cat "$TMP/rv-reply-body")" "@bob"
+has   "  the name is code, with what each side did" "$(cat "$TMP/rv-reply-body")" "the PR changed it, the default branch deleted it"
+: > "$rp/unmarked"; : > "$rp/no-comment"
+( run="$rp"; work="$vr"; ppr=7; purl=u; seen=""; why=""; default=main; gh() { cp "$5" "$TMP/rv-reply-body"; }; revise_reply )
+hasnt "  with no comment it does not say it revised from the comments" "$(cat "$TMP/rv-reply-body")" "Revised from the comments"
+
+# 5. Best of N says its PR conflicts with the default branch.
+rm -rf "$TMP/bs-origin.git" "$TMP/bs" "$TMP/bs-mover" "$TMP/bs-bo"; git init -q --bare "$TMP/bs-origin.git"; git clone -q "$TMP/bs-origin.git" "$TMP/bs" 2>/dev/null
+echo 'X = 0' > "$TMP/bs/x.py"; printf 'id: T-5\ntitle: five\nstatus: ready\n' > "$TMP/bs/T-5.md"; git -C "$TMP/bs" add -A; git -C "$TMP/bs" commit -qm base; git -C "$TMP/bs" push -q origin main
+mkdir -p "$TMP/bs-bo/attempt-1"; git clone -q "$TMP/bs-origin.git" "$TMP/bs-bo/attempt-1/work" 2>/dev/null; echo 'X = 1' > "$TMP/bs-bo/attempt-1/work/x.py"; git -C "$TMP/bs-bo/attempt-1/work" commit -qam attempt
+echo body > "$TMP/bs-bo/attempt-1/body.md"; printf 'ticket\tT-5\nminutes\t3\n' > "$TMP/bs-bo/result.tsv"; printf 'attempt\texit\tresult\n1\t0\tpass\n' > "$TMP/bs-bo/bestof.tsv"
+git clone -q "$TMP/bs-origin.git" "$TMP/bs-mover" 2>/dev/null; echo 'X = 9' > "$TMP/bs-mover/x.py"; git -C "$TMP/bs-mover" commit -qam 'main moved'; git -C "$TMP/bs-mover" push -q origin main
+out="$( (gh() { case "$1 $2" in ("pr create") cp "${@: -1}" "$TMP/bs-body"; echo https://github.com/o/r/pull/9 ;; (*) return 0 ;; esac; }
+  # shellcheck disable=SC2329
+  pr_state() { :; }; BEST_OF=1 PLAN_APPROVE=0 bo_ship "$TMP/bs-bo" 1 claude "$TMP/bs" "$TMP/bs/T-5.md" 1 20260101-120000-1 2>&1) )"
+has   "best of N, main moved into a conflict: the last line says so" "$out" "CONFLICTS with main, so it cannot be merged yet: x.py"
+has   "  and the PR's body" "$(cat "$TMP/bs-body")" "**Conflicts with \`main\`**"
+
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

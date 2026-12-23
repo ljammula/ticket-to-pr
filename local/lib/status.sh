@@ -7,6 +7,7 @@
 #                                           pid's process started, since a pid is used again once its run is gone)
 #   state, message                          from ticket_end, when it ends
 #   url                                     from record_pr: its PR, once it has one
+#   conflict                                the files its PR conflicted with the default branch in when the run ended
 #   settled                                 from status, once that PR is merged or closed: not asked about again
 # A record with no state is a run in progress, or one that was killed. A new state needs a line in
 # status_wait only when a person has something to do about it.
@@ -54,19 +55,21 @@ status_running() {
   printf '%s min so far%s\n' "$(( ($(date +%s) - $(record_get "$1/status.tsv" started)) / 60 ))" "${log:+, now: tail -f $log}"
 }
 
-# status_pr <url>: what a PR waits for; nothing only when gh says that it is merged or closed.
+# status_pr <url> [<files>]: what a PR waits for; nothing only when gh says that it is merged or closed.
+# <files>: those the run's record says it conflicted in; GitHub says whether it still does.
 status_pr() {
-  local state draft ci row
-  row="$(gh pr view "$1" --json state,isDraft,statusCheckRollup --jq '[.state, .isDraft,
-    ([.statusCheckRollup[]? | .conclusion // .state] | any(IN("FAILURE", "ERROR", "TIMED_OUT")))] | @tsv' 2>/dev/null)" || row=""
-  IFS=$'\t' read -r state draft ci <<< "$row"
+  local state draft ci row merge
+  row="$(gh pr view "$1" --json state,isDraft,statusCheckRollup,mergeable --jq '[.state, .isDraft,
+    ([.statusCheckRollup[]? | .conclusion // .state] | any(IN("FAILURE", "ERROR", "TIMED_OUT"))), .mergeable] | @tsv' 2>/dev/null)" || row=""
+  IFS=$'\t' read -r state draft ci merge <<< "$row"
   case "$state" in
     OPEN) ;;
     MERGED|CLOSED) return 0 ;;
     *) echo "PR, state unknown (gh could not read it): $1"; return 0 ;;
   esac
-  printf '%s%s: %s\n' "$([ "$draft" = true ] && echo "draft PR to read" || echo "PR ready for review")" \
-    "$([ "$ci" != true ] || echo ", CI failed")" "$1"
+  printf '%s%s%s: %s\n' "$([ "$draft" = true ] && echo "draft PR to read" || echo "PR ready for review")" \
+    "$([ "$ci" != true ] || echo ", CI failed")" \
+    "$([ "$merge" != CONFLICTING ] || echo ", conflicts with the default branch${2:+ ($2)}")" "$1"
 }
 
 # runner_cmd: how to start the runner from a terminal here: its command, or this file where it is not installed.
@@ -78,7 +81,7 @@ status_wait() {
   url="$(record_get "$rec" url)"; repo="$(record_get "$rec" repo)"; ticket="$(record_get "$rec" ticket)"; id="$(record_get "$rec" id)"
   if [ -n "$url" ]; then
     [ -z "$(record_get "$rec" settled)" ] || return 0
-    pr="$(status_pr "$url")"
+    pr="$(status_pr "$url" "$(record_get "$rec" conflict)")"
     if [ -z "$pr" ]; then record_row settled yes >> "$rec"; return 0; fi
     printf '%s\n' "$pr"
   fi
