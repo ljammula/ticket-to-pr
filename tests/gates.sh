@@ -642,7 +642,7 @@ rm -r "$g/pyproject.toml" "$g/.ticket-to-pr"
 
 # --- red_cmd: Python and JS each get their own command (T-114) ------------------------------------
 printf '[project]\nname="p"\nversion="0"\n' > "$g/pyproject.toml"; printf 'module m\n' > "$g/go.mod"
-mkdir -p "$g/web/src" "$g/ui" "$g/tests"; echo '{}' > "$g/web/package.json"; : > "$g/web/pnpm-lock.yaml"; echo '{}' > "$g/ui/package.json"
+mkdir -p "$g/web/src" "$g/ui" "$g/tests"; echo '{"scripts":{"test":"vitest"}}' > "$g/web/package.json"; : > "$g/web/pnpm-lock.yaml"; echo '{"scripts":{"test":"jest"}}' > "$g/ui/package.json"
 pj="$(red_cmd "$g" tests/test_p.py web/src/a.test.ts)"
 has   "red_cmd: py and js: pytest gets the Python file only" "$pj" "echo '::tp-red:: group py'; ( $(py_test_cmd "$g" tests/test_p.py)) || s=1"
 has   "red_cmd: py and js: the JS file runs from web/, relative, with pnpm" "$pj" "(cd web && pnpm test src/a.test.ts)) || s=1"
@@ -651,14 +651,15 @@ check "red_cmd: py and js: the shell can read it" "$(bash -n -c "$pj" 2>&1; echo
 check "red_cmd: py and js: pytest is not given the JS file" "$(case "$pj" in (*"pytest -q -p no:cacheprovider tests/test_p.py web"*) echo bad ;; (*) echo good ;; esac)" "good"
 all3="$(red_cmd "$g" pkg/a/x_test.go tests/test_p.py web/src/a.test.ts)"
 has   "red_cmd: go, py and js each in their own group" "$all3" "group go'; ( go test"
-has   "red_cmd: go, py and js: js after py" "$all3" "group py'; ( $(py_test_cmd "$g" tests/test_p.py)) || s=1; echo '::tp-red:: group js'"
+has   "red_cmd: go, py and js: js after py" "$all3" "group py'; ( $(py_test_cmd "$g" tests/test_p.py)) || s=1; echo; echo '::tp-red:: group js'"
 check "red_cmd: a lone JS file in a Python repo runs with the package manager" "$(red_cmd "$g" web/src/a.test.ts)" "$(js_test_cmds "$g" web/src/a.test.ts)"
 has   "red_cmd: a lone JS file in a Python repo is no pytest" "$(red_cmd "$g" web/src/a.test.ts)" "pnpm test src/a.test.ts"
 two="$(red_cmd "$g" web/src/a.test.ts ui/b.test.js)"
 has   "red_cmd: two packages each run from their folder" "$two" "(cd web && pnpm test src/a.test.ts)"
 has   "red_cmd: two packages: ui has no lockfile, npm install there" "$two" "(cd ui && npm test -s -- b.test.js)"
 nr="$(red_cmd "$g" tests/test_p.py src/test/java/x/FooTest.java)"
-has   "red_cmd: a file with no runner is named, the others still run" "$nr" "echo '::tp-red:: no runner: src/test/java/x/FooTest.java'"
+check "red_cmd: a file with no runner is left out of the command, not echoed" "$(case "$nr" in (*FooTest*|*"no runner"*) echo bad ;; (*) echo good ;; esac)" "good"
+check "red_norun: that file is named on the host" "$(red_norun "$g" tests/test_p.py src/test/java/x/FooTest.java)" "src/test/java/x/FooTest.java"
 has   "red_cmd: a file with no runner: pytest still runs" "$nr" "group py'; ( $(py_test_cmd "$g" tests/test_p.py))"
 gj="$(red_cmd "$g" pkg/a/x_test.go src/test/java/x/FooTest.java)"
 has   "red_cmd: Go and Java: Go runs, Java is named" "$gj" "group go'; ( go test"
@@ -827,10 +828,51 @@ has   "red_result: Go ran nothing: unknown naming Go" "$(red_result 0 "$rl" "$rj
 printf '%s group go\n{"Action":"pass","Test":"TestA"}\n%s group py\n1 skipped\n' "$M" "$M" > "$rl"
 printf '<testsuite><testcase name="a"><skipped/></testcase></testsuite>' > "$rj"
 has   "red_result: Python ran nothing: unknown naming Python" "$(red_result 0 "$rl" "$rj" x x x)" "unknown (the Python tests ran nothing there"
-printf '%s group py\n1 passed\n%s group js\nok\n%s no runner: A.java\n' "$M" "$M" "$M" > "$rl"; printf '<testsuite><testcase name="a"/></testsuite>' > "$rj"
-check "red_result: green with a file no runner took is unknown" "$(red_result 0 "$rl" "$rj" x x x)" "unknown (no runner for: A.java; the others pass on base)"
-printf '%s group js\nTests: 1 failed\n%s no runner: A.java B.rs\n' "$M" "$M" > "$rl"; rm -f "$rj"
-check "red_result: red names the files no runner took" "$(red_result 1 "$rl" "$rj" "$TMP/tc" HEAD HEAD)" "red (no runner for: A.java B.rs)"
+printf '%s group py\n1 passed\n%s group js\nok\n' "$M" "$M" > "$rl"; printf '<testsuite><testcase name="a"/></testsuite>' > "$rj"
+check "red_result: green with a file no runner took is unknown" "$(red_result 0 "$rl" "$rj" x x x A.java)" "unknown (no runner for: A.java; the others pass on base)"
+printf '%s group js\nTests: 1 failed\n' "$M" > "$rl"; rm -f "$rj"
+check "red_result: red names the files no runner took" "$(red_result 1 "$rl" "$rj" "$TMP/tc" HEAD HEAD "A.java B.rs")" "red (no runner for: A.java B.rs)"
+printf 'build failed\n' > "$rl"
+check "red_result: unknown for another reason names them too" "$(red_result 1 "$rl" "$rj" "$TMP/tc" HEAD HEAD A.java)" "unknown (no test failed: a build or environment error; no runner for: A.java)"
+printf '%s group js\nTests: 1 failed\n::tp-red:: no runner: @evil fixes #1\n' "$M" > "$rl"
+check "red_result: a printed 'no runner' line is never read" "$(red_result 1 "$rl" "$rj" "$TMP/tc" HEAD HEAD)" "red"
+pyj="$TMP/pyj"; rm -rf "$pyj"; mkdir -p "$pyj/web" "$pyj/tests"; printf '[project]\nname="p"\nversion="0"\n' > "$pyj/pyproject.toml"; echo '{"scripts":{"test":"jest"}}' > "$pyj/web/package.json"
+nn="$(red_cmd "$pyj" tests/test_p.py web/a.test.ts)"
+has   "red_cmd: a newline comes before each marker" "$nn" "echo; echo '::tp-red:: group py'"
+has   "red_cmd: and before the JS one" "$nn" "echo; echo '::tp-red:: group js'"
+# the marker lands at a line start even when a test's output ends without a newline
+(printf 'ok'; echo; echo '::tp-red:: group js') > "$rl"; printf 'ok' | cat - <(bash -c "echo; echo '::tp-red:: group js'") > "$rl"
+check "red_cmd: the marker after output with no newline is read" "$(grep -cx '::tp-red:: group js' "$rl")" "1"
+# the files no runner takes are worked out on the host
+check "red_norun: names them when others have a runner" "$(red_norun "$pyj" tests/test_p.py src/test/java/x/FooTest.java)" "src/test/java/x/FooTest.java"
+check "red_norun: only such files: nothing" "$(red_norun "$pyj" src/test/java/x/FooTest.java)" ""
+check "red_norun: all have a runner: nothing" "$(red_norun "$pyj" tests/test_p.py)" ""
+
+# --- JS: the nearest package.json with a test script (T-114 review 1) ----------------------------
+jp="$TMP/jp"; rm -rf "$jp"; mkdir -p "$jp/packages/b" "$jp/test" "$jp/pkgs/c"
+echo '{"scripts":{"test":"node --test"}}' > "$jp/package.json"; echo '{"name":"b"}' > "$jp/packages/b/package.json"
+echo '{"type":"commonjs"}' > "$jp/test/package.json"; echo '{"scripts":{"test":"jest"}}' > "$jp/pkgs/c/package.json"
+check "js_pkg: a nested package.json with no test script is skipped" "$(js_pkg "$jp" packages/b/m.test.js)" "."
+check "js_pkg: a test folder's {type} package.json is skipped" "$(js_pkg "$jp" test/a.test.js)" "."
+check "js_pkg: the nearest one with a test script" "$(js_pkg "$jp" pkgs/c/src/a.test.js)" "pkgs/c"
+check "test_cmd: red runs the root's script for a package with none" "$(red_cmd "$jp" packages/b/m.test.js)" "$(node_test_cmd "$jp" packages/b/m.test.js .)"
+rm "$jp/package.json"
+check "js_pkg: no test script anywhere and no root package.json: none" "$(js_pkg "$jp" packages/b/m.test.js; echo "st=$?")" "st=1"
+echo '{}' > "$jp/package.json"
+check "js_pkg: no test script anywhere: the root, as before" "$(js_pkg "$jp" packages/b/m.test.js)" "."
+
+# --- red_ran_nothing: JS summaries (T-114 review 5) -----------------------------------------------
+jl="$TMP/jlog"
+ran() { printf '%b' "$1" > "$jl"; red_ran_nothing "$jl" "" && echo nothing || echo ran; }
+check "red_ran_nothing: node:test, every test skipped" "$(ran 'ℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ skipped 1\n')" nothing
+check "red_ran_nothing: node:test passed" "$(ran 'ℹ tests 1\nℹ pass 1\nℹ fail 0\n')" ran
+check "red_ran_nothing: TAP, nothing passed" "$(ran '# tests 1\n# pass 0\n# skip 1\n')" nothing
+check "red_ran_nothing: jest, only skipped" "$(ran 'Tests:       1 skipped, 1 total\n')" nothing
+check "red_ran_nothing: jest, one passed" "$(ran 'Tests:       1 skipped, 1 passed, 2 total\n')" ran
+check "red_ran_nothing: vitest, only skipped (colours too)" "$(ran '\033[1m Tests \033[22m 1 skipped (1)\n')" nothing
+check "red_ran_nothing: vitest, one passed" "$(ran ' Tests  1 passed | 1 skipped (2)\n')" ran
+check "red_ran_nothing: a runner with no known summary stays as it was" "$(ran 'ok\n')" ran
+
 printf 'ok\n' > "$rl"
 check "red_result: no markers, a passing run is green as before" "$(red_result 0 "$rl" "$rj" x x x)" "green"
 printf '{"Action":"skip","Test":"TestA"}\n' > "$rl"

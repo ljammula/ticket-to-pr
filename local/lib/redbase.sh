@@ -115,13 +115,26 @@ up_dir() {
   printf '%s' "$m"
 }
 
+# js_pkg <dir> <file>: the folder a JS test file runs from: the nearest package.json above it that has
+# a test script (a nested one with none, or only {"type":"commonjs"}, is skipped); when none has, the
+# root's package.json as before; fails when there is no root one either.
+js_pkg() {
+  local m; m="$(dirname "$2")"
+  while :; do
+    if [ -f "$1/$m/package.json" ] && jq -e '(.scripts.test | type) == "string"' "$1/$m/package.json" >/dev/null 2>&1; then printf '%s' "$m"; return; fi
+    [ "$m" != . ] || break
+    m="$(dirname "$m")"
+  done
+  [ -f "$1/package.json" ] && printf '.'
+}
+
 # test_group <dir> <file>: go | py | js | none: the runner a changed test file gets. Go needs a go.mod
-# above it, Python a marker at the root, JS a package.json above it; anything else has no runner.
+# above it, Python a marker at the root, JS a package.json above it (js_pkg); anything else has no runner.
 test_group() {
   case "$2" in
     *.go) up_dir "$1" "$2" go.mod >/dev/null && echo go || echo none ;;
     *.py) py_repo "$1" && echo py || echo none ;;
-    *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) up_dir "$1" "$2" package.json >/dev/null && echo js || echo none ;;
+    *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) js_pkg "$1" "$2" >/dev/null && echo js || echo none ;;
     *) echo none ;;
   esac
 }
@@ -129,9 +142,9 @@ test_group() {
 # red_cmd <dir> <files...>: the command that runs the change's test files on the base tree. Go, Python
 # and JS files each get their own command (pytest given a Go or JS file runs nothing at all); all
 # run, and the whole fails if any did. With more than one group, or a file no runner takes, each
-# group's output follows a "::tp-red:: group <name>" line and the files left out are named after
-# "::tp-red:: no runner:", for red_on_base to read. A test could print such a line too: that can
-# only turn a result to unknown, as a forged JUnit report can.
+# group's output follows a "::tp-red:: group <name>" line (on a line of its own: a newline first), for
+# red_idle to read. A test could print such a line too, to move its lines to another group; the files
+# no runner takes are never read from the log: red_norun names them on the host.
 red_cmd() {
   local dir="$1" f n=0 alone out="" cmd; shift
   local go=() py=() js=() none=()
@@ -142,20 +155,30 @@ red_cmd() {
   n=$(( (${#go[@]} > 0) + (${#py[@]} > 0) + (${#js[@]} > 0) ))
   if [ "$n" = 0 ]; then test_cmd "$dir" "$@"; return; fi
   alone=$(( n == 1 && ${#none[@]} == 0 ))
-  if [ "${#go[@]}" != 0 ]; then cmd="$(go_test_cmd "$dir" 1 "${go[@]}")" || return 1; out="$out echo '::tp-red:: group go'; ( $cmd) || s=1;"; fi
-  if [ "${#py[@]}" != 0 ]; then cmd="$(py_test_cmd "$dir" "${py[*]}")" || return 1; out="$out echo '::tp-red:: group py'; ( $cmd) || s=1;"; fi
-  if [ "${#js[@]}" != 0 ]; then cmd="$(js_test_cmds "$dir" "${js[@]}")" || return 1; out="$out echo '::tp-red:: group js'; ( $cmd) || s=1;"; fi
+  if [ "${#go[@]}" != 0 ]; then cmd="$(go_test_cmd "$dir" 1 "${go[@]}")" || return 1; out="$out echo; echo '::tp-red:: group go'; ( $cmd) || s=1;"; fi
+  if [ "${#py[@]}" != 0 ]; then cmd="$(py_test_cmd "$dir" "${py[*]}")" || return 1; out="$out echo; echo '::tp-red:: group py'; ( $cmd) || s=1;"; fi
+  if [ "${#js[@]}" != 0 ]; then cmd="$(js_test_cmds "$dir" "${js[@]}")" || return 1; out="$out echo; echo '::tp-red:: group js'; ( $cmd) || s=1;"; fi
   if [ "$alone" = 1 ]; then printf '%s' "$cmd"; return; fi
-  [ "${#none[@]}" = 0 ] || out="$out echo '::tp-red:: no runner: ${none[*]}';"
   # shellcheck disable=SC2016  # $s is the box's
   printf 's=0;%s (exit $s)' "$out"
+}
+
+# red_norun <dir> <files...>: the test files no runner takes, one line, when others have one (red_cmd
+# splits the files); nothing otherwise. Worked out here, not read from the box's log.
+red_norun() {
+  local dir="$1" f ran=0 left=""; shift
+  [ ! -f "$dir/.ticket-to-pr/test-cmd" ] || return 0
+  for f in "$@"; do
+    if [ "$(test_group "$dir" "$f")" = none ]; then left="$left${left:+ }$f"; else ran=1; fi
+  done
+  [ "$ran" = 0 ] || printf '%s' "$left"
 }
 
 # js_test_cmds <dir> <files...>: node_test_cmd for each package.json folder that holds some of the
 # files, run from there with paths relative to it. Several: each runs, and the whole fails if any did.
 js_test_cmds() {
   local dir="$1" f p rel pkgs="" cmd all="" n=0 files; shift
-  for f in "$@"; do pkgs="$pkgs$(up_dir "$dir" "$f" package.json)	$f
+  for f in "$@"; do pkgs="$pkgs$(js_pkg "$dir" "$f")	$f
 "; done
   while IFS= read -r p; do
     files=""
@@ -206,7 +229,7 @@ node_test_cmd() {
 #                  build or environment error, no test result): not judged; red_note says so on the PR
 red_on_base() {
   local work="$1" base="$2" tree="$3" run="$4" net="$5"; shift 5
-  local files dir="$run/redbase" cmd status=0 TP_AVA
+  local files dir="$run/redbase" cmd norun status=0 TP_AVA
   # shellcheck disable=SC2034  # read by test_kind (guard.sh) in red_tree
   TP_AVA="$(ava_repo "$work" "$base")"
   files="$(changed_tests "$work" "$base" "$tree")"
@@ -215,6 +238,8 @@ red_on_base() {
   red_tree "$work" "$base" "$tree" "$dir" "$files"
   # shellcheck disable=SC2086  # one test path per word: the repo's own file names
   cmd="$(red_cmd "$dir" $files)" || { rm -rf "$dir"; echo "unknown (no test command)"; return; }
+  # shellcheck disable=SC2086  # one test path per word
+  norun="$(red_norun "$dir" $files)"
   git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local -c commit.gpgsign=false commit -qm base
   mkdir -p "$run/redbase-home"
   # pytest, however the command starts it, writes a JUnit report: where a failure reads as a test's.
@@ -226,24 +251,27 @@ red_on_base() {
   if [ -L "$dir/.tp-red" ] || [ -L "$dir/.tp-red/junit.xml" ]; then say "warning: red on base: the test run left a link as its JUnit report: not read"
   elif [ -f "$dir/.tp-red/junit.xml" ]; then cp "$dir/.tp-red/junit.xml" "$run/redbase-junit.xml"; fi
   rm -rf "$dir"
-  red_result "$status" "$run/redbase.log" "$run/redbase-junit.xml" "$work" "$base" "$tree"
+  red_result "$status" "$run/redbase.log" "$run/redbase-junit.xml" "$work" "$base" "$tree" "$norun"
 }
 
-# red_result <exit status> <log> <junit> <work> <base> <tree>: the result line for a finished run.
-# A file no runner took (red_cmd's "no runner:" line) is named: after red, or in place of green.
+# red_result <exit status> <log> <junit> <work> <base> <tree> [<files no runner took>]: the result
+# line for a finished run. The files no runner took (red_norun, from the host) are named: after red, or
+# in place of green, or after another reason for unknown.
 red_result() {
-  local status="$1" log="$2" junit="$3" v idle norun
-  norun="$(sed -n 's/^::tp-red:: no runner: //p' "$log" | head -1)"
+  local status="$1" log="$2" junit="$3" norun="${7:-}" v idle
   if [ "$status" != 0 ]; then
     v="$(red_judge "$log" "$junit" "$4" "$5" "$6")"
-    case "$v" in
-      red) [ -z "$norun" ] || v="red (no runner for: $norun)" ;;
-      "red (new API)") [ -z "$norun" ] || v="red (new API, no runner for: $norun)" ;;
-    esac
+    if [ -n "$norun" ]; then
+      case "$v" in
+        red) v="red (no runner for: $norun)" ;;
+        "red (new API)") v="red (new API, no runner for: $norun)" ;;
+        unknown*) v="${v%)}; no runner for: $norun)" ;;
+      esac
+    fi
     printf '%s\n' "$v"; return
   fi
   idle="$(red_idle "$log" "$junit")"
-  if [ -n "$idle" ]; then echo "unknown ($idle)"
+  if [ -n "$idle" ]; then echo "unknown ($idle${norun:+; no runner for: $norun})"
   elif [ -n "$norun" ]; then echo "unknown (no runner for: $norun; the others pass on base)"
   else echo green; fi
 }
@@ -271,9 +299,18 @@ red_idle() {
 
 # red_ran_nothing <log> <junit>: whether a run that passed says itself that no test ran: a JUnit
 # report whose every test was skipped, go test -json with no test's pass, or both. A runner that
-# reports neither is taken at its exit status.
+# reports neither is taken at its exit status. JS: node:test's and TAP's "pass 0", and the summary line
+# of jest ("Tests:") or vitest ("Tests") with no "passed" in it. Another JS runner's summary is not known.
 red_ran_nothing() {
-  local said=1
+  local said=1 plain
+  plain="$(no_ansi < "$1" 2>/dev/null || cat "$1")"
+  if grep -qE '^(ℹ|#) pass [0-9]+$' <<<"$plain"; then
+    ! grep -qE '^(ℹ|#) pass [1-9]' <<<"$plain" || return 1
+    said=0
+  elif grep -qE '^[[:space:]]*Tests:?[[:space:]]+[0-9]' <<<"$plain"; then
+    ! grep -E '^[[:space:]]*Tests:?[[:space:]]+[0-9]' <<<"$plain" | grep -q passed || return 1
+    said=0
+  fi
   if [ -f "$2" ]; then
     [ "$(grep -o '<testcase' "$2" | wc -l)" -le "$(grep -o '<skipped' "$2" | wc -l)" ] || return 1
     said=0

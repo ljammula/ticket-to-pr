@@ -577,13 +577,13 @@ asserts anything. The base tree gets the change's test files, any data files it 
 changed `conftest.py` and test-folder helpers, so a test that only reads its own new fixture comes out `green`, not `red`; code and build files stay at base.
 The changed test files are split by language and each group gets its own command: Go runs from the nearest `go.mod`, with
 only the tests the changed files define; Python runs `pytest` on the files; JS and TS run from the nearest
-`package.json` (a frontend in `web/` installs and tests from there, with paths its test script takes), with the repo's
+`package.json` that has a `test` script (a frontend in `web/` installs and tests from there, with paths its test script takes; a nested one with no script is skipped, and the root's is the fallback), with the repo's
 package manager: its lockfile, the package's or the nearest one above it, says which (`npm install` with none), then
 the repo's test script. All groups run, and one that fails is enough for `red`. `green` needs every group to have run a
-test and passed; when one ran nothing, the result is `unknown` and says which. A test file no runner takes (a `.java`
+test and passed; when one ran nothing, the result is `unknown` and says which. For JS this reads the summaries of node:test, TAP, jest and vitest (no test passed); a runner whose summary is not known cannot be told from a pass, so a JS group of skipped tests there stays `green`. A test file no runner takes (a `.java`
 file, JS with no `package.json` above it) is named: `red (no runner for: A.java)`, or `unknown (no runner for: A.java;
 the others pass on base)` where the rest pass; when only such files changed, the result is as for a repo with no
-runner. A repo's own `.ticket-to-pr/test-cmd` gets every file as arguments, and none is split.
+runner. The files named are worked out on the Mac, never read from the test's output. A repo's own `.ticket-to-pr/test-cmd` gets every file as arguments, and none is split.
 
 ### Cross-model review
 
