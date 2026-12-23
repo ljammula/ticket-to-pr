@@ -865,6 +865,46 @@ check "red_judge: Go, a name alone in a block, not the change's" "$(judgek './m_
 check "red_judge: Go, a struct field the change adds" "$(judgek './m_test.go:3:9: unknown field Limit in struct literal of type Opt\n')" "red (new API)"
 check "red_judge: Go, a struct field nobody adds" "$(judgek './m_test.go:3:9: unknown field Nope in struct literal of type Opt\n')" "$unk"
 check "red_judge: Go, a name nobody defines" "$(judgek './m_test.go:3:9: undefined: Sixth\n')" "$unk"
+# More Go forms: several names on a line, embedded types, channels, CRLF constants, var blocks.
+f="$TMP/judge-forms"; git init -q "$f"
+printf 'package m\n\ntype Opt struct {\n\tOld int\n}\n\nvar (\n\tV = 1\n)\n\nconst (\n\tC = iota\n)\n' > "$f/m.go"
+git -C "$f" add -A; git -C "$f" commit -qm base; fb="$(git -C "$f" rev-parse HEAD)"
+printf 'package m\n\ntype Opt struct {\n\tOld int\n\tA, B int\n\tBase\n\t*Ptr\n\tpkg.Qual // note\n\tIn <-chan int\n\tFn func(\n\t\tInner,\n\t)\n}\n\nvar (\n\tV = 1\n\tD, E = 4, 5\n\tL = []int{\n\t\tElem,\n\t}\n)\n\nfunc Use() {\n\tf(\n\t\tArg,\n\t)\n}\n' > "$f/m.go"
+printf 'package m\r\n\r\nconst (\r\n\tC = iota\r\n\tCrlf\r\n)\r\n' > "$f/c.go"
+printf 'package m\nfunc TestX(t *testing.T){}\n' > "$f/m_test.go"
+git -C "$f" add -A; ft="$(git -C "$f" write-tree)"
+judgef() { printf '%b' "$1" > "$TMP/log"; rm -f "$TMP/junit"; red_judge "$TMP/log" "$TMP/junit" "$f" "$fb" "$ft"; }
+for n in A B Base Ptr Qual In D E Crlf; do
+  check "red_judge: Go, $n added by the change" "$(judgef "./m_test.go:3:9: undefined: $n\n")" "red (new API)"
+done
+for n in Zed Arg Elem Inner Old; do
+  check "red_judge: Go, $n is no definition the change adds" "$(judgef "./m_test.go:3:9: undefined: $n\n")" "$unk"
+done
+# Brackets in strings, runes and comments, embedded generics, and a func field's parameters.
+g="$TMP/judge-lex"; git init -q "$g"
+printf 'package m\n\nconst (\n\tZero = iota\n)\n' > "$g/m.go"
+git -C "$g" add -A; git -C "$g" commit -qm base; gb="$(git -C "$g" rev-parse HEAD)"
+printf 'package m\n\nconst (\n\tZero = iota\n\tOpen = "("\n\tQuo = "a\\"}"\n\tRune = '"'"'}'"'"'\n\tNext\n)\n\ntype S struct {\n\t/* see { */\n\tBase[T]\n\t*Gen[int]\n\tFn func(ctx X, req Y)\n\t/* a {\n\tHidden\n\t*/\n\tShown int\n}\n\nconst (\n\tLater = iota\n\tLater2\n)\n\nvar (\n\tV = "}"\n\tV2 = 1\n)\n' > "$g/m.go"
+printf 'package m\nfunc TestX(t *testing.T){}\n' > "$g/m_test.go"
+git -C "$g" add -A; gt="$(git -C "$g" write-tree)"
+judgeg() { printf '%b' "$1" > "$TMP/log"; rm -f "$TMP/junit"; red_judge "$TMP/log" "$TMP/junit" "$g" "$gb" "$gt"; }
+for n in Open Quo Rune Next Base Gen Fn Shown Later Later2 V V2; do
+  check "red_judge: Go, $n added, brackets in literals and comments" "$(judgeg "./m_test.go:3:9: undefined: $n\n")" "red (new API)"
+done
+for n in req ctx Hidden; do
+  check "red_judge: Go, $n is no field the change adds" "$(judgeg "./m_test.go:3:9: undefined: $n\n")" "$unk"
+done
+# Raw strings: one that closes a block's bracket, one holding /*, one over lines with brackets; and a long line.
+h="$TMP/judge-raw"; git init -q "$h"
+printf 'package m\n\nconst (\n\tZero = iota\n)\n' > "$h/m.go"
+git -C "$h" add -A; git -C "$h" commit -qm base; hb="$(git -C "$h" rev-parse HEAD)"
+{ printf 'package m\n\nvar (\n\tre = regexp.MustCompile(`a)`)\n)\n\nconst (\n\tZero = iota\n\tAfterVar\n)\n\nvar (\n\tdoc = `x /* y\n\tz`\n)\n\nconst (\n\tAfterDoc = iota\n)\n\nconst (\n\tBefore = iota\n\ttxt = `{\n\t(\n\t`\n\tAfterTxt\n)\n\nconst Long = "'; head -c 20000 /dev/zero | tr '\0' x; printf '"\n'; } > "$h/m.go"
+printf 'package m\nfunc TestX(t *testing.T){}\n' > "$h/m_test.go"
+git -C "$h" add -A; ht="$(git -C "$h" write-tree)"
+judgeh() { printf '%b' "$1" > "$TMP/log"; rm -f "$TMP/junit"; red_judge "$TMP/log" "$TMP/junit" "$h" "$hb" "$ht"; }
+for n in AfterVar AfterDoc AfterTxt; do
+  check "red_judge: Go, $n added after a raw string" "$(judgeh "./m_test.go:3:9: undefined: $n\n")" "red (new API)"
+done
 check "red_judge: a nested module run from the root" \
   "$(judge 'main module (ex.com/root) does not contain package ex.com/root/sub/pkg\nFAIL\n')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a pytest assertion" \
