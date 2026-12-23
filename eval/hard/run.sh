@@ -45,6 +45,7 @@ factory|factory-mem|factory-noise|factory-best)
   esac
   env "${mem[@]}" TP_MODEL="$model" "$KIT/local/run.sh" --agent claude --no-pr "$W/tasks/$id/repo" "$W/tasks/$id/repo/backlog/$id.md" \
     > "$W/logs/$arm-$id-$n.log" 2>&1 || true
+  # shellcheck disable=SC2012  # the runner names these folders: no odd characters
   run="$(ls -td "$TP_HOME"/runs/*-"$id" | head -1)"
   "$KIT/eval/score.sh" "$W/tasks/$id" "$run" "$arm#$n" ;;
 bare)

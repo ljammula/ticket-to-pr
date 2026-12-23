@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # the runner's box $HOME is such a share, where git now and then cannot read an object it has just written.
 if [ "${1:-}" = --live ]; then mkdir -p "$HOME/.cache/ticket-to-pr"; TMP="$(mktemp -d "$HOME/.cache/ticket-to-pr/test.XXXXXX")"
 else TMP="$(cd "$(mktemp -d)" && pwd -P)"; fi
-trap 'rm -rf "$TMP"' EXIT
+trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
@@ -1150,5 +1150,6 @@ else
   echo "(live red-on-base cases skipped: bash tests/gates.sh --live)"
 fi
 
+TP_END=1
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

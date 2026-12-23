@@ -8,7 +8,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT
 export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg" TP_EGRESS=off TP_RED_ON_BASE=off
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
@@ -158,5 +158,6 @@ check "on, ticket 3: done first time" "$st,$(tsv 3 attempts),$(tsv 3 lessons_sho
 has   "on, ticket 3: the first attempt read ticket 2's lesson" "$(cat "$dk/seen")" '- The test `test_parse` in `test_parse.py` failed the gate on an earlier ticket (1 time(s))'
 check "on, ticket 3: shown and the gate passed: used once" "$(jq -r '.uses' "$mf")" 1
 
+TP_END=1
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

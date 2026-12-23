@@ -6,7 +6,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT
 export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
@@ -888,6 +888,29 @@ check "revise_attrs: names with (long s) that are not it stay out" "$(git -C "$f
 check "repo_shaped: HEAD with object(long s) is one, with obje((long s))ts that is not objects is not" "$(printf 'a/HEAD\na/object%s\nb/HEAD\nb/obje%sts\n' "$LS" "$LS" | repo_shaped | paste -sd, -)" "a"
 check "repo_shaped: re(long s)s and Head hold a repository ((long s) is s)" "$(printf 'a/HEAD\na/ref%s\nb/head\n' "$LS" | repo_shaped | paste -sd, -)" "a"
 check "repo_shaped: names that fold to no guarded one are not" "$(printf 'a/HEAD\na/rex%s\n' "$LS" | repo_shaped)" ""
+# A tab or a newline in a folder name must not shift the fold's fields (the folded name is a line of its own).
+TABN="$(printf 't\tb')"; NLN="$(printf 't\nb')"
+check "repo_shaped: a tab in a folder name still shows the repository" "$(printf 'ig/%s/HEAD\nig/%s/refs\nig/%s/objects\n' "$TABN" "$TABN" "$TABN" | repo_shaped)" "ig/$TABN"
+check "repo_shaped: a newline in a folder name still shows a repository" "$(printf 'ig/%s/HEAD\nig/%s/refs\nig/%s/objects\n' "$NLN" "$NLN" "$NLN" | repo_shaped | grep -c .)" 1
+for fz in "$TABN" "$NLN"; do
+  ftn="$TMP/ftn"; rm -rf "$ftn"; git init -q "$ftn"; mkdir -p "$ftn/$fz"; echo '*.bin -diff' > "$ftn/$fz/.gitattributes"
+  git -C "$ftn" add -A; git -C "$ftn" commit -qm a; ftnb="$(git -C "$ftn" rev-parse HEAD)"
+  check "revise_attrs: lists a .gitattributes under a folder with a tab or newline" "$(revise_attrs "$ftn" "$ftnb" | grep -c gitattributes)" 1
+  rm -f "$ftn/$fz/.gitattributes"
+  check "attrs_changed: the base's one under that folder, gone, is listed" "$(attrs_changed "$ftn" "$ftnb" | grep -c .)" 1
+done
+# The work does not grow with a process per name: the processes started are the same for 3 and 60 odd names.
+shim="$TMP/shim"; mkdir -p "$shim"; calls="$TMP/shim-calls"
+for sc in sed awk dirname tr git grep find; do
+  printf '#!/bin/sh\necho %s >> "%s"\nPATH="$TP_REAL_PATH" exec %s "$@"\n' "$sc" "$calls" "$sc" > "$shim/$sc"; chmod +x "$shim/$sc"
+done
+count_odd() {
+  local d="$TMP/odd$1" i; rm -rf "$d"; git init -q "$d"; echo a > "$d/a"; git -C "$d" add -A; git -C "$d" commit -qm a
+  for ((i = 0; i < $1; i++)); do : > "$d/Za${LS}$i.txt"; : > "$d/Pol${KS}$i.md"; done
+  : > "$calls"; real="$PATH"; PATH="$shim:$real" TP_REAL_PATH="$real" attrs_changed "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null
+  wc -l < "$calls" | tr -d ' '
+}
+check "attrs_changed: processes started do not grow with names holding (long s) or K" "$(count_odd 3)" "$(count_odd 60)"
 pl="$TMP/pl"; printf '.claude/x\nCLAUDE.md\nMa%sefile\n.clau%se/x\nsrc/ok.go\nsrc/Ma%sefile\n' "$KS" "$KS" "$KS" > "$pl.in"
 check "plan_protected: names with the Kelvin sign are as their folds, near names are not" "$(plan_protected "$pl.in" | paste -sd, -)" "$(printf '.claude/x,CLAUDE.md')"
 pa="$TMP/pa"; mkdir -p "$pa/p"; echo x > "$pa/p/agent$LS.md"; echo x > "$pa/p/AGENT$LS.MD"; echo x > "$pa/p/keep$LS.md"; echo x > "$pa/p/ok.md"
@@ -3109,5 +3132,6 @@ has   "best of N, main moved into a conflict: the last line says so" "$out" "CON
 has   "  and the PR's body" "$(cat "$TMP/bs-body")" "**Conflicts with \`main\`**"
 
 
+TP_END=1
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

@@ -544,7 +544,7 @@ insert_files() {
 # running git there, and git's own test (HEAD, then refs and objects here or under commondir) needs
 # no more than these names.
 repo_shaped() {
-  fold_pairs | awk -F'\t' '{ n = split($2, c, "/"); split($1, f, "/"); d = c[1]
+  fold_pairs | awk 'NR % 2 { fo = $0; next } { n = split($0, c, "/"); split(fo, f, "/"); d = c[1]
          for (i = 2; i <= n; i++) { k = f[i]; dirs[d] = 1; if (k ~ /^(head|refs|objects|commondir|gitdir)$/) has[d, k] = 1; d = d "/" c[i] } }
        END { for (d in dirs) if (has[d, "head"] && (has[d, "refs"] || has[d, "objects"] || has[d, "commondir"] || has[d, "gitdir"])) print d }' | LC_ALL=C sort
 }
@@ -585,11 +585,21 @@ gitn() { git -c core.quotePath=false "$@"; }
 # fold_name, fold_pairs: the name a Mac's disk sees. It ignores letter case by Unicode's rules, so
 # U+017F (long s, bytes C5 BF) is s and U+212A (Kelvin sign, E2 84 AA) is k, besides A-Z to a-z.
 # grep -i, find -iname and tolower know only the last. fold_name: names on stdin, folded, one a line.
-# fold_pairs: "<folded>\t<name>" for each, to compare the first and print the second. Bytes, so the
-# locale does not matter; any other letter is left as it is.
-FOLD_SED="s/$(printf '\305\277')/s/g;s/$(printf '\342\204\252')/k/g;y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/"
+# fold_pairs: two lines for each name: the folded one, then the name as it was (no separator, so
+# whatever a name holds, a tab too, cannot shift anything; odd lines compare, even lines print).
+# Bytes, so the locale does not matter; any other letter is left as it is.
+LONG_S="$(printf '\305\277')"; KELVIN="$(printf '\342\204\252')"
+FOLD_SED="s/$LONG_S/s/g;s/$KELVIN/k/g;y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/"
 fold_name() { LC_ALL=C sed -e "$FOLD_SED"; }
-fold_pairs() { LC_ALL=C sed -e h -e "$FOLD_SED" -e 'G;s/\n/\t/'; }
+fold_pairs() { LC_ALL=C sed -e h -e "$FOLD_SED" -e G; }
+
+# is_attrs_name <name>: whether <name> folds to .gitattributes. In bash alone, so a loop over many
+# names starts no process (bytes are replaced as they are; the A-Z are matched in both cases).
+is_attrs_name() {
+  local n="${1//"$LONG_S"/s}"
+  case "${n//"$KELVIN"/k}" in .[gG][iI][tT][aA][tT][tT][rR][iI][bB][uU][tT][eE][sS]) return 0 ;; esac
+  return 1
+}
 
 # fold_find <dir> <start> [find tests]: what find prints (-print0) below <start> in <dir> for the
 # tests, which are -iname ones, and also every name that holds a byte of U+017F or U+212A: the
@@ -611,10 +621,11 @@ attrs_changed() {
   # A folder find cannot read could still hide one that git opens by name.
   fold_find "$1" . -iname .gitattributes > "$found" 2>/dev/null || echo "(a folder the runner cannot read)"
   all="$(gitn -C "$1" ls-tree -r --name-only "$2")"
-  want="$(gitn -C "$1" ls-tree -r "$2" | fold_pairs | awk -F'\t' '{ n = $2; sub(/.*\//, "", n) } n == ".gitattributes" { split($3, a, " "); print a[3] " " $4 }')"
+  want="$(gitn -C "$1" ls-tree -r -z "$2" | tr '\0' '\n' | fold_pairs | awk -F'\t' 'NR % 2 { n = $0; sub(/^[^\t]*\t/, "", n); sub(/.*\//, "", n); next }
+    n == ".gitattributes" { split($1, a, " "); p = $0; sub(/^[^\t]*\t/, "", p); print a[3] " " p }')"
   while IFS= read -r -d '' f; do
+    is_attrs_name "${f##*/}" || continue
     f="${f#./}"; d="$(dirname "$f")"; skip=0
-    [ "$(printf '%s\n' "${f##*/}" | fold_name)" = .gitattributes ] || continue
     # A control character in a name would split the lists here: shown with ?, and changed.
     case "$f" in *[[:cntrl:]]*) echo "${f//[[:cntrl:]]/?}"; continue ;; esac
     case "$d/" in "${3:-.}"/*) ;; *)

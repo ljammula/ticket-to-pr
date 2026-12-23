@@ -286,7 +286,7 @@ folder it made read-only; if one cannot be removed, the ticket stops, nothing is
 So does a folder git may take for a repository with no `.git` at all (`HEAD` with `refs`, `objects`,
 `commondir` or `gitdir` beside it, any case: `commondir` names another folder holding the rest), unless
 it is the repo's own, unchanged; a plan folder holding one is not copied to `.ticket-to-pr/plans/`.
-Names the guard compares without regard to case (`.gitattributes`, `.gitmodules`, `HEAD`, `refs`, `objects`, the protected paths) are compared as a Mac's disk does: after U+017F (long s) is read as `s` and U+212A (the Kelvin sign) as `k`, so `.gitattributeſ` is refused as `.gitattributes` is. Any other name with those letters is allowed.
+Four checks compare names as a Mac's disk does (`.gitattributes`; `HEAD`, `refs`, `objects`, `commondir` and `gitdir` of a folder shaped like a repository; a plan's protected paths; `agents.md` in a plan folder): after U+017F (long s) is read as `s` and U+212A (the Kelvin sign) as `k`, so `.gitattributeſ` is refused as `.gitattributes` is. Any other name with those letters is allowed.
 
 **Temp files and git glitches.** `/work`, the home and `/tp-git` are folders of the Mac, and under Colima git there now and then
 cannot read an object it has just written (`loose object ... is corrupt`, `... is not a valid object`). So every box gets
