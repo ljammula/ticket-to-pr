@@ -992,7 +992,20 @@ check "fold_match: a part that fails fails the whole" "$(printf 'claude.md\n' | 
 echo '* filter=tpdemo' > "$fo/zz/.gitattributes"
 check "attrs_changed: with TMPDIR unwritable, a changed one is still listed" "$(TMPDIR=/nonexistent/tp attrs_changed "$fo" "$fob" | grep -c 'zz/')" 1
 check "attrs_changed: a base it cannot list is named, not passed" "$(attrs_changed "$fo" 0000000000000000000000000000000000000000 | grep -c 'could not list')" 1
-check "plan_protected: with TMPDIR unwritable, it names a failure" "$(printf '.github/x\n' > "$TMP/pp.in"; TMPDIR=/nonexistent/tp plan_protected "$TMP/pp.in" 2>/dev/null | grep -c 'could not')" 1
+check "plan_protected: when mktemp fails, it names a failure" "$(printf '.github/x\n' > "$TMP/pp.in"; mktemp() { return 1; }; plan_protected "$TMP/pp.in" 2>/dev/null | grep -c 'could not')" 1
+# A tool that fails on its Nth call (1 = the first, 2 = a later one): the check names it, and the filter never runs.
+fails_nth() { # <tool> <n> <command...>
+  local t="$1" n="$2" sd; shift 2; sd="$(mktemp -d)"; : > "$sd/n"
+  printf '#!/bin/sh\necho x >> "%s/n"\n[ "$(wc -l < "%s/n" | tr -d " ")" = %s ] && exit 1\nPATH="$TP_REAL_PATH" exec %s "$@"\n' "$sd" "$sd" "$n" "$t" > "$sd/$t"; chmod +x "$sd/$t"
+  local real="$PATH"; TP_REAL_PATH="$real" PATH="$sd:$real" "$@"
+}
+echo '* filter=tpdemo' > "$fo/zz/.gitattributes"; rm -f "$fr"
+for n in 1 2 3; do
+  check "attrs_changed: awk failing on call $n is named, not 'no change'" "$(fails_nth awk "$n" attrs_changed "$fo" "$fob" 2>/dev/null | grep -c 'could not')" 1
+done
+check "attrs_changed: those failures ran no filter" "$(test -e "$fr" && echo ran || echo none)" none
+check "revise_attrs: git failing is a failure" "$(fails_nth git 1 revise_attrs "$fo" "$fob" >/dev/null 2>&1; echo $?)" 1
+check "revise_attrs: the tree of the base reads" "$(revise_attrs "$fo" "$fob" >/dev/null 2>&1; echo $?)" 0
 git -C "$fo" checkout -q -- .
 # The disk decides which folder is the base's: the same folder (here a link, as -ef follows it) is one.
 fe="$TMP/fe"; rm -rf "$fe"; mkdir -p "$fe/lib/deep" "$fe/other/deep"; ln -s lib "$fe/LINK"

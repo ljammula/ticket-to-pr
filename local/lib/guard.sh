@@ -648,8 +648,8 @@ attrs_dirs() {
 # a line), "k <name>" where its folder is the top, above or under the plan dir, or holds a tracked file
 # of the base (all compared folded, as a Mac's disk does), else "a <name>": the caller asks the disk and git.
 attrs_classify() {
-  local pd; pd="$(printf '%s\n' "${3:-.}" | fold_name)"
-  { printf '%s\n' "$2" | fold_name; printf '%s\n' "$1" | fold_pairs; } | LC_ALL=C awk -v pd="$pd" -v nt="$(printf '%s\n' "$2" | wc -l | tr -d ' ')" '
+  local pd; pd="$(printf '%s\n' "${3:-.}" | fold_name)" || return 1
+  { printf '%s\n' "$2" | fold_name && printf '%s\n' "$1" | fold_pairs; } | LC_ALL=C awk -v pd="$pd" -v nt="$(printf '%s\n' "$2" | wc -l | tr -d ' ')" '
     NR <= nt { n = split($0, c, "/"); p = ""; for (i = 1; i < n; i++) { p = p c[i]; tr[p] = 1; p = p "/" } next }
     (NR - nt) % 2 { d = $0; if (sub(/\/[^\/]*$/, "", d) == 0) d = "."; next }
     { print ((d == "." || d == pd || index(d "/", pd "/") == 1 || index(pd "/", d "/") == 1 || (d in tr)) ? "k " : "a ") $0 }'
@@ -675,11 +675,11 @@ attrs_same_folder() {
 # Mac. Names, file types and --no-filters hashes only. One in a folder git ignores with nothing of
 # <base>'s in it is never read (node_modules), unless under the plan dir (add -f stages that).
 attrs_changed() {
-  local f c want found cand="" tracked dirs
+  local f c want found cand="" tracked dirs classes=""
   # A folder find cannot read could still hide one that git opens by name.
   found="$(fold_find "$1" . -iname .gitattributes 2>/dev/null | LC_ALL=C tr '\n\0' '\001\n'; [ "${PIPESTATUS[0]}" = 0 ])" || echo "(a folder the runner cannot read)"
-  if tracked="$(gitn -C "$1" ls-tree -r -z --name-only "$2" | LC_ALL=C tr '\n\0' '\001\n'; [ "${PIPESTATUS[0]}" = 0 ])" && want="$(attrs_in_tree "$1" "$2")"; then
-    want="$(printf '%s\n' "$want" | LC_ALL=C awk -F'\t' '{ split($1, a, " "); p = $0; sub(/^[^\t]*\t/, "", p); print a[3] " " p }')"
+  if tracked="$(gitn -C "$1" ls-tree -r -z --name-only "$2" | LC_ALL=C tr '\n\0' '\001\n'; [ "${PIPESTATUS[0]}" = 0 ])" && want="$(attrs_in_tree "$1" "$2")" \
+    && want="$(printf '%s\n' "$want" | LC_ALL=C awk -F'\t' '{ split($1, a, " "); p = $0; sub(/^[^\t]*\t/, "", p); print a[3] " " p }')"; then :
   else echo "(the runner could not list the base's files)"; return 0; fi
   while IFS= LC_ALL=C read -r f; do
     is_attrs_name "${f##*/}" || continue
@@ -687,13 +687,17 @@ attrs_changed() {
     # A control character in a name (a newline is byte 01 here) would split the lists: shown with ?, and changed.
     case "$f" in *[[:cntrl:]]*) echo "${f//[[:cntrl:]]/?}" ;; *) cand="${cand:+$cand$'\n'}$f" ;; esac
   done < <(printf '%s\n' "$found")
-  [ -z "$cand" ] || dirs="$(attrs_dirs "$tracked")"
+  if [ -n "$cand" ]; then
+    dirs="$(attrs_dirs "$tracked")" || dirs=FAILED
+    [ "$dirs" = FAILED ] || classes="$(attrs_classify "$cand" "$tracked" "${3:-}")" || dirs=FAILED
+    [ "$dirs" != FAILED ] || { echo "(the runner could not sort the .gitattributes files it found)"; return 0; }
+  fi
   while IFS= read -r c; do
     f="${c#? }"
     # An ignored folder that is not the base's is never read, unless git reads its attributes for the plan.
     [ "${c%% *}" = k ] || ! git -C "$1" check-ignore -q -- "${f%/*}/" 2>/dev/null || attrs_same_folder "$1" "${f%/*}" "$dirs" || continue
     { [ ! -L "$1/$f" ] && [ -f "$1/$f" ] && grep -qxF "$(git -C "$1" hash-object --no-filters -- "$f") $f" < <(printf '%s\n' "$want"); } || echo "$f"
-  done < <([ -z "$cand" ] || attrs_classify "$cand" "$tracked" "${3:-}")
+  done < <(printf '%s\n' "$classes" | LC_ALL=C grep .)
   printf '%s\n' "$want" | sed 's/^[^ ]* //' | while IFS= read -r f; do
     [ -z "$f" ] || { [ -f "$1/$f" ] && [ ! -L "$1/$f" ]; } || echo "$f"
   done
