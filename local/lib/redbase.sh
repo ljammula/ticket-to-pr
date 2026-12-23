@@ -12,6 +12,35 @@
 
 RED_ON_BASE="${TP_RED_ON_BASE:-warn}"
 
+# sh_quote <text>: the text as one word of the box's shell. A name of plain characters stays as it is
+# (the commands read as they always did); anything else (spaces, quotes, parentheses, brackets, $,
+# backticks, ; and the like) goes in single quotes, so it cannot start another command.
+sh_quote() {
+  local q
+  case "$1" in
+    ''|*[!A-Za-z0-9_./:@%+=,-]*) q="$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; printf "'%s'" "$q" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# sh_path <name>: a file name as one word that no runner reads as an option: a leading dash gets ./.
+sh_path() { case "$1" in -*) sh_quote "./$1" ;; *) sh_quote "$1" ;; esac; }
+
+# sh_paths <names...>: sh_path of each, joined with spaces.
+sh_paths() {
+  local a out=""
+  for a in "$@"; do out="$out${out:+ }$(sh_path "$a")"; done
+  printf '%s' "$out"
+}
+
+# lines_run <function> <dir> <names, one per line>: the function with the names as its arguments, one
+# each (a name may hold spaces or glob characters; a line break cannot be one).
+lines_run() {
+  local fn="$1" dir="$2" f a=(); shift 2
+  while IFS= read -r f; do [ -z "$f" ] || a+=("$f"); done <<<"$1"
+  "$fn" "$dir" ${a[@]+"${a[@]}"}
+}
+
 # changed_tests <work> <base> <tree>: test files the change adds or modifies, as the guard names
 # them (is_test_file, local/lib/guard.sh: a helper named like ava's test-utils.js is no test, unless
 # the base runs ava).
@@ -34,7 +63,7 @@ red_tree() {
   git -C "$work" archive "$base" | tar -x -C "$dir"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    mkdir -p "$dir/$(dirname "$f")"; git -C "$work" show "$tree:$f" > "$dir/$f"
+    mkdir -p "$dir/$(dirname -- "$f")"; git -C "$work" show "$tree:$f" > "$dir/$f"
   done < <(printf '%s\n' "$files"; gitn -C "$work" diff --no-renames --name-only --diff-filter=A "$base" "$tree" | grep -vE "$TEST_FILE|$CODE_FILE"
            gitn -C "$work" diff --no-renames --name-only --diff-filter=AM "$base" "$tree" | while IFS= read -r f; do
              case "$f" in (conftest.py|*/conftest.py) echo "$f" ;; (*) [ "$(test_kind "$f")" != helper ] || echo "$f" ;; esac; done)
@@ -48,8 +77,8 @@ go_test_cmd() {
   [ "$#" -gt 0 ] || return 1   # no test file: no command (a do-nothing run would read as a pass)
   for f in "$@"; do
     case "$f" in *.go) ;; *) return 1 ;; esac
-    m="$(dirname "$f")"
-    while [ "$m" != . ] && [ ! -f "$dir/$m/go.mod" ]; do m="$(dirname "$m")"; done
+    m="$(dirname -- "$f")"
+    while [ "$m" != . ] && [ ! -f "$dir/$m/go.mod" ]; do m="$(dirname -- "$m")"; done
     [ -f "$dir/$m/go.mod" ] || return 1
     pairs="$pairs$m	$f
 "
@@ -57,9 +86,9 @@ go_test_cmd() {
   while IFS= read -r m; do
     pkgs="" names="" flags=""
     while IFS= read -r f; do
-      d="$(dirname "$f")"
+      d="$(dirname -- "$f")"
       if [ "$m" = . ]; then rel="$d"; else rel="${d#"$m"}"; rel="${rel#/}"; fi
-      pkgs="$pkgs./${rel:-.}
+      pkgs="$pkgs$(sh_quote "./${rel:-.}")
 "
       [ "$red" = 0 ] || names="$names$(grep -oE '^func (Test|Example|Fuzz)[A-Za-z0-9_]*' "$dir/$f" | sed 's/^func //')
 "
@@ -69,7 +98,7 @@ go_test_cmd() {
     # shellcheck disable=SC2016  # quoted for the box's shell
     [ "$red" = 0 ] || flags="-json ${names:+-run '^($names)\$' }"
     cmd="go test -count=1 $flags$pkgs"
-    [ "$m" = . ] || cmd="(cd $(printf '%q' "$m") && $cmd)"
+    [ "$m" = . ] || cmd="(cd $(sh_path "$m") && $cmd)"
     all="$all$cmd || s=1; "; n=$((n + 1))
   done < <(printf '%s' "$pairs" | cut -f1 | sort -u)
   # One module: its command alone. Several: each runs, and the whole fails if any did.
@@ -89,9 +118,10 @@ py_install() {
     "${gs:+uv pip install -q$gs || true; }"
 }
 
-# py_test_cmd <dir> <files>: install, then pytest on the files (names as one string).
+# py_test_cmd <dir> <files...>: install, then pytest on the files.
 py_test_cmd() {
-  printf '%s. .venv/bin/activate; python -c "import pytest" 2>/dev/null || uv pip install -q pytest; python -m pytest -q -p no:cacheprovider %s' "$(py_install "$1")" "$2"
+  local dir="$1"; shift
+  printf '%s. .venv/bin/activate; python -c "import pytest" 2>/dev/null || uv pip install -q pytest; python -m pytest -q -p no:cacheprovider %s' "$(py_install "$dir")" "$(sh_paths "$@")"
 }
 
 # py_repo <dir>: whether the root has a Python marker (what test_cmd has always taken as pytest's).
@@ -100,18 +130,18 @@ py_repo() { [ -f "$1/pyproject.toml" ] || [ -f "$1/setup.py" ] || ls "$1"/requir
 # test_cmd <dir> <files...>: the command that runs these test files in <dir>, as a shell string.
 test_cmd() {
   local dir="$1"; shift
-  if [ -f "$dir/.ticket-to-pr/test-cmd" ]; then printf '%s %s' "$(head -1 "$dir/.ticket-to-pr/test-cmd")" "$*"; return; fi
+  if [ -f "$dir/.ticket-to-pr/test-cmd" ]; then printf '%s %s' "$(head -1 "$dir/.ticket-to-pr/test-cmd")" "$(sh_paths "$@")"; return; fi
   go_test_cmd "$dir" 0 "$@" && return
-  if py_repo "$dir"; then py_test_cmd "$dir" "$*"; return; fi
-  if [ -f "$dir/package.json" ]; then node_test_cmd "$dir" "$*"; return; fi
+  if py_repo "$dir"; then py_test_cmd "$dir" "$@"; return; fi
+  if [ -f "$dir/package.json" ]; then node_test_cmd "$dir" . "$@"; return; fi
   return 1
 }
 
 # up_dir <dir> <file> <marker>: the folder of <file> or the nearest one above it (. for the root)
 # that holds <marker>; fails when none does.
 up_dir() {
-  local m; m="$(dirname "$2")"
-  while [ ! -f "$1/$m/$3" ]; do [ "$m" != . ] || return 1; m="$(dirname "$m")"; done
+  local m; m="$(dirname -- "$2")"
+  while [ ! -f "$1/$m/$3" ]; do [ "$m" != . ] || return 1; m="$(dirname -- "$m")"; done
   printf '%s' "$m"
 }
 
@@ -120,13 +150,20 @@ up_dir() {
 # "echo ... && exit 1" is skipped); when none has, the root's package.json unless the repo is a Python
 # one; fails when there is none.
 js_pkg() {
-  local m; m="$(dirname "$2")"
+  local m; m="$(dirname -- "$2")"
   while :; do
     if [ -f "$1/$m/package.json" ] && jq -e '(.scripts.test | type) == "string" and (.scripts.test | test("^echo .*exit 1$") | not)' "$1/$m/package.json" >/dev/null 2>&1; then printf '%s' "$m"; return; fi
     [ "$m" != . ] || break
-    m="$(dirname "$m")"
+    m="$(dirname -- "$m")"
   done
   [ -f "$1/package.json" ] && ! py_repo "$1" && printf '.'
+}
+
+# js_group <dir> <file>: js, or none when no package takes the file or its package manager cannot pass it:
+# old pnpm (8.15, 9.0) hands the arguments to a second shell in double quotes, where "$" and a backtick act.
+js_group() {
+  local pkg; pkg="$(js_pkg "$1" "$2")" || { echo none; return; }
+  if [[ "$2" == *[\$\`]* ]] && [ -f "$1/$(js_lock "$1" "$pkg")/pnpm-lock.yaml" ]; then echo none; else echo js; fi
 }
 
 # test_group <dir> <file>: go | py | js | none: the runner a changed test file gets. Go needs a go.mod
@@ -134,8 +171,8 @@ js_pkg() {
 test_group() {
   case "$2" in
     *.go) up_dir "$1" "$2" go.mod >/dev/null && echo go || echo none ;;
-    *.py) py_repo "$1" && echo py || echo none ;;
-    *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) js_pkg "$1" "$2" >/dev/null && echo js || echo none ;;
+    *.py) py_repo "$1" && [[ "$2" != *[\[\]]* ]] && echo py || echo none ;;   # pytest refuses "[" in a path
+    *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) js_group "$1" "$2" ;;
     *) echo none ;;
   esac
 }
@@ -157,7 +194,7 @@ red_cmd() {
   if [ "$n" = 0 ]; then test_cmd "$dir" "$@"; return; fi
   alone=$(( n == 1 && ${#none[@]} == 0 ))
   if [ "${#go[@]}" != 0 ]; then cmd="$(go_test_cmd "$dir" 1 "${go[@]}")" || return 1; out="$out echo; echo '::tp-red:: group go'; ( $cmd) || s=1;"; fi
-  if [ "${#py[@]}" != 0 ]; then cmd="$(py_test_cmd "$dir" "${py[*]}")" || return 1; out="$out echo; echo '::tp-red:: group py'; ( $cmd) || s=1;"; fi
+  if [ "${#py[@]}" != 0 ]; then cmd="$(py_test_cmd "$dir" "${py[@]}")" || return 1; out="$out echo; echo '::tp-red:: group py'; ( $cmd) || s=1;"; fi
   if [ "${#js[@]}" != 0 ]; then cmd="$(js_test_cmds "$dir" "${js[@]}")" || return 1; out="$out echo; echo '::tp-red:: group js'; ( $cmd) || s=1;"; fi
   if [ "$alone" = 1 ]; then printf '%s' "$cmd"; return; fi
   # shellcheck disable=SC2016  # $s is the box's
@@ -182,40 +219,66 @@ js_test_cmds() {
   for f in "$@"; do pkgs="$pkgs$(js_pkg "$dir" "$f")	$f
 "; done
   while IFS= read -r p; do
-    files=""
+    files=()
     while IFS= read -r f; do
       if [ "$p" = . ]; then rel="$f"; else rel="${f#"$p"/}"; fi
-      files="$files${files:+ }$rel"
+      files+=("$rel")
     done < <(printf '%s' "$pkgs" | awk -F'\t' -v p="$p" '$1 == p { print $2 }')
-    cmd="$(node_test_cmd "$dir" "$files" "$p")"; all="$all( $cmd) || s=1; "; n=$((n + 1))
+    cmd="$(node_test_cmd "$dir" "$p" "${files[@]}")"; all="$all( $cmd) || s=1; "; n=$((n + 1))
   done < <(printf '%s' "$pkgs" | cut -f1 | sort -u)
   # shellcheck disable=SC2016  # $s is the box's
   if [ "$n" = 1 ]; then printf '%s' "$cmd"; else printf 's=0; %s(exit $s)' "$all"; fi
 }
 
-# node_test_cmd <dir> <files> [package folder]: install with the repo's package manager (its
+# js_lock <dir> <package folder>: the folder of the lockfile the package uses: its own or the nearest one
+# above it, where a workspace keeps its only one; the package folder when there is none.
+js_lock() {
+  local lk="$2"
+  while [ ! -f "$1/$lk/pnpm-lock.yaml" ] && [ ! -f "$1/$lk/yarn.lock" ] && [ ! -f "$1/$lk/package-lock.json" ] && [ ! -f "$1/$lk/npm-shrinkwrap.json" ]; do
+    [ "$lk" != . ] || { lk="$2"; break; }
+    lk="$(dirname -- "$lk")"
+  done
+  printf '%s' "$lk"
+}
+
+# js_script <dir> <package folder>: the package's test script (what the runner is read from).
+js_script() { jq -r '.scripts.test // empty' "$1/$2/package.json" 2>/dev/null; }
+
+# js_regex_names <dir> <package folder> <files...>: the names as the package's runner reads them, one
+# per line, read from the test script: jest takes each as a regular expression, so its own characters
+# are escaped (a "." stays: it matches itself); node --test takes a glob, so "[" is written "?" (npm and yarn 1 pass the name on unquoted, which turns "[[]" back into "[");
+# vitest and the rest take a name as it is.
+js_regex_names() {
+  local dir="$1" pkg="$2" f script; shift 2
+  script="$(js_script "$dir" "$pkg")"
+  for f in "$@"; do
+    if [[ "$script" == *jest* && "$script" != *vitest* ]]; then printf '%s\n' "$f" | sed 's/[][(){}*+?^$|\\]/\\&/g'
+    elif [[ " $script " == *" --test "* ]]; then printf '%s\n' "${f//\[/?}"   # node --test reads a name as a glob
+    else printf '%s\n' "$f"; fi
+  done
+}
+
+# node_test_cmd <dir> <package folder> <files...>: install with the repo's package manager (its
 # lockfile says which: the package folder's or the nearest one above it, where a workspace keeps
 # its only one; pnpm and yarn through the image's corepack), then its test script on the files,
-# run from the package folder. The folder is . when not given.
+# run from the package folder (. for the root), each file one quoted word.
 node_test_cmd() {
-  local pre='' pkg="${3:-.}" lk inst tst
-  lk="$pkg"
-  while [ ! -f "$1/$lk/pnpm-lock.yaml" ] && [ ! -f "$1/$lk/yarn.lock" ] && [ ! -f "$1/$lk/package-lock.json" ] && [ ! -f "$1/$lk/npm-shrinkwrap.json" ]; do
-    [ "$lk" != . ] || { lk="$pkg"; break; }
-    lk="$(dirname "$lk")"
-  done
-  if [ -f "$1/$lk/pnpm-lock.yaml" ]; then
-    pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '; inst='pnpm install --frozen-lockfile --ignore-scripts'; tst="pnpm test $2"
-  elif [ -f "$1/$lk/yarn.lock" ]; then
+  local pre='' dir="$1" pkg="$2" lk inst tst f names=() list; shift 2
+  while IFS= read -r f; do names+=("$f"); done < <(js_regex_names "$dir" "$pkg" "$@")
+  list="$(sh_paths ${names[@]+"${names[@]}"})"
+  lk="$(js_lock "$dir" "$pkg")"
+  if [ -f "$dir/$lk/pnpm-lock.yaml" ]; then
+    pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '; inst='pnpm install --frozen-lockfile --ignore-scripts'; tst="pnpm test $list"
+  elif [ -f "$dir/$lk/yarn.lock" ]; then
     # Yarn 1 and Yarn 2+ spell a frozen install and no scripts differently.
-    pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '; inst='if yarn --version | grep -q "^1\."; then yarn install --frozen-lockfile --ignore-scripts; else YARN_ENABLE_SCRIPTS=false yarn install --immutable; fi'; tst="yarn test $2"
-  elif [ -f "$1/$lk/package-lock.json" ] || [ -f "$1/$lk/npm-shrinkwrap.json" ]; then
-    inst='npm ci --ignore-scripts -s'; tst="npm test -s -- $2"
+    pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '; inst='if yarn --version | grep -q "^1\."; then yarn install --frozen-lockfile --ignore-scripts; else YARN_ENABLE_SCRIPTS=false yarn install --immutable; fi'; tst="yarn test $list"
+  elif [ -f "$dir/$lk/package-lock.json" ] || [ -f "$dir/$lk/npm-shrinkwrap.json" ]; then
+    inst='npm ci --ignore-scripts -s'; tst="npm test -s -- $list"
   else
-    inst='npm install --ignore-scripts --no-audit --no-fund -s'; tst="npm test -s -- $2"
+    inst='npm install --ignore-scripts --no-audit --no-fund -s'; tst="npm test -s -- $list"
   fi
-  [ "$lk" = . ] || inst="(cd $(printf '%q' "$lk") && $inst)"
-  [ "$pkg" = . ] || tst="(cd $(printf '%q' "$pkg") && $tst)"
+  [ "$lk" = . ] || inst="(cd $(sh_path "$lk") && $inst)"
+  [ "$pkg" = . ] || tst="(cd $(sh_path "$pkg") && $tst)"
   printf '%s%s && %s' "$pre" "$inst" "$tst"
 }
 
@@ -237,10 +300,8 @@ red_on_base() {
   [ -n "$files" ] || { echo none; return; }
   rm -rf "$dir" "$run/redbase-junit.xml"; mkdir -p "$dir"
   red_tree "$work" "$base" "$tree" "$dir" "$files"
-  # shellcheck disable=SC2086  # one test path per word: the repo's own file names
-  cmd="$(red_cmd "$dir" $files)" || { rm -rf "$dir"; echo "unknown (no test command)"; return; }
-  # shellcheck disable=SC2086  # one test path per word
-  norun="$(red_norun "$dir" $files)"
+  cmd="$(lines_run red_cmd "$dir" "$files")" || { rm -rf "$dir"; echo "unknown (no test command)"; return; }
+  norun="$(lines_run red_norun "$dir" "$files")"
   git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local -c commit.gpgsign=false commit -qm base
   mkdir -p "$run/redbase-home"
   # pytest, however the command starts it, writes a JUnit report: where a failure reads as a test's.

@@ -3,6 +3,7 @@
 # no agent. Offline by default; --live also runs red on base in the box (docker, and a network
 # that reaches the Go, PyPI and npm registries).
 #   bash tests/gates.sh [--live]
+# shellcheck disable=SC2016  # test names hold $ and quotes on purpose
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -678,18 +679,95 @@ rm "$n/package-lock.json"; : > "$n/yarn.lock"
 has "test_cmd: Node with yarn.lock runs yarn" "$(test_cmd "$n" a.test.js)" "&& yarn test a.test.js"
 rm "$n/yarn.lock"; : > "$n/pnpm-lock.yaml"
 has "test_cmd: Node with pnpm-lock.yaml runs pnpm" "$(test_cmd "$n" a.test.js)" "pnpm install --frozen-lockfile --ignore-scripts && pnpm test a.test.js"
-check "node_test_cmd: a root package is one install and one test" "$(node_test_cmd "$n" a.test.js .)" "$(test_cmd "$n" a.test.js)"
+check "node_test_cmd: a root package is one install and one test" "$(node_test_cmd "$n" . a.test.js)" "$(test_cmd "$n" a.test.js)"
 mkdir -p "$n/web"; echo '{}' > "$n/web/package.json"
-check "node_test_cmd: a package folder with no lockfile above takes the root's pnpm lock" "$(node_test_cmd "$n" a.test.js web)" \
+check "node_test_cmd: a package folder with no lockfile above takes the root's pnpm lock" "$(node_test_cmd "$n" web a.test.js)" \
   "export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; pnpm install --frozen-lockfile --ignore-scripts && (cd web && pnpm test a.test.js)"
 : > "$n/web/package-lock.json"
-check "node_test_cmd: the package's own lockfile installs there" "$(node_test_cmd "$n" a.test.js web)" "(cd web && npm ci --ignore-scripts -s) && (cd web && npm test -s -- a.test.js)"
+check "node_test_cmd: the package's own lockfile installs there" "$(node_test_cmd "$n" web a.test.js)" "(cd web && npm ci --ignore-scripts -s) && (cd web && npm test -s -- a.test.js)"
 rm "$n/web/package-lock.json" "$n/pnpm-lock.yaml"
-check "node_test_cmd: no lockfile anywhere installs in the package" "$(node_test_cmd "$n" a.test.js web)" \
+check "node_test_cmd: no lockfile anywhere installs in the package" "$(node_test_cmd "$n" web a.test.js)" \
   "(cd web && npm install --ignore-scripts --no-audit --no-fund -s) && (cd web && npm test -s -- a.test.js)"
 check "test_group: JS with no package.json above has no runner" "$(test_group "$TMP/tc" x/a.test.js)" "none"
 check "test_group: Java has none" "$(test_group "$n" A.java)" "none"
 check "test_group: JS under web/ is js" "$(test_group "$n" web/a.test.js)" "js"
+
+# --- names with spaces, quotes, parentheses, brackets, $ and a leading dash (T-122) -----------------
+# The built command runs with /bin/bash (a Mac's 3.2 too) in a repo whose go, python, uv and npm are
+# stubs that write one line per argument; nothing else may happen in the box, so a name that holds a
+# command must leave no file.
+sq="$TMP/quote"; mkdir -p "$sq/stub" "$sq/.ticket-to-pr"
+for t in go python uv npm; do
+  printf '#!/bin/sh\nfor a in "$@"; do printf "arg:%%s\\n" "$a" >> "$STUB_LOG"; done\n' > "$sq/stub/$t"; chmod +x "$sq/stub/$t"
+done
+# runq <repo> <command>: the command in the repo with the stubs first on PATH; prints the stubs' log.
+runq() { local d="$1"; : > "$TMP/stub.log"; (cd "$d" && STUB_LOG="$TMP/stub.log" PATH="$sq/stub:$PATH" /bin/bash -c "$2" >/dev/null 2>&1); cat "$TMP/stub.log"; }
+pwned() { find "$1" -maxdepth 1 -name 'pwn*' | wc -l | tr -d ' '; }
+args() { grep '^arg:' | sed 's/^arg://'; }
+odd=('a b/x test.py' "it's/t_q.py" 'x(y)/t_p.py' 'v[1]/t_b.py' '$HOME/t_h.py' '-d.py' '$(touch pwn)/t_c.py' 'a;touch pwn2/t_s.py' '*/t_g.py')
+check "sh_quote: a plain name is left as it is" "$(sh_path web/src/a.test.ts)" "web/src/a.test.ts"
+check "sh_quote: a leading dash gets ./" "$(sh_path -d.py)" "./-d.py"
+check "sh_quote: a name with a quote" "$(sh_quote "it's")" "'it'\\''s'"
+pq="$TMP/pq"; mkdir -p "$pq/.venv/bin"; : > "$pq/.venv/bin/activate"; printf '[project]\nname="p"\n' > "$pq/pyproject.toml"
+pc="$(py_test_cmd "$pq" "${odd[@]}")"
+got="$(runq "$pq" "$pc" | args | grep -v -e '^-q$' -e '^-p$' -e '^no:cacheprovider$' | tail -n "${#odd[@]}")"
+want="$(printf '%s\n' "${odd[@]}" | sed 's/^-d/.\/-d/')"
+check "py_test_cmd: each odd name is one argument to pytest" "$got" "$want"
+check "py_test_cmd: nothing a name holds was run" "$(pwned "$pq")" "0"
+check "py_test_cmd: plain names read as before" "$(py_test_cmd "$pq" tests/a.py tests/b.py | sed 's/.*pytest //')" "-q -p no:cacheprovider tests/a.py tests/b.py"
+printf 'make t\n' > "$sq/.ticket-to-pr/test-cmd"; : > "$sq/.ticket-to-pr/x"
+tcmd="$(test_cmd "$sq" 'a b.test.js' "it's.js" '$(touch pwn).js' -d.js)"
+printf '#!/bin/sh\nfor a in "$@"; do printf "arg:%%s\\n" "$a" >> "$STUB_LOG"; done\n' > "$sq/stub/make"; chmod +x "$sq/stub/make"
+check "test_cmd: the repo's own command gets one argument per name" "$(runq "$sq" "$tcmd" | args)" "$(printf '%s\n' t 'a b.test.js' "it's.js" '$(touch pwn).js' ./-d.js)"
+check "test_cmd: that left no file" "$(pwned "$sq")" "0"
+rm "$sq/.ticket-to-pr/test-cmd"
+# Go: a package folder with odd characters.
+gq="$TMP/gq"; mkdir -p "$gq/a b/(x)" "$gq/it's"; printf 'module m\n' > "$gq/go.mod"
+printf 'package a\nfunc TestA(t *testing.T){}\n' > "$gq/a b/(x)/x_test.go"; printf 'package a\nfunc TestB(t *testing.T){}\n' > "$gq/it's/y_test.go"
+check "go_test_cmd: each package is one argument" "$(runq "$gq" "$(go_test_cmd "$gq" 1 'a b/(x)/x_test.go' "it's/y_test.go")" | args | tail -n 2)" "$(printf '%s\n' './a b/(x)' "./it's")"
+# JS: the ticket's own name, with jest (a regular expression) and with vitest (a substring).
+jq_="$TMP/jq"; mkdir -p "$jq_/web/app/(auth)"; printf '{"scripts":{"test":"jest"},"devDependencies":{"jest":"1"}}\n' > "$jq_/package.json"
+: > "$jq_/web/app/(auth)/m.test.js"
+check "js_test_cmds: jest gets the name as an escaped pattern, one argument" "$(runq "$jq_" "$(red_cmd "$jq_" 'web/app/(auth)/m.test.js')" | args | tail -n 1)" 'web/app/\(auth\)/m.test.js'
+check "js_test_cmds: jest's pattern finds the file" "$(printf '%s' "$jq_/web/app/(auth)/m.test.js" | grep -cE 'web/app/\(auth\)/m.test.js')" "1"
+sed -i.o 's/jest/vitest/g' "$jq_/package.json"; rm -f "$jq_/package.json.o"
+check "js_test_cmds: vitest gets the name as it is" "$(runq "$jq_" "$(red_cmd "$jq_" 'web/app/(auth)/m.test.js')" | args | tail -n 1)" 'web/app/(auth)/m.test.js'
+check "js_test_cmds: a name with a command in it runs none" "$(runq "$jq_" "$(red_cmd "$jq_" 'a;touch pwn3.test.js' '$(touch pwn4).test.js')" | args | tail -n 2)" "$(printf '%s\n' 'a;touch pwn3.test.js' '$(touch pwn4).test.js')"
+check "js_test_cmds: that left no file" "$(pwned "$jq_")" "0"
+# The runner is read from the test script, not the whole package.json (eslint-plugin-jest is no jest).
+nj="$TMP/nj"; mkdir -p "$nj/web/app/(auth)" "$nj/web/app/[id]"; printf '{"scripts":{"test":"node --test"},"devDependencies":{"eslint-plugin-jest":"1"}}\n' > "$nj/package.json"
+: > "$nj/web/app/(auth)/m.test.js"; : > "$nj/web/app/[id]/m.test.js"
+check "js_regex_names: node --test with eslint-plugin-jest keeps the name as it is" "$(js_regex_names "$nj" . 'web/app/(auth)/m.test.js')" 'web/app/(auth)/m.test.js'
+check "js_regex_names: node --test reads [ as a glob, so it is written ?" "$(js_regex_names "$nj" . 'web/app/[id]/m.test.js')" 'web/app/?id]/m.test.js'
+vt="$TMP/vt"; mkdir -p "$vt"; printf '{"scripts":{"test":"vitest run --testTimeout=5000"}}\n' > "$vt/package.json"
+check "js_regex_names: vitest with --testTimeout keeps the name as it is" "$(js_regex_names "$vt" . 'web/app/[id]/m.test.js')" 'web/app/[id]/m.test.js'
+if command -v node >/dev/null 2>&1; then
+  printf "require('node:test').test('x',()=>{})\n" > "$nj/web/app/[id]/m.test.js"
+  out="$(cd "$nj" && PATH="$PATH" /bin/bash -c "$(red_cmd "$nj" 'web/app/[id]/m.test.js' | sed 's/^.*&& npm test/npm test/;s/npm test -s --/node --test/')" 2>&1)"
+  has "node --test: a bracket folder runs with the real node" "$out" "pass 1"
+fi
+# Python with a bracket in the path has no runner (pytest refuses it); old pnpm takes no name with $ or a backtick.
+check "test_group: a bracket in a Python test's path has none" "$(test_group "$pq" 'v[1]/test_4.py')" "none"
+pp="$TMP/pp"; mkdir -p "$pp"; printf '{"scripts":{"test":"vitest"}}\n' > "$pp/package.json"; : > "$pp/pnpm-lock.yaml"
+check "test_group: pnpm and a \$ in the name has none" "$(test_group "$pp" 'app/$id.test.ts')" "none"
+check "test_group: pnpm and a backtick in the name has none" "$(test_group "$pp" 'app/a`b.test.ts')" "none"
+check "test_group: pnpm and a plain name is js" "$(test_group "$pp" 'app/a (b).test.ts')" "js"
+rm "$pp/pnpm-lock.yaml"; : > "$pp/package-lock.json"
+check "test_group: npm and a \$ in the name is js" "$(test_group "$pp" 'app/$id.test.ts')" "js"
+# A folder with a leading dash or ~ is one word for cd.
+check "node_test_cmd: a package folder with a leading dash gets ./ in cd" "$(node_test_cmd "$pp" -w a.test.ts | grep -o 'cd [^ ]*' | head -1)" "cd ./-w"
+# Mixed: the groups each keep their names.
+mx="$TMP/mx"; mkdir -p "$mx/pkg" "$mx/.venv/bin" "$mx/web"; : > "$mx/.venv/bin/activate"; printf 'module m\n' > "$mx/go.mod"; printf '[project]\nname="p"\n' > "$mx/pyproject.toml"
+printf '{"scripts":{"test":"jest"},"devDependencies":{"jest":"1"}}\n' > "$mx/web/package.json"
+printf 'package pkg\nfunc TestA(t *testing.T){}\n' > "$mx/pkg/a b_test.go"
+check "red_cmd: Go, Python and JS names with spaces and parentheses run together" "$(runq "$mx" "$(red_cmd "$mx" 'pkg/a b_test.go' 't (1)/test_p.py' 'web/(g)/a b.test.js')" | args | grep -e 'a b' -e '(1)' -e '(g)' | tr '\n' '|')" \
+  't (1)/test_p.py|\(g\)/a b.test.js|'
+check "red_cmd: the command reads with /bin/bash" "$(/bin/bash -n -c "$(red_cmd "$mx" 'pkg/a b_test.go' 't (1)/test_p.py' 'web/(g)/a b.test.js')" 2>&1; echo "st=$?")" "st=0"
+showargs() { shift; printf '%s|' "$@"; }
+check "lines_run: a list becomes one argument per line, none for a blank one" "$(lines_run showargs x 'a b
+c(d)
+
+-e')" "a b|c(d)|-e|"
 
 # --- red_tree: the base tree holds the change's tests and the fixtures it adds (eval2 datafile) ---
 r="$(repo)"; rb="$(git -C "$r" rev-parse HEAD)"; mkdir -p "$r/tests/data" "$r/tests/__snapshots__"
@@ -872,7 +950,7 @@ echo '{"type":"commonjs"}' > "$jp/test/package.json"; echo '{"scripts":{"test":"
 check "js_pkg: a nested package.json with no test script is skipped" "$(js_pkg "$jp" packages/b/m.test.js)" "."
 check "js_pkg: a test folder's {type} package.json is skipped" "$(js_pkg "$jp" test/a.test.js)" "."
 check "js_pkg: the nearest one with a test script" "$(js_pkg "$jp" pkgs/c/src/a.test.js)" "pkgs/c"
-check "test_cmd: red runs the root's script for a package with none" "$(red_cmd "$jp" packages/b/m.test.js)" "$(node_test_cmd "$jp" packages/b/m.test.js .)"
+check "test_cmd: red runs the root's script for a package with none" "$(red_cmd "$jp" packages/b/m.test.js)" "$(node_test_cmd "$jp" . packages/b/m.test.js)"
 rm "$jp/package.json"
 check "js_pkg: no test script anywhere and no root package.json: none" "$(js_pkg "$jp" packages/b/m.test.js; echo "st=$?")" "st=1"
 echo '{}' > "$jp/package.json"
@@ -880,7 +958,7 @@ check "js_pkg: no test script anywhere: the root, as before" "$(js_pkg "$jp" pac
 mkdir -p "$jp/packages/d"; echo '{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}' > "$jp/packages/d/package.json"
 echo '{"scripts":{"test":"node --test"}}' > "$jp/package.json"
 check "js_pkg: npm init's placeholder script is skipped like a missing one" "$(js_pkg "$jp" packages/d/m.test.js)" "."
-check "red_cmd: a placeholder script runs the root's, so a failing test is red" "$(red_cmd "$jp" packages/d/m.test.js)" "$(node_test_cmd "$jp" packages/d/m.test.js .)"
+check "red_cmd: a placeholder script runs the root's, so a failing test is red" "$(red_cmd "$jp" packages/d/m.test.js)" "$(node_test_cmd "$jp" . packages/d/m.test.js)"
 # A Python repo's root package.json is no fallback: nothing there runs the test.
 jy="$TMP/jy"; rm -rf "$jy"; mkdir -p "$jy/tests"; printf '[project]\nname="p"\nversion="0"\n' > "$jy/pyproject.toml"
 echo '{"name":"r"}' > "$jy/package.json"; : > "$jy/pnpm-lock.yaml"
