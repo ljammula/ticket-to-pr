@@ -173,16 +173,18 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
 - **What it changes:** one commit on the PR's branch (never a force-push), the PR's body with this run's facts, and a
   reply that says what was done for each comment, or answers it (`ANSWERED`: an answer and no commit). The PR goes back to a draft unless `TP_PR_READY=1`.
 - **When the default branch has moved:** the revision merges it into the PR, as a merge commit on top (a plain push,
-  never a rebase or force-push), with no hook, filter or merge driver of the repo or your git config. Without
+  never a rebase or force-push); the merge itself runs none of your git config's merge drivers, and your filters (Git LFS,
+  encryption) run on the files as everywhere else. A PR that changed a `.gitattributes` (any folder) is not revised: it ends
+  `NOT DONE`, and a person finishes it. Without
   conflicts the runner merges; with them the agent gets the conflicted files, with their markers, and the
-  prompt asks it to keep what both sides meant. A marker left in a file that conflicted refuses the change, like a
-  guard refusal (one retry). The guard, gate, red on base and review then judge the change against the new base, so
+  prompt asks it to keep what both sides meant. A marker (`<<<<<<<`, `>>>>>>>`, of any length) left in a file that conflicted, or a `=======` line left alone in one that had
+  markers, refuses the change, like a guard refusal (one retry). The guard, gate, red on base and review then judge the change against the new base, so
   nothing from the default branch counts as the agent's, and the PR's diff on GitHub holds only the ticket's change.
   A file that conflicts with no marker (one side deleted what the other changed, a binary file, a link) is named to
   the agent with what each side did, and the PR's reply lists it, so the reader looks there.
   A conflict alone, with no new comment, is enough to run.
 - **A PR that conflicts:** a run that ends with a PR that conflicts with the default branch (it moved while the run
-  worked) says so in its last line (`CONFLICTS with main ...`, with the files) and at the top of the PR's warnings;
+  worked) says so in its last line, best of N's too (`CONFLICTS with main ...`, with the files) and at the top of the PR's warnings;
   `--revise` then merges it in.
 - **When it stops** (`NOT DONE`): the PR is as it was, and the next `--revise` reads the same comments.
   A PR where a person changed a protected file stops at the guard: finish that one by hand.

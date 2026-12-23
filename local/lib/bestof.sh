@@ -103,7 +103,7 @@ bo_passed() { awk -F'\t' 'NR > 1 && $2 == 0 && ($3 == "pass" || $3 == "warn")' "
 # work_ticket's step 6 does, hooks off (the attempt checked its change and body for the agent's
 # credential before it said DONE); or say that none passed.
 bo_ship() {
-  local bo="$1" w="$2" agent="$3" repo="$4" ticket="$5" open_pr="$6" tid title work default url mins spend branch
+  local bo="$1" w="$2" agent="$3" repo="$4" ticket="$5" open_pr="$6" tid title work default url mins spend branch conflicts
   tid="$(awk -F'\t' '$1 == "ticket" { print $2; exit }' "$bo/result.tsv")"; tid="${tid:-$(basename "$ticket" .md)}"
   mins="$(awk -F'\t' '$1 == "minutes" { print $2; exit }' "$bo/result.tsv")"
   spend="$([ ! -f "$bo/cost.tsv" ] || spend_text "$bo/cost.tsv")"
@@ -124,10 +124,14 @@ bo_ship() {
   local pr_draft=(--draft); [ "${TP_PR_READY:-0}" != 1 ] || pr_draft=()   # as work_ticket's
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$bo/push.log" \
     || { term_text < "$bo/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
+  # It may conflict with the default branch, which moved while the attempts ran: said as work_ticket's PR is.
+  conflicts="$(pr_conflicts "$work" HEAD "$default")"
+  [ -z "$conflicts" ] || { { conflict_warn; echo; echo; cat "$bo/body.md"; } > "$bo/body.md.n" && mv "$bo/body.md.n" "$bo/body.md"; }
   url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$bo/body.md" 2>"$bo/pr.log")" \
     || { term_text < "$bo/pr.log" >&2; ticket_end not-done "$tid: gh pr create failed (branch $branch is pushed)$(draft_hint)"; return 1; }
   bo_built "$bo" "$w" "$repo" "$tid" "$url"
-  ticket_end "done" "$tid in ${mins} min: $url$(pr_state "$url")" "$url"
+  ticket_end "done" "$tid in ${mins} min: $url$(pr_state "$url")$(conflict_note)" "$url"
+  conflict_record
   echo "$url"
 }
 

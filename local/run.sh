@@ -216,14 +216,13 @@ rm_tree() { [ ! -e "$1" ] || { chmod -R u+rwx "$1" 2>/dev/null; rm -rf "$1"; }; 
 # git diff is empty. Nothing git ignores in <src> comes along: an agent's planted .venv, or a module
 # in a gitignored build/ folder, would otherwise pass a gate on files the PR does not carry.
 checkout_tree() {
-  local src="$1" base="$2" tree="$3" dir="$4" ex g=git
-  [ "$REVISE" != 1 ] || g=revise_git   # a revision runs no filter of the host's
+  local src="$1" base="$2" tree="$3" dir="$4" ex
   rm_tree "$dir"
   { git clone -q --no-checkout "$src" "$dir" && git -C "$dir" update-ref --no-deref HEAD "$base"; } >/dev/null 2>&1 || return 1
   # The files come from <src>'s objects, through an index of their own (<src>'s is not touched).
   local st=0
   GIT_INDEX_FILE="$dir.index" git -C "$src" read-tree "$tree" &&
-    GIT_INDEX_FILE="$dir.index" $g -C "$src" checkout-index -a --prefix="$dir/" || st=1
+    GIT_INDEX_FILE="$dir.index" git -C "$src" checkout-index -a --prefix="$dir/" || st=1
   rm -f "$dir.index"; [ "$st" = 0 ] || return 1
   git -C "$dir" read-tree "$tree" >/dev/null 2>&1 || return 1
   git -C "$dir" update-index -q --refresh >/dev/null 2>&1 || true   # the files' stat data: git diff stays cheap
@@ -731,7 +730,7 @@ ticket_clone() {
     ticket_end not-done "$ticket: could not copy $default from $repo"; rm -rf "$run"; return 1
   fi
   git -C "$work" remote add origin "${origin:-$repo}"
-  if [ "$REVISE" = 1 ]; then revise_git -C "$work" checkout -q --detach "$base"; else git -C "$work" checkout -q --detach "$base"; fi   # a revision runs no filter of the host's
+  git -C "$work" checkout -q --detach "$base"
   # Push where the checkout pushes: a repo may fetch over one URL (a read-only deploy key) and
   # push over another (git remote set-url --push origin <url>).
   local push_url; push_url="$(git -C "$repo" remote get-url --push origin 2>/dev/null || true)"
@@ -1010,7 +1009,9 @@ attempt_check() {
   # An editor that rewrites a file through a temp file drops its executable bit: put it back first.
   keep_exec "$work" "$base"
   # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
-  if no_change "$work" "${built_on:-$base}" "$pdir" || repro_alone "$work" "$base"; then why="no-change"; return 0; fi
+  # With the default branch merged in, the merge itself is a change to push: no_change judges from the new base.
+  local from="${built_on:-$base}"; [ -z "$merge_tip" ] || from="$base"
+  if no_change "$work" "$from" "$pdir" || repro_alone "$work" "$base"; then why="no-change"; return 0; fi
   # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
   guard "$work" "$base" "$pdir" > "$run/guard-$attempt.log" 2>&1 || refused=1
   if [ -z "$refused" ]; then
@@ -1020,9 +1021,10 @@ attempt_check() {
     gl="$(gitlinks "$work" "$base" "$tree")"
     [ -z "$gl" ] || { refused=1; echo "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)" > "$run/guard-$attempt.log"; }
   fi
-  if [ -z "$refused" ] && [ -s "$run/conflicts" ] && ! revise_markers "$work" "$tree" "$run/conflicts" > "$run/guard-$attempt.log"; then refused=1; fi
+  if [ -z "$refused" ] && [ -s "$run/conflicts" ] && ! revise_markers "$work" "$tree" "$run/conflicts" "$run/marked" "$merge_tip" > "$run/guard-$attempt.log"; then refused=1; fi
   # Staged nothing when the agent's .gitattributes differ (the guard refused first); reset would read them.
-  [ -n "$(attrs_changed "$work" "$base" "$pdir")" ] || git -C "$work" reset -q
+  # A revision that merged the default branch resets to the merged tree: HEAD is the PR's, and a tracked file of the default's that .gitignore covers would be left out of the next add -A.
+  if [ -z "$(attrs_changed "$work" "$base" "$pdir")" ]; then if [ -n "$merge_tip" ]; then git -C "$work" read-tree "$built_on"; else git -C "$work" reset -q; fi; fi
   if [ -n "$refused" ]; then
     why="guard"; retry="$run/guard-$attempt.log"
     say "guard refused the change (attempt $attempt):"; term_text < "$retry" | sed 's/^/  /' >&2
@@ -1241,6 +1243,9 @@ ticket_publish() {
 conflict_note() {
   [ -z "$conflicts" ] || printf ' CONFLICTS with %s, so it cannot be merged yet: %s' "$default" "$(printf '%s\n' "$conflicts" | paste -sd' ' - | term_text)"
 }
+# conflict_warn: the PR body's first warning when the PR conflicts with the default branch.
+# shellcheck disable=SC2016  # backticks are markdown
+conflict_warn() { printf '**Conflicts with `%s`**, so it cannot be merged yet: %s. Merge it in, or run `ticket-to-pr --revise`.' "$default" "$(printf '%s\n' "$conflicts" | code_list)"; }
 # conflict_record: the same files in the run's record, for status.
 conflict_record() { [ -z "$conflicts" ] || [ ! -f "$RUN_RECORD" ] || record_row conflict "$(printf '%s\n' "$conflicts" | paste -sd' ' -)" >> "$RUN_RECORD"; }
 
@@ -1297,7 +1302,7 @@ ticket_body() {
   gw="$(gate_notes "$run/gate.log")"
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
-  [ -z "$conflicts" ] || warn="**Conflicts with \`$default\`**, so it cannot be merged yet: $(printf '%s\n' "$conflicts" | code_list). Merge it in, or run \`ticket-to-pr --revise\`.${warn:+
+  [ -z "$conflicts" ] || warn="$(conflict_warn)${warn:+
 $warn}"
   [ -z "${BASE_NOTE:-}" ] || warn="${warn:+$warn
 }Run note: $(code_span "$BASE_NOTE")"
