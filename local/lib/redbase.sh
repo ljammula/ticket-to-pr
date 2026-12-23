@@ -98,7 +98,7 @@ go_test_cmd() {
     # shellcheck disable=SC2016  # quoted for the box's shell
     [ "$red" = 0 ] || flags="-json ${names:+-run '^($names)\$' }"
     cmd="go test -count=1 $flags$pkgs"
-    [ "$m" = . ] || cmd="(cd $(printf '%q' "$m") && $cmd)"
+    [ "$m" = . ] || cmd="(cd $(sh_path "$m") && $cmd)"
     all="$all$cmd || s=1; "; n=$((n + 1))
   done < <(printf '%s' "$pairs" | cut -f1 | sort -u)
   # One module: its command alone. Several: each runs, and the whole fails if any did.
@@ -159,13 +159,20 @@ js_pkg() {
   [ -f "$1/package.json" ] && ! py_repo "$1" && printf '.'
 }
 
+# js_group <dir> <file>: js, or none when no package takes the file or its package manager cannot pass it:
+# old pnpm (8.15, 9.0) hands the arguments to a second shell in double quotes, where "$" and a backtick act.
+js_group() {
+  local pkg; pkg="$(js_pkg "$1" "$2")" || { echo none; return; }
+  if [[ "$2" == *[\$\`]* ]] && [ -f "$1/$(js_lock "$1" "$pkg")/pnpm-lock.yaml" ]; then echo none; else echo js; fi
+}
+
 # test_group <dir> <file>: go | py | js | none: the runner a changed test file gets. Go needs a go.mod
 # above it, Python a marker at the root, JS a package.json above it (js_pkg); anything else has no runner.
 test_group() {
   case "$2" in
     *.go) up_dir "$1" "$2" go.mod >/dev/null && echo go || echo none ;;
-    *.py) py_repo "$1" && echo py || echo none ;;
-    *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) js_pkg "$1" "$2" >/dev/null && echo js || echo none ;;
+    *.py) py_repo "$1" && [[ "$2" != *[\[\]]* ]] && echo py || echo none ;;   # pytest refuses "[" in a path
+    *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) js_group "$1" "$2" ;;
     *) echo none ;;
   esac
 }
@@ -223,14 +230,32 @@ js_test_cmds() {
   if [ "$n" = 1 ]; then printf '%s' "$cmd"; else printf 's=0; %s(exit $s)' "$all"; fi
 }
 
+# js_lock <dir> <package folder>: the folder of the lockfile the package uses: its own or the nearest one
+# above it, where a workspace keeps its only one; the package folder when there is none.
+js_lock() {
+  local lk="$2"
+  while [ ! -f "$1/$lk/pnpm-lock.yaml" ] && [ ! -f "$1/$lk/yarn.lock" ] && [ ! -f "$1/$lk/package-lock.json" ] && [ ! -f "$1/$lk/npm-shrinkwrap.json" ]; do
+    [ "$lk" != . ] || { lk="$2"; break; }
+    lk="$(dirname -- "$lk")"
+  done
+  printf '%s' "$lk"
+}
+
+# js_script <dir> <package folder>: the package's test script (what the runner is read from).
+js_script() { jq -r '.scripts.test // empty' "$1/$2/package.json" 2>/dev/null; }
+
 # js_regex_names <dir> <package folder> <files...>: the names as the package's runner reads them, one
-# per line: jest takes each as a regular expression, so its own characters are escaped (a "." stays:
-# it matches itself); vitest and the rest take a name as it is.
+# per line, read from the test script: jest takes each as a regular expression, so its own characters
+# are escaped (a "." stays: it matches itself); node --test takes a glob, so "[" is written "[[]";
+# vitest and the rest take a name as it is.
 js_regex_names() {
-  local pj="$1/$2/package.json" f; shift 2
-  if [ -f "$pj" ] && grep -q jest "$pj" && ! grep -q vitest "$pj"; then
-    for f in "$@"; do printf '%s\n' "$f" | sed 's/[][(){}*+?^$|\\]/\\&/g'; done
-  else printf '%s\n' "$@"; fi
+  local dir="$1" pkg="$2" f script; shift 2
+  script="$(js_script "$dir" "$pkg")"
+  for f in "$@"; do
+    if [[ "$script" == *jest* && "$script" != *vitest* ]]; then printf '%s\n' "$f" | sed 's/[][(){}*+?^$|\\]/\\&/g'
+    elif [[ "$script" == *--test* ]]; then printf '%s\n' "${f//\[/[[]}"   # node --test reads a name as a glob
+    else printf '%s\n' "$f"; fi
+  done
 }
 
 # node_test_cmd <dir> <package folder> <files...>: install with the repo's package manager (its
@@ -241,11 +266,7 @@ node_test_cmd() {
   local pre='' dir="$1" pkg="$2" lk inst tst f names=() list; shift 2
   while IFS= read -r f; do names+=("$f"); done < <(js_regex_names "$dir" "$pkg" "$@")
   list="$(sh_paths ${names[@]+"${names[@]}"})"
-  lk="$pkg"
-  while [ ! -f "$dir/$lk/pnpm-lock.yaml" ] && [ ! -f "$dir/$lk/yarn.lock" ] && [ ! -f "$dir/$lk/package-lock.json" ] && [ ! -f "$dir/$lk/npm-shrinkwrap.json" ]; do
-    [ "$lk" != . ] || { lk="$pkg"; break; }
-    lk="$(dirname -- "$lk")"
-  done
+  lk="$(js_lock "$dir" "$pkg")"
   if [ -f "$dir/$lk/pnpm-lock.yaml" ]; then
     pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '; inst='pnpm install --frozen-lockfile --ignore-scripts'; tst="pnpm test $list"
   elif [ -f "$dir/$lk/yarn.lock" ]; then
@@ -256,8 +277,8 @@ node_test_cmd() {
   else
     inst='npm install --ignore-scripts --no-audit --no-fund -s'; tst="npm test -s -- $list"
   fi
-  [ "$lk" = . ] || inst="(cd $(printf '%q' "$lk") && $inst)"
-  [ "$pkg" = . ] || tst="(cd $(printf '%q' "$pkg") && $tst)"
+  [ "$lk" = . ] || inst="(cd $(sh_path "$lk") && $inst)"
+  [ "$pkg" = . ] || tst="(cd $(sh_path "$pkg") && $tst)"
   printf '%s%s && %s' "$pre" "$inst" "$tst"
 }
 

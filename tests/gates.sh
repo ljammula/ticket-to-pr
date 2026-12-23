@@ -734,6 +734,26 @@ sed -i.o 's/jest/vitest/g' "$jq_/package.json"; rm -f "$jq_/package.json.o"
 check "js_test_cmds: vitest gets the name as it is" "$(runq "$jq_" "$(red_cmd "$jq_" 'web/app/(auth)/m.test.js')" | args | tail -n 1)" 'web/app/(auth)/m.test.js'
 check "js_test_cmds: a name with a command in it runs none" "$(runq "$jq_" "$(red_cmd "$jq_" 'a;touch pwn3.test.js' '$(touch pwn4).test.js')" | args | tail -n 2)" "$(printf '%s\n' 'a;touch pwn3.test.js' '$(touch pwn4).test.js')"
 check "js_test_cmds: that left no file" "$(pwned "$jq_")" "0"
+# The runner is read from the test script, not the whole package.json (eslint-plugin-jest is no jest).
+nj="$TMP/nj"; mkdir -p "$nj/web/app/(auth)" "$nj/web/app/[id]"; printf '{"scripts":{"test":"node --test"},"devDependencies":{"eslint-plugin-jest":"1"}}\n' > "$nj/package.json"
+: > "$nj/web/app/(auth)/m.test.js"; : > "$nj/web/app/[id]/m.test.js"
+check "js_regex_names: node --test with eslint-plugin-jest keeps the name as it is" "$(js_regex_names "$nj" . 'web/app/(auth)/m.test.js')" 'web/app/(auth)/m.test.js'
+check "js_regex_names: node --test reads [ as a glob, so it is written [[]" "$(js_regex_names "$nj" . 'web/app/[id]/m.test.js')" 'web/app/[[]id]/m.test.js'
+if command -v node >/dev/null 2>&1; then
+  printf "require('node:test').test('x',()=>{})\n" > "$nj/web/app/[id]/m.test.js"
+  out="$(cd "$nj" && PATH="$PATH" /bin/bash -c "$(red_cmd "$nj" 'web/app/[id]/m.test.js' | sed 's/^.*&& npm test/npm test/;s/npm test -s --/node --test/')" 2>&1)"
+  has "node --test: a bracket folder runs with the real node" "$out" "pass 1"
+fi
+# Python with a bracket in the path has no runner (pytest refuses it); old pnpm takes no name with $ or a backtick.
+check "test_group: a bracket in a Python test's path has none" "$(test_group "$pq" 'v[1]/test_4.py')" "none"
+pp="$TMP/pp"; mkdir -p "$pp"; printf '{"scripts":{"test":"vitest"}}\n' > "$pp/package.json"; : > "$pp/pnpm-lock.yaml"
+check "test_group: pnpm and a \$ in the name has none" "$(test_group "$pp" 'app/$id.test.ts')" "none"
+check "test_group: pnpm and a backtick in the name has none" "$(test_group "$pp" 'app/a`b.test.ts')" "none"
+check "test_group: pnpm and a plain name is js" "$(test_group "$pp" 'app/a (b).test.ts')" "js"
+rm "$pp/pnpm-lock.yaml"; : > "$pp/package-lock.json"
+check "test_group: npm and a \$ in the name is js" "$(test_group "$pp" 'app/$id.test.ts')" "js"
+# A folder with a leading dash or ~ is one word for cd.
+check "node_test_cmd: a package folder with a leading dash gets ./ in cd" "$(node_test_cmd "$pp" -w a.test.ts | grep -o 'cd [^ ]*' | head -1)" "cd ./-w"
 # Mixed: the groups each keep their names.
 mx="$TMP/mx"; mkdir -p "$mx/pkg" "$mx/.venv/bin" "$mx/web"; : > "$mx/.venv/bin/activate"; printf 'module m\n' > "$mx/go.mod"; printf '[project]\nname="p"\n' > "$mx/pyproject.toml"
 printf '{"scripts":{"test":"jest"},"devDependencies":{"jest":"1"}}\n' > "$mx/web/package.json"
