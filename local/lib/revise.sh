@@ -78,7 +78,7 @@ revise_markers() {
 
 # revise_attrs <work> <rev>: the .gitattributes files (any depth, any letter case) of <rev>, from its objects alone:
 # mode, blob and name, one a line.
-revise_attrs() { git -C "$1" ls-tree -r -z "$2" | tr '\0' '\n' | grep -iE '(^|[/	])\.gitattributes$' | sort || true; }
+revise_attrs() { git -C "$1" ls-tree -r -z "$2" | tr '\0' '\n' | fold_pairs | awk -F'\t' '$2 ~ /(^|\/)\.gitattributes$/ { print $3 "\t" $4 }' | sort || true; }
 
 # revise_git <args>: git with none of the host's config (no merge driver of it runs): for merge-tree only.
 revise_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }

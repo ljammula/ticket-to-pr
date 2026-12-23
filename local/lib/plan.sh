@@ -176,7 +176,8 @@ plan_protected() {
   local ok
   [ -s "$1" ] || return 0
   ok="$(mktemp)"; plan_files "$1" "$ok" >/dev/null
-  grep -iE "$PROTECTED|$GIT_META" "$ok" || true
+  # Line numbers of the folded names that match; the names are printed as written.
+  awk 'NR == FNR { w[$0] = 1; next } FNR in w' <(fold_name < "$ok" | grep -niE "$PROTECTED|$GIT_META" | cut -d: -f1) "$ok" || true
   rm -f "$ok"
 }
 
@@ -229,9 +230,13 @@ plain_tree() {
 # agent's instruction file (CLAUDE.md, AGENTS.md, GEMINI.md, and *.local.md and *.override.md such
 # as CLAUDE.local.md and AGENTS.override.md: your own agent would obey one there), none executable. What goes is named on the terminal and in $PLAN_DROPPED (run.sh: the run folder).
 plan_md_only() {
-  local gone
+  local gone folded f
+  # agents.md also by its folded name (agent(long s).md): a Mac's disk reads that as the file.
+  folded="$(cd "$1" && LC_ALL=C find . -mindepth 1 -type f -iname "*$(printf '\305\277')*.md" -print0 | while IFS= read -r -d '' f; do
+    [ "$(printf '%s\n' "${f##*/}" | fold_name)" = agents.md ] && rm -f "$f" && printf '%s\n' "$f"; done | cut -c3- | term_text)"
   gone="$(cd "$1" && find . -mindepth 1 \( -name '.*' -o ! -type d \( ! -iname '*.md' -o -iname claude.md \
     -o -iname agents.md -o -iname agent.md -o -iname gemini.md -o -iname '*.local.md' -o -iname '*.override.md' \) \) -prune -print -exec rm -rf {} + | cut -c3- | term_text)"
+  gone="$(printf '%s\n%s' "$folded" "$gone" | sed '/^$/d')"
   find "$1" -type f -exec chmod 644 {} +
   plan_defuse "$1"
   [ -n "$gone" ] || return 0

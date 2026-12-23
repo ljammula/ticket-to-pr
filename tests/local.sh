@@ -861,6 +861,38 @@ rm "$fa/build/.gitattributes" "$fa/.gitattributes"; echo '* filter=tpdemo' > "$f
 if [ -e "$fa/.gitattributes" ]; then want_fa=".GitAttributes"; else want_fa=".GitAttributes,.gitattributes"; fi
 check "attrs_changed: any letter case, and the base's gone" "$(attrs_changed "$fa" "$fab" | paste -sd, -)" "$want_fa"
 check "attrs_changed: under the plan dir even where ignored" "$(rm "$fa/.GitAttributes"; git -C "$fa" checkout -q -- .gitattributes; attrs_changed "$fa" "$fab" node_modules/p)" "node_modules/p/.gitattributes"
+# --- names a Mac folds: U+017F is s and U+212A is k (fold_name), so .gitattribute(long s) is .gitattributes ----
+LS="$(printf '\305\277')"; KS="$(printf '\342\204\252')"
+check "fold_name: long s, the Kelvin sign and A-Z, in any locale" "$(printf '.GitAttribute%s\nMaKefile\nMa%sefile\n' "$LS" "$KS" | fold_name | paste -sd, -)" ".gitattributes,makefile,makefile"
+check "fold_name: other letters stay" "$(printf 'caf\303\251 \320\260\n' | fold_name)" "$(printf 'caf\303\251 \320\260')"
+fs="$TMP/fs"; git init -q "$fs"; echo a > "$fs/a"; git -C "$fs" add -A; git -C "$fs" commit -qm a; fsb="$(git -C "$fs" rev-parse HEAD)"
+: > "$fr"
+for fsp in ".gitattribute$LS" "d/.GITATTRIBUTE$LS"; do
+  mkdir -p "$fs/$(dirname "$fsp")"; echo '* filter=tpdemo' > "$fs/$fsp"
+  check "attrs_changed: new $fsp is listed" "$(attrs_changed "$fs" "$fsb")" "$fsp"
+  check "  and guard refuses it before the filter runs" "$( (cd "$fs" && guard "$fs" "$fsb" 2>&1) | grep -c gitattributes | sed 's/^0$/0/;s/[1-9].*/1/')" 1
+  rm -f "$fs/$fsp"
+done
+mkdir -p "$fs/d"; echo '* filter=tpdemo' > "$fs/d/.gitattribute$LS"
+printf 'x\n' > "$fs/s${LS}tuff.txt"; printf 'x\n' > "$fs/Kel${KS}.txt"; printf 'x\n' > "$fs/.gitattribute$LS.txt"
+check "attrs_changed: names with (long s) or K that are not .gitattributes are no change" "$(rm "$fs/d/.gitattribute$LS"; attrs_changed "$fs" "$fsb")" ""
+check "  and the filter never ran" "$(cat "$fr")" ""
+rm -f "$fs"/s*tuff.txt "$fs"/Kel*.txt "$fs/.gitattribute$LS.txt"
+# tracked in the base: changed, then gone
+ft="$TMP/ft"; git init -q "$ft"; echo '*.bin -diff' > "$ft/.gitattribute$LS"; git -C "$ft" add -A; git -C "$ft" commit -qm a; ftb="$(git -C "$ft" rev-parse HEAD)"
+check "attrs_changed: a tracked .gitattribute(long s) unchanged is no change" "$(attrs_changed "$ft" "$ftb")" ""
+echo '* filter=tpdemo' > "$ft/.gitattribute$LS"
+check "attrs_changed: a tracked .gitattribute(long s) changed is listed" "$(attrs_changed "$ft" "$ftb")" ".gitattribute$LS"
+check "revise_attrs: lists the tracked .gitattribute(long s)" "$(revise_attrs "$ft" "$ftb" | cut -f2)" ".gitattribute$LS"
+check "revise_attrs: names with (long s) that are not it stay out" "$(git -C "$fs" ls-tree -r -z "$fsb" >/dev/null; revise_attrs "$fs" "$fsb")" ""
+check "repo_shaped: HEAD with object(long s) is one, with obje((long s))ts that is not objects is not" "$(printf 'a/HEAD\na/object%s\nb/HEAD\nb/obje%sts\n' "$LS" "$LS" | repo_shaped | paste -sd, -)" "a"
+check "repo_shaped: re(long s)s and Head hold a repository ((long s) is s)" "$(printf 'a/HEAD\na/ref%s\nb/head\n' "$LS" | repo_shaped | paste -sd, -)" "a"
+check "repo_shaped: names that fold to no guarded one are not" "$(printf 'a/HEAD\na/rex%s\n' "$LS" | repo_shaped)" ""
+pl="$TMP/pl"; printf '.claude/x\nCLAUDE.md\nMa%sefile\n.clau%se/x\nsrc/ok.go\nsrc/Ma%sefile\n' "$KS" "$KS" "$KS" > "$pl.in"
+check "plan_protected: names with the Kelvin sign are as their folds, near names are not" "$(plan_protected "$pl.in" | paste -sd, -)" "$(printf '.claude/x,CLAUDE.md')"
+pa="$TMP/pa"; mkdir -p "$pa/p"; echo x > "$pa/p/agent$LS.md"; echo x > "$pa/p/AGENT$LS.MD"; echo x > "$pa/p/keep$LS.md"; echo x > "$pa/p/ok.md"
+plan_md_only "$pa/p" p >/dev/null 2>&1; check "plan_md_only: agent(long s).md goes, other (long s) names stay" "$(cd "$pa/p" && printf "%s\n" * | paste -sd, -)" "keep$LS.md,ok.md"
+
 # The reviewer's repro: run.sh made 0644 and rewritten at the same size and an old time, so git must
 # hash it again; with the agent's .gitattributes, neither keep_exec nor no_change lets git do that.
 echo '* filter=tpdemo' > "$fa/.gitattributes"; chmod 644 "$fa/run.sh"; printf '#!/bin/X\n' > "$fa/run.sh"; touch -t 202001010000 "$fa/run.sh"; : > "$fr"
