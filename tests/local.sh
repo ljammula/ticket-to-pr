@@ -2825,6 +2825,14 @@ has   "  and the PR's reply says so" "$(cat "$TMP/revise-reply")" "- \` x.py \`:
 rv_fixture 0; RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md; rv_main x.py "X = 5"'
 out="$(revise_run)"
 has   "revise, the PR conflicts when it ends: the last line says so, with the files" "$out" "CONFLICTS with main, so it cannot be merged yet: x.py"
+BILL="The job was not started because recent account payments have failed or your spending limit needs to be increased."
+has   "status, failed checks all billing: CI did not start" "$( (gh() { case "$*" in 'pr view'*statusCheckRollup,mergeable*) printf 'OPEN\tfalse\ttrue\tMERGEABLE\n' ;; 'pr view'*) printf 'https://github.com/o/r/actions/runs/1/job/11\nhttps://github.com/o/r/actions/runs/1/job/12\n' ;; *) echo "$BILL" ;; esac; }; status_pr https://github.com/o/r/pull/7))" "CI did not start (GitHub billing)"
+hasnt "  not CI failed" "$( (gh() { case "$*" in 'pr view'*statusCheckRollup,mergeable*) printf 'OPEN\tfalse\ttrue\tMERGEABLE\n' ;; 'pr view'*) printf 'https://github.com/o/r/actions/runs/1/job/11\n' ;; *) echo "$BILL" ;; esac; }; status_pr https://github.com/o/r/pull/7))" "CI failed"
+has   "status, a failed check with another annotation: CI failed" "$( (gh() { case "$*" in 'pr view'*statusCheckRollup,mergeable*) printf 'OPEN\tfalse\ttrue\tMERGEABLE\n' ;; 'pr view'*) printf 'https://github.com/o/r/actions/runs/1/job/11\nhttps://github.com/o/r/actions/runs/1/job/12\n' ;; *) case "$*" in *check-runs/11/*) echo "$BILL" ;; *) echo "Process completed with exit code 1" ;; esac ;; esac; }; status_pr https://github.com/o/r/pull/7))" "CI failed"
+has   "status, annotations that cannot be read: CI failed" "$( (gh() { case "$*" in 'pr view'*statusCheckRollup,mergeable*) printf 'OPEN\tfalse\ttrue\tMERGEABLE\n' ;; 'pr view'*) printf 'https://github.com/o/r/actions/runs/1/job/11\n' ;; *) return 1 ;; esac; }; status_pr https://github.com/o/r/pull/7))" "CI failed"
+calls="$TMP/gh-calls"; : > "$calls"
+(gh() { echo "$*" >> "$calls"; printf 'OPEN\tfalse\tfalse\tMERGEABLE\n'; }; status_pr https://github.com/o/r/pull/7 >/dev/null)
+check "status, no failed check: one gh request" "$(grep -c "^pr " "$calls")" "1"
 has   "status, a PR GitHub calls conflicting: says so, with the files" "$( (gh() { printf 'OPEN\tfalse\tfalse\tCONFLICTING\n'; }; status_pr https://github.com/o/r/pull/7 x.py))" "conflicts with the default branch (x.py): https://github.com/o/r/pull/7"
 hasnt "  not when it is mergeable" "$( (gh() { printf 'OPEN\tfalse\tfalse\tMERGEABLE\n'; }; status_pr https://github.com/o/r/pull/7 x.py))" "conflicts"
 
