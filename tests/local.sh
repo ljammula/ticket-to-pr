@@ -967,12 +967,12 @@ git -C "$fo" add -A; git -C "$fo" commit -qm a; fob="$(git -C "$fo" rev-parse HE
 check "revise_attrs: every one is found, one a line, whatever the folder holds" "$(revise_attrs "$fo" "$fob" | wc -l | tr -d ' ')" 4
 check "revise_attrs: the line after a newline folder is whole" "$(revise_attrs "$fo" "$fob" | grep -c "$(printf '\tzz/.gitattributes$')")" 1
 # A name with a newline or tab is always reported (guard refuses control characters); the others exactly.
-check "attrs_changed: unchanged ones under invalid bytes and plain folders are no change" "$(attrs_changed "$fo" "$fob" | grep -c "b.d/\|zz/")" 0
+check "attrs_changed: unchanged ones under invalid bytes and plain folders are no change" "$(attrs_changed "$fo" "$fob" | LC_ALL=C grep -ac "b.d/\|zz/")" 0
 for fod in "$NLF" "$TABN" "$BADB"; do echo '* filter=tpdemo' > "$fo/$fod/.gitattributes"; done
-check "attrs_changed: a changed one under invalid bytes is found" "$(attrs_changed "$fo" "$fob" | grep -c "$BADB/.gitattributes")" 1
+check "attrs_changed: a changed one under invalid bytes is found" "$(attrs_changed "$fo" "$fob" | LC_ALL=C grep -ac "$BADB/.gitattributes")" 1
 check "attrs_changed: a changed one under a newline or tab folder is found" "$(attrs_changed "$fo" "$fob" | grep -c 'n?l/\|t?b/')" 2
 git -C "$fo" checkout -q -- .; rm -f "$fo/$BADB/.gitattributes" "$fo/zz/.gitattributes"
-check "attrs_changed: removed ones under invalid bytes and a plain folder are found" "$(attrs_changed "$fo" "$fob" | grep -c "b.d/\|zz/")" 2
+check "attrs_changed: removed ones under invalid bytes and a plain folder are found" "$(attrs_changed "$fo" "$fob" | LC_ALL=C grep -ac "b.d/\|zz/")" 2
 git -C "$fo" checkout -q -- .; mkdir -p "$fo/new${NLF}" "$fo/new${BADB}"; echo '* filter=tpdemo' > "$fo/new${NLF}/.gitattributes"; echo '* filter=tpdemo' > "$fo/new${BADB}/.gitattributes"
 check "attrs_changed: new ones under a newline folder and invalid bytes are found" "$(attrs_changed "$fo" "$fob" | grep -c 'new')" 2
 check "  and the filter never ran" "$(cat "$fr")" ""
