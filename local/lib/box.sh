@@ -78,7 +78,7 @@ repo_memory() {
   local want
   want="$(legacy_memory "$1")" || die "$want"
   if [ -n "$want" ]; then
-    BOX_MEMORY="$want"
+    BOX_MEMORY="$want"; TP_BOX_MEMORY="$want"; CFG_SRC_TP_BOX_MEMORY=".ticket-to-pr/memory"   # what config_say shows
     say "TP-NOTE: box memory $want from .ticket-to-pr/memory: move it to .ticket-to-pr/config as TP_BOX_MEMORY=$want"
   fi
   local bytes need have

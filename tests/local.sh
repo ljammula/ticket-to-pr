@@ -1926,6 +1926,17 @@ check "repo_memory: TP_BOX_MEMORY=6g is accepted" "$out" "ok 6g"
 # shellcheck disable=SC2030,SC2031  # PATH is set again inside this subshell
 out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=512m; BOX_MEMORY=512m; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
 check "repo_memory: TP_BOX_MEMORY=512m is accepted (a size below a GB)" "$out" "ok 512m"
+# T-113: the header shows what the box gets: the old file's size from the file, a set size as before.
+mkdir -p "$mm/.ticket-to-pr"; echo 6g > "$mm/.ticket-to-pr/memory"
+# shellcheck disable=SC2030,SC2031  # PATH is set again inside this subshell
+out="$( PATH="$TMP/fake8g:$PATH"; unset TP_BOX_MEMORY; config_resolve "$mm" >/dev/null 2>&1; repo_memory "$mm" 2>&1; config_say 2>&1 | grep '^box memory' )"
+has   "config_say: the old file's size is the one shown, from the file" "$out" "box memory: 6g (from .ticket-to-pr/memory)"
+check "repo_memory: the note to move the setting appears once" "$(printf '%s\n' "$out" | grep -c 'move it to')" 1
+# shellcheck disable=SC2030,SC2031  # PATH is set again inside this subshell
+out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=4g; config_resolve "$mm" >/dev/null 2>&1; repo_memory "$mm" 2>&1; config_say 2>&1 | grep '^box memory' )"
+has   "config_say: a size set in the shell still wins over the old file" "$out" "box memory: 4g"
+check "repo_memory: a set size gives no note" "$(printf '%s\n' "$out" | grep -c 'move it to')" 0
+rm -rf "$mm/.ticket-to-pr"
 # --- T-110: the gate on the base, before the first agent (main, with a fake docker on PATH) -------
 # shellcheck source=/dev/null  # not followed: the other tests would then trip on its variables
 . "$ROOT/local/lib/box.sh"   # an earlier test unset the real box
