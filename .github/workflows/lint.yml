@@ -29,8 +29,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/sc.tgz" -C "$RUNNER_TEMP"
           export PATH="$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}:$PATH"
           shellcheck --version
-          bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
-          shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
+          make syntax lint
       - uses: astral-sh/setup-uv@v7
       - name: ruff complexity of the Python (at most 25 decision points a function)
         # The Python gate's ruff pin (stacks/python/check.sh); shell functions are held to 25 by tests/complexity.py.
@@ -50,7 +49,7 @@ jobs:
           mkdir "$RUNNER_TEMP/mac"; ln -s /bin/bash "$RUNNER_TEMP/mac/bash"
           echo "$RUNNER_TEMP/mac" >> "$GITHUB_PATH"
           /bin/bash --version | grep -F 'version 3.2'
-          for f in get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh; do /bin/bash -n "$f"; done
+          PATH="$RUNNER_TEMP/mac:$PATH" make syntax
       - name: runner tests
         run: bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/memory.sh && bash tests/stacks.sh && bash tests/eval.sh && python3 tests/egress.py && python3 tests/bestof.py
 

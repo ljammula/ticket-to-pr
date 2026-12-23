@@ -1,8 +1,9 @@
 # The gate ticket-to-pr runs on itself (scripts/check.sh calls `make check`); CI's Lint runs the same.
-.PHONY: check
-check:
-	bash -n get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
-	shellcheck -x get.sh install.sh local/*.sh local/lib/*.sh local/agents/*.sh eval/*.sh stacks/*/check.sh tests/*.sh
+.PHONY: check syntax lint
+# Every shell script git knows or would add, so that a new one is never left out.
+SCRIPTS = $(wildcard $(shell git ls-files -co --exclude-standard '*.sh'))
+
+check: syntax lint
 	bash tests/local.sh
 	bash tests/install.sh
 	bash tests/run-minors.sh
@@ -12,3 +13,11 @@ check:
 	bash tests/eval.sh
 	python3 tests/egress.py
 	python3 tests/bestof.py
+
+# One bash -n a script: given several, bash parses the first and takes the rest as its arguments.
+syntax:
+	@test -n "$(SCRIPTS)" || { echo "no scripts found: is this a git checkout?"; exit 1; }
+	@for f in $(SCRIPTS); do bash -n "$$f" || exit 1; done
+
+lint:
+	shellcheck -x $(SCRIPTS)
