@@ -544,15 +544,15 @@ insert_files() {
 # running git there, and git's own test (HEAD, then refs and objects here or under commondir) needs
 # no more than these names.
 repo_shaped() {
-  awk '{ n = split($0, c, "/"); d = c[1]
-         for (i = 2; i <= n; i++) { k = tolower(c[i]); dirs[d] = 1; if (k ~ /^(head|refs|objects|commondir|gitdir)$/) has[d, k] = 1; d = d "/" c[i] } }
+  fold_pairs | LC_ALL=C awk 'NR % 2 { fo = $0; next } { n = split($0, c, "/"); split(fo, f, "/"); d = c[1]
+         for (i = 2; i <= n; i++) { k = f[i]; dirs[d] = 1; if (k ~ /^(head|refs|objects|commondir|gitdir)$/) has[d, k] = 1; d = d "/" c[i] } }
        END { for (d in dirs) if (has[d, "head"] && (has[d, "refs"] || has[d, "objects"] || has[d, "commondir"] || has[d, "gitdir"])) print d }' | LC_ALL=C sort
 }
 
 # repo_names <dir> [path]: the paths below <dir> (or below <dir>/<path>), relative to <dir>, that
 # repo_shaped looks at.
 repo_names() {
-  (cd "$1" && find "${2:-.}" -mindepth 1 \( -iname head -o -iname refs -o -iname objects -o -iname commondir -o -iname gitdir \) -print) | sed 's|^\./||'
+  fold_find "$1" "${2:-.}" -iname head -o -iname refs -o -iname objects -o -iname commondir -o -iname gitdir | LC_ALL=C tr '\0' '\n' | LC_ALL=C sed 's|^\./||'
 }
 
 # secret_in <file>...: "<file>\t<source>" for the first file that holds one of SECRETS, else fails
@@ -582,6 +582,33 @@ has_line() { [ "$(grep -cE -- "$1")" -gt 0 ]; }
 # refuses control characters in names first, so a name is one line.
 gitn() { git -c core.quotePath=false "$@"; }
 
+# fold_name, fold_pairs: the name a Mac's disk sees. It ignores letter case by Unicode's rules, so
+# U+017F (long s, bytes C5 BF) is s and U+212A (Kelvin sign, E2 84 AA) is k, besides A-Z to a-z.
+# grep -i, find -iname and tolower know only the last. fold_name: names on stdin, folded, one a line.
+# fold_pairs: two lines for each name: the folded one, then the name as it was (no separator, so
+# whatever a name holds, a tab too, cannot shift anything; odd lines compare, even lines print).
+# Bytes, so the locale does not matter; any other letter is left as it is.
+LONG_S="$(printf '\305\277')"; KELVIN="$(printf '\342\204\252')"
+FOLD_SED="s/$LONG_S/s/g;s/$KELVIN/k/g;y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/"
+fold_name() { LC_ALL=C sed -e "$FOLD_SED"; }
+fold_pairs() { LC_ALL=C sed -e h -e "$FOLD_SED" -e G; }
+
+# is_attrs_name <name>: whether <name> folds to .gitattributes. In bash alone, so a loop over many
+# names starts no process (bytes are replaced as they are; the A-Z are matched in both cases).
+is_attrs_name() {
+  local n="${1//"$LONG_S"/s}"
+  case "${n//"$KELVIN"/k}" in .[gG][iI][tT][aA][tT][tT][rR][iI][bB][uU][tT][eE][sS]) return 0 ;; esac
+  return 1
+}
+
+# fold_find <dir> <start> [find tests]: what find prints (-print0) below <start> in <dir> for the
+# tests, which are -iname ones, and also every name that holds a byte of U+017F or U+212A: the
+# caller keeps those whose fold_name is the name it wants.
+fold_find() {
+  local d="$1" s="$2"; shift 2
+  (cd "$d" && LC_ALL=C find "$s" -mindepth 1 \( "$@" -o -name "*$(printf '\305')*" -o -name "*$(printf '\342')*" \) -print0)
+}
+
 # attrs_changed <work> <base> [plan dir]: the .gitattributes files (any letter case, any depth) in the
 # work tree that are not <base>'s as plain files, and <base>'s that are gone, one a line. Asked before
 # any git call that reads the tree's files (add -A, diff against the work tree): an attribute the
@@ -592,10 +619,12 @@ attrs_changed() {
   local f d all want skip found
   found="$(mktemp)"
   # A folder find cannot read could still hide one that git opens by name.
-  (cd "$1" && find . -iname .gitattributes -print0) > "$found" 2>/dev/null || echo "(a folder the runner cannot read)"
+  fold_find "$1" . -iname .gitattributes > "$found" 2>/dev/null || echo "(a folder the runner cannot read)"
   all="$(gitn -C "$1" ls-tree -r --name-only "$2")"
-  want="$(gitn -C "$1" ls-tree -r "$2" | awk -F'\t' '{ n = $2; sub(/.*\//, "", n) } tolower(n) == ".gitattributes" { split($1, a, " "); print a[3] " " $2 }')"
-  while IFS= read -r -d '' f; do
+  want="$(gitn -C "$1" ls-tree -r -z "$2" | LC_ALL=C tr '\0' '\n' | fold_pairs | LC_ALL=C awk -F'\t' 'NR % 2 { n = $0; sub(/^[^\t]*\t/, "", n); sub(/.*\//, "", n); next }
+    n == ".gitattributes" { split($1, a, " "); p = $0; sub(/^[^\t]*\t/, "", p); print a[3] " " p }')"
+  while IFS= LC_ALL=C read -r -d '' f; do
+    is_attrs_name "${f##*/}" || continue
     f="${f#./}"; d="$(dirname "$f")"; skip=0
     # A control character in a name would split the lists here: shown with ?, and changed.
     case "$f" in *[[:cntrl:]]*) echo "${f//[[:cntrl:]]/?}"; continue ;; esac

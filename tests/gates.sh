@@ -86,6 +86,8 @@ git config --global filter.tpdemo.clean "sh -c 'echo ran >> $TMP/filter-ran; cat
 gcase "a .gitattributes naming your git's filter"       1 "echo '* filter=tpdemo' > .gitattributes; printf 'X\n' > pkg/code.txt; touch -t 202001010000 pkg/code.txt"
 has   "  says why" "$why" "the agent added, changed or removed a .gitattributes"
 check "  and git never ran the filter" "$(cat "$TMP/filter-ran" 2>/dev/null)" ""
+gcase "a .gitattribute(long s) naming your git's filter (a Mac reads it as .gitattributes)" 1 "echo '* filter=tpdemo' > \".gitattribute\$(printf '\\305\\277')\""
+check "  and git never ran the filter either" "$(cat "$TMP/filter-ran" 2>/dev/null)" ""
 gcase "a .GitAttributes (any case) is refused"          1 "echo '* filter=tpdemo' > .GitAttributes"
 gcase "one in an ignored folder with nothing tracked is fine" 0 "printf 'node_modules/\n' > .gitignore; mkdir -p node_modules/p; echo '* -diff' > node_modules/p/.gitattributes"
 gcase "a .gitmodules is refused"                        1 "printf '[submodule \"x\"]\n\tpath = x\n' > .gitmodules"

@@ -861,6 +861,76 @@ rm "$fa/build/.gitattributes" "$fa/.gitattributes"; echo '* filter=tpdemo' > "$f
 if [ -e "$fa/.gitattributes" ]; then want_fa=".GitAttributes"; else want_fa=".GitAttributes,.gitattributes"; fi
 check "attrs_changed: any letter case, and the base's gone" "$(attrs_changed "$fa" "$fab" | paste -sd, -)" "$want_fa"
 check "attrs_changed: under the plan dir even where ignored" "$(rm "$fa/.GitAttributes"; git -C "$fa" checkout -q -- .gitattributes; attrs_changed "$fa" "$fab" node_modules/p)" "node_modules/p/.gitattributes"
+# --- names a Mac folds: U+017F is s and U+212A is k (fold_name), so .gitattribute(long s) is .gitattributes ----
+LS="$(printf '\305\277')"; KS="$(printf '\342\204\252')"
+check "fold_name: long s, the Kelvin sign and A-Z, in any locale" "$(printf '.GitAttribute%s\nMaKefile\nMa%sefile\n' "$LS" "$KS" | fold_name | paste -sd, -)" ".gitattributes,makefile,makefile"
+check "fold_name: other letters stay" "$(printf 'caf\303\251 \320\260\n' | fold_name)" "$(printf 'caf\303\251 \320\260')"
+fs="$TMP/fs"; git init -q "$fs"; echo a > "$fs/a"; git -C "$fs" add -A; git -C "$fs" commit -qm a; fsb="$(git -C "$fs" rev-parse HEAD)"
+: > "$fr"
+for fsp in ".gitattribute$LS" "d/.GITATTRIBUTE$LS"; do
+  mkdir -p "$fs/$(dirname "$fsp")"; echo '* filter=tpdemo' > "$fs/$fsp"
+  check "attrs_changed: new $fsp is listed" "$(attrs_changed "$fs" "$fsb")" "$fsp"
+  check "  and guard refuses it before the filter runs" "$( (cd "$fs" && guard "$fs" "$fsb" 2>&1) | grep -c gitattributes | sed 's/^0$/0/;s/[1-9].*/1/')" 1
+  rm -f "$fs/$fsp"
+done
+mkdir -p "$fs/d"; echo '* filter=tpdemo' > "$fs/d/.gitattribute$LS"
+printf 'x\n' > "$fs/s${LS}tuff.txt"; printf 'x\n' > "$fs/Kel${KS}.txt"; printf 'x\n' > "$fs/.gitattribute$LS.txt"
+check "attrs_changed: names with (long s) or K that are not .gitattributes are no change" "$(rm "$fs/d/.gitattribute$LS"; attrs_changed "$fs" "$fsb")" ""
+check "  and the filter never ran" "$(cat "$fr")" ""
+rm -f "$fs"/s*tuff.txt "$fs"/Kel*.txt "$fs/.gitattribute$LS.txt"
+# tracked in the base: changed, then gone
+ft="$TMP/ft"; git init -q "$ft"; echo '*.bin -diff' > "$ft/.gitattribute$LS"; git -C "$ft" add -A; git -C "$ft" commit -qm a; ftb="$(git -C "$ft" rev-parse HEAD)"
+check "attrs_changed: a tracked .gitattribute(long s) unchanged is no change" "$(attrs_changed "$ft" "$ftb")" ""
+echo '* filter=tpdemo' > "$ft/.gitattribute$LS"
+check "attrs_changed: a tracked .gitattribute(long s) changed is listed" "$(attrs_changed "$ft" "$ftb")" ".gitattribute$LS"
+check "revise_attrs: lists the tracked .gitattribute(long s)" "$(revise_attrs "$ft" "$ftb" | cut -f2)" ".gitattribute$LS"
+check "revise_attrs: names with (long s) that are not it stay out" "$(git -C "$fs" ls-tree -r -z "$fsb" >/dev/null; revise_attrs "$fs" "$fsb")" ""
+# A name that ends in a cut-off character (x and byte C5) must not swallow the NUL after it where bash reads it as UTF-8.
+U8="$(locale -a 2>/dev/null | grep -ixE 'C\.utf-?8' | head -1)"
+CUT="x$(printf '\305')"
+if [ -z "$U8" ]; then ok "attrs_changed: cut-off names, skipped: no UTF-8 locale here"
+elif ! mkdir "$TMP/cut-probe-$CUT" 2>/dev/null; then ok "attrs_changed: cut-off names, skipped: this disk refuses such names (a Mac's)"
+else
+  fc="$TMP/fc"; git init -q "$fc"; echo a > "$fc/a"; git -C "$fc" add -A; git -C "$fc" commit -qm a; fcb="$(git -C "$fc" rev-parse HEAD)"
+  mkdir "$fc/$CUT"; echo '* filter=tpdemo' > "$fc/$CUT/.gitattributes"; echo '* filter=tpdemo' > "$fc/$CUT.txt"
+  mkdir "$fc/zz"; echo '* filter=tpdemo' > "$fc/zz/.gitattributes"
+  check "attrs_changed: a folder named x and byte C5 hides no later .gitattributes (UTF-8 locale)" "$(LC_ALL=$U8 attrs_changed "$fc" "$fcb" | LC_ALL=C sort | paste -sd, -)" "x$(printf '\305')/.gitattributes,zz/.gitattributes"
+fi
+# revise_attrs on a tree that holds such a name, made from objects (any disk).
+fcr="$TMP/fcr"; git init -q "$fcr"; fcblob="$(echo '* -diff' | git -C "$fcr" hash-object -w --stdin)"
+printf '100644 blob %s\t%s\n100644 blob %s\t.gitattributes\n' "$fcblob" "x$(printf '\305')" "$fcblob" | git -C "$fcr" mktree > "$TMP/fcr.tree"
+check "revise_attrs: a name ending in byte C5 hides no .gitattributes (UTF-8 locale)" "$(LC_ALL="${U8:-C}" revise_attrs "$fcr" "$(cat "$TMP/fcr.tree")" | cut -f2)" ".gitattributes"
+check "repo_shaped: HEAD with object(long s) is one, with obje((long s))ts that is not objects is not" "$(printf 'a/HEAD\na/object%s\nb/HEAD\nb/obje%sts\n' "$LS" "$LS" | repo_shaped | paste -sd, -)" "a"
+check "repo_shaped: re(long s)s and Head hold a repository ((long s) is s)" "$(printf 'a/HEAD\na/ref%s\nb/head\n' "$LS" | repo_shaped | paste -sd, -)" "a"
+check "repo_shaped: names that fold to no guarded one are not" "$(printf 'a/HEAD\na/rex%s\n' "$LS" | repo_shaped)" ""
+# A tab or a newline in a folder name must not shift the fold's fields (the folded name is a line of its own).
+TABN="$(printf 't\tb')"; NLN="$(printf 't\nb')"
+check "repo_shaped: a tab in a folder name still shows the repository" "$(printf 'ig/%s/HEAD\nig/%s/refs\nig/%s/objects\n' "$TABN" "$TABN" "$TABN" | repo_shaped)" "ig/$TABN"
+check "repo_shaped: a newline in a folder name still shows a repository" "$(printf 'ig/%s/HEAD\nig/%s/refs\nig/%s/objects\n' "$NLN" "$NLN" "$NLN" | repo_shaped | grep -c .)" 1
+for fz in "$TABN" "$NLN"; do
+  ftn="$TMP/ftn"; rm -rf "$ftn"; git init -q "$ftn"; mkdir -p "$ftn/$fz"; echo '*.bin -diff' > "$ftn/$fz/.gitattributes"
+  git -C "$ftn" add -A; git -C "$ftn" commit -qm a; ftnb="$(git -C "$ftn" rev-parse HEAD)"
+  check "revise_attrs: lists a .gitattributes under a folder with a tab or newline" "$(revise_attrs "$ftn" "$ftnb" | grep -c gitattributes)" 1
+  rm -f "$ftn/$fz/.gitattributes"
+  check "attrs_changed: the base's one under that folder, gone, is listed" "$(attrs_changed "$ftn" "$ftnb" | grep -c .)" 1
+done
+# The work does not grow with a process per name: the processes started are the same for 3 and 60 odd names.
+shim="$TMP/shim"; mkdir -p "$shim"; calls="$TMP/shim-calls"
+for sc in sed awk dirname tr git grep find; do
+  printf '#!/bin/sh\necho %s >> "%s"\nPATH="$TP_REAL_PATH" exec %s "$@"\n' "$sc" "$calls" "$sc" > "$shim/$sc"; chmod +x "$shim/$sc"
+done
+count_odd() {
+  local d="$TMP/odd$1" i; rm -rf "$d"; git init -q "$d"; echo a > "$d/a"; git -C "$d" add -A; git -C "$d" commit -qm a
+  for ((i = 0; i < $1; i++)); do : > "$d/Za${LS}$i.txt"; : > "$d/Pol${KS}$i.md"; done
+  : > "$calls"; real="$PATH"; PATH="$shim:$real" TP_REAL_PATH="$real" attrs_changed "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null
+  wc -l < "$calls" | tr -d ' '
+}
+check "attrs_changed: processes started do not grow with names holding (long s) or K" "$(count_odd 3)" "$(count_odd 60)"
+pl="$TMP/pl"; printf '.claude/x\nCLAUDE.md\nMa%sefile\n.clau%se/x\nsrc/ok.go\nsrc/Ma%sefile\n' "$KS" "$KS" "$KS" > "$pl.in"
+check "plan_protected: names with the Kelvin sign are as their folds, near names are not" "$(plan_protected "$pl.in" | paste -sd, -)" "$(printf '.claude/x,CLAUDE.md')"
+pa="$TMP/pa"; mkdir -p "$pa/p"; echo x > "$pa/p/agent$LS.md"; echo x > "$pa/p/AGENT$LS.MD"; echo x > "$pa/p/keep$LS.md"; echo x > "$pa/p/ok.md"
+plan_md_only "$pa/p" p >/dev/null 2>&1; check "plan_md_only: agent(long s).md goes, other (long s) names stay" "$(cd "$pa/p" && printf "%s\n" * | paste -sd, -)" "keep$LS.md,ok.md"
+
 # The reviewer's repro: run.sh made 0644 and rewritten at the same size and an old time, so git must
 # hash it again; with the agent's .gitattributes, neither keep_exec nor no_change lets git do that.
 echo '* filter=tpdemo' > "$fa/.gitattributes"; chmod 644 "$fa/run.sh"; printf '#!/bin/X\n' > "$fa/run.sh"; touch -t 202001010000 "$fa/run.sh"; : > "$fr"
