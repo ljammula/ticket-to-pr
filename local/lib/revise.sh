@@ -91,16 +91,20 @@ revise_kind() {
 
 # revise_moved <work> <base> <side> <file>: where <side> moved <file> to since <base>; nothing when it did not.
 revise_moved() {
-  git -C "$1" diff --name-status -M "$2" "$3" 2>/dev/null | awk -F'\t' -v f="$4" '$1 ~ /^R/ && $2 == f { print $3; exit }'
+  git -C "$1" diff --name-status -z -M "$2" "$3" 2>/dev/null | awk -v RS='\0' -v f="$4" '
+    need == 0 { st = $0; need = (st ~ /^[RC]/) ? 2 : 1; k = 0; next }
+    { k++; if (k == 1) from = $0; else to = $0
+      if (k == need) { if (st ~ /^R/ && from == f) { print to; exit } need = 0 } }'
 }
 
 # revise_side <work> <base> <side> <file>: what a side did to <file> since <base>, as the end of a sentence:
-# kept it, deleted it, renamed it to X, added a file (link, folder), changed it.
+# kept it, never had it, deleted it, renamed it to X, added a file (link, folder), changed it.
 revise_side() {
   local b s to
   b="$(git -C "$1" rev-parse -q --verify "$2:$4" 2>/dev/null)" || b=""
   s="$(git -C "$1" rev-parse -q --verify "$3:$4" 2>/dev/null)" || s=""
-  if [ "$b" = "$s" ]; then echo "kept it"
+  if [ -z "$b" ] && [ -z "$s" ]; then echo "never had it"   # a new name of the other side's rename
+  elif [ "$b" = "$s" ]; then echo "kept it"
   elif [ -z "$s" ]; then
     to="$(revise_moved "$1" "$2" "$3" "$4")"
     if [ -n "$to" ]; then echo "renamed it to $(code_span "$to")"; else echo "deleted it"; fi
@@ -115,15 +119,19 @@ revise_names() {
 }
 
 # revise_made_up <work> <tree> <head> <tip>: the files of the merged <tree> that neither side has: git's own
-# (f~refs_tp_pr for a file against a link or a folder). A file whose name holds a ~ is one side's, so it stays.
-revise_made_up() { LC_ALL=C comm -23 <(revise_names "$1" "$2") <(revise_names "$1" "$3" "$4"); }
+# (f~refs_tp_pr, or f~<the tip's full id>, each with an optional _<number>). Any other name is a side's, a renamed
+# folder's new files included, so it stays.
+revise_made_up() {
+  local id; id="$(git -C "$1" rev-parse "$4^{commit}")"
+  LC_ALL=C comm -23 <(revise_names "$1" "$2") <(revise_names "$1" "$3" "$4") | grep -E -- "~(refs_tp_pr|$id)(_[0-9]+)?\$" || true
+}
 
 # revise_drop <work> <names>: those files (one a line) out of the work tree and the index.
 revise_drop() {
   local f
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    rm -rf "${1:?}/$f"; git -C "$1" rm -rq --cached --ignore-unmatch -- "$f" 2>/dev/null || true
+    box_rm "$1" "$f" || true; git -C "$1" rm -rq --cached --ignore-unmatch -- "$f" 2>/dev/null || true
   done < "$2"
 }
 

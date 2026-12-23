@@ -2840,6 +2840,35 @@ RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md; echo made > "ln~refs_t
 check "  the agent making it does not get it pushed" "$(git -C "$vo" ls-tree -r --name-only "$(vhead)" | grep -c 'refs_tp_pr' || true)" "0"
 has   "  and the run is done" "$out" "min: https://github.com/o/r/pull/7"
 
+# A folder renamed on one side and a file added to it on the other: git puts the file in the new folder. It is a side's, not made up.
+rv_dirrename() { # <who renames: pr|main>
+  rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+  mkdir "$vr/a" "$vm/a"; echo 1 > "$vr/a/old.txt"; cp "$vr/a/old.txt" "$vm/a/old.txt"
+  git -C "$vr" checkout -q main; mkdir -p "$vr/a"; echo 1 > "$vr/a/old.txt"; git -C "$vr" add -A; git -C "$vr" commit -qm 'a/'; git -C "$vr" push -q origin main
+  git -C "$vm" fetch -q origin; git -C "$vm" reset -q --hard origin/main; git -C "$vr" checkout -q "$vb"; git -C "$vr" merge -q main -m m 2>/dev/null
+  if [ "$1" = pr ]; then git -C "$vr" mv a b; git -C "$vr" commit -qm 'pr: a to b'; echo new > "$vm/a/new.txt"; git -C "$vm" add -A; git -C "$vm" commit -qm 'main: a/new'
+  else echo pr > "$vr/a/pr.txt"; echo 'def test_pr(): pass' > "$vr/a/test_pr.py"; git -C "$vr" add -A; git -C "$vr" commit -qm 'pr: files in a'; git -C "$vm" mv a b; git -C "$vm" commit -qm 'main: a to b'; fi
+  git -C "$vr" push -q origin "$vb"; git -C "$vm" push -q origin main
+}
+rv_dirrename pr
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+check "revise, the PR renamed a folder, main added a file to it: the file is kept at the new name" "$(git -C "$vo" show "$(vhead):b/new.txt" 2>&1)" "new"
+rv_dirrename main
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+check "  main renamed it, the PR added files: they are kept" "$(git -C "$vo" ls-tree -r --name-only "$(vhead)" | grep -c '^b/\(pr.txt\|test_pr.py\)$')" "2"
+
+# A non-ASCII name both sides renamed reads as a rename, not a deletion; the side that never had the new name never had it.
+rv_fixture 0; git -C "$vr" checkout -q "$vb"; echo u > "$vr/é.cfg"; git -C "$vr" add -A; git -C "$vr" commit -qm u; git -C "$vr" push -q origin "$vb"
+git -C "$vr" checkout -q "$vb"; git -C "$vr" mv é.cfg é1.cfg; git -C "$vr" commit -qm r
+check "revise_moved: a non-ASCII name" "$(revise_moved "$vr" "$vb~1" "$vb" é.cfg)" "é1.cfg"
+check "revise_side: a name the side never had" "$(revise_side "$vr" "$vb~1" "$vb" none.cfg)" "never had it"
+
+# revise_drop goes through box_rm: a link the box planted in a folder on the way is not followed.
+mkdir -p "$TMP/rd/w" "$TMP/rd/out"; echo keep > "$TMP/rd/out/f"; ln -s "$TMP/rd/out" "$TMP/rd/w/d"; echo gone > "$TMP/rd/w/g"; printf 'd/f\ng\n' > "$TMP/rd/list"
+git init -q "$TMP/rd/w"; out="$(revise_drop "$TMP/rd/w" "$TMP/rd/list" 2>&1)"
+check "revise_drop: nothing through a link, the plain file is removed" "$(cat "$TMP/rd/out/f"),$([ -e "$TMP/rd/w/g" ] && echo there || echo gone)" "keep,gone"
+has   "  and says so" "$out" "left a link"
+
 # The agent resolves the conflict to the default branch's own version: the PR has nothing left to add.
 rv_fixture 0; rv_main x.py 'X = 9'; v0="$(vhead)"
 RV_DO='echo "X = 9" > x.py; rm w.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
