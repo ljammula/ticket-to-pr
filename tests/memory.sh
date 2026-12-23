@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck extended-analysis=false  # these tests source the whole runner; the full analysis needs over 3 GB
 # shellcheck disable=SC2016  # backticks in the expected lessons are literal markdown
 # Offline tests for lessons from earlier runs (local/lib/memory.sh, TP_MEMORY): what the runner takes
 # from a gate or guard log, the check against the base commit (a planted false lesson is retired and

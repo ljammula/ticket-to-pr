@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck extended-analysis=false  # these tests source the whole runner; the full analysis needs over 3 GB
 # Offline tests for run.sh's edges (reviews 7, 8): a failed commit, gh signed out, closes() on BSD sed,
 # docker compose, origin/HEAD unset, a git worktree's kit, hints for the OS, a failed fetch, plan-paths
 # the agent edits, update from a worktree, live.sh's comment, tests/complexity.py. No docker, no network.
@@ -90,7 +91,7 @@ gh() { [ "$1 $2" = "auth status" ]; }
 check "need_tools: an Enterprise sign-in (auth status) is enough" "$( (need_tools 1) 2>&1; echo "exit=$?")" "exit=0"
 # Real gh, with an empty config and no token: signed out.
 # Not on a Mac whose keychain holds a gh token: gh auth token finds it whatever GH_CONFIG_DIR says.
-if command -v gh >/dev/null 2>&1 && ! (unset -f gh; unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST; GH_CONFIG_DIR="$TMP/ghk" gh auth token) >/dev/null 2>&1; then
+if type -P gh >/dev/null && ! (unset -f gh; unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST; GH_CONFIG_DIR="$TMP/ghk" gh auth token) >/dev/null 2>&1; then
   unset -f gh
   out="$( (mkdir -p "$TMP/ghc"; export GH_CONFIG_DIR="$TMP/ghc"; unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST; need_tools 1) 2>&1)"
   has "need_tools: the real gh, signed out, stops the run" "$out" "gh is not signed in"

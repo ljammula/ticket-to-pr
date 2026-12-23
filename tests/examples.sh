@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck extended-analysis=false  # these tests source the whole runner; the full analysis needs over 3 GB
 # Install the kit into a copy of each example repo (examples/<name>/), check what install.sh and
 # the runner find against the example's `expect` file, then run the gate it installed.
 #

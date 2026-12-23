@@ -20,19 +20,16 @@ tree="$(cd "${2:?usage: eval/barecheck.sh <task-dir> <tree-dir> <label>}" && pwd
 . "$KIT/local/lib/box.sh"   # say
 # shellcheck source=local/lib/guard.sh
 . "$KIT/local/lib/guard.sh"
+# shellcheck source=eval/lib.sh
+. "$EVAL/lib.sh"
 hid="$task/hidden"; [ -d "$hid" ] || hid="${EVAL_HIDDEN:-$HOME/.local/share/ticket-to-pr-eval/hidden}/$(basename "$task")"
 [ -d "$hid" ] || { echo "no hidden folder for $(basename "$task") in $hid (set EVAL_HIDDEN)" >&2; exit 1; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-# overlay <dir>: the arm's files on <dir> (its deletions too), never git's or the runner's own.
-overlay() {
-  rsync -a --delete --exclude .git --exclude .venv --exclude node_modules --exclude __pycache__ \
-    --exclude .pytest_cache --exclude .ticket-to-pr --exclude backlog --exclude '.ticket*' --exclude coverage.out "$tree/" "$1/"
-}
 
 # The guard, on the base committed and the arm's tree on top.
 w="$tmp/w"; mkdir -p "$w"; git -C "$task/repo" archive HEAD | tar -x -C "$w"
 git -C "$w" init -q && git -C "$w" add -A && git -C "$w" -c user.name=eval -c user.email=eval@local commit -qm base
-overlay "$w"
+overlay "$tree" "$w"
 g=clean; why=""
 if ! why="$(guard "$w" HEAD 2>&1)"; then g=refused
 else why="$(guard_warnings "$w" HEAD)"; [ -z "$why" ] || g=warned; fi
@@ -42,7 +39,7 @@ why="$(printf '%s\n' "$why" | awk 'NF { print; exit }' | tr '\t' ' ' | cut -c1-1
 # person runs --gate-only before opening a PR.
 gate=skipped
 if [ "${EVAL_GATE:-1}" != 0 ]; then
-  r="$tmp/repo"; cp -R "$task/repo" "$r"; overlay "$r"
+  r="$tmp/repo"; cp -R "$task/repo" "$r"; overlay "$tree" "$r"
   gate=pass; "$KIT/local/run.sh" --gate-only "$r" > "$tmp/gate.out" 2>&1 || gate=fail
   log="$(sed -n 's/.*(log \(.*gate\.log\)).*/\1/p; s/.*Log and copy kept in \(.*\)$/\1\/gate.log/p' "$tmp/gate.out" | tail -1)"
   [ -z "$log" ] || why="${why:+$why; }gate log $log"
