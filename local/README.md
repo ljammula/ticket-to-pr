@@ -181,7 +181,11 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
   markers, refuses the change, like a guard refusal (one retry). The guard, gate, red on base and review then judge the change against the new base, so
   nothing from the default branch counts as the agent's, and the PR's diff on GitHub holds only the ticket's change.
   A file that conflicts with no marker (one side deleted what the other changed, a binary file, a link) is named to
-  the agent with what each side did, and the PR's reply lists it, so the reader looks there.
+  the agent with what each side did (kept, deleted, added a file, link or folder, renamed to), and the PR's reply lists it, so the reader looks there.
+  A file git makes up for such a clash (`f~refs_tp_pr`) is never given to the agent nor pushed. A fixture folder of the default
+  branch that git takes for a repository (`HEAD` and `refs`) is not the box's, unless the agent adds or changes one.
+  When the agent resolves every conflict to the default branch's own version, the PR has nothing left to add: the last line
+  and the reply say so, and a person can close it (nothing is pushed).
   A conflict alone, with no new comment, is enough to run.
 - **A PR that conflicts:** a run that ends with a PR that conflicts with the default branch (it moved while the run
   worked) says so in its last line, best of N's too (`CONFLICTS with main ...`, with the files) and at the top of the PR's warnings;

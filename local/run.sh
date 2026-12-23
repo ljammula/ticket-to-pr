@@ -366,13 +366,18 @@ git_home() {
 }
 
 # head_copy <work> <dir>: <dir> holds plain files only, exactly those of the checked-out commit
-# there, by content (a repo's own fixture, which your checkout has too).
+# there (or in the default branch's tip, in a revision), by content (a repo's own fixture, which your checkout has too).
 head_copy() {
-  local list
+  local list have rev
   [ -z "$(cd "$1" && find "$2" ! -type f ! -type d -print)" ] || return 1
   list="$(cd "$1" && find "$2" -type f -print)"
-  [ -n "$list" ] && [ "$(cd "$1" && printf '%s\n' "$list" | git hash-object --no-filters --stdin-paths | paste -d' ' - <(printf '%s\n' "$list") | LC_ALL=C sort)" \
-    = "$(git -C "$1" ls-tree -r HEAD -- "$2/" 2>/dev/null | awk -F'\t' '{ split($1, a, " "); print a[3] " " $2 }' | LC_ALL=C sort)" ]
+  [ -n "$list" ] || return 1
+  have="$(cd "$1" && printf '%s\n' "$list" | git hash-object --no-filters --stdin-paths | paste -d' ' - <(printf '%s\n' "$list") | LC_ALL=C sort)"
+  # A revision's folder may be the default branch's (merge_tip, revise.sh), brought in with the merge.
+  for rev in HEAD ${merge_tip:+"$merge_tip"}; do
+    [ "$have" = "$(git -C "$1" ls-tree -r "$rev" -- "$2/" 2>/dev/null | awk -F'\t' '{ split($1, a, " "); print a[3] " " $2 }' | LC_ALL=C sort)" ] && return 0
+  done
+  return 1
 }
 
 # git_safe: this process's git (gh's too) runs no hook, no fsmonitor and no untracked cache, and never
@@ -1008,6 +1013,8 @@ attempt_check() {
   rm -f "$work/.ticket-needs-human.md"
   # An editor that rewrites a file through a temp file drops its executable bit: put it back first.
   keep_exec "$work" "$base"
+  # Files git made up for a conflict (revise_bring_in) are never the change, also when the agent left or re-made them.
+  [ ! -s "$run/made-up" ] || revise_drop "$work" "$run/made-up"
   # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
   # With the default branch merged in, the merge itself is a change to push: no_change judges from the new base.
   local from="${built_on:-$base}"; [ -z "$merge_tip" ] || from="$base"
