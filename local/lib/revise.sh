@@ -91,7 +91,7 @@ revise_kind() {
 
 # revise_moved <work> <base> <side> <file>: where <side> moved <file> to since <base>; nothing when it did not.
 revise_moved() {
-  git -C "$1" diff --name-status -z -M "$2" "$3" 2>/dev/null | awk -v RS='\0' -v f="$4" '
+  git -C "$1" diff --name-status -z -M "$2" "$3" 2>/dev/null | tr '\0' '\n' | awk -v f="$4" '
     need == 0 { st = $0; need = (st ~ /^[RC]/) ? 2 : 1; k = 0; next }
     { k++; if (k == 1) from = $0; else to = $0
       if (k == need) { if (st ~ /^R/ && from == f) { print to; exit } need = 0 } }'
