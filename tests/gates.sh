@@ -865,6 +865,21 @@ check "red_judge: Go, a name alone in a block, not the change's" "$(judgek './m_
 check "red_judge: Go, a struct field the change adds" "$(judgek './m_test.go:3:9: unknown field Limit in struct literal of type Opt\n')" "red (new API)"
 check "red_judge: Go, a struct field nobody adds" "$(judgek './m_test.go:3:9: unknown field Nope in struct literal of type Opt\n')" "$unk"
 check "red_judge: Go, a name nobody defines" "$(judgek './m_test.go:3:9: undefined: Sixth\n')" "$unk"
+# More Go forms: several names on a line, embedded types, channels, CRLF constants, var blocks.
+f="$TMP/judge-forms"; git init -q "$f"
+printf 'package m\n\ntype Opt struct {\n\tOld int\n}\n\nvar (\n\tV = 1\n)\n\nconst (\n\tC = iota\n)\n' > "$f/m.go"
+git -C "$f" add -A; git -C "$f" commit -qm base; fb="$(git -C "$f" rev-parse HEAD)"
+printf 'package m\n\ntype Opt struct {\n\tOld int\n\tA, B int\n\tBase\n\t*Ptr\n\tpkg.Qual // note\n\tIn <-chan int\n\tFn func(\n\t\tInner,\n\t)\n}\n\nvar (\n\tV = 1\n\tD, E = 4, 5\n\tL = []int{\n\t\tElem,\n\t}\n)\n\nfunc Use() {\n\tf(\n\t\tArg,\n\t)\n}\n' > "$f/m.go"
+printf 'package m\r\n\r\nconst (\r\n\tC = iota\r\n\tCrlf\r\n)\r\n' > "$f/c.go"
+printf 'package m\nfunc TestX(t *testing.T){}\n' > "$f/m_test.go"
+git -C "$f" add -A; ft="$(git -C "$f" write-tree)"
+judgef() { printf '%b' "$1" > "$TMP/log"; rm -f "$TMP/junit"; red_judge "$TMP/log" "$TMP/junit" "$f" "$fb" "$ft"; }
+for n in A B Base Ptr Qual In D E Crlf; do
+  check "red_judge: Go, $n added by the change" "$(judgef "./m_test.go:3:9: undefined: $n\n")" "red (new API)"
+done
+for n in Zed Arg Elem Inner Old; do
+  check "red_judge: Go, $n is no definition the change adds" "$(judgef "./m_test.go:3:9: undefined: $n\n")" "$unk"
+done
 check "red_judge: a nested module run from the root" \
   "$(judge 'main module (ex.com/root) does not contain package ex.com/root/sub/pkg\nFAIL\n')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a pytest assertion" \

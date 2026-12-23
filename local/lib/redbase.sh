@@ -436,25 +436,34 @@ red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
   if [ -n "$failed" ]; then echo red; else echo "unknown (no test failed: a build or environment error)"; fi
 }
 
-# go_const_names <work> <base> <tree> <changed code paths>: the names the change adds on a line inside
-# a Go const ( ... ) block, one per line. In a block, a constant after the first stands alone (iota's
-# implicit repetition), so no `const` or `=` marks it; the same name alone elsewhere is no definition.
+# go_const_names <work> <base> <tree> <changed code paths>: the names the change adds at the top level
+# of a Go const ( ... ), var ( ... ) or struct { ... } block, one per line. In a const block a constant
+# after the first stands alone (iota's implicit repetition), so no `const` or `=` marks it; in a struct
+# a field is `A, B int`, `In <-chan int` or an embedded `Base`, `*Base`, `pkg.Base`. The same name
+# alone elsewhere, or inside a literal in the block (deeper than its top level), is no definition.
 go_const_names() {
   local gofiles; gofiles="$(grep '\.go$' <<<"$4" || true)"
   [ -n "$gofiles" ] || return 0
   # shellcheck disable=SC2086  # one path per word: the repo's own file names
   git -C "$1" diff --no-ext-diff --no-textconv --no-color --no-renames -U1000000 "$2" "$3" -- $gofiles | awk '
-    /^diff / { hunk = 0; in_c = 0; next }
-    /^@@/ { hunk = 1; in_c = 0; next }
+    /^diff / { hunk = 0; kind = ""; next }
+    /^@@/ { hunk = 1; kind = ""; next }
     !hunk || /^-/ { next }
-    { t = substr($0, 2) }
-    t ~ /^[ \t]*const[ \t]*\([ \t]*(\/\/.*)?$/ { in_c = 1; next }
-    in_c && t ~ /^[ \t]*\)/ { in_c = 0; next }
-    in_c && /^\+/ {
-      sub(/\/\/.*/, "", t); sub(/=.*/, "", t)
-      k = split(t, a, ",")
-      for (i = 1; i <= k; i++) { split(a[i], w, /[ \t]+/); n = (w[1] == "") ? w[2] : w[1]; if (n ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print n }
-    }'
+    { t = substr($0, 2); sub(/\r$/, "", t) }
+    kind == "" && t ~ /^[ \t]*(const|var)[ \t]*\([ \t]*(\/\/.*)?$/ { kind = "v"; depth = 0; next }
+    kind == "" && t ~ /struct[ \t]*\{[ \t]*(\/\/.*)?$/ { kind = "s"; depth = 0; next }
+    kind == "" { next }
+    depth == 0 && t ~ /^[ \t]*[)}]/ { kind = ""; next }
+    { sub(/\/\/.*/, "", t); sub(/`.*/, "", t); u = t; if (kind == "v") sub(/=.*/, "", t) }
+    depth == 0 && /^\+/ {
+      if (kind == "s" && t ~ /^[ \t]*\*?[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?[ \t]*$/) {
+        gsub(/[ \t*]/, "", t); sub(/.*\./, "", t); print t
+      } else {
+        k = split(t, a, ",")
+        for (i = 1; i <= k; i++) { split(a[i], w, /[ \t]+/); n = (w[1] == "") ? w[2] : w[1]; if (n ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print n }
+      }
+    }
+    { o = gsub(/[{(]/, "&", u); c = gsub(/[})]/, "&", u); depth += o - c }'
 }
 
 # js_module_added <specifier> <changed code paths>: whether a relative or absolute JS module path
