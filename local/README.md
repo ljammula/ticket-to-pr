@@ -172,6 +172,16 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
   cross-model review when it is on. Commits you pushed to the branch stay, and are judged too.
 - **What it changes:** one commit on the PR's branch (never a force-push), the PR's body with this run's facts, and a
   reply that says what was done for each comment, or answers it (`ANSWERED`: an answer and no commit). The PR goes back to a draft unless `TP_PR_READY=1`.
+- **When the default branch has moved:** the revision merges it into the PR, as a merge commit on top (a plain push,
+  never a rebase or force-push), with no hook, filter or merge driver of the repo or your git config. Without
+  conflicts the runner merges; with them the agent gets the conflicted files, with their markers, and the
+  prompt asks it to keep what both sides meant. A marker left in a file that conflicted refuses the change, like a
+  guard refusal (one retry). The guard, gate, red on base and review then judge the change against the new base, so
+  nothing from the default branch counts as the agent's, and the PR's diff on GitHub holds only the ticket's change.
+  A conflict alone, with no new comment, is enough to run.
+- **A PR that conflicts:** a run that ends with a PR that conflicts with the default branch (it moved while the run
+  worked) says so in its last line (`CONFLICTS with main ...`, with the files) and at the top of the PR's warnings;
+  `--revise` then merges it in.
 - **When it stops** (`NOT DONE`): the PR is as it was, and the next `--revise` reads the same comments.
   A PR where a person changed a protected file stops at the guard: finish that one by hand.
 - It takes the ticket's one open PR, a built plan PR included, and does not go with `--approve`, `--plan-pr`,
@@ -185,7 +195,7 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
 |---|---|
 | Under `RUNNING`: the minutes so far and the log being written | the run ends |
 | A plan to read, with the command that builds it | it is built |
-| A PR (draft or ready, `CI failed` when a check did), read with `gh` | it is merged or closed |
+| A PR (draft or ready, `CI failed` when a check did, `conflicts with the default branch` with the files the run recorded when GitHub says so), read with `gh` | it is merged or closed |
 | Any other end (`not done`, `needs human`, `no change`, `stopped`), with the reason | the ticket runs again, or is no longer `status: ready` |
 
 A run with `--no-pr` that ended `DONE` is not listed. Runs from before this command have no record, and `clean` and

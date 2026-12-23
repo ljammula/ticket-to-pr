@@ -671,6 +671,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     IFS=$'\t' read -r ppr purl approved built < <(plan_pr "$work" "$pbranch") || true
   fi
   if [ -n "$ppr" ] && [ "$built" = 1 ]; then end_run; ticket_end already-built "$tid: $purl (merge or close it to run the ticket again)" "$purl"; return 0; fi
+  local merge_tip="" conflicts=""   # --revise: the default's tip brought into the PR (revise.sh); at publish, the files the PR conflicts with
   local built_on=""   # the tree the build starts from, when it is not the base's: the PR being revised
   if [ "$REVISE" = 1 ]; then ticket_revise || return 1; else ticket_plan || return $?; fi
 
@@ -1018,6 +1019,7 @@ attempt_check() {
     gl="$(gitlinks "$work" "$base" "$tree")"
     [ -z "$gl" ] || { refused=1; echo "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)" > "$run/guard-$attempt.log"; }
   fi
+  if [ -z "$refused" ] && [ -s "$run/conflicts" ] && ! revise_markers "$work" "$tree" "$run/conflicts" > "$run/guard-$attempt.log"; then refused=1; fi
   # Staged nothing when the agent's .gitattributes differ (the guard refused first); reset would read them.
   [ -n "$(attrs_changed "$work" "$base" "$pdir")" ] || git -C "$work" reset -q
   if [ -n "$refused" ]; then
@@ -1200,6 +1202,11 @@ ticket_publish() {
   # nothing is pushed (HEAD would still be the base, or the plan's commit).
   local head0 subject="$tid: $title"; head0="$(git -C "$work" rev-parse HEAD)"
   [ "$REVISE" != 1 ] || subject="$tid: address the review comments"
+  # The default branch's tip comes in as the commit's second parent: a merge, pushed as a fast-forward.
+  if [ -n "$merge_tip" ]; then
+    printf '%s\n' "$merge_tip" > "$(git -C "$work" rev-parse --absolute-git-dir)/MERGE_HEAD"
+    subject="$subject, and merge $default"
+  fi
   if ! git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$subject" 2>"$run/commit.log" \
      || [ "$(git -C "$work" rev-parse HEAD)" = "$head0" ]; then
     term_text < "$run/commit.log" | sed 's/^/  /' >&2
@@ -1207,6 +1214,8 @@ ticket_publish() {
     return 1
   fi
   git -C "$work" checkout -q -- . 2>/dev/null || true
+  # A PR that conflicts with the default branch (it moved meanwhile): said on the PR, the last line and in status.
+  [ "$open_pr" != 1 ] || [ -z "$origin" ] || conflicts="$(pr_conflicts "$work" HEAD "$default")"
   ticket_body
   if leak_stop "$run/body.md"; then return 1; fi
   if [ "$open_pr" != 1 ]; then
@@ -1222,9 +1231,17 @@ ticket_publish() {
   url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$run/body.md" 2>"$run/pr.log")" \
     || { term_text < "$run/pr.log" >&2; ticket_end not-done "$tid: gh pr create failed (branch $branch is pushed)$(draft_hint)"; return 1; }
   [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "$url" "$run/cost.tsv"
-  ticket_end "done" "$tid in ${mins} min: $url$(pr_state "$url")" "$url"
+  ticket_end "done" "$tid in ${mins} min: $url$(pr_state "$url")$(conflict_note)" "$url"
+  conflict_record
   echo "$url"
 }
+
+# conflict_note: the DONE line's end when the PR conflicts with the default branch (work_ticket's conflicts).
+conflict_note() {
+  [ -z "$conflicts" ] || printf ' CONFLICTS with %s, so it cannot be merged yet: %s' "$default" "$(printf '%s\n' "$conflicts" | paste -sd' ' - | term_text)"
+}
+# conflict_record: the same files in the run's record, for status.
+conflict_record() { [ -z "$conflicts" ] || [ ! -f "$RUN_RECORD" ] || record_row conflict "$(printf '%s\n' "$conflicts" | paste -sd' ' -)" >> "$RUN_RECORD"; }
 
 # publish_to_open_pr: push the code to the ticket's open PR (its plan's, or the one being revised) and give
 # it the ticket's title (a revised PR keeps its own) and a body with this run's facts.
@@ -1249,7 +1266,8 @@ publish_to_open_pr() {
     { [ "${TP_PR_READY:-0}" != 1 ] || gh pr ready "$ppr" >/dev/null; }) \
     || { ticket_end not-done "$tid: the code is pushed to $purl but the PR could not be updated"; return 1; }
   [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "$purl" "$run/cost.tsv"
-  ticket_end "done" "$tid in ${mins} min: $purl$(pr_state "$purl")" "$purl"
+  ticket_end "done" "$tid in ${mins} min: $purl$(pr_state "$purl")$(conflict_note)" "$purl"
+  conflict_record
   echo "$purl"
 }
 
@@ -1278,6 +1296,8 @@ ticket_body() {
   gw="$(gate_notes "$run/gate.log")"
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
+  [ -z "$conflicts" ] || warn="**Conflicts with \`$default\`**, so it cannot be merged yet: $(printf '%s\n' "$conflicts" | code_list). Merge it in, or run \`ticket-to-pr --revise\`.${warn:+
+$warn}"
   [ -z "${BASE_NOTE:-}" ] || warn="${warn:+$warn
 }Run note: $(code_span "$BASE_NOTE")"
   [ -z "$red" ] || red_line=" Red on base: $red."
