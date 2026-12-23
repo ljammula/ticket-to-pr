@@ -257,6 +257,8 @@ refused_since() {
 # change. One of these is the change's to fix, whatever host was refused while the gate ran. A process
 # killed for memory can cause a verdict, but not a test's own failure.
 TEST_FAILED='^--- FAIL: |^FAILED |^=+ .*[0-9]+ failed|^ *Tests:? +[0-9]+ failed'
+# Git on the shared folder now and then cannot read an object it just wrote; the next read is fine.
+GIT_GLITCH='loose object [0-9a-f]+ .*is corrupt|is not a valid object'
 JUDGED="fails with this change|failing tests with this change|new with this change|^new since the base|^new [A-Za-z-]+ (issues|errors)|^not gofmt|$TEST_FAILED"
 
 # gate_log_has <run> <pattern>: whether the run's gate log, without colours, has a line like it.
@@ -1067,23 +1069,21 @@ review_fix() {
   done
 }
 
-# gate_attempt: the gate on the guarded tree, fresh. Sets why to gate when the agent gets another try,
-# and gate_ok=1 when it passed.
-gate_attempt() {
-  local gs=0 gc lines0 gsvc=0
+# gate_once: the gate on a fresh checkout of the guarded tree, in a box. Sets gs to its status (and gsvc
+# to 1 when the services did not start); returns 1, with why set, when it could not be run at all.
+gate_once() {
+  gs=0
   rm -f "$run/guard-$attempt.log"
   # The gate judges a fresh checkout of exactly that tree, never the work folder (what git ignores
   # there would pass a gate the PR does not carry), with a fresh home and cache volume each time.
-  if ! checkout_tree "$work" "$base" "$tree" "$run/gate-tree"; then say "could not check out the change for the gate"; why="checkout"; return; fi
+  if ! checkout_tree "$work" "$base" "$tree" "$run/gate-tree"; then say "could not check out the change for the gate"; why="checkout"; return 1; fi
   # The kit's gate, fresh (not the agent's copy), and none of the kit's files for the agent.
   [ -z "$kit" ] || kit_in "$kit" "$kroot" "$run/gate-tree" "$base" gate
   rm_tree "$run/gate-home"; mkdir -p "$run/gate-home"
   gc="$(gate_cache "$stamp-g$attempt")"
-  gate_cache_fresh "$GATE_CACHE" "$gc" >/dev/null 2>&1 || { infra="no cache volume for the gate"; why="infra"; return; }
+  gate_cache_fresh "$GATE_CACHE" "$gc" >/dev/null 2>&1 || { infra="no cache volume for the gate"; why="infra"; return 1; }
   [ "$EGRESS" != on ] || egress_allow "$run" gate
-  lines0="$(cat "$run/egress/log.jsonl" 2>/dev/null | wc -l | tr -d ' ')"
-  # Each attempt's log is kept (gate-<attempt>.log); gate.log is the last one's.
-  glogs="${glogs:+$glogs, }gate-$attempt.log"
+  lines0="${lines0:-$(cat "$run/egress/log.jsonl" 2>/dev/null | wc -l | tr -d ' ')}"
   gsvc=1
   if svc up >/dev/null; then
     gsvc=0; BOX_CACHE="$gc" box "tp-gate-$stamp" "$run/gate-tree" "$run/gate-home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
@@ -1091,6 +1091,22 @@ gate_attempt() {
   else gs=1; echo "the repo's services (.ticket-to-pr/compose.yml) did not start again for the gate" > "$run/gate-$attempt.log"; fi
   svc down || true; cp "$run/gate-$attempt.log" "$run/gate.log"   # services never see the work folder; checked before the commit
   cache_drop "$gc"; rm_tree "$run/gate-tree"
+}
+
+# gate_attempt: the gate on the guarded tree, fresh. Sets why to gate when the agent gets another try,
+# and gate_ok=1 when it passed. A gate whose log shows git's read glitch (GIT_GLITCH) runs once more,
+# at no cost to the agent's attempts; the PR says so.
+gate_attempt() {
+  local gs=0 gc lines0 gsvc=0
+  # Each attempt's log is kept (gate-<attempt>.log); gate.log is the last one's.
+  glogs="${glogs:+$glogs, }gate-$attempt.log"
+  gate_once || return 0
+  if [ "$gs" != 0 ] && [ "$gsvc" = 0 ] && gate_log_has "$run" "$GIT_GLITCH"; then
+    say "gate failed with a git read glitch (attempt $attempt): running it once more"
+    mv "$run/gate-$attempt.log" "$run/gate-$attempt-glitch.log"
+    gate_once || return 0
+    echo "TP-NOTE: the gate ran again once: git could not read an object on the shared folder" >> "$run/gate.log"
+  fi
   if [ "$gs" = 0 ]; then gate_ok=1; return; fi
   if [ "$gsvc" = 1 ]; then
     infra="the repo's services did not start again for the gate"; why="infra"; say "gate not run (attempt $attempt): $infra"; return
@@ -1403,6 +1419,13 @@ gate_run() {
   if BOX_CACHE="$GATE_CACHE" gomod_load "$run/work" "$run" "$net" "tp-gomod-$stamp"; then
     BOX_CACHE="$GATE_CACHE" box "tp-gate-$stamp" "$run/work" "$run/home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
       ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
+    if [ "$status" != 0 ] && gate_log_has "$run" "$GIT_GLITCH"; then
+      say "gate failed with a git read glitch: running it once more"
+      mv "$run/gate.log" "$run/gate-glitch.log"; status=0
+      BOX_CACHE="$GATE_CACHE" box "tp-gate-$stamp" "$run/work" "$run/home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- \
+        ./scripts/check.sh > "$run/gate.log" 2>&1 || status=$?
+      echo "TP-NOTE: the gate ran again once: git could not read an object on the shared folder" >> "$run/gate.log"
+    fi
   else status=1; echo "Go modules could not be loaded; see $run/gomod.log" > "$run/gate.log"; fi
   run_cleanup
   return "$status"

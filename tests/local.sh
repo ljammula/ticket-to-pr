@@ -1097,6 +1097,30 @@ check "out-of-memory gate: recorded as infra" "$(awk -F'\t' '$1 == "result" { pr
 lastrun() { ls -td "$TP_HOME"/runs/*-t-2 | head -1; }   # newest by time: names of runs in the same second sort by a random number
 tsv() { awk -F'\t' -v k="$1" '$1 == k { print $2 }' "$(lastrun)/result.tsv"; }
 check "out-of-memory gate: the first attempt ended in infra" "$(tsv first_attempt)" infra
+# A git read glitch in a gate's log: one more run of the gate, said in the PR, no attempt spent.
+# shellcheck disable=SC2329  # called by work_ticket
+box() {
+  echo "$1" >> "$dk/box"
+  case "$1" in
+    tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py" ;;
+    tp-gate-*) local r="${GATE_RC%% *}"; GATE_RC="${GATE_RC#* }"; printf '%s\n' "$GATE_OUT"; return "$r" ;;
+  esac
+}
+gl_run() { : > "$dk/box"; out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?; }
+GATE_OUT="fatal: loose object 0123456789abcdef0123456789abcdef01234567 (stored in .git/objects/01/2345) is corrupt"
+GATE_RC="1 0"; gl_run
+check "git glitch: the gate runs again and the ticket is done" "$st|$(grep -c '^tp-gate' "$dk/box")|$(grep -c '^tp-agent' "$dk/box")" "0|2|1"
+check "git glitch: the first log is kept" "$(grep -c corrupt "$(lastrun)/gate-1-glitch.log")" 1
+has   "git glitch: said in the PR" "$(cat "$(lastrun)/gate.log")" "TP-NOTE: the gate ran again once"
+check "git glitch: no gate checkout or volume left" "$([ -e "$(lastrun)/gate-tree" ] && echo left)$(cat "$dk/vols")" ""
+GATE_RC="1 1 0"; gl_run
+check "git glitch twice: the agent gets its retry as today" "$(grep -c '^tp-agent' "$dk/box")" 2
+GATE_OUT=$'--- FAIL: TestX (0.00s)\nfatal: loose object 0123456789abcdef0123456789abcdef01234567 is corrupt'
+GATE_RC="1 1 1 1"; gl_run
+check "a test that prints it and fails: still a failure" "$st" 1
+GATE_OUT="--- FAIL: TestX (0.00s)"; GATE_RC="1 1 0"; gl_run
+check "no glitch message: no rerun" "$(grep -c '^tp-gate' "$dk/box")" 2
+unset GATE_OUT
 # A guard refusal gets the same one retry as a failed gate, with the guard's reasons for the agent.
 GUARD_RC="1 0"; GATE_RC="0"; : > "$dk/box"
 # shellcheck disable=SC2329  # called by work_ticket
@@ -1287,6 +1311,19 @@ check "box: that gitfile points at the copy" "$(cat "$dk/gitfile")" "gitdir: /tp
 check "box: the copies are gone after" "$(ls "$bw/run")" "git
 home
 work"
+BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+# Temp files on the box's own disk, unless the repo's env says otherwise; HOME stays the mount.
+has   "box: TMPDIR on the container's disk" "$(cat "$dk/run-args")" "TMPDIR=/tmp"
+has   "box: XDG_CACHE_HOME there too without a cache volume" "$(cat "$dk/run-args")" "XDG_CACHE_HOME=/tmp/xdg"
+has   "box: HOME is still the mount" "$(cat "$dk/run-args")" "$bw/run/home:/home/agent"
+check "box: no volume for either path" "$(grep -c -e ':/tmp' "$dk/run-args")" 0
+BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e TMPDIR=/x -- true
+check "box: -e TMPDIR wins" "$(grep -c '^TMPDIR=' "$dk/run-args"):$(grep -c '^TMPDIR=/x$' "$dk/run-args")" "1:1"
+printf 'XDG_CACHE_HOME=/mine\n' > "$bw/env"
+BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 --env-file "$bw/env" -- true
+check "box: an env-file's XDG_CACHE_HOME wins" "$(grep -c '^XDG_CACHE_HOME=' "$dk/run-args")" 0
+BOX_CACHE=vol BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+check "box: with a cache volume XDG_CACHE_HOME is the image's" "$(grep -c '^XDG_CACHE_HOME=' "$dk/run-args")" 0
 ln -s "$bw/run/git" "$bw/l"; rm -f "$bw/run/work/.git"; ln -s "$bw/l" "$bw/run/work/.git"
 has   "box: a .git that is a link gets no box" "$(realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true 2>&1; echo "rc=$?")" "no box
 rc=1"
