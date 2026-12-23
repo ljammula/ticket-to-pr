@@ -193,6 +193,11 @@ wfcase() {
 wfcase "a plain change passes"                          0 ':'
 wfcase "a new symlink is refused"                       1 'ln -s /etc/passwd pkg/data'
 wfcase "a .gitattributes is refused"                    1 "echo '*.go -diff' > .gitattributes"
+wfcase "claude.md in another case is refused"          1 "echo x > claude.md"
+wfcase "a .Claude folder is refused"                    1 "mkdir .Claude && echo x > .Claude/settings.json"
+wfcase "a Scripts folder is refused"                    1 "mkdir Scripts && echo x > Scripts/check.sh"
+wfcase "Make(fi)le is refused"                          1 "echo x > Make\$(printf '\\357\\254\\201')le"
+wfcase "docs/Scripts.md passes"                         0 "mkdir -p docs && echo x > docs/Scripts.md"
 wfcase "a .gitmodules is refused"                       1 "printf '[submodule \"x\"]\n\tpath = x\n' > .gitmodules"
 wfcase "a build constraint on a Go test is refused"     1 "printf '//go:build never\n\n' | cat - pkg/f_test.go > x && mv x pkg/f_test.go"
 wfcase "an early return in an existing test is refused" 1 "printf 'def test_a():\n    return\n    assert 1\n' > tests/test_a.py"

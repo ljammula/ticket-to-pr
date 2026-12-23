@@ -175,9 +175,9 @@ plan_files() {
 plan_protected() {
   local ok
   [ -s "$1" ] || return 0
-  ok="$(mktemp)"; plan_files "$1" "$ok" >/dev/null
-  # Line numbers of the folded names that match; the names are printed as written.
-  awk 'NR == FNR { w[$0] = 1; next } FNR in w' <(fold_name < "$ok" | grep -niE "$PROTECTED|$GIT_META" | cut -d: -f1) "$ok" || true
+  # A failure is named like a protected file: the callers stop on any name, an empty answer would pass.
+  ok="$(mktemp)" || { echo "(the runner could not write a temp file to check the plan's names)"; return 0; }
+  { plan_files "$1" "$ok" >/dev/null && fold_match "$PROTECTED|$GIT_META" < "$ok"; } || echo "(the runner could not check the plan's names)"
   rm -f "$ok"
 }
 

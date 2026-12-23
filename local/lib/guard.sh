@@ -113,7 +113,7 @@ guard_paths() {
      || git -C "$work" diff --cached --no-renames --name-only -z "$base" | tr '\0' '\n' | LC_ALL=C has_line "$UNI_CTRL"; then
     say "the agent added paths with a control character (a newline, an escape) in the name, or a bidi mark, a quote or a backslash: $(git -C "$work" -c core.quotePath=true diff --cached --no-renames --name-only "$base" | grep '^"' | head -3 | paste -sd, -)"; return 1
   fi
-  bad="$(printf '%s\n' "$changed" | grep -E "$PROTECTED|$GIT_META" || true)"
+  bad="$(printf '%s\n' "$changed" | fold_match "$PROTECTED|$GIT_META")" || { say "the runner could not compare the changed names with the protected ones"; return 1; }
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
   # A test file, or code in a test folder, deleted: refused unless every test it held was added to
   # another changed test file (a move, named on the PR) or renamed there (test_gone).
@@ -588,10 +588,27 @@ gitn() { git -c core.quotePath=false "$@"; }
 # fold_pairs: two lines for each name: the folded one, then the name as it was (no separator, so
 # whatever a name holds, a tab too, cannot shift anything; odd lines compare, even lines print).
 # Bytes, so the locale does not matter; any other letter is left as it is.
+# It also takes the ligatures U+FB00 (ff), U+FB01 (fi), U+FB02 (fl), U+FB03 (ffi), U+FB04 (ffl), U+FB05
+# and U+FB06 (st: EF AC 80 to 86), and U+00DF (C3 9F) and U+1E9E (E1 BA 9E) for ss. Nothing else is folded
+# (each was looked up on a Mac's disk): the rest of the Alphabetic Presentation Forms stay as they are.
 LONG_S="$(printf '\305\277')"; KELVIN="$(printf '\342\204\252')"
-FOLD_SED="s/$LONG_S/s/g;s/$KELVIN/k/g;y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/"
+LIG_FF="$(printf '\357\254\200')"; LIG_FI="$(printf '\357\254\201')"; LIG_FL="$(printf '\357\254\202')"
+LIG_FFI="$(printf '\357\254\203')"; LIG_FFL="$(printf '\357\254\204')"; LIG_ST1="$(printf '\357\254\205')"; LIG_ST2="$(printf '\357\254\206')"
+SHARP_S="$(printf '\303\237')"; CAP_SHARP_S="$(printf '\341\272\236')"
+FOLD_SED="s/$LONG_S/s/g;s/$KELVIN/k/g;s/$LIG_FFI/ffi/g;s/$LIG_FFL/ffl/g;s/$LIG_FF/ff/g;s/$LIG_FI/fi/g;s/$LIG_FL/fl/g;s/$LIG_ST1/st/g;s/$LIG_ST2/st/g;s/$SHARP_S/ss/g;s/$CAP_SHARP_S/ss/g;y/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/"
 fold_name() { LC_ALL=C sed -e "$FOLD_SED"; }
 fold_pairs() { LC_ALL=C sed -e h -e "$FOLD_SED" -e G; }
+
+# fold_match <regex>: the names on stdin (one a line) whose folded name matches the extended regex
+# (in lower case: the patterns hold capitals, and no \-escape letters), printed as written. Pipes only,
+# no temp file, and a fixed number of processes. Fails when a part of it failed: nothing printed
+# must never read as "nothing protected".
+fold_match() {
+  local p
+  fold_pairs | RE="$1" LC_ALL=C awk 'BEGIN { re = tolower(ENVIRON["RE"]) } NR % 2 { f = $0; next } f ~ re'
+  p=("${PIPESTATUS[@]}")
+  [ "${p[0]}" = 0 ] && [ "${p[1]}" = 0 ]
+}
 
 # is_attrs_name <name>: whether <name> folds to .gitattributes. In bash alone, so a loop over many
 # names starts no process (bytes are replaced as they are; the A-Z are matched in both cases).
@@ -609,6 +626,54 @@ fold_find() {
   (cd "$d" && LC_ALL=C find "$s" -mindepth 1 \( "$@" -o -name "*$(printf '\305')*" -o -name "*$(printf '\342')*" \) -print0)
 }
 
+# attrs_in_tree <work> <rev>: the .gitattributes files of <rev> (any depth, any letter case), from its
+# objects alone: "mode type blob<TAB>name", one entry a line. Read with -z, so git quotes nothing (a
+# quote or a backslash stays what it is); a newline in a name becomes byte 01 to keep an entry one
+# line (names with a control character are reported as changed anyway, never compared). Fails when
+# git does.
+attrs_in_tree() {
+  local p
+  gitn -C "$1" ls-tree -r -z "$2" | LC_ALL=C tr '\n\0' '\001\n' | fold_pairs \
+    | LC_ALL=C awk -F'\t' 'NR % 2 { n = $0; sub(/^[^\t]*\t/, "", n); sub(/.*\//, "", n); hit = (n == ".gitattributes"); next } hit'
+  p=("${PIPESTATUS[@]}")
+  [ "${p[0]}${p[1]}${p[2]}${p[3]}" = 0000 ]
+}
+
+# attrs_dirs <tracked names>: "depth<TAB>folder" for every folder above a tracked file, once.
+attrs_dirs() {
+  printf '%s\n' "$1" | LC_ALL=C awk '{ n = split($0, c, "/"); p = ""; for (i = 1; i < n; i++) { p = p c[i]; if (!(p in s)) { s[p] = 1; print i "\t" p } p = p "/" } }'
+}
+
+# attrs_classify <candidates> <tracked names> <plan dir>: for each candidate path (a file's name, one
+# a line), "k <name>" where its folder is the top, above or under the plan dir, or holds a tracked file
+# of the base (all compared folded, as a Mac's disk does), else "a <name>": the caller asks the disk and git.
+attrs_classify() {
+  local pd; pd="$(printf '%s\n' "${3:-.}" | fold_name)" || return 1
+  { printf '%s\n' "$2" | fold_name && printf '%s\n' "$1" | fold_pairs; } | LC_ALL=C awk -v pd="$pd" -v nt="$(printf '%s\n' "$2" | wc -l | tr -d ' ')" '
+    NR <= nt { n = split($0, c, "/"); p = ""; for (i = 1; i < n; i++) { p = p c[i]; tr[p] = 1; p = p "/" } next }
+    (NR - nt) % 2 { d = $0; if (sub(/\/[^\/]*$/, "", d) == 0) d = "."; next }
+    { print ((d == "." || d == pd || index(d "/", pd "/") == 1 || index(pd "/", d "/") == 1 || (d in tr)) ? "k " : "a ") $0 }'
+}
+
+# attrs_same_folder <work> <folder> <attrs_dirs output>: whether <folder> is on the disk one of the
+# base's folders (the same device and inode, `-ef`: a disk folds letters of every alphabet, no table
+# holds them all). Only folders at its depth are asked, and no process starts.
+attrs_same_folder() {
+  local depth n t
+  depth="$(printf '%s' "$2" | LC_ALL=C tr -cd / | wc -c)"; depth=$((depth + 1))
+  while IFS=$'\t' read -r n t; do
+    [ "$n" = "$depth" ] || continue
+    [ "$1/$2" -ef "$1/$t" ] && return 0
+  done < <(printf '%s\n' "$3")
+  return 1
+}
+
+# attrs_unread <work> <class> <file> <dirs>: 0 for an ignored folder that is not the base's (class
+# other than k) and that git reads no attributes of for the plan: such a file is never read.
+attrs_unread() {
+  [ "$2" != k ] && git -C "$1" check-ignore -q -- "${3%/*}/" 2>/dev/null && ! attrs_same_folder "$1" "${3%/*}" "$4"
+}
+
 # attrs_changed <work> <base> [plan dir]: the .gitattributes files (any letter case, any depth) in the
 # work tree that are not <base>'s as plain files, and <base>'s that are gone, one a line. Asked before
 # any git call that reads the tree's files (add -A, diff against the work tree): an attribute the
@@ -616,26 +681,29 @@ fold_find() {
 # Mac. Names, file types and --no-filters hashes only. One in a folder git ignores with nothing of
 # <base>'s in it is never read (node_modules), unless under the plan dir (add -f stages that).
 attrs_changed() {
-  local f d all want skip found
-  found="$(mktemp)"
+  local f c want found cand="" tracked dirs classes=""
   # A folder find cannot read could still hide one that git opens by name.
-  fold_find "$1" . -iname .gitattributes > "$found" 2>/dev/null || echo "(a folder the runner cannot read)"
-  all="$(gitn -C "$1" ls-tree -r --name-only "$2")"
-  want="$(gitn -C "$1" ls-tree -r -z "$2" | LC_ALL=C tr '\0' '\n' | fold_pairs | LC_ALL=C awk -F'\t' 'NR % 2 { n = $0; sub(/^[^\t]*\t/, "", n); sub(/.*\//, "", n); next }
-    n == ".gitattributes" { split($1, a, " "); p = $0; sub(/^[^\t]*\t/, "", p); print a[3] " " p }')"
-  while IFS= LC_ALL=C read -r -d '' f; do
+  found="$(fold_find "$1" . -iname .gitattributes 2>/dev/null | LC_ALL=C tr '\n\0' '\001\n'; [ "${PIPESTATUS[0]}" = 0 ])" || echo "(a folder the runner cannot read)"
+  if tracked="$(gitn -C "$1" ls-tree -r -z --name-only "$2" | LC_ALL=C tr '\n\0' '\001\n'; [ "${PIPESTATUS[0]}" = 0 ])" && want="$(attrs_in_tree "$1" "$2")" \
+    && want="$(printf '%s\n' "$want" | LC_ALL=C awk -F'\t' '{ split($1, a, " "); p = $0; sub(/^[^\t]*\t/, "", p); print a[3] " " p }')"; then :
+  else echo "(the runner could not list the base's files)"; return 0; fi
+  while IFS= LC_ALL=C read -r f; do
     is_attrs_name "${f##*/}" || continue
-    f="${f#./}"; d="$(dirname "$f")"; skip=0
-    # A control character in a name would split the lists here: shown with ?, and changed.
-    case "$f" in *[[:cntrl:]]*) echo "${f//[[:cntrl:]]/?}"; continue ;; esac
-    case "$d/" in "${3:-.}"/*) ;; *)
-      [ "$d" = . ] || ! git -C "$1" check-ignore -q -- "$d/" 2>/dev/null \
-        || D="$d/" awk 'index($0, ENVIRON["D"]) == 1 { f = 1; exit } END { exit !f }' <<<"$all" || skip=1 ;;
-    esac
-    [ "$skip" = 0 ] || continue
-    { [ ! -L "$1/$f" ] && [ -f "$1/$f" ] && grep -qxF "$(git -C "$1" hash-object --no-filters -- "$f") $f" <<<"$want"; } || echo "$f"
-  done < "$found"
-  rm -f "$found"
+    f="${f#./}"
+    # A control character in a name (a newline is byte 01 here) would split the lists: shown with ?, and changed.
+    case "$f" in *[[:cntrl:]]*) echo "${f//[[:cntrl:]]/?}" ;; *) cand="${cand:+$cand$'\n'}$f" ;; esac
+  done < <(printf '%s\n' "$found")
+  if [ -n "$cand" ]; then
+    dirs="$(attrs_dirs "$tracked")" || dirs=FAILED
+    [ "$dirs" = FAILED ] || classes="$(attrs_classify "$cand" "$tracked" "${3:-}")" || dirs=FAILED
+    [ "$dirs" != FAILED ] || { echo "(the runner could not sort the .gitattributes files it found)"; return 0; }
+  fi
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    f="${c#? }"
+    attrs_unread "$1" "${c%% *}" "$f" "$dirs" && continue
+    { [ ! -L "$1/$f" ] && [ -f "$1/$f" ] && grep -qxF "$(git -C "$1" hash-object --no-filters -- "$f") $f" < <(printf '%s\n' "$want"); } || echo "$f"
+  done < <(printf '%s\n' "$classes")
   printf '%s\n' "$want" | sed 's/^[^ ]* //' | while IFS= read -r f; do
     [ -z "$f" ] || { [ -f "$1/$f" ] && [ ! -L "$1/$f" ]; } || echo "$f"
   done

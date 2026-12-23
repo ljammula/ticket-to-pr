@@ -78,7 +78,11 @@ revise_markers() {
 
 # revise_attrs <work> <rev>: the .gitattributes files (any depth, any letter case) of <rev>, from its objects alone:
 # mode, blob and name, one a line.
-revise_attrs() { git -C "$1" ls-tree -r -z "$2" | LC_ALL=C tr '\0' '\n' | fold_pairs | LC_ALL=C awk 'NR % 2 { hit = ($0 ~ /(^|[\/\t])\.gitattributes$/); next } hit' | LC_ALL=C sort || true; }
+# Fails when git or the sort does.
+revise_attrs() {
+  local out; out="$(attrs_in_tree "$1" "$2")" || return 1
+  [ -z "$out" ] || printf '%s\n' "$out" | LC_ALL=C sort
+}
 
 # revise_git <args>: git with none of the host's config (no merge driver of it runs): for merge-tree only.
 revise_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
@@ -191,7 +195,7 @@ revise_bring_in() {
 # ticket_revise: ticket_plan's place in work_ticket: the ticket's PR checked out, its new comments in
 # .ticket-plan-feedback.md for the build, and ppr, purl and pbranch set, so ticket_publish updates that PR.
 ticket_revise() {
-  local prs n rc
+  local prs n rc pattrs battrs
   prs="$(code_prs "$work" "$slug")" || { end_run; ticket_end not-done "$tid: could not list the repo's open PRs"; return 1; }
   n="$(printf '%s\n' "$prs" | grep -c . || true)"
   if [ "$n" != 1 ]; then
@@ -205,7 +209,9 @@ ticket_revise() {
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
   # Before its files are checked out, with your git config (a filter of yours, LFS, runs on them): a PR that
   # changed a .gitattributes could name a filter of that config, so a person finishes it (the guard refuses it too).
-  if [ "$(revise_attrs "$work" refs/tp/pr)" != "$(revise_attrs "$work" "$base")" ]; then
+  if pattrs="$(revise_attrs "$work" refs/tp/pr)"; then battrs="$(revise_attrs "$work" "$base")" || pattrs=FAILED; else pattrs=FAILED; fi
+  [ "$pattrs" != FAILED ] || { end_run; ticket_end not-done "$tid: could not read the .gitattributes files of $pbranch and its base"; return 1; }
+  if [ "$pattrs" != "$battrs" ]; then
     end_run; ticket_end not-done "$tid: $purl changed a .gitattributes, which the runner will not check out with your git config: a person has to finish this PR"; return 1
   fi
   git -C "$work" checkout -q --detach refs/tp/pr || { end_run; ticket_end not-done "$tid: could not check out $pbranch"; return 1; }
