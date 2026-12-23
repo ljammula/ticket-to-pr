@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Sourced by eval/prepare.sh and eval/score.sh (after local/lib/guard.sh): which files are the tests',
-# and how scoring reads a failed go test run.
+# Sourced by eval/prepare.sh, eval/score.sh and eval/barecheck.sh (after local/lib/guard.sh): which files
+# are the tests', how scoring reads a failed go test run, and how an arm's files go onto a tree.
 
 # support [-v] <paths on stdin>: the paths guard.sh's test_kind calls a test, a test helper or test
 # data (tests/__init__.py, a testutil package, testdata/, snapshots), or with -v the others. The same
@@ -34,4 +34,17 @@ flaky_listed() {
   awk '{ sub(/#.*/, "") }
     NF == 1 && $1 ~ /^(Test|Example|Fuzz|Benchmark)([A-Z0-9_][A-Za-z0-9_]*)?$/ { print "* " $1 }
     NF == 2 && $2 ~ /^(Test|Example|Fuzz|Benchmark)([A-Z0-9_][A-Za-z0-9_]*)?$/ { print $1 " " $2 }'
+}
+
+# overlay <from> <to>: <to> gets the files of <from>, its deletions too, but nothing named here is read
+# from <from> or touched in <to>: git's files, the runner's own, and what a test run leaves. With find
+# and tar, not rsync: the runner's box, where these scripts' tests run too, has none.
+overlay() {
+  local n names=(.git .venv node_modules __pycache__ .pytest_cache .ticket-to-pr backlog '.ticket*' coverage.out) skip=() inside=() tarx=()
+  for n in "${names[@]}"; do
+    skip+=(-o -name "$n"); inside+=(! -name "$n" ! -path "*/$n/*"); tarx+=(--exclude="$n")
+  done
+  find "$2" -mindepth 1 \( "${skip[@]:1}" \) -prune -o ! -type d -exec rm -f {} + || return 1
+  (cd "$2" && find . -mindepth 1 -depth -type d -empty "${inside[@]}" -exec rmdir {} \;) || return 1
+  COPYFILE_DISABLE=1 tar -c "${tarx[@]}" -C "$1" -f - . | tar -x -p -C "$2" -f -
 }

@@ -168,9 +168,7 @@ row() {  # row <status> <hidden> <full> <files> <lines>
 if [ ! -d "$src" ] || { [ ! -f "$src/go.mod" ] && [ ! -f "$src/pyproject.toml" ] && [ ! -f "$src/setup.py" ] && [ ! -f "$src/package.json" ]; }; then
   row apply_fail - - 0 0; exit 0
 fi
-rsync -a --delete --exclude .git --exclude .venv --exclude node_modules --exclude __pycache__ \
-  --exclude .pytest_cache --exclude .ticket-to-pr --exclude backlog --exclude '.ticket*' --exclude coverage.out \
-  "$src/" "$s/"
+overlay "$src" "$s"
 git -C "$s" add -A
 read -r files nlines < <(git -C "$s" diff --cached --numstat HEAD | awk '{n++; l += ($1=="-"?0:$1) + ($2=="-"?0:$2)} END {print n+0, l+0}')
 # The arm's own Go test files: a test they define is never excused as flaky (excuse, below).
