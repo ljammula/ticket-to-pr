@@ -6,7 +6,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT
 export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
@@ -3077,5 +3077,6 @@ has   "best of N, main moved into a conflict: the last line says so" "$out" "CON
 has   "  and the PR's body" "$(cat "$TMP/bs-body")" "**Conflicts with \`main\`**"
 
 
+TP_END=1
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

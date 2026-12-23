@@ -7,7 +7,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$TMP"' EXIT   # pwd -P: macOS /var is /private/var, as git names it
+TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT   # pwd -P: macOS /var is /private/var, as git names it
 export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg" TP_EGRESS=off TP_RED_ON_BASE=off
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
@@ -630,5 +630,18 @@ rc=1"
 check "complexity: quoted text, heredocs and the top level are not held to it" "$(cx "$TMP/quoted.sh"; echo "rc=$?")" "rc=0"
 check "complexity: every function in the kit is within it" "$(cd "$ROOT" && cx; echo "rc=$?")" "rc=0"
 
+# --- a test script that stops early, with status 0, must fail and say so (bash 3.2 ends a script on a parse error with the trap's 0) ---
+mkdir -p "$TMP/early/tests"
+for t in "$ROOT"/tests/*.sh; do
+  grep -q 'trap .*EXIT' "$t" || continue
+  n="${t##*/}"; sed '0,/trap .*EXIT/{/trap .*EXIT/a\
+exit 0
+}' "$t" > "$TMP/early/tests/$n"
+  out="$(cd "$TMP/early" && bash "tests/$n" 2>&1 </dev/null)"; rc=$?
+  check "early stop: $n exits non-zero" "$rc" 1
+  has   "early stop: $n says so" "$out" "STOPPED EARLY: $n did not reach its last line"
+done
+
+TP_END=1
 echo; echo "$fails failed"
 [ "$fails" = 0 ]
