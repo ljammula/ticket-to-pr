@@ -880,6 +880,20 @@ done
 for n in Zed Arg Elem Inner Old; do
   check "red_judge: Go, $n is no definition the change adds" "$(judgef "./m_test.go:3:9: undefined: $n\n")" "$unk"
 done
+# Brackets in strings, runes and comments, embedded generics, and a func field's parameters.
+g="$TMP/judge-lex"; git init -q "$g"
+printf 'package m\n\nconst (\n\tZero = iota\n)\n' > "$g/m.go"
+git -C "$g" add -A; git -C "$g" commit -qm base; gb="$(git -C "$g" rev-parse HEAD)"
+printf 'package m\n\nconst (\n\tZero = iota\n\tOpen = "("\n\tQuo = "a\\"}"\n\tRune = '"'"'}'"'"'\n\tNext\n)\n\ntype S struct {\n\t/* see { */\n\tBase[T]\n\t*Gen[int]\n\tFn func(ctx X, req Y)\n\t/* a {\n\tHidden\n\t*/\n\tShown int\n}\n\nconst (\n\tLater = iota\n\tLater2\n)\n\nvar (\n\tV = "}"\n\tV2 = 1\n)\n' > "$g/m.go"
+printf 'package m\nfunc TestX(t *testing.T){}\n' > "$g/m_test.go"
+git -C "$g" add -A; gt="$(git -C "$g" write-tree)"
+judgeg() { printf '%b' "$1" > "$TMP/log"; rm -f "$TMP/junit"; red_judge "$TMP/log" "$TMP/junit" "$g" "$gb" "$gt"; }
+for n in Open Quo Rune Next Base Gen Fn Shown Later Later2 V V2; do
+  check "red_judge: Go, $n added, brackets in literals and comments" "$(judgeg "./m_test.go:3:9: undefined: $n\n")" "red (new API)"
+done
+for n in req ctx Hidden; do
+  check "red_judge: Go, $n is no field the change adds" "$(judgeg "./m_test.go:3:9: undefined: $n\n")" "$unk"
+done
 check "red_judge: a nested module run from the root" \
   "$(judge 'main module (ex.com/root) does not contain package ex.com/root/sub/pkg\nFAIL\n')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a pytest assertion" \

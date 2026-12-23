@@ -446,21 +446,39 @@ go_const_names() {
   [ -n "$gofiles" ] || return 0
   # shellcheck disable=SC2086  # one path per word: the repo's own file names
   git -C "$1" diff --no-ext-diff --no-textconv --no-color --no-renames -U1000000 "$2" "$3" -- $gofiles | awk '
-    /^diff / { hunk = 0; kind = ""; next }
-    /^@@/ { hunk = 1; kind = ""; next }
+    function clean(s,   out, i, n, ch, q) {
+      out = ""; n = length(s); i = 1
+      while (i <= n) {
+        ch = substr(s, i, 1)
+        if (inblk) { if (substr(s, i, 2) == "*/") { inblk = 0; i += 2 } else i++; continue }
+        if (substr(s, i, 2) == "/*") { inblk = 1; out = out " "; i += 2; continue }
+        if (substr(s, i, 2) == "//" || ch == "`") break
+        if (ch == "\"" || ch == "\047") {
+          q = ch; i++
+          while (i <= n && substr(s, i, 1) != q) { if (substr(s, i, 1) == "\\") i++; i++ }
+          i++; out = out " "; continue
+        }
+        out = out ch; i++
+      }
+      return out
+    }
+    /^diff / { hunk = 0; kind = ""; inblk = 0; next }
+    /^@@/ { hunk = 1; kind = ""; inblk = 0; next }
     !hunk || /^-/ { next }
-    { t = substr($0, 2); sub(/\r$/, "", t) }
-    kind == "" && t ~ /^[ \t]*(const|var)[ \t]*\([ \t]*(\/\/.*)?$/ { kind = "v"; depth = 0; next }
-    kind == "" && t ~ /struct[ \t]*\{[ \t]*(\/\/.*)?$/ { kind = "s"; depth = 0; next }
+    { t = substr($0, 2); sub(/\r$/, "", t); t = clean(t) }
+    kind == "" && t ~ /^[ \t]*(const|var)[ \t]*\([ \t]*$/ { kind = "v"; depth = 0; next }
+    kind == "" && t ~ /struct[ \t]*\{[ \t]*$/ { kind = "s"; depth = 0; next }
     kind == "" { next }
     depth == 0 && t ~ /^[ \t]*[)}]/ { kind = ""; next }
-    { sub(/\/\/.*/, "", t); sub(/`.*/, "", t); u = t; if (kind == "v") sub(/=.*/, "", t) }
+    { u = t; if (kind == "v") sub(/=.*/, "", t) }
     depth == 0 && /^\+/ {
-      if (kind == "s" && t ~ /^[ \t]*\*?[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?[ \t]*$/) {
-        gsub(/[ \t*]/, "", t); sub(/.*\./, "", t); print t
-      } else {
-        k = split(t, a, ",")
-        for (i = 1; i <= k; i++) { split(a[i], w, /[ \t]+/); n = (w[1] == "") ? w[2] : w[1]; if (n ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print n }
+      if (kind == "s" && t ~ /^[ \t]*\*?[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?(\[[^]]*\])?[ \t]*$/) {
+        sub(/\[.*/, "", t); gsub(/[ \t*]/, "", t); sub(/.*\./, "", t); print t
+      } else if (match(t, /^[ \t]*[A-Za-z_][A-Za-z0-9_]*/)) {
+        # The names before the type: one, or `A, B`; a comma later (a func field'"'"'s parameters) is no name.
+        p = substr(t, 1, RLENGTH); t = substr(t, RLENGTH + 1)
+        while (match(t, /^[ \t]*,[ \t]*[A-Za-z_][A-Za-z0-9_]*/)) { p = p substr(t, 1, RLENGTH); t = substr(t, RLENGTH + 1) }
+        gsub(/[ \t]/, "", p); k = split(p, a, ","); for (i = 1; i <= k; i++) print a[i]
       }
     }
     { o = gsub(/[{(]/, "&", u); c = gsub(/[})]/, "&", u); depth += o - c }'
