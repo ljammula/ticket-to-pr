@@ -951,7 +951,13 @@ printf '{"decision": "deny", "host": "old.example", "t": 1}\n{"decision": "allow
 check "gate_infra: a test failure is the change's" "$(gate_infra 1 "$gt" 3)" ""
 has   "gate_infra: a timeout is not" "$(gate_infra 124 "$gt" 3)" "past its time limit"
 has   "gate_infra: nor a kill for memory" "$(gate_infra 137 "$gt" 3)" "out of memory"
-(docker() { echo 12; }; BOX_MEMORY=3g; has "gate_infra: a memory kill names the box's limit and the VM's cores" "$(gate_infra 137 "$gt" 3)" "had 3g and the VM gives it 12 cores")
+oom_msg="$(docker() { echo 12; }; BOX_MEMORY=3g; gate_infra 137 "$gt" 3)"
+has   "gate_infra: a memory kill names the box's limit and the VM's cores" "$oom_msg" "had 3g and the VM gives it 12 cores"
+for sz in 3g 3072m; do
+  out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=$sz; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
+  has "doctor: 12 cores for a $sz box warns, naming TP_BOX_MEMORY" "$out" "12 cores for a box of $sz"
+  has "doctor: that warning does not fail" "$out" "fails=0"
+done
 check "gate_infra: hosts refused while the gate ran, not before" "$(gate_infra 1 "$gt" 1 | grep -o '`[^`]*`' | paste -sd, -)" '`telemetry.example.com`'
 printf 'go: downloading x\nmake test passes on the base and fails with this change\n' > "$gt/gate.log"
 check "gate_infra: a refused host does not hide a failure the gate judged" "$(gate_infra 2 "$gt" 1)" ""

@@ -120,7 +120,7 @@ compose_hint() {
 # doctor_host <repo or empty> <docker up 1|0>: the bash running this, Docker's runtime and memory
 # against what a box needs (repo_memory, local/lib/box.sh), and the disk the run folders take.
 doctor_host() {
-  local os name mem ver cpus rt want="${BOX_MEMORY:-3g}" m need have n=0 kb=0
+  local os name mem ver cpus gb rt want="${BOX_MEMORY:-3g}" m need have n=0 kb=0
   good "bash $BASH_VERSION ($BASH)"
   if [ -n "$1" ] && m="$(legacy_memory "$1")" && [ -n "$m" ]; then
     want="$m"; warn "box memory $m comes from .ticket-to-pr/memory: move it to .ticket-to-pr/config as TP_BOX_MEMORY=$m"
@@ -149,11 +149,14 @@ doctor_host() {
       esac
     fi
     # Build tools start a job per core: the box's memory that was enough on fewer cores may not be.
-    case "$cpus:$need" in *[!0-9:]*|:*|*:) ;; *)
-      if [ "$need" -gt 1 ] && [ "$cpus" -gt $(( (need - 1) * 2 )) ]; then
-        warn "docker: $cpus cores for a box of $want: a build that starts one job per core may run out of memory; raise TP_BOX_MEMORY (about 1 GB for each 2 cores)"
-      fi ;;
-    esac
+    if gb="$(mem_bytes "$want")"; then
+      gb=$(( (gb + 1073741823) / 1073741824 ))
+      case "$cpus" in ''|*[!0-9]*) ;; *)
+        if [ "$gb" -gt 0 ] && [ "$cpus" -gt $(( gb * 2 )) ]; then
+          warn "docker: $cpus cores for a box of $want: a build that starts one job per core may run out of memory; raise TP_BOX_MEMORY (about 1 GB for each 2 cores)"
+        fi ;;
+      esac
+    fi
   fi
   # A run never removes its own folder, and each holds a full clone of the repo.
   if [ -d "$TP_HOME/runs" ]; then
