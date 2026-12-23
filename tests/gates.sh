@@ -894,6 +894,17 @@ done
 for n in req ctx Hidden; do
   check "red_judge: Go, $n is no field the change adds" "$(judgeg "./m_test.go:3:9: undefined: $n\n")" "$unk"
 done
+# Raw strings: one that closes a block's bracket, one holding /*, one over lines with brackets; and a long line.
+h="$TMP/judge-raw"; git init -q "$h"
+printf 'package m\n\nconst (\n\tZero = iota\n)\n' > "$h/m.go"
+git -C "$h" add -A; git -C "$h" commit -qm base; hb="$(git -C "$h" rev-parse HEAD)"
+{ printf 'package m\n\nvar (\n\tre = regexp.MustCompile(`a)`)\n)\n\nconst (\n\tZero = iota\n\tAfterVar\n)\n\nvar (\n\tdoc = `x /* y\n\tz`\n)\n\nconst (\n\tAfterDoc = iota\n)\n\nconst (\n\tBefore = iota\n\ttxt = `{\n\t(\n\t`\n\tAfterTxt\n)\n\nconst Long = "'; head -c 20000 /dev/zero | tr '\0' x; printf '"\n'; } > "$h/m.go"
+printf 'package m\nfunc TestX(t *testing.T){}\n' > "$h/m_test.go"
+git -C "$h" add -A; ht="$(git -C "$h" write-tree)"
+judgeh() { printf '%b' "$1" > "$TMP/log"; rm -f "$TMP/junit"; red_judge "$TMP/log" "$TMP/junit" "$h" "$hb" "$ht"; }
+for n in AfterVar AfterDoc AfterTxt; do
+  check "red_judge: Go, $n added after a raw string" "$(judgeh "./m_test.go:3:9: undefined: $n\n")" "red (new API)"
+done
 check "red_judge: a nested module run from the root" \
   "$(judge 'main module (ex.com/root) does not contain package ex.com/root/sub/pkg\nFAIL\n')" "unknown (no test failed: a build or environment error)"
 check "red_judge: a pytest assertion" \

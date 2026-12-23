@@ -447,12 +447,17 @@ go_const_names() {
   # shellcheck disable=SC2086  # one path per word: the repo's own file names
   git -C "$1" diff --no-ext-diff --no-textconv --no-color --no-renames -U1000000 "$2" "$3" -- $gofiles | awk '
     function clean(s,   out, i, n, ch, q) {
-      out = ""; n = length(s); i = 1
+      n = length(s)
+      if (n > 10000) return ""   # generated: no definition worth the time
+      if (!inblk && !inraw && s !~ /["\047`]|\/\/|\/\*/) return s
+      out = ""; i = 1
       while (i <= n) {
         ch = substr(s, i, 1)
+        if (inraw) { if (ch == "`") inraw = 0; i++; continue }
         if (inblk) { if (substr(s, i, 2) == "*/") { inblk = 0; i += 2 } else i++; continue }
         if (substr(s, i, 2) == "/*") { inblk = 1; out = out " "; i += 2; continue }
-        if (substr(s, i, 2) == "//" || ch == "`") break
+        if (ch == "`") { inraw = 1; out = out " "; i++; continue }
+        if (substr(s, i, 2) == "//") break
         if (ch == "\"" || ch == "\047") {
           q = ch; i++
           while (i <= n && substr(s, i, 1) != q) { if (substr(s, i, 1) == "\\") i++; i++ }
@@ -462,8 +467,8 @@ go_const_names() {
       }
       return out
     }
-    /^diff / { hunk = 0; kind = ""; inblk = 0; next }
-    /^@@/ { hunk = 1; kind = ""; inblk = 0; next }
+    /^diff / { hunk = 0; kind = ""; inblk = 0; inraw = 0; next }
+    /^@@/ { hunk = 1; kind = ""; inblk = 0; inraw = 0; next }
     !hunk || /^-/ { next }
     { t = substr($0, 2); sub(/\r$/, "", t); t = clean(t) }
     kind == "" && t ~ /^[ \t]*(const|var)[ \t]*\([ \t]*$/ { kind = "v"; depth = 0; next }
