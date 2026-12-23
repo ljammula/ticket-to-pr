@@ -98,12 +98,12 @@ revise_moved() {
 }
 
 # revise_side <work> <base> <side> <file>: what a side did to <file> since <base>, as the end of a sentence:
-# kept it, never had it, deleted it, renamed it to X, added a file (link, folder), changed it.
+# kept it, does not have it under this name, deleted it, renamed it to X, added a file (link, folder), changed it.
 revise_side() {
   local b s to
   b="$(git -C "$1" rev-parse -q --verify "$2:$4" 2>/dev/null)" || b=""
   s="$(git -C "$1" rev-parse -q --verify "$3:$4" 2>/dev/null)" || s=""
-  if [ -z "$b" ] && [ -z "$s" ]; then echo "never had it"   # a new name of the other side's rename
+  if [ -z "$b" ] && [ -z "$s" ]; then echo "does not have it under this name"   # a new name of the other side's rename, or a folder's
   elif [ "$b" = "$s" ]; then echo "kept it"
   elif [ -z "$s" ]; then
     to="$(revise_moved "$1" "$2" "$3" "$4")"
@@ -118,12 +118,19 @@ revise_names() {
   for r in "${@:2}"; do git -C "$1" ls-tree -r -z --name-only "$r" | tr '\0' '\n'; done | LC_ALL=C sort -u
 }
 
-# revise_made_up <work> <tree> <head> <tip>: the files of the merged <tree> that neither side has: git's own
-# (f~refs_tp_pr, or f~<the tip's full id>, each with an optional _<number>). Any other name is a side's, a renamed
-# folder's new files included, so it stays.
+# revise_made_up <work> <tree> <head> <tip>: the files of the merged <tree> that neither side has, named as git names its
+# own (f~refs_tp_pr, or f~<the tip's full id>, each with an optional _<number>) for a clash at f: f is in <tree> too, or
+# git made two of them (a link against a submodule). Any other name is a side's, a renamed folder's new files included,
+# so it stays; so does a file really named like that when it is alone (git lists a folder's moved files as conflicts
+# too, so its list cannot tell).
 revise_made_up() {
-  local id; id="$(git -C "$1" rev-parse "$4^{commit}")"
-  LC_ALL=C comm -23 <(revise_names "$1" "$2") <(revise_names "$1" "$3" "$4") | grep -E -- "~(refs_tp_pr|$id)(_[0-9]+)?\$" || true
+  local id f st all; id="$(git -C "$1" rev-parse "$4^{commit}")"
+  all="$(LC_ALL=C comm -23 <(revise_names "$1" "$2") <(revise_names "$1" "$3" "$4") | grep -E -- "~(refs_tp_pr|$id)(_[0-9]+)?\$" || true)"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    st="$(printf '%s' "$f" | sed -E "s/~(refs_tp_pr|$id)(_[0-9]+)?\$//")"
+    if git -C "$1" rev-parse -q --verify "$2:$st" >/dev/null 2>&1 || [ "$(printf '%s\n' "$all" | sed -E "s/~(refs_tp_pr|$id)(_[0-9]+)?\$//" | grep -cxF -- "$st")" -gt 1 ]; then printf '%s\n' "$f"; fi
+  done <<<"$all"
 }
 
 # revise_drop <work> <names>: those files (one a line) out of the work tree and the index.
@@ -159,15 +166,21 @@ revise_unmarked() {
 # revise_bring_in: the default's tip is not in the PR: merge it in (revise_merge), the merged tree into the work
 # folder, and the tip the base. Sets base, merge_tip and $run/conflicts (work_ticket's).
 revise_bring_in() {
-  local out rc=0 tip
+  local out rc=0 tip f
   tip="$(git -C "$work" rev-parse "refs/remotes/origin/$default")" || return 1
   out="$(revise_merge "$work" refs/tp/pr "$tip")" || rc=$?
   [ "$rc" -le 1 ] || return 1
   git -C "$work" read-tree -u --reset "$(printf '%s\n' "$out" | head -1)" || return 1
   # A file git made up for a clash is dropped, and its conflict named by the file it came from.
+  printf '%s\n' "$out" | tail -n +2 > "$run/conflicts.raw"
   revise_made_up "$work" "$(printf '%s\n' "$out" | head -1)" refs/tp/pr "$tip" > "$run/made-up"
+  # A link against a submodule: dropping the made-up one would drop the submodule, or the link: a person decides.
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ "$(revise_kind "$work" "$(printf '%s\n' "$out" | head -1)" "$f")" = submodule ] || continue
+    say "a submodule clashes with a file, link or folder ($(code_span "${f%\~*}")): a person has to finish this PR"; return 3
+  done < "$run/made-up"
   revise_drop "$work" "$run/made-up"
-  printf '%s\n' "$out" | tail -n +2 > "$run/conflicts.raw"; revise_conflicts "$run/conflicts.raw" "$run/made-up" > "$run/conflicts"
+  revise_conflicts "$run/conflicts.raw" "$run/made-up" > "$run/conflicts"
   revise_unmarked "$work" refs/tp/pr "$tip" "$(printf '%s\n' "$out" | head -1)" "$run/conflicts" > "$run/unmarked"
   # The files that hold markers: the rest of the conflicts.
   sed 's/: the PR .*, the default branch .*$//' "$run/unmarked" > "$run/unmarked.names"; grep -vxF -f "$run/unmarked.names" "$run/conflicts" > "$run/marked" || true
@@ -178,7 +191,7 @@ revise_bring_in() {
 # ticket_revise: ticket_plan's place in work_ticket: the ticket's PR checked out, its new comments in
 # .ticket-plan-feedback.md for the build, and ppr, purl and pbranch set, so ticket_publish updates that PR.
 ticket_revise() {
-  local prs n
+  local prs n rc
   prs="$(code_prs "$work" "$slug")" || { end_run; ticket_end not-done "$tid: could not list the repo's open PRs"; return 1; }
   n="$(printf '%s\n' "$prs" | grep -c . || true)"
   if [ "$n" != 1 ]; then
@@ -198,7 +211,10 @@ ticket_revise() {
   git -C "$work" checkout -q --detach refs/tp/pr || { end_run; ticket_end not-done "$tid: could not check out $pbranch"; return 1; }
   : > "$run/conflicts"; : > "$run/unmarked"
   if [ "$base" != "$(git -C "$work" rev-parse "refs/remotes/origin/$default")" ]; then
-    revise_bring_in || { end_run; ticket_end not-done "$tid: could not bring $default into $pbranch"; return 1; }
+    revise_bring_in || { rc=$?; end_run
+      if [ "$rc" = 3 ]; then ticket_end not-done "$tid: a submodule on one side of $default and $purl clashes with a file, link or folder on the other: a person has to finish this PR"
+      else ticket_end not-done "$tid: could not bring $default into $pbranch"; fi
+      return 1; }
   fi
   # A ticket committed after the PR was opened is not in its base: the agent gets yours, as one never committed.
   if [ -n "$in_repo" ] && ! git -C "$work" cat-file -e "$base:$in_repo" 2>/dev/null; then

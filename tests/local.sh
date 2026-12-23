@@ -2906,27 +2906,54 @@ check "  the agent making it does not get it pushed" "$(git -C "$vo" ls-tree -r 
 has   "  and the run is done" "$out" "min: https://github.com/o/r/pull/7"
 
 # A folder renamed on one side and a file added to it on the other: git puts the file in the new folder. It is a side's, not made up.
-rv_dirrename() { # <who renames: pr|main>
+rv_dirrename() { # <who renames: pr|main> [<name of the file the PR adds>]
   rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
   mkdir "$vr/a" "$vm/a"; echo 1 > "$vr/a/old.txt"; cp "$vr/a/old.txt" "$vm/a/old.txt"
   git -C "$vr" checkout -q main; mkdir -p "$vr/a"; echo 1 > "$vr/a/old.txt"; git -C "$vr" add -A; git -C "$vr" commit -qm 'a/'; git -C "$vr" push -q origin main
   git -C "$vm" fetch -q origin; git -C "$vm" reset -q --hard origin/main; git -C "$vr" checkout -q "$vb"; git -C "$vr" merge -q main -m m 2>/dev/null
   if [ "$1" = pr ]; then git -C "$vr" mv a b; git -C "$vr" commit -qm 'pr: a to b'; echo new > "$vm/a/new.txt"; git -C "$vm" add -A; git -C "$vm" commit -qm 'main: a/new'
-  else echo pr > "$vr/a/pr.txt"; echo 'def test_pr(): pass' > "$vr/a/test_pr.py"; git -C "$vr" add -A; git -C "$vr" commit -qm 'pr: files in a'; git -C "$vm" mv a b; git -C "$vm" commit -qm 'main: a to b'; fi
+  else echo pr > "$vr/a/${2:-pr.txt}"; echo 'def test_pr(): pass' > "$vr/a/test_pr.py"; git -C "$vr" add -A; git -C "$vr" commit -qm 'pr: files in a'; git -C "$vm" mv a b; git -C "$vm" commit -qm 'main: a to b'; fi
   git -C "$vr" push -q origin "$vb"; git -C "$vm" push -q origin main
 }
 rv_dirrename pr
 RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
 check "revise, the PR renamed a folder, main added a file to it: the file is kept at the new name" "$(git -C "$vo" show "$(vhead):b/new.txt" 2>&1)" "new"
+has   "  the reply says neither side has the file under that name, not that it never had it" "$(cat "$TMP/revise-reply")" "- \` b/new.txt \`: the PR does not have it under this name, the default branch does not have it under this name"
 rv_dirrename main
 RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
 check "  main renamed it, the PR added files: they are kept" "$(git -C "$vo" ls-tree -r --name-only "$(vhead)" | grep -c '^b/\(pr.txt\|test_pr.py\)$')" "2"
+
+# A file really named x~refs_tp_pr in the folder main renames is the PR's, not git's: git moves it, no conflict names it.
+rv_dirrename main 'x~refs_tp_pr'
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+check "revise, a file really named x~refs_tp_pr in a renamed folder is kept" "$(git -C "$vo" show "$(vhead):b/x~refs_tp_pr" 2>&1)" "pr"
+# A link against a submodule: the submodule is not dropped, the run ends NOT DONE and a person finishes the PR.
+rv_sub() {
+  rv_fixture 0; git -C "$vr" checkout -q "$vb"; ln -s x.py "$vr/sm"; git -C "$vr" add -A; git -C "$vr" commit -qm 'pr: link'; git -C "$vr" push -q origin "$vb"
+  git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+  git -C "$vm" update-index --add --cacheinfo "160000,$(git -C "$vm" rev-parse HEAD),sm"; git -C "$vm" commit -qm 'main: submodule'; git -C "$vm" push -q origin main
+}
+rv_sub; v0="$(vhead)"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+has   "revise, a link against a submodule: NOT DONE, a person has to finish the PR" "$out" "a person has to finish this PR"
+has   "  not done" "$out" "NOT DONE"
+check "  and nothing is pushed" "$(vhead)" "$v0"
+has   "  the text names a submodule against a file, link or folder, not only a link" "$out" "a submodule on one side of"
+
+# The same with a file, and a submodule whose commit is not in the clone: git made up a file, it is not pushed.
+rv_fixture 0; git -C "$vr" checkout -q "$vb"; echo f > "$vr/sm"; git -C "$vr" add -A; git -C "$vr" commit -qm 'pr: file'; git -C "$vr" push -q origin "$vb"
+git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+git -C "$vm" update-index --add --cacheinfo "160000,1234567890123456789012345678901234567890,sm"; git -C "$vm" commit -qm 'main: submodule'; git -C "$vm" push -q origin main
+v0="$(vhead)"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+check "revise, a file against a submodule whose commit is not in the clone: no made-up file is pushed" "$(git -C "$vo" ls-tree -r --name-only "$(vhead)" | grep -c 'refs_tp_pr' || true)" "0"
+has   "  and the run is done, the clash named" "$out" "conflicts in sm"
 
 # A non-ASCII name both sides renamed reads as a rename, not a deletion; the side that never had the new name never had it.
 rv_fixture 0; git -C "$vr" checkout -q "$vb"; echo u > "$vr/é.cfg"; git -C "$vr" add -A; git -C "$vr" commit -qm u; git -C "$vr" push -q origin "$vb"
 git -C "$vr" checkout -q "$vb"; git -C "$vr" mv é.cfg é1.cfg; git -C "$vr" commit -qm r
 check "revise_moved: a non-ASCII name" "$(revise_moved "$vr" "$vb~1" "$vb" é.cfg)" "é1.cfg"
-check "revise_side: a name the side never had" "$(revise_side "$vr" "$vb~1" "$vb" none.cfg)" "never had it"
+check "revise_side: a name the side never had" "$(revise_side "$vr" "$vb~1" "$vb" none.cfg)" "does not have it under this name"
 
 # revise_drop goes through box_rm: a link the box planted in a folder on the way is not followed.
 mkdir -p "$TMP/rd/w" "$TMP/rd/out"; echo keep > "$TMP/rd/out/f"; ln -s "$TMP/rd/out" "$TMP/rd/w/d"; echo gone > "$TMP/rd/w/g"; printf 'd/f\ng\n' > "$TMP/rd/list"
