@@ -89,58 +89,148 @@ py_install() {
     "${gs:+uv pip install -q$gs || true; }"
 }
 
+# py_test_cmd <dir> <files>: install, then pytest on the files (names as one string).
+py_test_cmd() {
+  printf '%s. .venv/bin/activate; python -c "import pytest" 2>/dev/null || uv pip install -q pytest; python -m pytest -q -p no:cacheprovider %s' "$(py_install "$1")" "$2"
+}
+
+# py_repo <dir>: whether the root has a Python marker (what test_cmd has always taken as pytest's).
+py_repo() { [ -f "$1/pyproject.toml" ] || [ -f "$1/setup.py" ] || ls "$1"/requirements*.txt >/dev/null 2>&1; }
+
 # test_cmd <dir> <files...>: the command that runs these test files in <dir>, as a shell string.
 test_cmd() {
   local dir="$1"; shift
   if [ -f "$dir/.ticket-to-pr/test-cmd" ]; then printf '%s %s' "$(head -1 "$dir/.ticket-to-pr/test-cmd")" "$*"; return; fi
   go_test_cmd "$dir" 0 "$@" && return
-  if [ -f "$dir/pyproject.toml" ] || [ -f "$dir/setup.py" ] || ls "$dir"/requirements*.txt >/dev/null 2>&1; then
-    printf '%s. .venv/bin/activate; python -c "import pytest" 2>/dev/null || uv pip install -q pytest; python -m pytest -q -p no:cacheprovider %s' "$(py_install "$dir")" "$*"; return
-  fi
+  if py_repo "$dir"; then py_test_cmd "$dir" "$*"; return; fi
   if [ -f "$dir/package.json" ]; then node_test_cmd "$dir" "$*"; return; fi
   return 1
 }
 
-# red_cmd <dir> <files...>: the command that runs the change's test files on the base tree. Go files
-# and the others each get their own (pytest given a Go file runs nothing at all); both run, and the
-# whole fails if either did.
-red_cmd() {
-  local dir="$1" f go=() rest=() g o; shift
-  for f in "$@"; do case "$f" in *.go) go+=("$f") ;; *) rest+=("$f") ;; esac; done
-  if [ -f "$dir/.ticket-to-pr/test-cmd" ] || [ "${#go[@]}" = 0 ]; then test_cmd "$dir" "$@"; return; fi
-  if [ "${#rest[@]}" = 0 ]; then go_test_cmd "$dir" 1 "$@" || test_cmd "$dir" "$@"; return; fi
-  g="$(go_test_cmd "$dir" 1 "${go[@]}")" && o="$(test_cmd "$dir" "${rest[@]}")" || return 1
-  # shellcheck disable=SC2016  # $s is the box's
-  printf 's=0; ( %s) || s=1; ( %s) || s=1; (exit $s)' "$g" "$o"
+# up_dir <dir> <file> <marker>: the folder of <file> or the nearest one above it (. for the root)
+# that holds <marker>; fails when none does.
+up_dir() {
+  local m; m="$(dirname "$2")"
+  while [ ! -f "$1/$m/$3" ]; do [ "$m" != . ] || return 1; m="$(dirname "$m")"; done
+  printf '%s' "$m"
 }
 
-# node_test_cmd <dir> <files>: install with the repo's package manager (its lockfile says which;
-# pnpm and yarn through the image's corepack), then its test script on the files.
+# js_pkg <dir> <file>: the folder a JS test file runs from: the nearest package.json above it that has
+# a test script (a nested one with none, only {"type":"commonjs"}, or npm init's placeholder
+# "echo ... && exit 1" is skipped); when none has, the root's package.json unless the repo is a Python
+# one; fails when there is none.
+js_pkg() {
+  local m; m="$(dirname "$2")"
+  while :; do
+    if [ -f "$1/$m/package.json" ] && jq -e '(.scripts.test | type) == "string" and (.scripts.test | test("^echo .*exit 1$") | not)' "$1/$m/package.json" >/dev/null 2>&1; then printf '%s' "$m"; return; fi
+    [ "$m" != . ] || break
+    m="$(dirname "$m")"
+  done
+  [ -f "$1/package.json" ] && ! py_repo "$1" && printf '.'
+}
+
+# test_group <dir> <file>: go | py | js | none: the runner a changed test file gets. Go needs a go.mod
+# above it, Python a marker at the root, JS a package.json above it (js_pkg); anything else has no runner.
+test_group() {
+  case "$2" in
+    *.go) up_dir "$1" "$2" go.mod >/dev/null && echo go || echo none ;;
+    *.py) py_repo "$1" && echo py || echo none ;;
+    *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts) js_pkg "$1" "$2" >/dev/null && echo js || echo none ;;
+    *) echo none ;;
+  esac
+}
+
+# red_cmd <dir> <files...>: the command that runs the change's test files on the base tree. Go, Python
+# and JS files each get their own command (pytest given a Go or JS file runs nothing at all); all
+# run, and the whole fails if any did. With more than one group, or a file no runner takes, each
+# group's output follows a "::tp-red:: group <name>" line (on a line of its own: a newline first), for
+# red_idle to read. A test could print such a line too, to move its lines to another group; the files
+# no runner takes are never read from the log: red_norun names them on the host.
+red_cmd() {
+  local dir="$1" f n=0 alone out="" cmd; shift
+  local go=() py=() js=() none=()
+  if [ -f "$dir/.ticket-to-pr/test-cmd" ]; then test_cmd "$dir" "$@"; return; fi
+  for f in "$@"; do
+    case "$(test_group "$dir" "$f")" in go) go+=("$f") ;; py) py+=("$f") ;; js) js+=("$f") ;; *) none+=("$f") ;; esac
+  done
+  n=$(( (${#go[@]} > 0) + (${#py[@]} > 0) + (${#js[@]} > 0) ))
+  if [ "$n" = 0 ]; then test_cmd "$dir" "$@"; return; fi
+  alone=$(( n == 1 && ${#none[@]} == 0 ))
+  if [ "${#go[@]}" != 0 ]; then cmd="$(go_test_cmd "$dir" 1 "${go[@]}")" || return 1; out="$out echo; echo '::tp-red:: group go'; ( $cmd) || s=1;"; fi
+  if [ "${#py[@]}" != 0 ]; then cmd="$(py_test_cmd "$dir" "${py[*]}")" || return 1; out="$out echo; echo '::tp-red:: group py'; ( $cmd) || s=1;"; fi
+  if [ "${#js[@]}" != 0 ]; then cmd="$(js_test_cmds "$dir" "${js[@]}")" || return 1; out="$out echo; echo '::tp-red:: group js'; ( $cmd) || s=1;"; fi
+  if [ "$alone" = 1 ]; then printf '%s' "$cmd"; return; fi
+  # shellcheck disable=SC2016  # $s is the box's
+  printf 's=0;%s (exit $s)' "$out"
+}
+
+# red_norun <dir> <files...>: the test files no runner takes, one line, when others have one (red_cmd
+# splits the files); nothing otherwise. Worked out here, not read from the box's log.
+red_norun() {
+  local dir="$1" f ran=0 left=""; shift
+  [ ! -f "$dir/.ticket-to-pr/test-cmd" ] || return 0
+  for f in "$@"; do
+    if [ "$(test_group "$dir" "$f")" = none ]; then left="$left${left:+ }$f"; else ran=1; fi
+  done
+  [ "$ran" = 0 ] || printf '%s' "$left"
+}
+
+# js_test_cmds <dir> <files...>: node_test_cmd for each package.json folder that holds some of the
+# files, run from there with paths relative to it. Several: each runs, and the whole fails if any did.
+js_test_cmds() {
+  local dir="$1" f p rel pkgs="" cmd all="" n=0 files; shift
+  for f in "$@"; do pkgs="$pkgs$(js_pkg "$dir" "$f")	$f
+"; done
+  while IFS= read -r p; do
+    files=""
+    while IFS= read -r f; do
+      if [ "$p" = . ]; then rel="$f"; else rel="${f#"$p"/}"; fi
+      files="$files${files:+ }$rel"
+    done < <(printf '%s' "$pkgs" | awk -F'\t' -v p="$p" '$1 == p { print $2 }')
+    cmd="$(node_test_cmd "$dir" "$files" "$p")"; all="$all( $cmd) || s=1; "; n=$((n + 1))
+  done < <(printf '%s' "$pkgs" | cut -f1 | sort -u)
+  # shellcheck disable=SC2016  # $s is the box's
+  if [ "$n" = 1 ]; then printf '%s' "$cmd"; else printf 's=0; %s(exit $s)' "$all"; fi
+}
+
+# node_test_cmd <dir> <files> [package folder]: install with the repo's package manager (its
+# lockfile says which: the package folder's or the nearest one above it, where a workspace keeps
+# its only one; pnpm and yarn through the image's corepack), then its test script on the files,
+# run from the package folder. The folder is . when not given.
 node_test_cmd() {
-  local pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '
-  if [ -f "$1/pnpm-lock.yaml" ]; then
-    printf '%spnpm install --frozen-lockfile --ignore-scripts && pnpm test %s' "$pre" "$2"
-  elif [ -f "$1/yarn.lock" ]; then
+  local pre='' pkg="${3:-.}" lk inst tst
+  lk="$pkg"
+  while [ ! -f "$1/$lk/pnpm-lock.yaml" ] && [ ! -f "$1/$lk/yarn.lock" ] && [ ! -f "$1/$lk/package-lock.json" ] && [ ! -f "$1/$lk/npm-shrinkwrap.json" ]; do
+    [ "$lk" != . ] || { lk="$pkg"; break; }
+    lk="$(dirname "$lk")"
+  done
+  if [ -f "$1/$lk/pnpm-lock.yaml" ]; then
+    pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '; inst='pnpm install --frozen-lockfile --ignore-scripts'; tst="pnpm test $2"
+  elif [ -f "$1/$lk/yarn.lock" ]; then
     # Yarn 1 and Yarn 2+ spell a frozen install and no scripts differently.
-    printf '%sif yarn --version | grep -q "^1\\."; then yarn install --frozen-lockfile --ignore-scripts; else YARN_ENABLE_SCRIPTS=false yarn install --immutable; fi && yarn test %s' "$pre" "$2"
-  elif [ -f "$1/package-lock.json" ] || [ -f "$1/npm-shrinkwrap.json" ]; then
-    printf 'npm ci --ignore-scripts -s && npm test -s -- %s' "$2"
+    pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '; inst='if yarn --version | grep -q "^1\."; then yarn install --frozen-lockfile --ignore-scripts; else YARN_ENABLE_SCRIPTS=false yarn install --immutable; fi'; tst="yarn test $2"
+  elif [ -f "$1/$lk/package-lock.json" ] || [ -f "$1/$lk/npm-shrinkwrap.json" ]; then
+    inst='npm ci --ignore-scripts -s'; tst="npm test -s -- $2"
   else
-    printf 'npm install --ignore-scripts --no-audit --no-fund -s && npm test -s -- %s' "$2"
+    inst='npm install --ignore-scripts --no-audit --no-fund -s'; tst="npm test -s -- $2"
   fi
+  [ "$lk" = . ] || inst="(cd $(printf '%q' "$lk") && $inst)"
+  [ "$pkg" = . ] || tst="(cd $(printf '%q' "$pkg") && $tst)"
+  printf '%s%s && %s' "$pre" "$inst" "$tst"
 }
 
 # red_on_base <work> <base> <tree> <run> <net> [docker args...]: prints one line:
-#   red            a changed test runs and fails on the base commit (what we want)
+#   red            a changed test runs and fails on the base commit (what we want); "(no runner for: files)"
+#                  names test files no runner took, which did not run
 #   red (new API)  the tests fail to build or import on base only for names the change adds, or Go
 #                  functions and methods whose signature it changes
-#   green          they pass on the base commit: they do not test the change
+#   green          they pass on the base commit, each group (Go, Python, JS) running a test: they do not test the change
 #   none           the change touches no test file
 #   unknown (why)  no test command, no test ran (red_ran_nothing), or the run failed some other way (a
 #                  build or environment error, no test result): not judged; red_note says so on the PR
 red_on_base() {
   local work="$1" base="$2" tree="$3" run="$4" net="$5"; shift 5
-  local files dir="$run/redbase" cmd status=0 TP_AVA
+  local files dir="$run/redbase" cmd norun status=0 TP_AVA
   # shellcheck disable=SC2034  # read by test_kind (guard.sh) in red_tree
   TP_AVA="$(ava_repo "$work" "$base")"
   files="$(changed_tests "$work" "$base" "$tree")"
@@ -149,6 +239,8 @@ red_on_base() {
   red_tree "$work" "$base" "$tree" "$dir" "$files"
   # shellcheck disable=SC2086  # one test path per word: the repo's own file names
   cmd="$(red_cmd "$dir" $files)" || { rm -rf "$dir"; echo "unknown (no test command)"; return; }
+  # shellcheck disable=SC2086  # one test path per word
+  norun="$(red_norun "$dir" $files)"
   git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local -c commit.gpgsign=false commit -qm base
   mkdir -p "$run/redbase-home"
   # pytest, however the command starts it, writes a JUnit report: where a failure reads as a test's.
@@ -160,16 +252,66 @@ red_on_base() {
   if [ -L "$dir/.tp-red" ] || [ -L "$dir/.tp-red/junit.xml" ]; then say "warning: red on base: the test run left a link as its JUnit report: not read"
   elif [ -f "$dir/.tp-red/junit.xml" ]; then cp "$dir/.tp-red/junit.xml" "$run/redbase-junit.xml"; fi
   rm -rf "$dir"
-  if [ "$status" != 0 ]; then red_judge "$run/redbase.log" "$run/redbase-junit.xml" "$work" "$base" "$tree"
-  elif red_ran_nothing "$run/redbase.log" "$run/redbase-junit.xml"; then echo "unknown (none of the changed tests ran there: each was skipped, or left out by a build tag)"
+  red_result "$status" "$run/redbase.log" "$run/redbase-junit.xml" "$work" "$base" "$tree" "$norun"
+}
+
+# red_result <exit status> <log> <junit> <work> <base> <tree> [<files no runner took>]: the result
+# line for a finished run. The files no runner took (red_norun, from the host) are named: after red, or
+# in place of green, or after another reason for unknown.
+red_result() {
+  local status="$1" log="$2" junit="$3" norun="${7:-}" v idle
+  if [ "$status" != 0 ]; then
+    v="$(red_judge "$log" "$junit" "$4" "$5" "$6")"
+    if [ -n "$norun" ]; then
+      case "$v" in
+        red) v="red (no runner for: $norun)" ;;
+        "red (new API)") v="red (new API, no runner for: $norun)" ;;
+        unknown*) v="${v%)}; no runner for: $norun)" ;;
+      esac
+    fi
+    printf '%s\n' "$v"; return
+  fi
+  idle="$(red_idle "$log" "$junit")"
+  if [ -n "$idle" ]; then echo "unknown ($idle${norun:+; no runner for: $norun})"
+  elif [ -n "$norun" ]; then echo "unknown (no runner for: $norun; the others pass on base)"
   else echo green; fi
+}
+
+# red_idle <log> <junit>: for a run that passed, why it says no test ran, or nothing. With
+# "::tp-red:: group" lines each group's part of the log is read alone, and a group that ran nothing
+# is named (the JUnit report is Python's); without them the whole log is.
+red_idle() {
+  local g seg name out="" why="each was skipped, or left out by a build tag"
+  if ! grep -q '^::tp-red:: group ' "$1"; then
+    ! red_ran_nothing "$1" "$2" || echo "none of the changed tests ran there: $why"
+    return 0
+  fi
+  for g in go py js; do
+    grep -qx "::tp-red:: group $g" "$1" || continue
+    seg="$1.$g"; awk -v g="$g" '/^::tp-red:: /{ on = ($0 == "::tp-red:: group " g); next } on' "$1" > "$seg"
+    if red_ran_nothing "$seg" "$([ "$g" = py ] && echo "$2")"; then
+      case "$g" in go) name=Go ;; py) name=Python ;; *) name=JS ;; esac
+      out="$out${out:+; }the $name tests ran nothing there: $why"
+    fi
+    rm -f "$seg"
+  done
+  printf '%s' "$out"
 }
 
 # red_ran_nothing <log> <junit>: whether a run that passed says itself that no test ran: a JUnit
 # report whose every test was skipped, go test -json with no test's pass, or both. A runner that
-# reports neither is taken at its exit status.
+# reports neither is taken at its exit status. JS: node:test's and TAP's "pass 0", and the summary line
+# of jest ("Tests:") or vitest ("Tests") with no "passed" in it. Another JS runner's summary is not known.
 red_ran_nothing() {
-  local said=1
+  local said=1 plain
+  plain="$(no_ansi < "$1" 2>/dev/null || cat "$1")"
+  if grep -qE '^(ℹ|#) pass [0-9]+$' <<<"$plain"; then
+    ! grep -qE '^(ℹ|#) pass [1-9]' <<<"$plain" || return 1
+    said=0
+  elif grep -qE '^[[:space:]]*Tests:?[[:space:]]+[0-9]' <<<"$plain"; then
+    ! grep -E '^[[:space:]]*Tests:?[[:space:]]+[0-9]' <<<"$plain" | grep -q passed || return 1
+    said=0
+  fi
   if [ -f "$2" ]; then
     [ "$(grep -o '<testcase' "$2" | wc -l)" -le "$(grep -o '<skipped' "$2" | wc -l)" ] || return 1
     said=0

@@ -580,7 +580,7 @@ passes without the change does not test it. The result is one of:
 
 - `red`: a changed test ran and failed (a Go test-level failure, a pytest failure in the JUnit report);
 - `red (new API)`: it fails to build or import only because of a name that the change's code adds, or a Go function or method whose signature it changes (in JS also "is not a function", a missing export, or a relative module the change adds);
-- `green`: it passes without the change. `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
+- `green`: it passes without the change (in every group). `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
   top; `block` fails the ticket instead; `off` skips the step, and the PR says so at the top;
 - `unknown (why)`: a build, import or environment error that is not the change's new name, no runner, or none of
   the changed tests ran (Go and pytest: each was skipped, or left out by a build tag). Never a block: the PR says it
@@ -589,10 +589,15 @@ passes without the change does not test it. The result is one of:
 Chore, docs and refactor tickets are not judged. `red (new API)` shows the test needs the new code, not that it
 asserts anything. The base tree gets the change's test files, any data files it adds (fixtures, snapshots) and its added or
 changed `conftest.py` and test-folder helpers, so a test that only reads its own new fixture comes out `green`, not `red`; code and build files stay at base.
-Go runs from the nearest `go.mod`, with only the tests the changed files define; Python runs `pytest` on the
-files; Node runs the repo's package manager (from its lockfile; `npm install` with none) and `npm test`; or
-`.ticket-to-pr/test-cmd` (the test files are appended as arguments). A change with Go tests and others runs both, and
-one that fails is enough for `red`.
+The changed test files are split by language and each group gets its own command: Go runs from the nearest `go.mod`, with
+only the tests the changed files define; Python runs `pytest` on the files; JS and TS run from the nearest
+`package.json` that has a `test` script (a frontend in `web/` installs and tests from there, with paths its test script takes; a nested one with no script or only npm init's `echo ... && exit 1` is skipped, and the root's is the fallback unless the repo is a Python one), with the repo's
+package manager: its lockfile, the package's or the nearest one above it, says which (`npm install` with none), then
+the repo's test script. All groups run, and one that fails is enough for `red`. `green` needs every group to have run a
+test and passed; when one ran nothing, the result is `unknown` and says which. For JS this reads the summaries of node:test, TAP, jest and vitest (no test passed); a runner whose summary is not known cannot be told from a pass, so a JS group of skipped tests there stays `green`. A script with `--passWithNoTests` that matches no file also reads as `green`, because it exits 0. A test file no runner takes (a `.java`
+file, JS with no `package.json` above it) is named: `red (no runner for: A.java)`, or `unknown (no runner for: A.java;
+the others pass on base)` where the rest pass; when only such files changed, the result is as for a repo with no
+runner. The files named are worked out on the Mac, never read from the test's output. A repo's own `.ticket-to-pr/test-cmd` gets every file as arguments, and none is split.
 
 ### Cross-model review
 

@@ -142,7 +142,7 @@ repro_verify() {
   checkout_tree "$work" "$base" "$tree" "$dir" || { REPRO_CHECK="not run (no checkout)"; rm_tree "$dir"; return 0; }
   repro_key_into "$dir"
   # shellcheck disable=SC2046  # one test path per word: the session's own new files, plain names (guard_paths)
-  cmd="$(test_cmd "$dir" $(cut -f2 "$run/repro-files"))" || { REPRO_CHECK="not run (no test command)"; rm_tree "$dir"; return 0; }
+  cmd="$(red_cmd "$dir" $(cut -f2 "$run/repro-files"))" || { REPRO_CHECK="not run (no test command)"; rm_tree "$dir"; return 0; }
   rc="$(gate_cache "$stamp-rk$attempt")"; rm_tree "$run/repro-home"; mkdir -p "$run/repro-home"
   gate_cache_fresh "$GATE_CACHE" "$rc" >/dev/null 2>&1 || true
   if svc up >/dev/null; then
