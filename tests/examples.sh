@@ -18,6 +18,8 @@
 # Natively, each example also gets old lint debt committed on its base: a change that touches the
 # indebted file must pass, and one that adds an issue of its own must fail.
 set -uo pipefail
+# The agent's session sets these; the gates under test must see them only where a test sets them.
+unset TP_CHECK_QUIET TICKET_AUTHOR_CHECK LINT_BASE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT

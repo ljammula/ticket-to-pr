@@ -7,6 +7,8 @@
 # as a pre-push hook does: the way to try them under the Mac's bash 3.2.
 #   bash tests/stacks.sh [--live]
 set -uo pipefail
+# The agent's session sets these; the gates under test must see them only where a test sets them.
+unset TP_CHECK_QUIET TICKET_AUTHOR_CHECK LINT_BASE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$TMP"' EXIT   # pwd -P: macOS /var is /private/var to node and git
