@@ -1,0 +1,23 @@
+diff --git a/huma_test.go b/huma_test.go
+index 0b1fb0b..d0ed5b3 100644
+--- a/huma_test.go
++++ b/huma_test.go
+@@ -5579,3 +5579,18 @@ func TestGroupModifierErrorsDocumented(t *testing.T) {
+ 		})
+ 	})
+ }
++
++func TestQueryParamMaximumIsInclusive(t *testing.T) {
++	_, api := humatest.New(t)
++	got := 0
++	huma.Get(api, "/items", func(_ context.Context, in *struct {
++		Limit int `query:"limit" maximum:"100"`
++	}) (*struct{}, error) {
++		got = in.Limit
++		return nil, nil
++	})
++
++	assert.Equal(t, http.StatusNoContent, api.Get("/items?limit=100").Code)
++	assert.Equal(t, 100, got)
++	assert.Equal(t, http.StatusUnprocessableEntity, api.Get("/items?limit=101").Code)
++}

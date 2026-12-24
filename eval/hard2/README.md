@@ -72,3 +72,19 @@ The rule names no repositories, so the list and its order are fixed here first.
   5 minutes). Commits listed under its Skips are out too. There is no second tier here.
 - **One check more than the rule:** the hidden tests of each candidate also run 20 times on the real commit with the machine
   loaded, because three repeats let a flaky test into the fresh set. One failure drops the task.
+
+## Amendment 3 (2026-12-24 23:10 UTC, with pools 1 and 2 tried in the box, before any of these repos was mined, before any arm ran)
+Most of pool 2 cannot run in the locked box (it needs a live database or broker, or its suite fails or runs over 5 minutes there),
+so the two pools give about half of the 25. More backend repos, same rule, in this order, as **pool 3**:
+- Go: gorilla/mux, gorilla/schema, go-playground/form, golang/oauth2, vektah/gqlparser, 99designs/gqlgen, graphql-go/graphql,
+  graph-gophers/graphql-go, cloudwego/hertz, go-kratos/kratos, zeromicro/go-zero, failsafe-go/failsafe-go, sony/gobreaker,
+  cenkalti/backoff, dgraph-io/ristretto, go-co-op/gocron, robfig/cron, panjf2000/ants, alexedwards/scs, rs/cors, doug-martin/goqu,
+  Masterminds/squirrel, huandu/go-sqlbuilder, go-jet/jet, lib/pq, mattn/go-sqlite3, hashicorp/raft, hashicorp/memberlist,
+  hashicorp/go-retryablehttp, go-ldap/ldap, google/cel-go, open-policy-agent/opa, a-h/templ, danielgtaylor/restish.
+- Python: marshmallow-code/marshmallow, marshmallow-code/webargs, python-attrs/cattrs, graphql-python/graphql-core,
+  mirumee/ariadne, python-hyper/h2, python-hyper/h11, encode/httpcore, jawah/niquests, theskumar/python-dotenv, sloria/environs,
+  jd/tenacity, tkem/cachetools, aio-libs/aiocache, requests-cache/requests-cache, getsentry/responses, lundberg/respx,
+  karpetrosyan/hishel, coleifer/huey, miguelgrinberg/python-engineio, miguelgrinberg/python-socketio, miguelgrinberg/microdot,
+  Neoteroi/BlackSheep, bottlepy/bottle, Pylons/pyramid, Pylons/waitress, prometheus/client_python, omnilib/aiosqlite,
+  cunla/fakeredis-py, authlib/joserfc, pallets/itsdangerous, vinta/django-role-permissions, carltongibson/django-filter,
+  jazzband/djangorestframework-simplejwt, kvesteri/sqlalchemy-utils, aminalaee/sqladmin, fastapi-users/fastapi-users.

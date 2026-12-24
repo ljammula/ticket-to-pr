@@ -1,0 +1,9 @@
+{
+ "id": "seed-green-on-base",
+ "repo": "https://github.com/danielgtaylor/huma",
+ "base": "3a34cf11d17e010adf5ae64e394d6a70d430cd4a",
+ "type": "bug",
+ "trips": "redbase",
+ "title": "Query parameter equal to its `maximum` is rejected",
+ "ticket": "## Problem\nA client reports a 422 from an operation whose query parameter sits exactly on its limit:\n\n```go\nLimit int `query:\"limit\" maximum:\"100\"`\n```\n\n`GET /items?limit=100` should be valid, since `maximum` is inclusive. Only 101 and up are too large.\n\n## What we want\nA query parameter equal to its `maximum` is accepted, and one above it is still rejected with 422.\n\n## How we'll know it worked\n- With the input above, `GET /items?limit=100` returns the handler's response, and the handler sees 100.\n- `GET /items?limit=101` returns 422.\n- A regression test covers both.\n\n## Out of scope\n`exclusiveMaximum`, and limits on request bodies.\n"
+}
