@@ -92,7 +92,7 @@ egress_up() {
     done
   fi
   for _ in $(seq 1 50); do
-    docker logs "tp-egress-$stamp" 2>&1 | grep -q listening && { printf '%s' "$int"; return 0; }
+    docker logs "tp-egress-$stamp" 2>&1 | grep listening >/dev/null && { printf '%s' "$int"; return 0; }
     sleep 0.2
   done
   say "the egress proxy did not start: $(docker logs "tp-egress-$stamp" 2>&1 | tail -3)"

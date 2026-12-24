@@ -1542,14 +1542,14 @@ lock_warnings() {
       d="$(dirname "$f")"
       if [ "$(basename "$f")" = "$lock" ]; then
         if [ "$d" = . ]; then up='(^|/)'; else up="^$d/(.*/)?"; fi
-        printf '%s\n' "$changed" | grep -qE "$up$(re_dots "$man")\$" || echo "$(fq "$f") changed but no $man did"
+        [ "$(printf '%s\n' "$changed" | grep -cE "$up$(re_dots "$man")\$")" -gt 0 ] || echo "$(fq "$f") changed but no $man did"
         continue
       fi
       up="$d"
       while :; do
         if [ "$up" = . ]; then at="$lock"; else at="$up/$lock"; fi
         if git -C "$work" cat-file -e "$tree:$at" 2>/dev/null; then
-          printf '%s\n' "$changed" | grep -qxF "$at" || echo "$(fq "$f") changed but $(fq "$at") did not"
+          [ "$(printf '%s\n' "$changed" | grep -cxF "$at")" -gt 0 ] || echo "$(fq "$f") changed but $(fq "$at") did not"
           break
         fi
         [ "$up" != . ] || break

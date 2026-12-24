@@ -3485,6 +3485,15 @@ has   "best of N, main moved into a conflict: the last line says so" "$out" "CON
 has   "  and the PR's body" "$(cat "$TMP/bs-body")" "**Conflicts with \`main\`**"
 
 
+# --- a pipe's reader must read it all (an awk that exits early gives the writer SIGPIPE: 141 under pipefail) ---
+# A plain pattern: it sees "| awk ... exit" (also "exit 0", "exit(0)", "if (x) exit") and "| sed q"/"sed -n ...q";
+# it does not see a pipe at the end of the line before, an awk in a function or variable, or an exit in a script file.
+early="$(grep -nE '\| *(awk[^|]*(\{|;|\)) *exit|sed[^|]*[ ;{]q( |;|}|$|'"'"'))' "$ROOT/install.sh" "$ROOT/get.sh" "$ROOT"/local/*.sh "$ROOT"/local/lib/*.sh | grep -v 'END *{ *exit' || true)"
+check "no pipe into an awk that exits before its input ends (install.sh, get.sh, local/)" "$early" ""
+# ...and where a writer may be long, grep -q is not used on it.
+long="$(grep -nE 'ls-tree[^|]*\| *grep -q|docker logs[^|]*\| *grep -q' "$ROOT/install.sh" "$ROOT"/local/lib/*.sh "$ROOT"/local/*.sh || true)"
+check "no grep -q on git ls-tree or docker logs output" "$long" ""
+
 # Publication recovery uses a real Git remote and the original PR body.
 publication_case() (
   local repo="$TMP/bs" work="$TMP/bs-bo/attempt-1/work" branch="ticket/t-5-claude-20260101-120000-1" default=main

@@ -15,7 +15,7 @@
 #   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
 #            that already has the kit, and its gate while it is an unedited older kit gate;
 #            files a repo tunes for itself (an edited gate too) are never touched
-#   --check  with --update: change nothing, report what is stale, exit 1 if anything is;
+#   --check  with --update: change nothing, report what is stale, exit 1 if anything is
 #            with --uninstall: change nothing, say what would go
 #   --uninstall  take the kit out of a repo: removes the files it added that are unchanged, its
 #            AGENTS.md block, .gitignore lines and pre-push hook; keeps and lists anything edited,
@@ -188,6 +188,10 @@ gate_versions() {
     echo "$c $(git -C "$here" rev-parse -q --verify "$c:./$1" 2>/dev/null)"   # ./: the kit may sit in a bigger repo
   done
 }
+# first_version <kit path> <blob>: the newest commit whose version of the file is that blob, or nothing.
+# Reads all of gate_versions: an awk that exits at the first match closes the pipe while the loop still
+# writes, and under pipefail the writer's SIGPIPE ends the script with 141.
+first_version() { gate_versions "$1" | awk -v h="$2" '$2 == h && c == "" { c = $1 } END { if (c != "") print c }'; }
 kit_at() {  # kit_at <kit path>: the commit of its current version
   local c; c="$(git -C "$here" log -1 --format=%h -- "$1" 2>/dev/null)" || c=""
   echo "${c:-this kit}"
@@ -223,7 +227,7 @@ gate_state() {
   done
   h="$(git hash-object "$f")"
   for k in go python node; do
-    c="$(gate_versions "stacks/$k/check.sh" | awk -v h="$h" '$2 == h { print $1; exit }')"
+    c="$(first_version "stacks/$k/check.sh" "$h")"
     [ -z "$c" ] || { G_STATE=stale G_KIND=$k G_OLD="$c" G_NEW="$(kit_at "stacks/$k/check.sh")"; cp "$here/stacks/$k/check.sh" "$gen/gate-now"; G_CUR="$gen/gate-now"; return 0; }
   done
   G_KIND="$2"
@@ -321,7 +325,11 @@ make_targets() {
 
 if [ "$update" = 1 ]; then
   [ -f "$dest/scripts/check.sh" ] || { echo "no kit in $target: run install.sh without --update first" >&2; exit 1; }
-  changed=0
+  changed=0 said=0
+  # An update that ends early for any reason but the deliberate exits below says so.
+  # shellcheck disable=SC2329  # runs from the EXIT trap below
+  on_exit() { local s=$?; [ "$s" = 0 ] || [ "$said" = 1 ] || echo "install.sh --update stopped early (status $s) before it finished; nothing says why, so run it again with bash -x" >&2; rm -rf "$gen"; }
+  trap on_exit EXIT
   for rel in "${KIT_OWNED[@]}"; do
     src="$tpl/$rel"; dst="$dest/$rel"
     if [ ! -e "$dst" ]; then
@@ -386,7 +394,7 @@ if [ "$update" = 1 ]; then
   for src in "$tpl"/.github/workflows/*.yml; do
     rel=".github/workflows/${src##*/}"; w="$target/$rel"
     if [ "$kit_mode" = local ] || [ ! -f "$w" ] || cmp -s "$src" "$w"; then continue; fi
-    h="$(git hash-object "$w")"; c="$(gate_versions "template/$rel" | awk -v h="$h" '$2 == h { print $1; exit }')"
+    h="$(git hash-object "$w")"; c="$(first_version "template/$rel" "$h")"
     if [ -n "$c" ]; then changed=1
       if [ "$check" = 1 ]; then echo "stale     $rel (kit $c, current $(kit_at "template/$rel"))"
       else cp "$src" "$w"; echo "updated   $rel (kit $c, now $(kit_at "template/$rel"); it was unedited)"; fi
@@ -400,7 +408,7 @@ if [ "$update" = 1 ]; then
   done
   # A local kit is ignored, never committed: there is nothing to review in a PR.
   if [ "$check" = 1 ]; then
-    if [ "$changed" = 1 ]; then echo; echo "Stale: run install.sh --update $target$([ "$kit_mode" = local ] || echo ', then review and open a PR')."; exit 1; fi
+    if [ "$changed" = 1 ]; then echo; said=1; echo "Stale: run install.sh --update $target$([ "$kit_mode" = local ] || echo ', then review and open a PR')."; exit 1; fi
     echo; echo "Kit files are current."
   elif [ "$changed" = 1 ] && [ "$kit_mode" = local ]; then
     echo; echo "Done: the local kit in .ticket-to-pr/kit/ is updated. It is never committed, so there is nothing to commit."

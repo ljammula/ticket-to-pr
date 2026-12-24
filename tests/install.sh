@@ -754,6 +754,42 @@ out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
 has   "config: local uninstall keeps an edited one" "$out" "kept      .ticket-to-pr/config (your settings"
 has   "  and its exclude line" "$out" "kept      exclude line /.ticket-to-pr/"
 
+# --- a kit with many versions: the pipe's reader must not end early (141 under pipefail) -------------
+mk_kit="$TMP/manykit"; mkdir -p "$mk_kit"; cp -R "$ROOT/install.sh" "$ROOT/template" "$ROOT/stacks" "$mk_kit/"
+git -C "$mk_kit" init -q
+for i in $(seq 1 150); do   # a short history never fills the pipe: the writer is done before the reader quits
+  for s in go python node make; do echo "# version $i" >> "$mk_kit/stacks/$s/check.sh"; done
+  git -C "$mk_kit" add -A; git -C "$mk_kit" commit -qm "v$i"
+done
+mg="$(repo many-go '' go.mod)"; "$mk_kit/install.sh" --local --commit --review none "$mg" >/dev/null 2>&1
+mp="$(repo many-py '' pyproject.toml)"; "$mk_kit/install.sh" --local --commit --review none "$mp" >/dev/null 2>&1
+mn="$(repo many-node '' package.json)"; "$mk_kit/install.sh" --local --commit --review none "$mn" >/dev/null 2>&1
+mm="$(repo many-make 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; "$mk_kit/install.sh" --local --commit --review none "$mm" >/dev/null 2>&1
+for s in go python node make; do echo "# newest" >> "$mk_kit/stacks/$s/check.sh"; done
+git -C "$mk_kit" commit -qam newest
+bad=0
+for r in "$mg" "$mp" "$mn" "$mm"; do
+  for i in 1 2 3 4 5; do
+    out="$("$mk_kit/install.sh" --update --check "$r" 2>&1)"; st=$?
+    case "$out" in *"stale     scripts/check.sh"*) [ "$st" = 1 ] || bad=$((bad + 1)) ;; *) bad=$((bad + 1)) ;; esac
+  done
+done
+check "many versions: --update --check names the older gate, 20 of 20 (go, python, node, make)" "$bad" 0
+out="$("$mk_kit/install.sh" --update "$mg" 2>&1)"
+has   "many versions: --update replaces it" "$out" "updated   scripts/check.sh"
+# An early stop for another reason speaks and is not zero: git fails.
+fb="$TMP/failbin"; mkdir -p "$fb"; printf '#!/bin/sh\ncase "$*" in hash-object*) exit 7 ;; esac\nexec %s "$@"\n' "$(command -v git)" > "$fb/git"; chmod +x "$fb/git"
+out="$(PATH="$fb:$PATH" "$mk_kit/install.sh" --update --check "$mn" 2>&1)"; st=$?
+has   "update that stops early says so" "$out" "stopped early"
+check "  and exits non-zero" "$([ "$st" != 0 ] && echo nz)" nz
+out="$("$mk_kit/install.sh" --update --check "$mn" 2>&1)"
+hasnt "a stale --check ends with only its Stale line" "$out" "stopped early"
+# --update leaves no temp folder behind, on success or on an early stop.
+tmpd="$TMP/tmpcount"; mkdir -p "$tmpd"
+TMPDIR="$tmpd" "$mk_kit/install.sh" --update "$mn" >/dev/null 2>&1
+TMPDIR="$tmpd" PATH="$fb:$PATH" "$mk_kit/install.sh" --update --check "$mn" >/dev/null 2>&1
+check "--update leaves no temp folder behind" "$(find "$tmpd" -mindepth 1 | wc -l | tr -d ' ')" 0
+
 TP_END=1
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
