@@ -24,8 +24,9 @@ update a kit from before Dec 25 first. `lib/__tests__/standalone-globs.test.mjs`
 one for a disk that does not, and picks by looking for its own path in capitals, `/WORK/LIB/...`. In the box `/work` is the
 Mac's disk, which ignores case by default, but the `/` above it is Linux's, which does not: it found nothing, picked the
 wrong case, and `mkdir C` beside `c` failed with `EEXIST`, on the untouched parent too. The box now shows such a disk at
-`/WORK` as well, read-only, so the test finds itself and picks the right one. No test and no ticket changed. Of the
-other 32 tasks, only cli-e5a66f8c and packaging-7d0611d4 were ever validated on a Mac.
+`/WORK` as well, read-only, so the test finds itself and picks the right one. No test and no ticket changed. All three
+validate on Linux, on an ordinary disk and on one made to ignore case; not yet rerun on a Mac, so read what `prepare` says
+there. Only cli-e5a66f8c and packaging-7d0611d4 were ever validated on a Mac.
 
 ## Tasks
 

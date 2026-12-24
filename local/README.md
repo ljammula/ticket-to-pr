@@ -366,8 +366,8 @@ Four checks compare names as a Mac's disk does (`.gitattributes`; `HEAD`, `refs`
 
 **A disk that ignores case.** A Mac's disk takes `c` and `C` for one name, the box's own `/` does not, and a tool that finds
 out by looking for its own path in other letters (tsc, some tests) would be told wrong. On such a disk the box shows `/work`
-at `/WORK` too, read-only. The answer is for `/work`: `/tmp` and `/cache`, on the box's own disk, do tell `c` from `C`. So a
-check for wrong-case imports (eslint's, for one) can now fail on a Mac where it wrongly passed.
+at `/WORK` too, read-only. The answer is for `/work` alone: a tool run from the home still gets the wrong one, and `/tmp` and
+`/cache`, on the box's own disk, do tell `c` from `C`. A check for wrong-case imports (eslint's, for one) can now fail on a Mac where it wrongly passed.
 
 **Temp files and git glitches.** `/work`, the home and `/tp-git` are folders of the Mac, and under Colima git there now and then
 cannot read an object it has just written (`loose object ... is corrupt`, `... is not a valid object`). So every box gets
