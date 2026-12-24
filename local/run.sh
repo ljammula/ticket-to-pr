@@ -475,7 +475,7 @@ base_branch() {
   local b=""
   if git -C "$1" remote get-url origin >/dev/null 2>&1; then
     b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')" || b=""
-    [ -n "$b" ] || b="$(git -C "$1" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p' | head -1)" || b=""
+    [ -n "$b" ] || b="$(git_net "$1" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p' | head -1)" || b=""
     [ -n "$b" ] || { b=main; say "origin/HEAD is not set and origin did not name its default branch: using main (git remote set-head origin <branch> sets it)"; }
   fi
   printf '%s' "${b:-$(git -C "$1" symbolic-ref --short HEAD)}"
@@ -1475,7 +1475,7 @@ gate_run_once() {
     net="$(compose_up "$CUR_COMPOSE" "$proj" "$run/work" "${cnet:-}")" \
       || { run_cleanup; echo "the services in .ticket-to-pr/compose.yml were refused or did not start (see above)" > "$run/gate-not-run"; return 125; }
   fi
-  local gp gate_env=(-e LINT_BASE=HEAD); gp="$(go_private)"
+  local gp gate_env=(-e "LINT_BASE=${GATE_LINT_BASE:-HEAD}"); gp="$(go_private)"
   [ -z "$gp" ] || gate_env+=(-e "GOPRIVATE=$gp")
   gate_env+=(${EGRESS_ENV[@]+"${EGRESS_ENV[@]}"})
   # The repo's box environment (.ticket-to-pr/env, gate_tree's), never through a link.
@@ -1496,27 +1496,42 @@ gate_show() {
   grep '^TP-NOTE: ' "$1/gate.log" | term_text >&2 || true
 }
 
-# gate_base <repo>: "<sha>|<what it is>", the commit --gate-only compares with: on a branch other than
-# origin's default, where the branch left it (merge-base with origin/<default>, fetched first, a stale
-# copy if the fetch fails), so the pushed commits are judged too; else HEAD (the default branch, no
-# origin, no common history), where only uncommitted work is. A reason it fell back is said on stderr.
+# git_net <repo> <git args...>: a git call that reaches a remote: never a prompt nobody sees (a 401, an ssh
+# password), and ended by git's own limits (a server that goes quiet for 30 seconds, GIT_NET_LIMIT in a test; ssh batch mode with a
+# connect timeout), with no process in the background. A person's own GIT_SSH_COMMAND or core.sshCommand stays.
+git_net() {
+  local repo="$1"; shift
+  (
+    export GIT_TERMINAL_PROMPT=0
+    [ -n "${GIT_SSH_COMMAND:-}" ] || [ -n "$(git -C "$repo" config --get core.sshCommand 2>/dev/null)" ] \
+      || export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3"
+    git -C "$repo" -c http.lowSpeedLimit=1 -c "http.lowSpeedTime=${GIT_NET_LIMIT:-30}" "$@"
+  )
+}
+
+# gate_base <repo>: "<sha>|<what it is>", the commit --gate-only compares with: where HEAD left origin's
+# default branch (the merge-base, the default branch itself included: in sync it is HEAD), after fetching
+# that branch by name; a stale copy if the fetch fails. With a remote but no base (no origin, an empty
+# origin, no common history) the text starts with "!": everything counts as new, as scripts/check.sh
+# judges it. Only a repository with no remote at all compares with HEAD (a kit being installed by hand).
 gate_base() {
-  local repo="$1" head default cur mb
+  local repo="$1" head default mb
   head="$(git -C "$repo" rev-parse -q --verify 'HEAD^{commit}')" || return 1
-  git -C "$repo" remote get-url origin >/dev/null 2>&1 || { echo "$head|HEAD, no origin: only uncommitted work is judged"; return; }
-  default="$(base_branch "$repo")"; cur="$(git -C "$repo" symbolic-ref -q --short HEAD 2>/dev/null)" || cur=""
-  [ "$cur" != "$default" ] || { echo "$head|HEAD, the default branch: only uncommitted work is judged"; return; }
-  git -C "$repo" fetch -q origin >/dev/null 2>&1 || say "note: could not fetch origin: comparing with the origin/$default already here"
-  mb="$(git -C "$repo" merge-base HEAD "origin/$default" 2>/dev/null)" \
-    || { say "note: no common history with origin/$default"; echo "$head|HEAD: only uncommitted work is judged"; return; }
-  echo "$mb|origin/$default ($(git -C "$repo" rev-parse --short "$mb"))"
+  [ -n "$(git -C "$repo" remote)" ] || { echo "$head|HEAD, no remote at all: only uncommitted work is judged"; return; }
+  git -C "$repo" remote get-url origin >/dev/null 2>&1 || { echo "$head|!nothing, no remote called origin: everything counts as new"; return; }
+  default="$(base_branch "$repo")"
+  git_net "$repo" fetch -q origin "+refs/heads/$default:refs/remotes/origin/$default" >/dev/null 2>&1 \
+    || say "note: could not fetch origin/$default: comparing with the copy already here"
+  mb="$(git -C "$repo" merge-base HEAD "refs/remotes/origin/$default" 2>/dev/null)" \
+    || { echo "$head|!nothing, no common history with origin/$default: everything counts as new"; return; }
+  echo "$mb|where it left origin/$default ($(git -C "$repo" rev-parse --short "$mb"))"
 }
 
 # Run the gate on a repo's working tree exactly as a ticket's gate runs: in a box with no keys, on a
 # fresh checkout of what a commit of the working tree would hold (never what git ignores, such as a
 # .env or a .venv), with the services from .ticket-to-pr/compose.yml. Used when installing the kit.
 gate_only() {  # gate_only <repo>
-  local repo="$1" stamp run status=0 base tree pw l gb
+  local repo="$1" stamp run status=0 base tree pw l gb GATE_LINT_BASE=HEAD
   git_safe
   # A workflow a push to a ticket's branch runs (doctor.sh): warned here too, as installing runs this.
   pw="$(push_warnings "$repo" | term_text)"
@@ -1526,6 +1541,8 @@ gate_only() {  # gate_only <repo>
   CUR_STAMP="$stamp" CUR_RUN="$run" CUR_HOME="" CUR_PROJ="" CUR_FINISH=0
   gb="$(gate_base "$repo")" || { say "GATE NOT RUN: $repo has no commit yet"; return 1; }
   base="${gb%%|*}"; gb="${gb#*|}"
+  # No base: the gate finds none (a name no ref has) and judges everything, as it does without the runner.
+  case "$gb" in "!"*) gb="${gb#!}"; GATE_LINT_BASE=tp-no-base ;; esac
   # The working tree's own new objects come with it: a gate that needs a tag, or that a stray branch
   # would satisfy, fails here as it would for a ticket.
   { tree="$(worktree_tree "$repo" "$run/index")" && gate_tree "$repo" "$run" "$base" HEAD "$tree"; } \

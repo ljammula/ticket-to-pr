@@ -1716,15 +1716,46 @@ check "gate-only: no such workflow, no warning" "$(grep -c -e '^warning: ' -e 'f
 # On a branch the base is where it left origin's default branch, so a committed change is judged; on the default branch, HEAD.
 # shellcheck disable=SC2329  # called by gate_only
 box() { echo "$1|$([ -f "$2/committed.py" ] && echo file)|$(git -C "$2" log --format=%s -1)" >> "$dk/box"; }
-gmain="$(git -C "$lr" rev-parse HEAD)"; check "gate_base: on the default branch, HEAD" "$(gate_base "$lr" 2>&1)" "$gmain|HEAD, the default branch: only uncommitted work is judged"
+gmain="$(git -C "$lr" rev-parse HEAD)"; check "gate_base: on the default branch in sync, HEAD is where it left origin" "$(gate_base "$lr" 2>&1)" "$gmain|where it left origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
 git -C "$lr" checkout -q -b feat; echo 'y = 3' > "$lr/committed.py"; git -C "$lr" add committed.py; git -C "$lr" commit -qm branchwork
-check "gate_base: on a branch, the merge-base with origin's default" "$(gate_base "$lr" 2>&1)" "$gmain|origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
+check "gate_base: on a branch, the merge-base with origin's default" "$(gate_base "$lr" 2>&1)" "$gmain|where it left origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
 : > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
 check "gate-only: a committed file on a branch is judged against the merge-base (the box sees base as HEAD)" "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|file|init"
-has   "gate-only: the last line says what it compared with" "$out" "GATE PASSED in the box, compared with origin/main ("
+has   "gate-only: the last line says what it compared with" "$out" "GATE PASSED in the box, compared with where it left origin/main ("
 git -C "$lr" remote set-url origin "$TMP/nowhere.git"
 has   "gate_base: a failed fetch is said, the fetched origin used" "$(gate_base "$lr" 2>&1)" "note: could not fetch origin"
-git -C "$lr" remote set-url origin "$lo"; git -C "$lr" checkout -q main; git -C "$lr" branch -qD feat; rm -f "$lr/committed.py"
+git -C "$lr" remote set-url origin "$TMP/lk-origin.git"
+# Commits on the default branch itself are judged too; no origin, no common history: everything counts as new; no remote at all: HEAD.
+git -C "$lr" checkout -q main; echo z > "$lr/onmain.py"; git -C "$lr" add onmain.py; git -C "$lr" commit -qm onmain
+check "gate_base: commits on the default branch: where it left origin" "$(gate_base "$lr" 2>&1)" "$gmain|where it left origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
+git -C "$lr" reset -q --hard "$gmain"
+git -C "$lr" remote rename origin upstream
+has "gate_base: a remote not called origin: everything counts as new" "$(gate_base "$lr" 2>&1)" "|!nothing, no remote called origin"
+git -C "$lr" remote rename upstream origin
+git init -q --bare "$TMP/emptyo.git"; git -C "$lr" remote set-url origin "$TMP/emptyo.git"; git -C "$lr" update-ref -d refs/remotes/origin/main
+has "gate_base: an empty origin: everything counts as new" "$(gate_base "$lr" 2>&1)" "|!nothing, no common history with origin/main"
+git -C "$lr" remote set-url origin "$lo"; git -C "$lr" fetch -q origin
+git -C "$lr" remote remove origin
+check "gate_base: no remote at all: HEAD" "$(gate_base "$lr" 2>&1)" "$gmain|HEAD, no remote at all: only uncommitted work is judged"
+git -C "$lr" remote add origin "$lo"; git -C "$lr" fetch -q origin
+# A server that accepts and never answers ends the call in git's own time, and a lock held around it is free after.
+python3 - "$TMP/silent.port" <<'PY' &
+import socket, sys
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(5)
+with open(sys.argv[1], "w") as f: f.write(str(s.getsockname()[1]))
+conns = []
+while True:
+    conns.append(s.accept()[0])
+PY
+silent=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 20 30; do [ -s "$TMP/silent.port" ] && break; sleep 0.2; done
+sp="$(cat "$TMP/silent.port" 2>/dev/null)"
+t0=$SECONDS
+( exec 8>"$TMP/net.lock"; GIT_NET_LIMIT=2 git_net "$lr" ls-remote "http://127.0.0.1:$sp/x.git" >/dev/null 2>&1; echo $? > "$TMP/net.st" )
+check "git_net: a server that never answers ends the call in git's time" "$([ "$(cat "$TMP/net.st")" != 0 ] && [ $((SECONDS - t0)) -lt 20 ] && echo ended)" "ended"
+check "git_net: leaves no process holding the caller's descriptors" "$(python3 -c 'import fcntl,sys; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); print("free")' "$TMP/net.lock" 2>&1)" "free"
+kill "$silent" 2>/dev/null; wait "$silent" 2>/dev/null
+git -C "$lr" checkout -q main; git -C "$lr" branch -qD feat; rm -f "$lr/committed.py"
 rm -f "$lr/.env"; unset -f compose_up; eval "$real_svc"
 unset -f docker box agent_check agent_prepare agent_finish agent_command
 

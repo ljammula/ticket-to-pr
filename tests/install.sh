@@ -398,9 +398,9 @@ mkdir -p "$TMP/bin" "$TMP/nobin"
 # shellcheck disable=SC2016  # $OUT expands in the fake script, not here
 printf '#!/bin/sh\necho box > "$OUT"\n' > "$TMP/bin/ticket-to-pr"; chmod +x "$TMP/bin/ticket-to-pr"
 for t in git sh; do ln -sf "$(command -v $t)" "$TMP/nobin/$t"; done
-(cd "$d" && OUT="$TMP/out-box" PATH="$TMP/bin:$PATH" sh "$hook" >/dev/null 2>&1)
+(cd "$d" && OUT="$TMP/out-box" PATH="$TMP/bin:$PATH" sh "$hook" </dev/null >/dev/null 2>&1)
 check "hook with the runner: the box gate runs, not the Mac's" "$(cat "$TMP/out-box" 2>/dev/null)" "box"
-(cd "$d" && OUT="$TMP/out-mac" PATH="$TMP/nobin" sh "$hook" >/dev/null 2>&1)
+(cd "$d" && OUT="$TMP/out-mac" PATH="$TMP/nobin" sh "$hook" </dev/null >/dev/null 2>&1)
 check "hook without the runner: scripts/check.sh runs" "$(cat "$TMP/out-mac" 2>/dev/null)" "mac"
 
 # A repo with no AGENTS.md before: the kit's stub goes with the block.
@@ -870,18 +870,65 @@ TMPDIR="$tmpd" "$mk_kit/install.sh" --update "$mn" >/dev/null 2>&1
 TMPDIR="$tmpd" PATH="$fb:$PATH" "$mk_kit/install.sh" --update --check "$mn" >/dev/null 2>&1
 check "--update leaves no temp folder behind" "$(find "$tmpd" -mindepth 1 | wc -l | tr -d ' ')" 0
 
-# Without the runner the hook's gate judges what the branch committed, against where it left origin's default branch.
-d="$(repo pp 'test:\n\tsh t.sh\n')"; printf 'exit 0\n' > "$d/t.sh"
-install --hook "$d" >/dev/null 2>&1
-git -C "$d" add -A; git -C "$d" commit -qm base; git init -q --bare "$TMP/pp-origin.git"
-git -C "$d" remote add origin "$TMP/pp-origin.git"; git -C "$d" push -q origin main; git -C "$d" remote set-head origin -a >/dev/null
-hook="$(git -C "$d" rev-parse --git-path hooks)"; case "$hook" in /*) ;; *) hook="$d/$hook" ;; esac; hook="$hook/pre-push"
-pushgate() { (cd "$d" && PATH="$TMP/nobin:/usr/bin:/bin" sh "$hook" >"$TMP/pp.log" 2>&1; echo $?); }
-git -C "$d" checkout -q -b feat; printf 'echo "not ok 1 - old"; exit 1\n' > "$d/t.sh"; git -C "$d" commit -qam 'a failing test'
-check "hook without the runner: a failing test committed on the branch refuses the push" "$([ "$(pushgate)" != 0 ] && echo refused)" "refused"
-git -C "$d" checkout -q main; printf 'echo "not ok 1 - old"; exit 1\n' > "$d/t.sh"; git -C "$d" commit -qam 'broken on main'; git -C "$d" push -q --no-verify origin main
-git -C "$d" checkout -q -b feat2; echo x > "$d/other"; git -C "$d" add other; git -C "$d" commit -qm other
-check "hook without the runner: a failure the default branch has too is not judged" "$(pushgate)" "0"
+# The pre-push hook, with the runner and without it, must give the same answer for each kind of push.
+# The runner is a stub `ticket-to-pr` that runs the real gate_only with the box replaced by the real check.sh.
+mkdir -p "$TMP/runner" "$TMP/nobin"
+cat > "$TMP/runner/ticket-to-pr" <<RUNNER
+#!/usr/bin/env bash
+export TP_HOME="$TMP/tp-home"
+. "$ROOT/local/run.sh"
+set +e
+docker() { :; }; ensure_cache() { :; }; gomod_load() { return 0; }; compose_up() { printf net; }; need_docker() { :; }
+box() { local w="\$2" lb="" a; for a in "\$@"; do case "\$a" in LINT_BASE=*) lb="\$a" ;; esac; done; (cd "\$w" && env "\$lb" ./scripts/check.sh); }
+EGRESS=off; gate_only "\$PWD"
+RUNNER
+chmod +x "$TMP/runner/ticket-to-pr"
+fail_t() { printf 'echo "not ok 1 - old"; exit 1\n' > "$1/t.sh"; }
+# pp_repo <name>: a make-gate repo with a passing test, pushed to its origin, the hook installed.
+pp_repo() {
+  local n="$1" d; d="$(repo "$n" 'test:\n\tsh t.sh\n')"; printf 'exit 0\n' > "$d/t.sh"
+  install --hook "$d" >/dev/null 2>&1; git -C "$d" add -A; git -C "$d" commit -qm base
+  git init -q --bare "$TMP/$n-origin.git"; git -C "$d" remote add origin "$TMP/$n-origin.git"; git -C "$d" push -q --no-verify origin main >/dev/null 2>&1
+  git -C "$d" remote set-head origin -a >/dev/null 2>&1; echo "$d"
+}
+# pp_push <repo> with|without: the hook's answer, 0 or refused
+pp_push() {
+  local d="$1" hook path="$TMP/nobin:/usr/bin:/bin"
+  hook="$(git -C "$d" rev-parse --git-path hooks)"; case "$hook" in /*) ;; *) hook="$d/$hook" ;; esac
+  [ "$2" = without ] || path="$TMP/runner:$path"
+  (cd "$d" && PATH="$path" TP_HOME="$TMP/tp-home" sh "$hook/pre-push" </dev/null >"$TMP/pp.log" 2>&1 && echo 0 || echo refused)
+}
+pp_case() {  # pp_case <name> <want> <setup function>
+  local mode d
+  for mode in without with; do
+    d="$(pp_repo "pp-$3-$mode")"; "$3" "$d" >/dev/null 2>&1
+    check "hook $mode the runner: $1" "$(pp_push "$d" "$mode")" "$2"
+  done
+}
+pp_branch()   { git -C "$1" checkout -q -b feat; fail_t "$1"; git -C "$1" commit -qam 'a failing test'; }
+pp_default()  { fail_t "$1"; git -C "$1" commit -qam 'on the default branch itself'; }
+pp_detached() { fail_t "$1"; git -C "$1" commit -qam 'failing'; git -C "$1" checkout -q --detach; }
+pp_other()    { git -C "$1" remote rename origin upstream; fail_t "$1"; git -C "$1" commit -qam 'failing'; }
+pp_empty()    { git init -q --bare "$1.empty"; git -C "$1" remote set-url origin "$1.empty"; git -C "$1" update-ref -d refs/remotes/origin/main; fail_t "$1"; git -C "$1" commit -qam 'failing'; }
+pp_shallow() {
+  local n="${1##*/}" c="$1-clone"; fail_t "$1"; git -C "$1" commit -qam 'failing'; git -C "$1" push -q --no-verify origin HEAD:refs/heads/feat
+  git clone -q --depth 1 --single-branch --branch feat "file://$TMP/$n-origin.git" "$c" 2>/dev/null; cp -R "$1/." "$c/" 2>/dev/null
+  git -C "$c" reset -q --hard HEAD; git -C "$c" branch -q -m feat main 2>/dev/null; rm -rf "$1"; mv "$c" "$1"
+}
+pp_oldfail() {  # the default branch has the failure too; the branch adds an unrelated file
+  fail_t "$1"; git -C "$1" commit -qam 'broken on main'; git -C "$1" push -q --no-verify origin main
+  git -C "$1" checkout -q -b feat2; echo x > "$1/other"; git -C "$1" add other; git -C "$1" commit -qm other
+}
+pp_case "a failing test committed on a branch"         refused pp_branch
+pp_case "committed on the default branch itself"       refused pp_default
+pp_case "a detached HEAD"                              refused pp_detached
+pp_case "a remote that is not called origin"           refused pp_other
+pp_case "the first push to an empty origin"            refused pp_empty
+pp_case "a failure the default branch has too"         0       pp_oldfail
+d="$(pp_repo pp-note)"; pp_branch "$d" >/dev/null 2>&1; git -C "$d" checkout -q main
+hook="$(git -C "$d" rev-parse --git-path hooks)"; case "$hook" in /*) ;; *) hook="$d/$hook" ;; esac
+note="$(cd "$d" && PATH="$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" 2>&1 <<<"refs/heads/feat $(git rev-parse feat) refs/heads/feat 0000000000000000000000000000000000000000")"
+has "hook: a pushed commit that is not HEAD is named, not refused" "$note" "NOT JUDGED: refs/heads/feat"
 
 TP_END=1
 echo

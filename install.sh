@@ -641,8 +641,18 @@ tp_b="$(git rev-parse --absolute-git-dir)" || tp_b=
 if [ -z "$tp_b" ] || ! [ "$tp_a" -ef "$tp_b" ]; then
   echo "REFUSED: GIT_DIR names $tp_a, which is not the repository of the folder judged (${tp_b:-git found none there, see its message above}). Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
 fi
-git fetch -q origin 2>/dev/null || true
+# The gate judges the commit checked out. A push of another branch is not judged: say which, do not refuse.
+tp_h="$(git rev-parse HEAD 2>/dev/null)"
+while read -r tp_ref tp_sha tp_rr tp_rs; do
+  case "$tp_sha" in ''|*[!0]*) ;; *) continue ;; esac
+  [ "$tp_sha" = "$tp_h" ] || echo "NOT JUDGED: $tp_ref ($tp_sha) is pushed, but the gate judges the checked-out commit ($tp_h)." >&2
+done
+# With the runner, its gate fetches the default branch itself.
 if command -v ticket-to-pr >/dev/null 2>&1; then exec ticket-to-pr --gate-only; fi
+# No prompt nobody sees (a 401, an ssh password) and a time limit, by git's own settings; a person's own ssh command stays.
+GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
+if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "$(git config --get core.sshCommand)" ]; then GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3"; export GIT_SSH_COMMAND; fi
+git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch -q origin 2>/dev/null || true
 exec ./scripts/check.sh
 HOOK
     chmod +x "$hooks/pre-push"; echo "added     pre-push hook (runs the gate in the box with ticket-to-pr, else scripts/check.sh)"
