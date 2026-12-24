@@ -633,6 +633,11 @@ check "test_cmd: Java has no command" "$(test_cmd "$g" src/test/java/FooTest.jav
 
 # --- red_cmd: a change with Go and other tests (agent-approval-gate T-016) ----------------------
 printf '[project]\nname="p"\nversion="0"\n' > "$g/pyproject.toml"; printf 'module m\n' > "$g/go.mod"
+check "shell-only changes never fall through to pytest" "$(red_cmd "$g" tests/smoke.sh; echo "$?")" 1
+sc="$TMP/shell-suite"; git init -q "$sc"; mkdir -p "$sc/tests"; touch "$sc/pyproject.toml"
+git -C "$sc" add .; git -C "$sc" commit -qm base
+cp "$ROOT/examples/go/tests/smoke.sh" "$sc/tests/"; git -C "$sc" add .
+check "shell suite is recognized even without a runner" "$(red_on_base "$sc" HEAD "$(git -C "$sc" write-tree)" "$TMP" none)" "unknown (no runner for: tests/smoke.sh)"
 both="$(red_cmd "$g" pkg/a/x_test.go tests/test_p.py sub/pkg/s_test.go)"
 has   "red_cmd: go test gets the Go files" "$both" "echo '::tp-red:: group go'; ( $(go_test_cmd "$g" 1 pkg/a/x_test.go sub/pkg/s_test.go)) || s=1"
 has   "red_cmd: pytest gets the Python files only" "$both" "-p no:cacheprovider tests/test_p.py) || s=1"
@@ -640,6 +645,7 @@ check "red_cmd: the command is one the shell can read" "$(bash -n -c "$both" 2>&
 check "red_cmd: Go alone is as before" "$(red_cmd "$g" pkg/a/x_test.go)" "$(go_test_cmd "$g" 1 pkg/a/x_test.go)"
 check "red_cmd: Python alone is as before" "$(red_cmd "$g" tests/test_p.py)" "$(test_cmd "$g" tests/test_p.py)"
 mkdir -p "$g/.ticket-to-pr"; echo 'make some-tests' > "$g/.ticket-to-pr/test-cmd"
+check "shell suites can use the base command" "$(red_cmd "$g" tests/smoke.sh)" "make some-tests tests/smoke.sh"
 check "red_cmd: the repo's own command gets every file" "$(red_cmd "$g" pkg/a/x_test.go tests/test_p.py)" "make some-tests pkg/a/x_test.go tests/test_p.py"
 rm -r "$g/pyproject.toml" "$g/.ticket-to-pr"
 
@@ -980,10 +986,13 @@ check "red_judge: npm failing with no test result" "$(judge 'npm error code EUSA
 # --- red_verdict and red_note: what each result does to the ticket and the PR ------------------
 RED_ON_BASE=warn
 check "red_verdict: red (new API) is ok"       "$(red_verdict "red (new API)" feature)" ok
-check "red_verdict: unknown is never a block"  "$(RED_ON_BASE=block; red_verdict "unknown (no test command)" bug)" ok
+check "red_verdict: unknown blocks in block mode"  "$(RED_ON_BASE=block; red_verdict "unknown (no test command)" bug)" block
 check "red_verdict: green warns on a feature"  "$(red_verdict green feature)" warn
 check "red_verdict: green blocks in block mode" "$(RED_ON_BASE=block; red_verdict green bug)" block
-check "red_note: red says nothing"             "$(red_note red feature)$(red_note "red (new API)" bug)" ""
+check "red_note: red says nothing"             "$(red_note red feature)$(red_note "red (new API)" feature)" ""
+has "a missing API alone does not prove a bug" "$(red_note "red (new API)" bug)" "failing assertion"
+check "bug with only new API evidence blocks" "$(RED_ON_BASE=block; red_verdict "red (new API)" bug)" block
+check "partial coverage warns" "$(red_verdict "red (no runner for: tests/check.sh)" feature)" warn
 has   "red_note: unknown gets a line, with why" "$(red_note "unknown (no test command)" feature)" "Red on base was not judged (no test command)"
 has   "red_note: green keeps its line"         "$(red_note green feature)" "also pass on the base commit"
 has   "red_note: no test file keeps its line"  "$(red_note none bug)" "No test file changed for this bug ticket"

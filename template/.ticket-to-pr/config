@@ -51,7 +51,7 @@
 # TP_GATE_TIMEOUT=1800
 # Memory for one box: a number with k, m or g, such as 6g (the runner grows its VM to fit).
 # TP_BOX_MEMORY=3g
-# warn, block or off: what a change whose tests pass without it gets.
+# warn, block or off: when tests pass on base, are missing or yield inconclusive evidence.
 # TP_RED_ON_BASE=warn
 # on: lessons from earlier runs on this repo, shown to the agent.
 # TP_MEMORY=off

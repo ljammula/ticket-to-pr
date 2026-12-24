@@ -43,10 +43,14 @@ lines_run() {
 
 # changed_tests <work> <base> <tree>: test files the change adds or modifies, as the guard names
 # them (is_test_file, local/lib/guard.sh: a helper named like ava's test-utils.js is no test, unless
-# the base runs ava).
+# the base runs ava). Shell suites in tests/ can use the base repo’s test-cmd.
 changed_tests() {
-  local TP_AVA; TP_AVA="$(ava_repo "$1" "$2")"
-  gitn -C "$1" diff --no-renames --name-only --diff-filter=AM "$2" "$3" | test_files
+  local TP_AVA f; TP_AVA="$(ava_repo "$1" "$2")"
+  gitn -C "$1" diff --no-renames --name-only --diff-filter=AM "$2" "$3" | while IFS= read -r f; do
+    case "$f" in tests/*.sh|*/tests/*.sh) printf '%s\n' "$f" ;;
+      *) if is_test_file "$f"; then printf '%s\n' "$f"; fi ;;
+    esac
+  done
 }
 
 # Files a test may read that the change adds (data, fixtures, snapshots) go into the base tree too:
@@ -199,7 +203,10 @@ red_cmd() {
     case "$(test_group "$dir" "$f")" in go) go+=("$f") ;; py) py+=("$f") ;; js) js+=("$f") ;; *) none+=("$f") ;; esac
   done
   n=$(( (${#go[@]} > 0) + (${#py[@]} > 0) + (${#js[@]} > 0) ))
-  if [ "$n" = 0 ]; then test_cmd "$dir" "$@"; return; fi
+  if [ "$n" = 0 ]; then
+    for f in "$@"; do case "$f" in *.sh) return 1 ;; esac; done
+    test_cmd "$dir" "$@"; return
+  fi
   alone=$(( n == 1 && ${#none[@]} == 0 ))
   if [ "${#go[@]}" != 0 ]; then cmd="$(go_test_cmd "$dir" 1 "${go[@]}")" || return 1; out="$out echo; echo '::tp-red:: group go'; ( $cmd) || s=1;"; fi
   if [ "${#py[@]}" != 0 ]; then cmd="$(py_test_cmd "$dir" "${py[@]}")" || return 1; out="$out echo; echo '::tp-red:: group py'; ( $cmd) || s=1;"; fi
@@ -532,11 +539,15 @@ js_module_added() {
 }
 
 # red_verdict <result> <ticket type>: ok | warn | block, by TP_RED_ON_BASE and the ticket's type.
-# unknown is never a block, and ok here: red_note gives it its own line on the PR.
+# A bug needs a failing test. A missing new API alone only demonstrates a dependency.
 red_verdict() {
   [ "$RED_ON_BASE" != off ] || { echo ok; return; }
   case "$2" in chore|docs|refactor) echo ok; return ;; esac
-  case "$1" in red*|unknown*) echo ok ;; *) [ "$RED_ON_BASE" = block ] && echo block || echo warn ;; esac
+  case "$1" in
+    red) echo ok; return ;;
+    "red (new API)") if [ "$2" != bug ]; then echo ok; return; fi ;;
+  esac
+  [ "$RED_ON_BASE" = block ] && echo block || echo warn
 }
 
 # red_note <result> <ticket type>: the warning for the top of the PR, or nothing.
@@ -545,7 +556,9 @@ red_note() {
   [ "$RED_ON_BASE" != off ] || { echo "Red on base was off for this run (TP_RED_ON_BASE=off): check by hand that the changed tests fail without the change."; return 0; }
   local why
   case "$1" in
-    red*) ;;
+    red) ;;
+    "red (new API)") if [ "$2" = bug ]; then echo "Only a new API was missing on base. Verify the bug with a failing assertion."; fi ;;
+    red*) echo "Partial test evidence: $1. Check the untested files." ;;
     none) echo "No test file changed for this $2 ticket: check how the change is tested." ;;
     green) echo "The changed tests also pass on the base commit, without the change: they may not test it." ;;
     *) why="${1#unknown}"; why="${why# (}"; why="${why%)}"

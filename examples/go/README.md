@@ -9,3 +9,4 @@ runs the gate. It has the shape the kit must handle:
 - docs in `doc/`, not `docs/`
 
 No third-party dependencies: govulncheck only reports advisories for code the example calls.
+- a shell smoke test under `tests/` alongside Go tests

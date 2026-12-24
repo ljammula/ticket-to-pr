@@ -1240,6 +1240,38 @@ lcase "lint that cannot run here but runs on the base fails"       1 "lint now" 
 lcase "  ... also when the base has lint issues of its own"        1 "lint now" 3 1
 lcase "the base itself, lint that cannot run: an old failure"      0 "OLD FAILURE, NOT JUDGED" 3 0 isbase
 
+# --- pre-push from a worktree: git sets GIT_DIR (absolute in a linked worktree, and it beats -C), and the
+# gate's copy of the base must not check out the person's own worktree. A real push, a local remote.
+push_case() {  # push_case <where: main|worktree> <pass|fail>
+  local w="$1" want="$2" d="$TMP/push-$1-$2" wt before after st=0
+  rm -rf "$d"; mkdir -p "$d/r/scripts"; git init -q --bare "$d/remote.git"; git init -q "$d/r"
+  sed -e "s|@TARGETS@|test|" -e "s|@STACK@||" "$ROOT/stacks/make/check.sh" > "$d/r/scripts/check.sh"; chmod +x "$d/r/scripts/check.sh"
+  (cd "$d/r" && sh_runner && printf 'add\n' > tests.txt && : > broken.txt && git add -A && git commit -qm base \
+    && git remote add origin "$d/remote.git" && git push -q origin main && git fetch -q origin \
+    && git checkout -q -b feat && printf 'add\nmul\n' > tests.txt && { [ "$want" = pass ] || echo mul > broken.txt; } \
+    && git add -A && git commit -qm change)
+  wt="$d/r"
+  if [ "$w" = worktree ]; then git -C "$d/r" checkout -q main; git -C "$d/r" worktree add -q "$d/wt" feat; wt="$d/wt"; fi
+  # shellcheck disable=SC2016  # the hook's own text
+  printf '#!/bin/sh\ncd "$(git rev-parse --show-toplevel)" || exit 1\nexec ./scripts/check.sh\n' > "$(git -C "$wt" rev-parse --git-common-dir | sed "s|^[^/]|$wt/&|")/hooks/pre-push"
+  chmod +x "$(git -C "$wt" rev-parse --git-common-dir | sed "s|^[^/]|$wt/&|")/hooks/pre-push"
+  echo dirty > "$wt/untracked.txt"
+  state() { git -C "$wt" symbolic-ref HEAD; git -C "$wt" rev-parse HEAD; git -C "$wt" write-tree; git -C "$wt" status --porcelain; }
+  before="$(state)"
+  (cd "$wt" && git push -q origin feat) > "$d/push.log" 2>&1 || st=$?
+  after="$(state)"
+  if { [ "$want" = pass ] && [ "$st" = 0 ]; } || { [ "$want" = fail ] && [ "$st" != 0 ]; }; then ok "push from $w, gate $want: the push goes as the gate says"
+  else fail "push from $w, gate $want: push status $st"; tail -8 "$d/push.log" | sed 's/^/    /'; fi
+  if [ "$before" = "$after" ]; then ok "push from $w, gate $want: branch, index and files as they were"
+  else fail "push from $w, gate $want: the worktree changed"; printf '%s\n--- after\n%s\n' "$before" "$after" | sed 's/^/    /'; fi
+}
+for w in main worktree; do for want in pass fail; do push_case "$w" "$want"; done; done
+for st in go python node make; do
+  if grep -qE '^unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY$' "$ROOT/stacks/$st/check.sh" \
+    && ! grep -q 'unset.*GIT_CONFIG' "$ROOT/stacks/$st/check.sh"; then ok "$st gate takes off git's own variables"
+  else fail "$st gate takes off git's own variables"; fi
+done
+
 downgrades
 TP_END=1
 echo
