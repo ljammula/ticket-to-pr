@@ -37,6 +37,7 @@ fresh() {
   cat > "$pt/bin/docker" <<'EOS'
 #!/bin/sh
 # The external agent's box: write the change where it is mounted, and say it is done. All else succeeds.
+echo "$*" >> "$PT_DIR/calls"
 case "$*" in
   "info --format"*) echo 8589934592 ;;
   "ps -q"*) echo id ;;   # the box is listed at once: the box lock is let go (room.py)
@@ -83,7 +84,6 @@ EOS
 pt_main() {
   ( PATH="$pt/bin:$PATH"; export PT_DIR="$pt" TP_CA_DIR="$pt/ca" TP_EXTERNAL_WAIT=60 TP_EGRESS=off EGRESS=off
     local kv; for kv in "$@"; do declare -x "$kv"; done
-    [ -z "${pt_pid:-}" ] || sh -c 'echo $PPID' > "$pt_pid"   # this subshell's, to signal
     BEST_OF="${TP_BEST_OF:-1}"   # bestof.sh read it when it was sourced
     main --agent external --no-base-gate "${ptrepo:-$pt/repo}" backlog/T-2.md ${pt_more:+"$pt_more"} 2>&1 )
 }
@@ -244,18 +244,30 @@ case_cut() {
     check "$1: cut to ${cut##*-}: nothing more is pushed, the claim kept" "$(pt_branches),$(pt_prs),$(pt_claims)" "1,0,1"
   done
 }
-# TERM while the run waits for another one's publication: its record says so, and bash prints no "Terminated" line.
+# TERM while the real run.sh (set -e and all) waits for another one's publication: its record says so, its cleanup
+# runs, and bash prints no "Terminated" line; the same when nobody reads its output any more (a closed terminal, a gone tee).
 case_term() {
-  local holder i st=0
-  fresh "$1"; mkdir -p "$TP_HOME/publishing"
+  local holder run i st reader="" how
+  if [ "$OLD_GIT" = 1 ]; then skip_old "$1: the real run.sh stops on this git"; return; fi
+  fresh "$1"; mkdir -p "$TP_HOME/publishing"; mkfifo "$pt/pipe"
   ( exec 7>>"$TP_HOME/publishing/publish-t-2.lock"; python3 -c 'import fcntl; fcntl.flock(7, fcntl.LOCK_EX)'; exec sleep 60 ) & holder=$!
-  sleep 1; pt_pid="$pt/pid"; pt_main TP_PR_READY=1 "${@:2}" > "$pt/out" & local run=$!; pt_pid=""
-  for ((i = 0; i < 300; i++)); do ! grep -q 'waiting up to' "$pt/out" 2>/dev/null || break; sleep 0.1; done
-  kill -TERM "$(cat "$pt/pid")"; wait "$run" || st=$?; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
-  check "$1: the run ends with 130" "$st" 130
-  has   "$1: it says so" "$(cat "$pt/out")" "INTERRUPTED T-2: the run was interrupted (Ctrl-C, a closed terminal or kill). Work kept in $TP_HOME/runs/"
-  has   "$1: and the run's record has it" "$(ended)" "state	interrupted"
-  check "$1: no line of bash's about the python3 that waited" "$(grep -c Terminated "$pt/out")" 0
+  sleep 1
+  for how in read gone; do
+    st=0; rm -f "$TP_HOME"/runs/*/status.tsv "$pt/calls"; : > "$pt/out"
+    cat "$pt/pipe" > "$pt/out" & reader=$!
+    ( export PATH="$pt/bin:$PATH" PT_DIR="$pt" TP_CA_DIR="$pt/ca" TP_EXTERNAL_WAIT=60 TP_EGRESS=off TP_PR_READY=1
+      exec "$ROOT/local/run.sh" --agent external --no-base-gate "$pt/repo" backlog/T-2.md > "$pt/pipe" 2>&1 ) & run=$!
+    for ((i = 0; i < 300; i++)); do ! grep -q 'waiting up to' "$pt/out" || break; sleep 0.1; done
+    [ "$how" = read ] || { kill "$reader"; wait "$reader"; } 2>/dev/null
+    : > "$pt/calls"; kill -TERM "$run"; wait "$run" || st=$?
+    check "$1 (output $how): the run ends with 130" "$st" 130
+    has   "$1 (output $how): the run's record says it was interrupted" "$(ended)" "T-2: the run was interrupted (Ctrl-C, a closed terminal or kill). Its folder: $TP_HOME/runs/"
+    check "$1 (output $how): with the state" "$(ended | grep -c "^state	interrupted$")" 1
+    has   "$1 (output $how): the run's containers and volumes are looked for" "$(cat "$pt/calls")" "volume ls"
+    [ "$how" != read ] || { wait "$reader"; has "$1: the terminal has it too" "$(cat "$pt/out")" "INTERRUPTED T-2: the run was interrupted"; }
+    check "$1 (output $how): no line of bash's about the python3 that waited" "$(grep -c Terminated "$pt/out")" 0
+  done
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 }
 
 [ $# -gt 0 ] || set -- "${CASES[@]}"

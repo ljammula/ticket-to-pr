@@ -245,7 +245,7 @@ PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 
 A successful `--no-pr` run leaves the inbox. Use `ticket-to-pr history` to read all recorded runs
 as JSON Lines, including failed starts. After the command resolves the ticket files, it records each one
-before sign-in checks, Docker and the base gate. An interrupted run (Ctrl-C, a closed terminal, `kill`) records `interrupted`; a record without a final state may be running or killed.
+before sign-in checks, Docker and the base gate. A run interrupted (Ctrl-C, a closed terminal, `kill`) during those checks records `not-done` and the step it stopped at; after them, `interrupted`. A record without a final state may be running or killed.
 Use `status` to check liveness. A waiting plan is a successful handoff and can exit zero.
 
 ```bash

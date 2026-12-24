@@ -226,8 +226,8 @@ records_interrupted() {
   local dir
   for dir in "${queued[@]+"${queued[@]}"}"; do
     [ -f "$dir/status.tsv" ] && [ -z "$(record_get "$dir/status.tsv" state)" ] || continue
-    if [ "$(record_get "$dir/status.tsv" phase)" = build ]; then
-      RUN_RECORD="$dir/status.tsv" ticket_end interrupted "$(record_get "$dir/status.tsv" id): the run was interrupted (Ctrl-C, a closed terminal or kill). Work kept in $dir"
+    if [ "$dir" = "${queued_run:-}" ]; then   # run_tickets's current one
+      RUN_RECORD="$dir/status.tsv" ticket_end interrupted "$(record_get "$dir/status.tsv" id): the run was interrupted (Ctrl-C, a closed terminal or kill). Its folder: $dir"
     else RUN_RECORD="$dir/status.tsv" ticket_end interrupted "$(record_get "$dir/status.tsv" id): the run was interrupted before this ticket's turn"; fi
   done
 }
