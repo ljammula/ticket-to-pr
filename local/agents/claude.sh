@@ -31,6 +31,9 @@ agent_command() {  # agent_command <prompt>
   AGENT_CMD=(claude -p "$1" --output-format json --max-turns 150 --permission-mode bypassPermissions)
   # Before --disallowedTools: that flag takes a list and would swallow what follows.
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
+  # WebFetch asks api.anthropic.com about each domain first, which the box cannot reach with the login relay: the
+  # network lock's list, which is on whenever the relay is, decides instead.
+  ! relay_on || AGENT_CMD+=(--settings '{"skipWebFetchPreflight":true}')
   AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
 }
 

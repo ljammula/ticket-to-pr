@@ -128,6 +128,8 @@ check("the relay gets the credential, on no command line", (open(f"{d}/given").r
 check("the relay joins the box's network once it runs", "docker network connect --alias tp-relay net tp-relay-S" in did, True)
 keys = {sh("use claude; " + show)[1].split("tp-placeholder-")[1].split()[0] for _ in range(2)}
 check("a new placeholder each session", (len(keys), {len(k) for k in keys}), (2, {32}))
+cmd = 'use claude; agent_command hi; printf "%s\n" "${AGENT_CMD[@]}" | grep -c skipWebFetchPreflight'
+check("claude: WebFetch leaves the hosts to the network lock, with the relay only", (sh(cmd)[1].strip(), sh(cmd, TP_LOGIN_RELAY="off")[1].strip()), ("1", "0"))
 for name, env in [("TP_LOGIN_RELAY=off", {"TP_LOGIN_RELAY": "off"}), ("TP_EGRESS=off", {"TP_EGRESS": "off"})]:
     st, out, did = sh("use claude; " + show, **env)
     check(f"{name}: the sign-in goes in the box as before, no relay starts",
