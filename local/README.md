@@ -258,14 +258,23 @@ a pending publication still needs the run. The default home is `~/.cache/ticket-
 
 ### Retry after an interruption
 
-Run the same ticket again. A local lock covers each push URL and ticket filename slug in this runner home.
-A matching open build PR is linked instead of building again. Use `--revise` to work its comments.
+Run the same ticket again. A local lock covers each remote and ticket filename slug in this runner home. The
+remote is named once however it is written (https, ssh, scp forms, a user, a port, `.git`, a trailing slash, a path
+or `file://`), so two clones of one remote share the lock; a port is not told apart, so two repos on one host that
+differ only by port also share it. A matching open build PR is linked instead of building again. Use `--revise`
+to work its comments. The code is in `local/lib/publish.sh`.
 
-For a new build PR, the runner records the branch, commit and PR body hash before push. If publication stops,
-the next run checks GitHub and the remote. It can link a matching open PR, open a draft for the verified
-pushed commit using the original body, or rebuild if neither branch nor PR exists. A changed head, altered body
-or ambiguous PR stops recovery. Inspect the named branch and record before clearing a pending publication.
-If recovery reports a saved plan, check it against the PR before approving any further build.
+For a new build PR, the runner records the branch, commit and PR body hash (the claim, a file in
+`$TP_HOME/publishing/`) before push. If publication stops, the next run checks GitHub and the remote. It can link
+a matching open PR, open the PR for the verified pushed commit using the original body (a draft, or ready with
+`TP_PR_READY=1`, as a build does), or rebuild if neither branch nor PR exists. A changed head, altered body or
+ambiguous PR stops recovery, and so does a claim that lacks a field: the message names the file. A PR merged or
+closed since says to delete the claim to build again. Inspect the named branch and record before clearing a
+pending publication. If recovery reports a saved plan, check it against the PR before approving any further build.
+
+A run that cannot take the lock ends NOT DONE with a reason: the lock held (another run, or a program of a run that
+ended with `kill -9`, which keeps it until it ends: `lsof <file>`), no `python3` on `PATH`, or a lock file or folder
+that cannot be created or opened (the message names it).
 
 The lock is local. Separate machines and Actions can still race. Plan-only PRs and updates to existing PRs
 use their own flows.
