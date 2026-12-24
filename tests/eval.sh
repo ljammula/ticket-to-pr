@@ -445,6 +445,7 @@ fake="$TMP/fakebin"; mkdir -p "$fake"
 cat > "$fake/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "$*" in *":/kit:ro "*) [ -z "${FAKE_NOKIT:-}" ] || exit 1 ;; esac   # the kit's folder, not shared
 case "$*" in *"--name tp-eval-"*)   # a scoring box: a report of one passing test, as pytest writes it
   if [ -n "${FAKE_GO:-}" ]; then   # or go test -json output: $FAKE_GO/<box>.out, exit status <box>.rc
     b="$(printf '%s\n' "$@" | sed -n '/^--name$/{n;p;}' | sed -E 's/^tp-eval-[0-9]+-//; s/-[0-9]+$//')"
@@ -486,6 +487,7 @@ has "score: the egress proxy's folder is under TP_HOME" "$d1" "/egress:/egress"
 hasnt "score: ...never a mktemp folder" "$(grep -o -- '-v [^ ]*:/\(work\|egress\)' <<<"$d1" | grep -v "$TMP/tphome/tmp/eval-")" "-v"
 has "score: checks the folder mounts before scoring" "$d1" "test -f /tp/.mount-check"
 has "score: and the kit's, which the egress proxy runs from" "$d1" "/local/egress:/kit:ro"
+hasnt "score: a kit folder that is not shared stops it before the proxy" "$(FAKE_NOKIT=1 fscore nokit)" "tp-egress-"
 if [ -z "$(ls -A "$TMP/tphome/tmp" 2>/dev/null)" ]; then ok "score: its scratch folder is removed after"; else fail "score: its scratch folder is removed after"; fi
 # With a dev's git config that hides diff lines (an external diff, colour always, no a/ b/ prefixes):
 # code that reaches into pytest is still suspect, and the patches prepare.sh writes still apply.

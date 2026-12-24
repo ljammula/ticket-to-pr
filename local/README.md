@@ -811,7 +811,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_REVIEW_FENCE` | file | `file` | what a fix round may change: `file`, `lines` (within `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
 | `TP_REVIEW_TIMEOUT` | file | `900` | seconds for the review |
 | `TP_AGENT_TIMEOUT` | file | `3600` | seconds per agent attempt |
-| `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate; also the longest one command of the `claude` agent may run |
+| `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate, and for `live.sh`; also the longest one command of the `claude` agent may run |
 | `TP_BOX_MEMORY` | file | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; replaces the old `.ticket-to-pr/memory` file, which still counts, with a note, when no layer sets this |
 | `TP_BOX_WAIT` | file | `on` | `on`: a new box waits, saying so once, until the VM has room for it beside the boxes that run now (each with 1 GB for its services); `off`: it starts at once. The wait is `local/lib/room.py` (python3); where it fails (no python3, docker silent) the box starts without it, saying so. The wait is not part of the agent's or the gate's time limit; `ticket-to-pr status` shows it |
 | `TP_BOX_CPUS` | file | every core of the VM | cores for one box (every kind: agent, gate, red on base, review, `--gate-only`, `live.sh`): a whole number from 1 to the VM's cores, else the run stops before any box; empty means every core. The box gets `--cpus` and `GOMAXPROCS` and `OMP_NUM_THREADS` (so Go and `nproc` see it; a repo's own env for either wins). Python's `os.cpu_count()` (so `pytest -n auto`) still sees the VM's cores: pass the number to the tool, as in `-n 4` |

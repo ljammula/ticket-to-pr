@@ -2432,7 +2432,7 @@ done
 : > "$bg/log"; bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null
 check "the same settings again: the pass still holds" "$(bg_gates)" 0
 # With no limit on the cores the pass's name says nothing of them: one kept before the setting existed still holds.
-( shasum() { cat > "$bg/fp"; echo x; }; BOX_CPUS=""; bg_main 0 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null )
+( shasum() { cat > "$bg/fp"; echo x; }; unset TP_BOX_CPUS TP_BOX_MEMORY; BOX_CPUS=""; BOX_MEMORY=3g; bg_main 0 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null )
 check "no TP_BOX_CPUS: no cpus= in what the pass is kept under" "$(head -1 "$bg/fp" | grep -c '^off  3g '),$(grep -c 'cpus=' "$bg/fp")" "1,0"
 rm -f "$TP_HOME"/base-gate/*-x
 echo 'example.org' > "$TP_HOME/allow-hosts"; : > "$bg/log"

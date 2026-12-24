@@ -16,6 +16,8 @@ set -euo pipefail
 . "$HERE/lib/guard.sh"    # secret_in: no log with a key's value reaches the PR
 # shellcheck source=local/lib/prbody.sh
 . "$HERE/lib/prbody.sh"   # inert: the log in a fence nothing in it can close
+# shellcheck source=local/lib/doctor.sh
+. "$HERE/lib/doctor.sh"   # others_running: repo_memory restarts the VM only when no other run is going
 # shellcheck source=local/lib/config.sh
 . "$HERE/lib/config.sh"   # config_resolve: the box's settings from the files too (live_config)
 
@@ -60,13 +62,17 @@ live_checkout() {
   git -C "$1" checkout -q --detach "$3"
 }
 
-# live_config <repo> <default branch>: the box's settings (TP_GATE_TIMEOUT, TP_BOX_MEMORY, TP_BOX_WAIT, TP_BOX_CPUS)
-# as a run resolves them, but the repo's file as the default branch has it: a PR checked out here must not set its own.
+# live_config <repo> <default branch> <dir>: the box's settings (TP_GATE_TIMEOUT, TP_BOX_MEMORY, TP_BOX_WAIT,
+# TP_BOX_CPUS) as a run resolves them, but the repo's files as the default branch has them, kept in <dir>: a PR
+# checked out here must not set its own. One that is set but empty in your shell is not set.
 live_config() {
-  local d; d="$(mktemp -d)"; mkdir "$d/.ticket-to-pr"
-  git -C "$1" show "origin/$2:.ticket-to-pr/config" > "$d/.ticket-to-pr/config" 2>/dev/null || : > "$d/.ticket-to-pr/config"
-  ( config_resolve "$d" ) || { rm -rf "$d"; die "the settings files do not read (see above; the repo's is origin/$2:.ticket-to-pr/config)"; }
-  config_resolve "$d"; rm -rf "$d"
+  local f
+  mkdir -p "$3/.ticket-to-pr"
+  for f in config memory; do
+    ! git -C "$1" cat-file -e "origin/$2:.ticket-to-pr/$f" 2>/dev/null || git -C "$1" show "origin/$2:.ticket-to-pr/$f" > "$3/.ticket-to-pr/$f"
+  done
+  for f in TP_GATE_TIMEOUT TP_BOX_MEMORY TP_BOX_WAIT TP_BOX_CPUS; do [ -n "${!f:-}" ] || unset "$f"; done
+  config_resolve "$3"
 }
 
 main_live() {
@@ -107,13 +113,13 @@ main_live() {
   local env_args=() SECRETS=() SECRET_FROM=()
   live_keys
 
-  live_config "$repo" "$default"
-  # Its own tool cache: the agent's box shares the repo's cache, so an agent could leave a binary or a built
-  # package there that would then run here, with keys, without being in the reviewed diff.
-  need_docker; repo_memory "$repo"; repo_cpus; repo_cache "$repo" tp-live-cache; ensure_image 0
   local stamp run work net=bridge proj="" status=0
   stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-live-pr$pr"; work="$run/work"
   mkdir -p "$run/home"; chmod 700 "$run"
+  live_config "$repo" "$default" "$run/origin-$default"
+  # Its own tool cache: the agent's box shares the repo's cache, so an agent could leave a binary or a built
+  # package there that would then run here, with keys, without being in the reviewed diff.
+  need_docker; repo_memory "$run/origin-$default"; repo_cpus; repo_cache "$repo" tp-live-cache; ensure_image 0
   # The box's settings (.ticket-to-pr/env, no secrets), as runs read them: from the default branch.
   if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/env" 2>/dev/null; then
     git -C "$repo" show "origin/$default:.ticket-to-pr/env" > "$run/box.env"; env_args+=(--env-file "$run/box.env")
