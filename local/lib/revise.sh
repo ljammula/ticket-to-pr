@@ -365,7 +365,7 @@ revise_new() {
   REVISE_CHECKS="$(pr_failed_checks "$1" "$2")" || REVISE_CHECKS=""
   REVISE_TRIES="$([ -z "$new" ] || printf 'comments %s\n' "$(printf '%s\n' "$new" | jq -rs 'map(.at) | max')"; revise_keys "$REVISE_CHECKS")"
   while IFS= read -r l; do
-    [ -n "$l" ] && ! grep -qsxF -- "$l" "$3"/* || continue
+    if [ -z "$l" ] || grep -qsxF -- "$l" "$3"/*; then continue; fi
     case "$l" in comments*) REVISE_WHY="new comments" ;; *) REVISE_WHY="${REVISE_WHY:+new comments and }failed checks"; break ;; esac
   done <<< "$REVISE_TRIES"
 }
