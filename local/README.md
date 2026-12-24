@@ -456,6 +456,9 @@ is `NOT DONE` and nothing is pushed.
 - **Memory:** N boxes run at once in the VM, each up to `TP_BOX_MEMORY` (3 GB by default). Give the VM room
   (`colima stop ticket-to-pr; colima start ticket-to-pr --memory 12` for 3: each box counts 3 GB and 1 GB for its services); a box that does not fit waits for the
   others (`TP_BOX_WAIT`), so a smaller VM is slower, not killed for memory.
+  A signal (Ctrl-C, TERM, HUP) while `run.sh` waits ends it as while its box runs. In `live.sh` INT, TERM and HUP while it waits end with the verdict, the services down and no work tree; TERM or HUP while its box runs still end it without the verdict and the clean-up, as before. The record says "waiting" only while something waits.
+  The wait has two known limits: a container that docker lists after more than 10 s, and a run killed with `kill -9` before its box is listed, let a
+  second box start while the first is not counted, so two boxes can share the memory. The lock is let go when docker's client ends, so a `docker run` that fails at once holds it for no more than a second.
 - Shared caches (`TP_AGENT_CACHE=shared`, `TP_GATE_CACHE=shared`) are shared by the attempts at the same time.
 - Local only: on Actions each ticket is one agent job.
 
