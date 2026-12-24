@@ -14,6 +14,7 @@ check: syntax lint
 	python3 tests/egress.py
 	python3 tests/bestof.py
 	python3 tests/inject.py
+	bash scripts/claim/test.sh
 
 # One bash -n a script: given several, bash parses the first and takes the rest as its arguments.
 syntax:
