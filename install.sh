@@ -626,7 +626,9 @@ elif [ "$hook" = 1 ]; then
 # With the runner installed the gate runs in its box, with the repo's services, as
 # ticket-to-pr --gate-only does; without it, ./scripts/check.sh runs on this machine.
 cd "$(git rev-parse --show-toplevel)" || exit 1
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY   # a hook's own, wrong in a linked worktree
+tp_gitdir() { tp_d="$(git rev-parse --absolute-git-dir 2>/dev/null)" && cd -P "$tp_d" 2>/dev/null && pwd -P; }
+tp_same_gitdir() { tp_a="$(tp_gitdir)" && [ -n "$tp_a" ] && [ "$tp_a" = "$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY; tp_gitdir)" ]; }
+tp_same_gitdir && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY   # a hook's own variables are wrong in a linked worktree; a person's own GIT_DIR stays
 git fetch -q origin 2>/dev/null || true
 if command -v ticket-to-pr >/dev/null 2>&1; then exec ticket-to-pr --gate-only; fi
 exec ./scripts/check.sh

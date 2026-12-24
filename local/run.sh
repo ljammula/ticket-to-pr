@@ -67,8 +67,10 @@
 # agent's default. The agent refuses a name it does not offer, and that ticket fails.
 # Optional per repo: .ticket-to-pr/compose.yml, started fresh for each agent, gate and red-on-base box (no keys).
 set -euo pipefail
-# The pre-push hook runs this with git's own variables set (GIT_DIR beats -C in a linked worktree): off.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
+# The pre-push hook runs this with git's own variables set (GIT_DIR beats -C in a linked worktree): off, unless git without them finds another git folder.
+tp_gitdir() { tp_d="$(git rev-parse --absolute-git-dir 2>/dev/null)" && cd -P "$tp_d" 2>/dev/null && pwd -P; }
+tp_same_gitdir() { tp_a="$(tp_gitdir)" && [ -n "$tp_a" ] && [ "$tp_a" = "$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY; tp_gitdir)" ]; }
+tp_same_gitdir && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
 
 # shellcheck source=local/lib/box.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"

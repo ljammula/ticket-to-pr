@@ -2253,6 +2253,19 @@ rm -rf "$TP_HOME/base-gate"; : > "$bg/log"
 bg_main 0 --gate-only "$bg/repo" >/dev/null
 check "--gate-only: runs the gate once and keeps no mark" "$(bg_gates),$(bg_marks)" "1,0"
 
+# A push from a linked worktree: the hook hands the runner GIT_DIR and GIT_WORK_TREE of that worktree. The
+# runner takes them off, and the repository is left as it was (not bare, HEAD where it was, no refs/tp/base).
+git -C "$bg/repo" worktree add -q -b wtb "$TMP/bg-wt" HEAD
+bg_state() { git -C "$bg/repo" config core.bare; git -C "$bg/repo" rev-parse HEAD; git -C "$bg/repo" for-each-ref refs/tp; git -C "$TMP/bg-wt" symbolic-ref HEAD; }
+bg_before="$(bg_state)"; : > "$bg/log"
+bg_wtgit="$(git -C "$TMP/bg-wt" rev-parse --absolute-git-dir)"
+# shellcheck disable=SC2031  # the earlier PATH change was in a subshell on purpose
+( cd "$TMP/bg-wt" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="$bg_wtgit" GIT_WORK_TREE="$TMP/bg-wt" "$ROOT/local/run.sh" --gate-only "$TMP/bg-wt" >"$bg/wt.out" 2>&1 )
+check "a push from a linked worktree: the runner ran the gate" "$(bg_gates)" 1
+check "a push from a linked worktree: the repository is as it was" "$(bg_state)" "$bg_before"
+git -C "$bg/repo" worktree remove --force "$TMP/bg-wt"; git -C "$bg/repo" branch -qD wtb
+
 # A red base with the override: the gate is not run, a TP-NOTE says so, the ticket starts.
 rm -rf "$TP_HOME/base-gate"; : > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr --no-base-gate "$bg/repo" backlog/T-1.md)"
 has   "--no-base-gate: a TP-NOTE line says the base gate was skipped" "$out" "TP-NOTE: base gate skipped"
