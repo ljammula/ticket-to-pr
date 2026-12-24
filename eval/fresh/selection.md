@@ -34,3 +34,13 @@ is out); flaky or timing-dependent tests.
 
 **Tickets.** Written from the commit's diff before any arm runs: behaviour, the public names, signatures and messages
 the hidden tests use, acceptance criteria. No code, no test names. Both arms get the same ticket.
+
+## Amendment 1 (2026-12-24 00:26 UTC, after the first Go repos were mined, before any ticket was validated or any arm ran)
+Three points the rule left open, settled the stricter way:
+- **Order between repos:** one task from each repo first (its first qualifying commit), then a second round, then a
+  third, until a stack fills. That spreads the set over as many projects as possible.
+- **Commits already used:** `kong-d6ade55d` and `click-7a81527c` pass the cutoff but are in `eval/hard`, which the kit was
+  tuned against, so they are out.
+- **Private helpers (rule 4), checked by script:** a commit is out when its tests use a name that the commit itself
+  adds outside the tests and that is private (a lower-case Go name, a Python name with a leading underscore). The
+  ticket writer drops what the script cannot see: a private helper whose signature or result changed.
