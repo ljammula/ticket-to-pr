@@ -508,7 +508,7 @@ plan_parts() {  # plan_parts <parts dir> <ticket> <in_repo> <tid> <summary> <age
   mkdir -p "$d"
   pr_draft_note > "$d/lead"
   if [ -n "$in_repo" ]; then echo "Plan for \`$in_repo\` · agent: $agent"
-  else echo "Plan for a ticket not in the repo · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi > "$d/ticket"
+  else echo "Plan for a ticket not in the repo · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; ticket_quote "$ticket" "$ticket"; echo; echo '</details>'; fi > "$d/ticket"
   {
     if [ -s "$summary" ]; then cat "$summary"; else echo "_The agent wrote no summary._"; fi
     echo

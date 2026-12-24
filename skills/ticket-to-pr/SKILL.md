@@ -14,7 +14,7 @@ that work yourself skips those checks.
 - Edit, build or test the ticket's code, the run's clone (`~/.cache/ticket-to-pr/runs/...`), or a
   PR the runner opened. If the user wants you to do the work instead, they say so; then you stop
   using ticket-to-pr for that ticket.
-- Run `--approve` or `--revise`, add the `plan-approved` label, or rerun with a changed ticket unless the user
+- Run `--approve`, `--revise` or `--revise-all`, add the `plan-approved` label, or rerun with a changed ticket unless the user
   asked for that in this conversation.
 - Install or update the kit, or change `.ticket-to-pr/` settings, without the user's yes.
 
@@ -27,7 +27,8 @@ that work yourself skips those checks.
    `curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local`;
    offer it, do not run it.
 2. The ticket: a markdown file with `id`, `title` and `status: ready`, or an id that finds
-   `backlog/<id>-*.md`. When the user describes the work instead, write the ticket from
+   `backlog/<id>-*.md`, or a GitHub issue the user names: `ticket-to-pr --issue <number>`. When that stops because its
+   author cannot write to the repo, show the user the file; only they decide to set `status: ready`. When the user describes the work instead, write the ticket from
    `backlog/TEMPLATE.md` (or `.ticket-to-pr/kit/backlog/TEMPLATE.md`), show it, and run it only
    after they agree.
 3. Start it: `ticket-to-pr [--agent claude|codex|copilot|opencode|pi] [--model <name>] <ticket>...`.
@@ -59,7 +60,7 @@ Read the last lines of the output. Reply with one line per ticket, then what the
 
 When the user wants the PR changed: they comment on it and say "revise it", then `ticket-to-pr --revise <ticket>`. When
 they tell you the changes instead, offer to post their words, as they said them, as a comment on the PR first. It ends
-in `DONE` (same PR), `ANSWERED` (its answer is on the PR, no commit), `NO COMMENTS` (nothing new to read) or `NOT DONE`.
+in `DONE` (same PR), `ANSWERED` (its answer is on the PR, no commit), `NO COMMENTS` (no new comment or failed check) or `NOT DONE`.
 
 Asked what is running, or what waits for them ("what needs me?"): run `ticket-to-pr status` and show its list. It
 covers every repo on the machine and starts nothing.

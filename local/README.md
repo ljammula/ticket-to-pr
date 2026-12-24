@@ -135,6 +135,7 @@ remove it: `security delete-generic-password -s ticket-to-pr -a COPILOT_GITHUB_T
 ```bash
 ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, default model
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
+ticket-to-pr --issue 42                  # GitHub issue #42 as a ticket, backlog/T-GH42.md, then run
 ticket-to-pr --gate-only                 # just the gate
 ticket-to-pr history                     # one JSON object per run, including archived records
 ticket-to-pr status                      # what is running and what waits for you, over all repos
@@ -143,8 +144,16 @@ ticket-to-pr prune --days 30 [--check]   # run folders only, older than 30 days,
 ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App, not a token (above)
 ```
 
-A ticket is its id or its file: markdown with `status: ready`. A run needs `jq`, and `gh` (signed in) unless
-`--no-pr`: it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo,
+A ticket is its id or its file: markdown with `status: ready`. `--issue 42` writes one from the open issue #42 of the repo:
+its title and text (not its comments or labels), `status: ready` and `Closes #42`. From there it is a ticket like any other: `ticket-to-pr --approve T-GH42`,
+`--revise T-GH42`. Its plan and size are the repo's defaults, whatever the issue says; add a `plan:` or `size:` line to change them.
+A ticket already there is used as it is, never written again. Anyone can open an issue on a public repo, so one by a person who cannot
+write to the repo becomes `status: draft` and the command stops: read it, and set `status: ready` to run it. An issue you made
+from someone else's text (a discussion, a forwarded report) counts as yours: read it first. In the PR the issue's text is quoted as plain text, by this runner only:
+Actions puts a committed ticket's "How we'll know it worked" in the PR as it is. The file is not committed; commit it if your repo keeps its tickets.
+
+A run needs `jq`, and `gh` (signed in) unless
+`--no-pr` (`--issue` always needs it): it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo,
 and the agent and reviewer a run there would use (from the same flags, shell and [settings files](#settings-files)),
 and changes nothing, except renewing a Copilot app sign-in that has expired. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
 
@@ -158,6 +167,7 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `--approve` | Build a plan you reviewed. |
 | `--plan-pr` | Put the plan in a draft PR for a coworker. |
 | `--revise` | Give the agent the review comments on the ticket's open PR ([Revise a PR](#revise-a-pr)). |
+| `--revise-all` | The same for each of your open ticket PRs in the repo with a new comment or failed check, for cron ([Revise every waiting PR](#revise-every-waiting-pr)). |
 | `--rebuild` | Rebuild the container image, after a kit update. |
 | `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
 | `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
@@ -168,7 +178,8 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to-pr --revise T-001`.
 
 - **What the agent gets:** the PR's code and the comments since the last revision, only from people who can write to
-  the repo. A bot's review does not reach it: quote what you want done.
+  the repo. A bot's review does not reach it: quote what you want done. Also each failed GitHub Actions job of the PR,
+  with the end of its failing step's log and the failures named further up in it (5 jobs at most, the rest by name), once no job is still running. A failed check alone is enough to run.
 - **What is checked:** the whole PR again, as a first build is: the guard, the gate with its retry, red on base, the
   cross-model review when it is on. Commits you pushed to the branch stay, and are judged too.
 - **What it changes:** one commit on the PR's branch (never a force-push), the PR's body with this run's facts, and a
@@ -195,6 +206,31 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
   A PR where a person changed a protected file stops at the guard: finish that one by hand.
 - It takes the ticket's one open PR, a built plan PR included, and does not go with `--approve`, `--plan-pr`,
   `--no-pr` or `TP_BEST_OF`. The ticket file still has to say `status: ready` on the default branch.
+
+### Revise every waiting PR
+
+`ticket-to-pr --revise-all` looks once at your open ticket PRs in the repo and runs `--revise` on each that has a new
+comment (from people who can write to the repo) or a new failed check. When nothing waits it starts no box and no agent, so cron can call it:
+
+```text
+PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+*/15 * * * * cd ~/src/my-repo && ~/.local/bin/ticket-to-pr --revise-all >> ~/.cache/ticket-to-pr/revise-all.log 2>&1
+```
+
+- **At most 3 rounds a PR.** A round counts when it starts, so one that fails or is killed counts too. After 3 it says so
+  and leaves the PR to you; `--revise` by hand still works and is not counted. The count is on this machine, in
+  `~/.cache/ticket-to-pr/revise/` (`clean` and `prune` leave it): run it from one machine only.
+- **Nothing is tried twice.** A comment, or a job that fails the same way (the same lines name a failure; numbers, times and ids aside), gets one
+  round. If that round fails, `ticket-to-pr status` shows it. Put comments that belong together in one review, so that they are one round.
+  Any comment starts one, a "looks good" or an `@claude` one too.
+  The match is by the log's text: now and then a new failure looks like an old one and waits for you, or a random id in
+  the log makes an old one look new. The 3 rounds bound that.
+- **A red default branch** is said and left: its gate is not run again until the branch changes or an hour has passed (`--revise` by hand runs it).
+- **Two calls at once:** a call does nothing while a ticket of the repo is being worked on, and the ticket's lock
+  ([Retry after an interruption](#retry-after-an-interruption)) keeps it to one run a PR, `--revise` by hand included.
+- **Not a failure to fix:** a job GitHub did not start (billing), another app's check, a job that a later run passed.
+- **Left to you:** a PR whose ticket is not in `backlog/` with `status: ready`, a ticket with several open PRs, a conflict alone.
+- If cron cannot read your keychain (`gh` or the agent then says that it is not signed in), run the same line from a LaunchAgent.
 
 ### Status
 
