@@ -83,6 +83,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
   requests, statuses) and revoked when the job ends; `TICKET_BOT_TOKEN` only where no app is set.
   Locally the container holds only the agent's own sign-in.
   On Actions the agent runs as `tp-agent` behind the egress proxy; every agent step starts it through `tp-as-agent`.
+  It works in a copy of the checkout of its own; the job's other steps take the change only as what `tp-as-agent` prints.
   Keep it that way.
 - The reusable workflows pin every action by commit, its version beside it: move both together, after reading what
   changed. A stub passes a reusable workflow only the secrets it names. `fix.yml` uses no cache.
