@@ -43,3 +43,9 @@ first; other repos only if the pool runs short. Order between repos and the priv
   gate evidence alone, and add your minutes per merged PR as the measure. Tell Kanna.
 - A fix to the factory after seeing results is rerun on fresh tasks, or labelled contaminated. At most one.
 - Date: screen done by 2027-01-11, scored runs by 2027-01-18.
+
+## Amendment 1 (2026-12-24, before any candidate was mined)
+Kanna's focus is Go and Python backend repositories. The pool is therefore Go and Python only; Node is out. A backend repository
+is one whose code runs on a server or as a service: web frameworks and API servers, database drivers and ORMs, queues and
+workers, auth and config libraries, HTTP and RPC clients. Terminal UIs, linters and formatters, parsers for markup, and
+documentation tools are out. Everything else in the rule stands: cutoff, caps, the screen of at most 25, the stop rule.
