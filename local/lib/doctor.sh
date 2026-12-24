@@ -117,10 +117,29 @@ compose_hint() {
   printf 'add "cliPluginsExtraDirs": ["%s/lib/docker/cli-plugins"] to ~/.docker/config.json' "$pre"
 }
 
+# doctor_cores <box memory> <the VM's cores>: the box's cores (TP_BOX_CPUS, else the VM's) against its memory.
+doctor_cores() {
+  local want="$1" cpus="$2" gb n msg
+  # Build tools start a job per core: the box's memory that was enough on fewer cores may not be.
+  gb="$(mem_bytes "$want")" || return 0
+  gb=$(( (gb + 1073741823) / 1073741824 ))
+  case "$cpus" in ''|*[!0-9]*) return 0 ;; esac
+  if [ -n "${BOX_CPUS:-}" ] && ! msg="$(cpus_error "$BOX_CPUS")"; then
+    bad "docker: $msg"; return 0
+  fi
+  if [ -n "${BOX_CPUS:-}" ] && [ "$((10#$BOX_CPUS))" -gt "$cpus" ]; then
+    bad "docker: TP_BOX_CPUS is $BOX_CPUS, but the VM has $cpus cores: set it to $cpus or fewer"; return 0
+  fi
+  n="${BOX_CPUS:-$cpus}"
+  if [ "$gb" -gt 0 ] && [ "$n" -gt $(( gb * 2 )) ] 2>/dev/null; then
+    warn "docker: $n cores for a box of $want${BOX_CPUS:+ (TP_BOX_CPUS; the VM has $cpus)}: a build that starts one job per core may run out of memory; raise TP_BOX_MEMORY (about 1 GB for each 2 cores) or $([ -n "${BOX_CPUS:-}" ] && echo lower || echo set) TP_BOX_CPUS"
+  fi
+}
+
 # doctor_host <repo or empty> <docker up 1|0>: the bash running this, Docker's runtime and memory
 # against what a box needs (repo_memory, local/lib/box.sh), and the disk the run folders take.
 doctor_host() {
-  local os name mem ver cpus gb rt want="${BOX_MEMORY:-3g}" m need have n=0 kb=0
+  local os name mem ver cpus rt want="${BOX_MEMORY:-3g}" m need have n=0 kb=0
   good "bash $BASH_VERSION ($BASH)"
   if [ -n "$1" ] && m="$(legacy_memory "$1")" && [ -n "$m" ]; then
     want="$m"; warn "box memory $m comes from .ticket-to-pr/memory: move it to .ticket-to-pr/config as TP_BOX_MEMORY=$m"
@@ -148,15 +167,7 @@ doctor_host() {
            esac ;;
       esac
     fi
-    # Build tools start a job per core: the box's memory that was enough on fewer cores may not be.
-    if gb="$(mem_bytes "$want")"; then
-      gb=$(( (gb + 1073741823) / 1073741824 ))
-      case "$cpus" in ''|*[!0-9]*) ;; *)
-        if [ "$gb" -gt 0 ] && [ "$cpus" -gt $(( gb * 2 )) ]; then
-          warn "docker: $cpus cores for a box of $want: a build that starts one job per core may run out of memory; raise TP_BOX_MEMORY (about 1 GB for each 2 cores)"
-        fi ;;
-      esac
-    fi
+    doctor_cores "$want" "$cpus"
   fi
   # A run never removes its own folder, and each holds a full clone of the repo.
   if [ -d "$TP_HOME/runs" ]; then

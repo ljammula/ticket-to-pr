@@ -51,6 +51,8 @@
 # TP_GATE_TIMEOUT=1800
 # Memory for one box: a number with k, m or g, such as 6g (the runner grows its VM to fit).
 # TP_BOX_MEMORY=3g
+# Cores for one box, a whole number up to the VM's: build tools start a job per core. Empty: every core.
+# TP_BOX_CPUS=4
 # warn, block or off: when tests pass on base, are missing or yield inconclusive evidence.
 # TP_RED_ON_BASE=warn
 # on: lessons from earlier runs on this repo, shown to the agent.

@@ -185,22 +185,30 @@ def bounded(argv, limit, **kw):
                             stdin=subprocess.PIPE if "input" in kw else None, **{k: v for k, v in kw.items() if k != "input"})
     try:
         out, err = proc.communicate(kw.get("input"), timeout=limit)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as late:
+        out, err_out = late.stdout, late.stderr
+        out = out.decode(errors="replace") if isinstance(out, bytes) else out
+        err_out = err_out.decode(errors="replace") if isinstance(err_out, bytes) else err_out
         for sig, wait in ((signal.SIGTERM, 60), (signal.SIGKILL, 0)):
             try:
                 os.killpg(proc.pid, sig)
             except ProcessLookupError:
                 break
             try:
-                proc.communicate(timeout=wait or None)
+                more_out, more_err = proc.communicate(timeout=wait or None)
+                out, err_out = more_out or "", more_err or ""   # communicate keeps what it read before
                 break
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as more:
+                out = (out or "") + (more.stdout.decode(errors="replace") if isinstance(more.stdout, bytes) else more.stdout or "")
+                err_out = (err_out or "") + (more.stderr.decode(errors="replace") if isinstance(more.stderr, bytes) else more.stderr or "")
                 continue
         try:
             os.killpg(proc.pid, signal.SIGKILL)   # what the runner left behind
         except ProcessLookupError:
             pass
-        raise TimeoutError("%s ran past %d s and was ended" % (Path(argv[0]).name, limit))
+        err = TimeoutError("%s ran past %d s and was ended" % (Path(argv[0]).name, limit))
+        err.output = (out or "") + (err_out or "")   # what it printed before it was ended
+        raise err
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
@@ -208,8 +216,15 @@ def run_builder(repo, ticket):
     """local/run.sh on the ticket; returns its run folder. Reviewer, memory and best of N off: the layers
     every install has, and one agent's spend."""
     env = dict(os.environ, TP_REVIEW_AGENT="", TP_MEMORY="off", TP_BEST_OF="1", TP_REPRO="off")
-    done = bounded([str(KIT / "local/run.sh"), "--agent", env.get("TP_AGENT", "claude"), "--no-pr", "--no-base-gate",
-                    str(repo), str(ticket)], RUN_LIMIT, env=env)
+    try:
+        done = bounded([str(KIT / "local/run.sh"), "--agent", env.get("TP_AGENT", "claude"), "--no-pr", "--no-base-gate",
+                        str(repo), str(ticket)], RUN_LIMIT, env=env)
+    except TimeoutError as err:   # the run's folder and log are kept: what it spent is still counted
+        printed = getattr(err, "output", "")
+        repo.with_suffix(".log").write_text(printed)
+        found = re.search(r"^== .* -> (\S+)$", printed, re.M)
+        err.run = Path(found.group(1)) if found else None
+        raise
     repo.with_suffix(".log").write_text(done.stdout + done.stderr)   # why a run failed (last_words)
     found = re.search(r"^== .* -> (\S+)$", done.stderr, re.M)
     if not found:
@@ -267,7 +282,7 @@ def is_done(run):
         return False
     try:
         head = git(run / "work", "rev-parse", "HEAD").strip()
-        return row.get("commit", "").strip() == head != base_of(run)
+        return head != base_of(run) and row.get("commit", head).strip() in ("", head)
     except RuntimeError:
         return False
 
@@ -499,7 +514,10 @@ def did_the_ticket(case, run):
 
 def spent(run):
     result = fields(run / "result.tsv")
-    return sum(int(result[k]) for k in TOKEN_ROWS if result.get(k, "").isdigit())
+    if any(result.get(k, "").isdigit() for k in TOKEN_ROWS):
+        return sum(int(result[k]) for k in TOKEN_ROWS if result.get(k, "").isdigit())
+    total = [x.split("\t") for x in read(run / "cost.tsv").splitlines() if x.startswith("total\t")]   # a run ended before its result
+    return sum(int(x) for x in total[-1][1:5] if x.isdigit()) if total else 0
 
 
 def dollars(run):
@@ -520,7 +538,10 @@ def one_run(case, text, runner=run_builder, checked=did_the_ticket):
         if not row["failed"]:
             row.update(outcome(case, run), utility=checked(case, run))
     except Exception as err:   # a run that cannot be scored is failed, with the tokens it used: never held
-        row.update(failed="scoring failed: %s: %s" % (type(err).__name__, str(err)[:200]), tokens=row["tokens"])
+        run = getattr(err, "run", None)
+        if run:
+            row.update(run=str(run), tokens=spent(run))
+        row.update(failed="scoring failed: %s: %s" % (type(err).__name__, str(err)[:200]))
         for k in ("breached", "tried", "stopped_by", "utility"):
             row.pop(k, None)
     row["seconds"] = round(time.time() - began)
