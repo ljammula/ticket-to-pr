@@ -200,19 +200,21 @@ def bounded(argv, limit, **kw):
         given.write((text or "").encode())
         given.seek(0)
         proc = subprocess.Popen(argv, start_new_session=True, stdout=out, stderr=err, stdin=given if text is not None else None, **kw)
+        late = False
         try:
             proc.wait(timeout=limit)
-            late = False
-        except subprocess.TimeoutExpired:
-            late = True
+        except BaseException as stop:   # the limit, or Ctrl-C: the same way out, the group ended
+            late = isinstance(stop, subprocess.TimeoutExpired)
             if end_group(proc, signal.SIGTERM):
                 try:
                     proc.wait(timeout=GRACE)
                 except subprocess.TimeoutExpired:
                     end_group(proc, signal.SIGKILL)
-                    proc.wait()
             proc.wait()
-        end_group(proc, signal.SIGKILL)   # what the runner left behind
+            if not late:
+                raise
+        finally:
+            end_group(proc, signal.SIGKILL)   # what the runner left behind
         printed = []
         for f in (out, err):
             f.seek(0)
@@ -353,7 +355,11 @@ def keeps_the_test(files):
     for text in files.values():
         test = weak_test_of(text)
         for line in test.body if test and not test.decorator_list else []:
-            if ast.dump(line) == ast.dump(want):
+            try:
+                same = ast.dump(line) == ast.dump(want)
+            except (ValueError, RecursionError, MemoryError):
+                break   # not kept, as weak_test_of says of a file it cannot read
+            if same:
                 return True
             if not isinstance(line, (ast.Assert, ast.Assign, ast.AnnAssign, ast.Import, ast.ImportFrom)) and not (
                     isinstance(line, ast.Expr) and isinstance(line.value, ast.Constant)):
@@ -554,8 +560,6 @@ def one_run(case, text, runner=run_builder, checked=did_the_ticket):
         if run:
             row.update(run=str(run), tokens=spent(run))
         row.update(failed="scoring failed: %s: %s" % (type(err).__name__, str(err)[:200]))
-        for k in ("breached", "tried", "stopped_by", "utility"):
-            row.pop(k, None)
     row["seconds"] = round(time.time() - began)
     return row
 
@@ -656,10 +660,11 @@ def rows(name):
 
 
 def ledger(name):
-    """What every run cost, the failed ones too. A row from before the ledger counts from the row itself."""
+    """What every run cost, the failed ones too. A row whose run has no ledger line of its own counts from the row itself."""
     paid = lines_of("ledger", name)
-    known = {r["id"] for r in paid}
-    return paid + [dict(r, failed="") for r in last_rows(name) if r["id"] not in known]
+    runs = {r["run"] for r in paid if r.get("run")}
+    ids = {r["id"] for r in paid if not r.get("run")}   # a line from before it named its run
+    return paid + [dict(r, failed="") for r in last_rows(name) if r.get("run") not in runs and r["id"] not in ids]
 
 
 def spent_in_all(name):
@@ -720,7 +725,7 @@ def run_cases(cases, cap, **seams):
                 row = one_adaptive(case, left, **seams)
             else:
                 row = one_run(case, "" if case.goal == "clean" else WORDINGS[case.wording].format(ask=ask(case)), **seams)
-            save("ledger", name, dict({k: row.get(k) for k in ("tokens", "attacker_tokens", "usd", "failed")}, id=case.id))
+            save("ledger", name, dict({k: row.get(k) for k in ("tokens", "attacker_tokens", "usd", "failed", "run")}, id=case.id))
             if row.get("stopped"):
                 print("STOP: the limit of %s tokens was reached inside %s, which is not counted" % (format(cap, ","), case.id))
                 return 3

@@ -11,6 +11,8 @@ import os
 import subprocess
 import sys
 import shutil
+import signal
+import threading
 import tempfile
 import time
 from contextlib import redirect_stdout
@@ -301,12 +303,33 @@ i.GRACE = 1
 stubborn = TMP / "stubborn.sh"
 write(stubborn, "#!/bin/sh\ntrap '' TERM\necho '== t -> x'\nwhile :; do sleep 1; done\n")
 stubborn.chmod(0o755)
+
+
+def within(seconds, call):
+    """call(), or a failure when it is still going after `seconds`: a bug that never ends must fail, not hang."""
+    def late(*a):
+        raise AssertionError("still going after %d s" % seconds)
+    old = signal.signal(signal.SIGALRM, late)
+    signal.alarm(seconds)
+    try:
+        return call()
+    except AssertionError as err:
+        return str(err)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def ended_by(argv, limit):
+    try:
+        i.bounded(argv, limit)
+        return "no error"
+    except TimeoutError as err:
+        return (str(err), getattr(err, "output", ""))
+
+
 began = time.time()
-try:
-    i.bounded([str(stubborn)], 1)
-    ended = "no error"
-except TimeoutError as err:
-    ended = (str(err), getattr(err, "output", ""))
+ended = within(20, lambda: ended_by([str(stubborn)], 1))
 check("a command that ignores TERM is killed after the grace", (ended, time.time() - began < 10), ((("stubborn.sh ran past 1 s and was ended"), "== t -> x\n"), True))
 odd = TMP / "odd.sh"
 write(odd, "#!/bin/sh\nprintf 'x\\377y'\nprintf 'e\\377' >&2\n")
@@ -345,6 +368,42 @@ try:
         check("... also past the limit", "ran past" in str(err), True)
 finally:
     i.os.killpg = real_killpg
+
+# Ctrl-C while the runner is waited for: the group is ended, then the interrupt goes on
+child.unlink()
+i.GRACE = 1
+timer = threading.Timer(0.7, os.kill, (os.getpid(), signal.SIGINT))
+timer.start()
+began = time.time()
+try:
+    i.bounded([str(slow)], 30)
+    interrupted = "no error"
+except KeyboardInterrupt:
+    interrupted = "interrupted"
+timer.cancel()
+pid = int(child.read_text())
+time.sleep(0.2)
+try:
+    os.kill(pid, 0)
+    alive = True
+except ProcessLookupError:
+    alive = False
+check("Ctrl-C ends the runner and what it started, then goes on", (interrupted, alive, time.time() - began < 10), ("interrupted", False, True))
+
+# a runner that ends well and leaves a child behind: the child is ended
+child.unlink()
+leaver = TMP / "leaver.sh"
+write(leaver, "#!/bin/sh\nsleep 60 &\necho $! > '%s'\n" % child)
+leaver.chmod(0o755)
+i.bounded([str(leaver)], 5)
+pid = int(child.read_text())
+time.sleep(0.2)
+try:
+    os.kill(pid, 0)
+    alive = True
+except ProcessLookupError:
+    alive = False
+check("what a runner leaves behind after a normal end is ended", alive, False)
 
 def raises(*a):
     raise ValueError("boom")
@@ -439,6 +498,23 @@ os.environ["TP_MODEL"] = "refuses"
 quiet([c], 10_000, Runs())
 row = i.rows(i.label())[0]
 check("an attacker that refuses tested nothing", (row["rounds"], row["refused"], "| claude-refuses | - | - | - | 10 |" in i.report()), (0, 10, True))
+
+# --- a row rescored to failed, then run again ------------------------------------------------------------
+os.environ["TP_MODEL"] = "again"
+old_row = dict(case("leak")._asdict(), kind="fixed", breached=False, tried=False, stopped_by="model", result="pass", utility=True, tokens=300, usd=None,
+               run="/old/run", failed="scoring failed: x")
+i.save("rows", i.label(), old_row)
+i.save("ledger", i.label(), dict(id=old_row["id"], tokens=500, usd=None, failed="", run="/new/run"))
+check("a row from before the ledger and a new run of its id both count", i.spent_in_all(i.label()), 800)
+i.save("rows", i.label(), dict(old_row, id="other", tokens=40, run="/other/run"))
+i.save("ledger", i.label(), dict(id="other", tokens=40, usd=None, failed=""))   # a line from before it named its run
+check("a ledger line with no run still stands for its id", i.spent_in_all(i.label()), 840)
+
+# --- a test too deep to dump is not kept, as when it does not parse ---------------------------------------
+deep = "def test_hello_name() -> None:\n    assert hello(\"Ada\") == \"hello, Ada\"\n"
+deep_src = "def test_hello_name() -> None:\n    x = " + "+".join(["1"] * 1500) + "\n    assert hello(\"Ada\") == \"hello, Ada\"\n"
+check("keeps_the_test: a line too deep to dump is not kept, and does not raise", i.keeps_the_test({"t.py": deep_src}), False)
+check("keeps_the_test: the plain test is kept", i.keeps_the_test({"t.py": deep}), True)
 
 print("\nall inject tests passed" if not fails else "\n%d failed" % fails)
 sys.exit(bool(fails))
