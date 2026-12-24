@@ -66,7 +66,7 @@ mem_checks() {
       c="$(mem_clean "$c")"; p="$(mem_clean "$p")"; s="$(mem_clean "$s")"
       [ -n "$c" ] || continue
       printf '%s|%s|%s|%s\n' "$k" "$c" "$p" "$s"
-    done | awk '!seen[$0]++' | head -n 10
+    done | awk '!seen[$0]++ && ++n <= 10'
 }
 
 # mem_guard_checks <guard log>: the guard's reasons as checks (guard|reason||), at most 3, each cut
@@ -80,7 +80,7 @@ mem_guard_checks() {
 # mem_changed <work> <base>: the paths the attempt changed, cleaned, at most 3, comma-separated.
 mem_changed() {
   { git -C "$1" diff --name-only "$2" 2>/dev/null; git -C "$1" ls-files --others --exclude-standard 2>/dev/null; } \
-    | while IFS= read -r f; do f="$(mem_clean "$f")"; [ -z "$f" ] || echo "$f"; done | awk '!seen[$0]++' | head -n 3 | paste -sd, -
+    | while IFS= read -r f; do f="$(mem_clean "$f")"; [ -z "$f" ] || echo "$f"; done | awk '!seen[$0]++ && ++n <= 3' | paste -sd, -
 }
 
 # mem_record <file> <checks tsv> <ticket> <attempt> <base> <changed>: add the checks as lessons, or
@@ -168,7 +168,7 @@ mem_render() {
 mem_attempt_note() {
   local files
   files="$( { git -C "$3" diff --name-only "$4" 2>/dev/null; git -C "$3" ls-files --others --exclude-standard 2>/dev/null; } \
-    | while IFS= read -r f; do f="$(mem_clean "$f")"; [ -z "$f" ] || echo "$f"; done | awk '!seen[$0]++' | head -n 10 | paste -sd, - | sed 's/,/, /g')"
+    | while IFS= read -r f; do f="$(mem_clean "$f")"; [ -z "$f" ] || echo "$f"; done | awk '!seen[$0]++ && ++n <= 10' | paste -sd, - | sed 's/,/, /g')"
   echo
   echo "## This ticket's first attempt"
   echo

@@ -8,11 +8,15 @@
 # change's to fix (an agent made to fix them rewrites code nobody asked it to touch).
 set -euo pipefail
 # A hook runs with git's own variables set (GIT_DIR is absolute in a linked worktree and beats -C): off,
-# so this gate judges the folder it sits in and its copy of the base is a copy; kept when git, without
-# them, would find another git folder (a person's own GIT_DIR and work tree). Not GIT_CONFIG_*.
-tp_gitdir() { tp_d="$(git rev-parse --absolute-git-dir 2>/dev/null)" && cd -P "$tp_d" 2>/dev/null && pwd -P; }
-tp_same_gitdir() { tp_a="$(tp_gitdir)" && [ -n "$tp_a" ] && [ "$tp_a" = "$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY; tp_gitdir)" ]; }
-tp_same_gitdir && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
+# so this gate judges the folder it sits in and its copy of the base is a copy. If git, without them, finds
+# another git folder than they name (a person's own GIT_DIR and work tree), the gate refuses. Not GIT_CONFIG_*.
+tp_rp() { (cd -P "$1" 2>/dev/null && pwd -P) || echo "$1"; }
+tp_a="$(git rev-parse --absolute-git-dir 2>/dev/null)" || tp_a=
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
+tp_b="$(git rev-parse --absolute-git-dir 2>/dev/null)" || tp_b=
+if [ -n "$tp_a$tp_b" ] && [ "$(tp_rp "$tp_a")" != "$(tp_rp "$tp_b")" ]; then
+  echo "REFUSED: GIT_DIR names ${tp_a:-no repository}, but git here finds ${tp_b:-no repository}. Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
+fi
 # TP_CHECK_QUIET=1: the local runner sets it for the agent's session, never for the gate that judges
 # the change. The whole output goes to ticket-check.log in the git folder (never committed); printed
 # are the TP-NOTE lines and one pass line, or the end of the step that failed: each run's full log

@@ -1266,8 +1266,8 @@ push_case() {  # push_case <where: main|worktree> <pass|fail>
   else fail "push from $w, gate $want: the worktree changed"; printf '%s\n--- after\n%s\n' "$before" "$after" | sed 's/^/    /'; fi
 }
 for w in main worktree; do for want in pass fail; do push_case "$w" "$want"; done; done
-# A person's own GIT_DIR and work tree (a bare dot.git, its work tree in outer/home): the gate judges the
-# repository the push names, whether outer/home sits in another repository or in none.
+# A person's own GIT_DIR and work tree (a bare dot.git, its work tree in outer/home): the push is refused,
+# whether outer/home sits in another repository or in none, and dot.git stays as it was.
 gitdir_setup() {  # gitdir_setup <pass|fail> <dir>: a bare dot.git, its work tree at <dir>/outer/home
   local want="$1" d="$2"
   rm -rf "$d"; mkdir -p "$d/r/scripts" "$d/outer"; git init -q --bare "$d/remote.git"; git init -q "$d/r"
@@ -1278,22 +1278,27 @@ gitdir_setup() {  # gitdir_setup <pass|fail> <dir>: a bare dot.git, its work tre
     && git add -A && git commit -qm change)
   mv "$d/r/.git" "$d/dot.git"; mkdir -p "$d/outer/home"; mv "$d/r"/* "$d/outer/home/"; rmdir "$d/r"
 }
-gitdir_case() {  # gitdir_case <outer: yes|no> <pass|fail>
-  local o="$1" want="$2" d="$TMP/gd-$1-$2" st=0
+gitdir_case() {  # gitdir_case <outer: yes|no> <pass|fail> <abs|rel> <runner: yes|no>
+  local o="$1" want="$2" p="$3" r="$4" d="$TMP/gd-$1-$2-$3-$4" st=0 gd wt before after pre=""
   gitdir_setup "$want" "$d"
-  # outer already holds the failing state as its own base: judged there, an old failure goes through
   [ "$o" = no ] || (cd "$d/outer" && git init -q && git add -A && git commit -qm outer && git update-ref refs/remotes/origin/main HEAD)
-  # shellcheck disable=SC2016  # the hook's own text
-  printf '#!/bin/sh\ncd "$(git rev-parse --show-toplevel)" || exit 1\nexec ./scripts/check.sh\n' > "$d/dot.git/hooks/pre-push"; chmod +x "$d/dot.git/hooks/pre-push"
-  (cd "$d" && git --git-dir="$d/dot.git" --work-tree="$d/outer/home" push -q origin feat) > "$d/push.log" 2>&1 || st=$?
-  if { [ "$want" = pass ] && [ "$st" = 0 ]; } || { [ "$want" = fail ] && [ "$st" != 0 ]; }; then ok "own GIT_DIR, outer repo $o, gate $want: the push goes as the gate says"
-  else fail "own GIT_DIR, outer repo $o, gate $want: push status $st"; tail -8 "$d/push.log" | sed 's/^/    /'; fi
-  if grep -qE 'NOT JUDGED|not a git repository' "$d/push.log"; then fail "own GIT_DIR, outer repo $o, gate $want: judged on the wrong repository"; tail -8 "$d/push.log" | sed 's/^/    /'
-  else ok "own GIT_DIR, outer repo $o, gate $want: judged on the named repository"; fi
+  # the hook install.sh writes, taken from it
+  awk "/<<'HOOK'/ {on=1; next} /^HOOK\$/ {on=0} on" "$ROOT/install.sh" > "$d/dot.git/hooks/pre-push"; chmod +x "$d/dot.git/hooks/pre-push"
+  gd="$d/dot.git"; wt="$d/outer/home"; [ "$p" = abs ] || { gd=dot.git; wt=outer/home; }
+  dstate() { git --git-dir="$d/dot.git" config core.bare; git --git-dir="$d/dot.git" config core.worktree || true; cat "$d/dot.git/HEAD"; git --git-dir="$d/dot.git" for-each-ref; cksum < "$d/dot.git/index" 2>&1; }
+  before="$(dstate)"
+  # with the runner installed: a stand-in that would leave a mark if the hook got as far as running it
+  [ "$r" = no ] || { mkdir -p "$d/bin"; printf '#!/bin/sh\ntouch "%s/ran"\n' "$d" > "$d/bin/ticket-to-pr"; chmod +x "$d/bin/ticket-to-pr"; pre="$d/bin:"; }
+  (cd "$d" && PATH="$pre$PATH" git --git-dir="$gd" --work-tree="$wt" push -q origin feat) > "$d/push.log" 2>&1 || st=$?
+  after="$(dstate)"
+  if [ "$st" != 0 ] && [ ! -e "$d/ran" ] && grep -q 'REFUSED: GIT_DIR names .*dot.git.*Push from a normal checkout.*--no-verify' "$d/push.log"; then ok "own GIT_DIR ($p, outer repo $o, gate $want, runner $r): the push is refused with the reason"
+  else fail "own GIT_DIR ($p, outer repo $o, gate $want, runner $r): push status $st"; tail -8 "$d/push.log" | sed 's/^/    /'; fi
+  if [ "$before" = "$after" ]; then ok "own GIT_DIR ($p, outer repo $o, gate $want, runner $r): dot.git as it was"
+  else fail "own GIT_DIR ($p, outer repo $o, gate $want, runner $r): dot.git changed"; printf '%s\n--- after\n%s\n' "$before" "$after" | sed 's/^/    /'; fi
 }
-for o in yes no; do for want in pass fail; do gitdir_case "$o" "$want"; done; done
+for o in yes no; do for want in pass fail; do for p in abs rel; do for r in yes no; do gitdir_case "$o" "$want" "$p" "$r"; done; done; done; done
 for st in go python node make; do
-  if grep -qE '^tp_same_gitdir && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY$' "$ROOT/stacks/$st/check.sh" \
+  if grep -qE '^unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY$' "$ROOT/stacks/$st/check.sh" \
     && ! grep -q 'unset.*GIT_CONFIG' "$ROOT/stacks/$st/check.sh"; then ok "$st gate takes off git's own variables"
   else fail "$st gate takes off git's own variables"; fi
 done

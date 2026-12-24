@@ -41,7 +41,7 @@ Leave out `--local` for Actions. Options: `--stack go|python|node` (if detected 
 `--make "<targets>"|none` (the gate runs these make targets, then the stack's audit; `none` keeps the kit's own gate);
 `--review ...` (step 5; a terminal asks, an agent gets the default); `--docs <dir>` (where the standards go;
 default: where they are, else `doc/` if the repo has it and no `docs/`, else `docs/`); `--hook` (a pre-push hook
-running the gate, in the box when the runner is installed; `git push --no-verify` skips it; the gate and the runner ignore git's own variables such as `GIT_DIR`, so a push from a linked worktree leaves it as it was); `--commit` (with `--local`: put the kit in the repo).
+running the gate, in the box when the runner is installed; `git push --no-verify` skips it; the gate and the runner ignore git's own variables such as `GIT_DIR`, so a push from a linked worktree leaves it as it was; a push that names another repository with its own `GIT_DIR` is refused, with the way out); `--commit` (with `--local`: put the kit in the repo).
 
 It never overwrites a file that exists. It:
 
@@ -65,8 +65,10 @@ A draft holds back only the jobs that check for drafts: GitHub runs any other `p
 the repo's CI jobs that hold secrets or run the change's code on the open network skip drafts
 (`if: github.event.pull_request.draft == false`, with `ready_for_review` among the `pull_request` types; see
 [local/README.md](local/README.md#ci-and-drafts)). The kit's `ci.yml` gate and `claude-review.yml` already do, and
-its `claude.yml` (`@claude` fixes, which can push with the repo's secrets) runs on neither a draft nor a comment
-the runner posted (those start with `<!-- ticket-to-pr` and may quote the agent's words); `install.sh --update`
+its `claude.yml` (`@claude` fixes, which can push) runs on neither a draft, a PR from a fork nor a comment
+the runner posted (those start with `<!-- ticket-to-pr` and may quote the agent's words). It gives Claude the
+comments of the person who asked and of the review bots only; to add teammates, pass their logins and the bots' as
+`comments-from` (`with:`, see `fix.yml`). `install.sh --update`
 names an older `claude.yml` that still does, and replaces it where you never edited it.
 `TP_PR_READY=1` (on Actions, the repo variable `TP_PR_READY`) opens them ready instead: only for a repo whose CI
 holds no secrets and runs nothing on the open network.
