@@ -182,16 +182,19 @@ review_hunks_ok() {
 review_box() {
   local run="$1" tree="$2" prompt="$3"
   ( set +e
-    local rh="$run/review/home" rs="$run/review/state" ast=0 env_args=() n
+    local rh="$run/review/home" rs="$run/review/state" ast=0 env_args=() AGENT_RELAY=() RELAY_ENV=() n
     review_agent_load && agent_check || exit 1
     mkdir -p "$rh" "$rs"; chmod 700 "$run/review"
     agent_prepare "$rh" "$rs" || exit 1
+    relay_take
     TP_MODEL="${TP_REVIEW_MODEL:-}" agent_command "$prompt"
     for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$n"); done
     env_args+=(${EGRESS_ENV[@]+"${EGRESS_ENV[@]}"})
     [ "$EGRESS" != on ] || egress_allow "$run" review
-    BOX_CACHE="" box "tp-review-$stamp" "$tree" "$rh" "$net" "$REVIEW_TIMEOUT" ${env_args[@]+"${env_args[@]}"} -- \
-      "${AGENT_CMD[@]}" > "$run/review.log" 2>&1 || ast=$?
+    relay_up "$run" "$stamp" "$net" || exit 1
+    BOX_CACHE="" box "tp-review-$stamp" "$tree" "$rh" "$net" "$REVIEW_TIMEOUT" ${env_args[@]+"${env_args[@]}"} \
+      ${RELAY_ENV[@]+"${RELAY_ENV[@]}"} -- "${AGENT_CMD[@]}" > "$run/review.log" 2>&1 || ast=$?
+    relay_down "$stamp"
     echo "$ast" > "$run/review.status"
     spend_step "$run" review "$rh" "$ast"
     take_note "$tree/.ticket-review.json" "$run/review.json"

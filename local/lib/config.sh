@@ -15,7 +15,7 @@
 # either, so a repo follows your file until a line in its own says otherwise.
 #
 # Only the settings in CONFIG: which agents and models, planning, the review, time limits, the box's
-# memory, red on base and lessons. What loosens the box (TP_EGRESS, TP_UPSTREAM_PROXY, the caches,
+# memory, red on base and lessons. What loosens the box (TP_EGRESS, TP_LOGIN_RELAY, TP_UPSTREAM_PROXY, the caches,
 # TP_PR_READY, TP_IMAGE, TP_CA_DIR, TP_HOME) stays a setting of your shell, on this machine: a
 # committed file must not be able to switch off the lock for everyone who runs the repo. A value is
 # a plain word (letters, digits, . _ : / -), never a secret: the repo's file may be committed, and the

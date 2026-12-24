@@ -65,7 +65,7 @@
 #
 # Agents are plug-ins: --agent <name> loads local/agents/<name>.sh (claude, codex, copilot, opencode, pi,
 # external; how to add one: local/agents/README.md). The agent's own sign-in is the only credential inside
-# its container.
+# its container; claude's stays outside, in the login relay (local/lib/relay.sh).
 # --model <model> (or TP_MODEL) picks the agent's model, for the plan and the build; empty = the
 # agent's default. The agent refuses a name it does not offer, and that ticket fails.
 # Optional per repo: .ticket-to-pr/compose.yml, started fresh for each agent, gate and red-on-base box (no keys).
@@ -91,6 +91,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 . "$HERE/lib/gomod.sh"
 # shellcheck source=local/lib/egress.sh
 . "$HERE/lib/egress.sh"
+# shellcheck source=local/lib/relay.sh
+. "$HERE/lib/relay.sh"
 # shellcheck source=local/lib/redbase.sh
 . "$HERE/lib/redbase.sh"
 # shellcheck source=local/lib/review.sh
@@ -619,8 +621,9 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   ticket_services || return $?
 
   # Agent sign-in, the only credential the agent's container gets (local/agents/<agent>.sh).
-  local AGENT_ENV=() AGENT_CMD=() AGENT_OUTSIDE=0 env_args=() gate_env=(-e LINT_BASE=HEAD) n
-  agent_prepare "$home" "$run"; CUR_FINISH=1
+  # With the login relay not even that: a placeholder (local/lib/relay.sh).
+  local AGENT_ENV=() AGENT_RELAY=() RELAY_ENV=() AGENT_CMD=() AGENT_OUTSIDE=0 env_args=() gate_env=(-e LINT_BASE=HEAD) n
+  agent_prepare "$home" "$run"; CUR_FINISH=1; relay_take
   for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$n"); done
   env_args+=(-e TP_CHECK_QUIET=1)   # the agent's check.sh prints failures only; the gate's run prints all
   [ -z "$gp" ] || { env_args+=(-e "GOPRIVATE=$gp"); gate_env+=(-e "GOPRIVATE=$gp"); }
@@ -659,9 +662,11 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     [ -z "$kit" ] || kit_in "$kit" "$kroot" "$work" "${built_on:-$base}"
     [ "$EGRESS" != on ] || egress_allow "$run" agent
     if ! svc up >/dev/null; then end_run; ticket_end not-done "$tid: the services in .ticket-to-pr/compose.yml did not start again for the agent ($1). Work kept in $run"; return 1; fi
+    if ! relay_up "$run" "$stamp" "$net"; then end_run; ticket_end not-done "$tid: no login relay for the agent ($1). Work kept in $run"; return 1; fi
     local ast=0
-    BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} "${@:3}" -- \
-      "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || { ast=$?; say "agent exited non-zero ($1); see $run/$1.log"; }
+    BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} \
+      ${RELAY_ENV[@]+"${RELAY_ENV[@]}"} "${@:3}" -- "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || { ast=$?; say "agent exited non-zero ($1); see $run/$1.log"; }
+    relay_down "$stamp"
     notes_safe "$work"   # a note file the box left as a link is never read or written through
     # cost.tsv: what the session cost (local/lib/spend.sh); SPEND_RUNS: the run folders, for main's total.
     spend_step "$run" "$1" "$home" "$ast"

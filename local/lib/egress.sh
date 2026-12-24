@@ -2,6 +2,7 @@
 # shellcheck disable=SC2034  # EGRESS and EGRESS_ENV are read by run.sh, which sources this file
 # The box's network: no route out except an allowlist proxy (local/egress/egress.py), so a
 # prompt-injected agent cannot send the code, or its own sign-in, anywhere but the hosts listed.
+# Its sign-in can stay out of the box altogether: the login relay (local/lib/relay.sh).
 # Sourced by run.sh, never run.
 #
 #   TP_EGRESS=on (default) | off      off: the old open bridge network (say why in the PR)
@@ -32,7 +33,7 @@ REGISTRY_HOSTS=(
 # The repo's services skip the proxy, which refuses plain HTTP to them: they are on the internal
 # network, so skipping it reaches nothing else.
 egress_env() {
-  local p="http://egress:3128" np="localhost,127.0.0.1" svcs=""
+  local p="http://egress:3128" np="localhost,127.0.0.1,tp-relay" svcs=""
   [ -z "${1:-}" ] || [ ! -f "$1" ] || svcs="$(compose_env docker compose -f "$1" --project-directory "$(dirname "$1")" \
     config --services 2>/dev/null | paste -sd, -)"
   np="$np${svcs:+,$svcs}"
@@ -193,6 +194,7 @@ COMPOSE_REFUSE='
     ($v | keys[] | select(startswith("x-") | not) | select(. as $k | $ok | index($k) | not)
       | if . == "build" then "build: not allowed, Docker on this machine would build it outside the box (use a published image)"
         else "\(.): not allowed (it reaches past the container; see README.md, Services)" end),
+    (if $s == "egress" or $s == "tp-relay" then "a name the runner uses on the box network (pick another)" else empty end),
     (if ($v.image // "") == "" then "no image (services must run a published image)" else empty end),
     (if ($v.pull_policy // "") == "build" then "pull_policy build" else empty end),
     (if ($v.network_mode // "none") != "none" then "network_mode \($v.network_mode)" else empty end),

@@ -139,6 +139,7 @@ else:
         ("pull_policy build", svc + "    pull_policy: build\n", "pull_policy build"),
         ("a named volume (any volume on this machine)", svc + "    volumes: ['vol:/v']\nvolumes:\n  vol: {name: someones-data}\n", "volume vol: named"),
         ("an external volume", svc + "    volumes: ['vol:/v']\nvolumes:\n  vol: {external: true}\n", "volume vol: named"),
+        ("a service with the login relay's name", "services:\n  tp-relay:\n    image: alpine\n", "a name the runner uses"),
         ("a named network (another run's)", svc + "    networks: [n]\nnetworks:\n  n: {name: tp-int-other}\n", "network n: named"),
         ("device_cgroup_rules", svc + "    device_cgroup_rules: ['b 254:* r']\n", "device_cgroup_rules: not allowed"),
         ("cgroup_parent", svc + "    cgroup_parent: x\n", "cgroup_parent: not allowed"),

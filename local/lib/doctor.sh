@@ -680,8 +680,9 @@ doctor_network() {
   fi
   # The agent's hosts come from its agent_prepare, run here on throwaway folders.
   mkdir -p "$tmp/home"
-  agent_list="$( (AGENT_OUTSIDE=0; load_agent "$2" && agent_prepare "$tmp/home" "$tmp" &&
-    if [ "$AGENT_OUTSIDE" = 1 ]; then echo "no lock: it works outside the box, on this machine"; else egress_list "$tmp/allow-hosts" agent; fi) 2>/dev/null | paste -sd' ' -)"
+  agent_list="$( (AGENT_OUTSIDE=0; AGENT_RELAY=(); load_agent "$2" && agent_prepare "$tmp/home" "$tmp" && relay_take &&
+    if [ "$AGENT_OUTSIDE" = 1 ]; then echo "no lock: it works outside the box, on this machine"
+    else egress_list "$tmp/allow-hosts" agent; ! relay_on || echo "and ${AGENT_RELAY[0]} through the login relay, which holds its sign-in"; fi) 2>/dev/null | paste -sd' ' -)"
   gate_list="$(egress_list "$tmp/allow-hosts" gate | paste -sd' ' -)"
   good "network lock: each box reaches only these hosts (port 443 unless an entry names one)"
   hint "agent ($2): ${agent_list:-could not read its hosts}"
