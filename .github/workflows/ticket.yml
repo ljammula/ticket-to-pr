@@ -162,9 +162,10 @@ jobs:
         # proxy resolves), so it cannot reach the network, the cloud metadata service or a DNS
         # server but through the proxy. The proxy's port takes nothing from outside the VM.
         # tp-as-agent runs a command as tp-agent behind the proxy, with its own HOME and only the
-        # step variables it names. The workspace is tp-agent's but for .git, and the folder is
-        # sticky, so it cannot replace the .git the runner's git reads (a core.fsmonitor there would
-        # run as the runner). Go's restored caches are lent to it.
+        # step variables it names, in a copy of the checkout of its own (~/work, .git included). The
+        # runner's steps never run git on that copy nor read a file of it: what they take is what
+        # tp-as-agent prints. Go's restored caches are lent to it. It gets no subordinate user ids,
+        # whose packets the rules below would not match.
         shell: bash
         run: |
           eg="$RUNNER_TEMP/egress"
@@ -172,6 +173,7 @@ jobs:
           for _ in $(seq 1 50); do grep -q listening "$eg/proxy.out" && break; sleep 0.2; done
           grep -q listening "$eg/proxy.out" || { cat "$eg/proxy.out"; echo "::error::the egress proxy did not start"; exit 1; }
           sudo useradd --create-home --shell /bin/bash tp-agent
+          sudo sed -i '/^tp-agent:/d' /etc/subuid /etc/subgid
           uid="$(id -u tp-agent)"
           for ipt in iptables ip6tables; do
             sudo "$ipt" -I INPUT 1 -p tcp --dport 3128 ! -i lo -j DROP
@@ -188,10 +190,10 @@ jobs:
           #!/bin/bash
           p=http://127.0.0.1:3128 keep=()
           for v in PROMPT TICKET MODEL TICKET_AUTHOR_CHECK CLAUDE_CODE_OAUTH_TOKEN CODEX_AUTH_JSON OPENAI_API_KEY \
-                   COPILOT_GITHUB_TOKEN COPILOT_AUTO_UPDATE GITHUB_WORKSPACE GITHUB_ACTIONS CI; do
+                   COPILOT_GITHUB_TOKEN COPILOT_AUTO_UPDATE GITHUB_ACTIONS CI; do
             [ -z "${!v+x}" ] || keep+=("$v=${!v}")
           done
-          exec sudo -u tp-agent env -i HOME=/home/tp-agent USER=tp-agent LOGNAME=tp-agent PATH="$PATH" LANG=C.UTF-8 \
+          exec sudo -u tp-agent env -i -C /home/tp-agent/work GITHUB_WORKSPACE=/home/tp-agent/work HOME=/home/tp-agent USER=tp-agent LOGNAME=tp-agent PATH="$PATH" LANG=C.UTF-8 \
             GOMODCACHE="$HOME/go/pkg/mod" GOCACHE="$HOME/.cache/go-build" \
             HTTPS_PROXY=$p https_proxy=$p HTTP_PROXY=$p http_proxy=$p NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 \
             NODE_USE_ENV_PROXY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 "${keep[@]}" "$@"
@@ -199,10 +201,9 @@ jobs:
           sudo install -m 755 "$eg/tp-as-agent" /usr/local/bin/tp-as-agent
           mkdir -p "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
           sudo chown -R tp-agent: "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
-          sudo chmod o+x "$HOME" "$HOME/.cache" "$(dirname "$GITHUB_WORKSPACE")" "$(dirname "$(dirname "$GITHUB_WORKSPACE")")"
-          sudo find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 ! -name .git -exec chown -R tp-agent: {} +
-          sudo chgrp tp-agent "$GITHUB_WORKSPACE"; sudo chmod 1775 "$GITHUB_WORKSPACE"
-          tp-as-agent git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sudo chmod o+x "$HOME" "$HOME/.cache"
+          sudo cp -a "$GITHUB_WORKSPACE" /home/tp-agent/work
+          sudo chown -R tp-agent: /home/tp-agent/work
           # The lock holds: the proxy refuses an unlisted host, and nothing gets past it.
           if tp-as-agent curl -sSf -o /dev/null --max-time 10 https://example.com/; then echo "::error::the lock let an unlisted host through"; exit 1; fi
           if tp-as-agent curl -sSf -o /dev/null --max-time 10 --noproxy '*' https://1.1.1.1/; then echo "::error::the lock let a direct connection through"; exit 1; fi
@@ -212,7 +213,7 @@ jobs:
         # images leave folders such as /opt and /usr/share open to every user.
         shell: bash
         run: |
-          sudo find /opt /usr /home -xdev \( -type d -o -type f \) -perm -002 ! -perm -1000 -exec chmod o-w {} +
+          sudo find /opt /usr /home -xdev -ignore_readdir_race \( -type d -o -type f \) -perm -002 ! -perm -1000 -exec chmod o-w {} +
           IFS=: read -ra path <<<"$PATH"
           dirs=()   # each folder of the PATH, by its name and by where a link leads, and all above it
           for p in "${path[@]}"; do
@@ -234,7 +235,7 @@ jobs:
         # and every edit is refused.
         run: |
           # shellcheck disable=SC2016  # tp-agent's shell expands it
-          tp-as-agent sh -c 'jq -n --arg p "$1" "{projects: {(\$p): {hasTrustDialogAccepted: true}}}" > "$HOME/.claude.json"' sh "$GITHUB_WORKSPACE"
+          tp-as-agent sh -c 'jq -n --arg p "$1" "{projects: {(\$p): {hasTrustDialogAccepted: true}}}" > "$HOME/.claude.json"' sh /home/tp-agent/work
 
       - name: Agent works the ticket (Claude)
         if: env.AGENT == 'claude'
@@ -294,31 +295,17 @@ jobs:
           tail -40 "$RUNNER_TEMP/agent.log"
           exit $status
 
-      - name: The agent is done
-        # Also after a step that failed: the steps below, and checkout's own at the end of the job, run
-        # beside none of its processes and find no git repository of its making.
-        if: always()
-        shell: bash
-        run: |
-          id tp-agent >/dev/null 2>&1 || exit 0
-          for _ in 1 2 3 4 5; do sudo pkill -KILL -u tp-agent || break; sleep 1; done
-          if pgrep -u tp-agent >/dev/null; then echo "::error::tp-agent's processes did not stop"; exit 1; fi
-          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"; sudo chmod 755 "$GITHUB_WORKSPACE"
-          nested="$(find "$GITHUB_WORKSPACE" -mindepth 2 -name .git -prune -print)"
-          [ -n "$nested" ] || exit 0
-          find "$GITHUB_WORKSPACE" -mindepth 2 -name .git -prune -exec rm -rf {} +
-          echo "::error::the agent left a git repository inside the checkout: ${nested@Q}"; exit 1
-
       - name: Package the change
         id: package
         env:
           BASE_SHA: ${{ steps.ticket.outputs.base_sha }}
         run: |
-          # A link would upload what it points to (one of the runner's files): dropped, not followed.
-          if [ -L .ticket-summary.md ]; then rm -f .ticket-summary.md
-          elif [ -f .ticket-summary.md ]; then mv .ticket-summary.md "$RUNNER_TEMP/summary.md"; fi
-          git add -A
-          git diff --cached --binary "$BASE_SHA" > "$RUNNER_TEMP/change.patch"
+          # As tp-agent, in its copy: whatever it left there (a git config, a link) reaches nothing of the runner's.
+          sudo pkill -KILL -u tp-agent || true   # nothing still writes to the copy
+          tp-as-agent sh -c 'cat .ticket-summary.md 2>/dev/null; rm -rf .ticket-summary.md' > "$RUNNER_TEMP/summary.md"
+          [ -s "$RUNNER_TEMP/summary.md" ] || rm -f "$RUNNER_TEMP/summary.md"
+          tp-as-agent git add -A
+          tp-as-agent git diff --cached --binary "$BASE_SHA" > "$RUNNER_TEMP/change.patch"
           if [ ! -s "$RUNNER_TEMP/change.patch" ]; then
             {
               echo "## The agent made no change"
@@ -328,7 +315,7 @@ jobs:
             echo "::error::the agent made no change; its reason is in this run's summary"
             exit 1
           fi
-          git diff --cached --stat "$BASE_SHA"
+          tp-as-agent git diff --cached --stat "$BASE_SHA"
           # The gate and publish jobs apply this patch and no other.
           echo "change_sha256=$(sha256sum < "$RUNNER_TEMP/change.patch" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 

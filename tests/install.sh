@@ -292,15 +292,22 @@ check "the PATH's folders: none open, the job goes on"   "$(close_step /elsewher
 check "the PATH's folders: an open one stops it"         "$(close_step "$pa/links/bin")" 1
 check "  so does the one above it"                       "$(close_step "$pa/links")" 1
 check "  and the one above where its link leads"         "$(close_step "$real/top")" 1
-# After the agent: a git repository it left below the checkout is gone, and stops the job.
-WF_DONE="$(wfstep "$WF" "The agent is done")"
-dn="$TMP/agentdone"; mkdir -p "$dn/stub" "$dn/ws/.git" "$dn/ws/src"
-for c in id sudo; do printf '#!/bin/sh\nexit 0\n' > "$dn/stub/$c"; done; printf '#!/bin/sh\nexit 1\n' > "$dn/stub/pgrep"; chmod +x "$dn/stub/"*
-done_step() { (GITHUB_WORKSPACE="$dn/ws" PATH="$dn/stub:$PATH" bash -eo pipefail -c "$WF_DONE") >/dev/null 2>&1; echo $?; }
-check "after the agent: a plain checkout goes on" "$(done_step)" 0
-mkdir -p "$dn/ws/src/sub/.git" "$dn/ws/a b"; : > "$dn/ws/a b/.git"
-check "after the agent: a repository or gitfile inside it stops the job" "$(done_step)" 1
-check "  and is gone, the checkout's own is not" "$(cd "$dn/ws" && find . -name .git)" "./.git"
+# After the agent: the runner takes the change from the agent's copy as tp-agent, and runs no git of its own.
+WF_PACK="$(wfstep "$WF" "Package the change")"
+pk="$TMP/pack"; mkdir -p "$pk/stub" "$pk/temp" "$pk/ws"; echo base > "$pk/msg"
+git init -q "$pk/work"; (cd "$pk/work" && echo a > a && git add a && git commit -qF "$pk/msg"); pkb="$(git -C "$pk/work" rev-parse HEAD)"
+printf '#!/bin/sh\nexit 0\n' > "$pk/stub/sudo"
+# git here fails unless tp-as-agent started it
+# shellcheck disable=SC2016  # the stubs' own text
+printf '#!/bin/sh\n[ "$AS_AGENT" = 1 ] || { echo "the runner ran git" >&2; exit 9; }\nexec %s "$@"\n' "$(command -v git)" > "$pk/stub/git"
+printf '#!/bin/sh\ncd "%s" && AS_AGENT=1 exec "$@"\n' "$pk/work" > "$pk/stub/tp-as-agent"; cp "$TMP/shabin/sha256sum" "$pk/stub/" 2>/dev/null; chmod +x "$pk/stub/"*
+pack() { : > "$pk/out"; (cd "$pk/ws" && RUNNER_TEMP="$pk/temp" BASE_SHA="$pkb" GITHUB_OUTPUT="$pk/out" GITHUB_STEP_SUMMARY="$pk/sum" PATH="$pk/stub:$PATH" bash -eo pipefail -c "$WF_PACK") >"$pk/log" 2>&1; echo $?; }
+check "package: no change stops the job" "$(pack)" 1
+echo b > "$pk/work/b"; echo "did b" > "$pk/work/.ticket-summary.md"
+check "package: a change is taken as tp-agent" "$(pack)" 0
+check "  the new file and not the summary" "$(sed -n 's/^+++ //p' "$pk/temp/change.patch")" "b/b"
+check "  the summary by itself" "$(cat "$pk/temp/summary.md")" "did b"
+check "  the checksum is the patch's" "$(cut -d= -f2 "$pk/out")" "$(shasum -a 256 < "$pk/temp/change.patch" | cut -d' ' -f1)"
 # claude.yml's ready job asks GitHub about the PR: its jq filter, on what GitHub answers.
 READY="$(sed -n "s/.*--jq '\(.*\)')\" >> .*/\1/p" "$ROOT/template/.github/workflows/claude.yml")"
 ready() { jq -r "$READY" <<<"{\"draft\":$1,\"head\":{\"repo\":$2},\"base\":{\"repo\":{\"full_name\":\"o/r\"}}}"; }
