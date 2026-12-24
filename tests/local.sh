@@ -31,6 +31,12 @@ attr_watch() { git() { case "${3:-}" in checkout|read-tree) [ "$1" != -C ] || [ 
 # attr_names <tip> <merge base>: the log with the commits named.
 attr_names() { sed -e "s/$1/tip/" -e "s/$2/mb/" "$TMP/attr-log" | paste -sd, -; }
 crypt_config() { printf '[user]\n\tname = t\n\temail = t@example.com\n[filter "crypt"]\n\tclean = sed s/^/ENC:/\n\tsmudge = sed s/^ENC://\n' > "$TMP/rv-crypt-config"; }
+# stale_before <fn> <file>: fn first makes git trust <file> in the work folder as it is (an old mtime, the index
+# refreshed): git hashes again a file as new as the index, and then a rule that changed would be read anyway.
+stale_before() {
+  eval "$(declare -f "$1" | sed "1s/^$1 /${1}_orig /")"
+  eval "$1() { touch -t 202001010000 \"\$work/$2\"; git -C \"\$work\" update-index --refresh >/dev/null || true; ${1}_orig \"\$@\"; }"
+}
 crypt_commit() { git -C "$1" -c 'filter.crypt.clean=sed s/^/ENC:/' -c 'filter.crypt.smudge=sed s/^ENC://' add -A; git -C "$1" commit -qm "$2"; }
 # A repo with an origin; the kit's files are written, not committed.
 kit_files() {
@@ -266,7 +272,7 @@ check "plan_seen: a marker a non-writer posted is not the runner's" "$(plan_seen
 GH_COMMENTS='[{"user":{"login":"drive-by"},"body":"<!-- ticket-to-pr seen=2026-12-31T00:00:00Z -->"}]'
 check "plan_seen: none from a writer: from the start" "$(plan_seen "$TMP" 5)" 1970-01-01T00:00:00Z
 unset -f gh
-# Every plan waits for review unless the ticket says plan: auto (or skip).
+# A ticket's own plan: line: review unless it says auto (or skip).
 pm="$TMP/pm.md"
 for c in ":review" "review:review" "auto:auto" "AUTO # build now:auto" "skip:skip" "no:skip" "yes:review" "maybe:review"; do
   v="${c%:*}"; want="${c##*:}"
@@ -1180,7 +1186,7 @@ git -C "$p17/c" add -f "$PLANS"; git -C "$p17/c" commit -qm plan; git -C "$p17/c
 git -C "$p17/c" rm -q .gitattributes; git -C "$p17/c" commit -qm 'main drops the filter'; git -C "$p17/c" push -q origin main; git -C "$p17/c" fetch -q origin
 p17tip="$(git -C "$p17/o.git" rev-parse main)"; p17mb="$(git -C "$p17/o.git" merge-base main ticket/t-3-plan)"
 p17run() (
-  plan_pr() { printf '7\thttps://example.com/pull/7\t1\t0\n'; }; pr_comments() { :; }; attr_watch
+  plan_pr() { printf '7\thttps://example.com/pull/7\t1\t0\n'; }; pr_comments() { :; }; attr_watch; stale_before clone_kit s.enc
   box() { case "$1" in tp-agent-*) cp "$2/s.enc" "$TMP/plan-enc" 2>/dev/null; echo 'X' > "$2/greet.go" ;; esac; }
   EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$p17/c" "$p17/c/backlog/T-3.md" 1 2>&1
 )
@@ -2723,6 +2729,9 @@ cpm() {  # cpm <repo file> <ticket lines> [env...]: plan_mode and plan_from for 
     config_resolve "$cf"; echo "$(plan_mode "$TMP/cpm.md") ($(plan_from "$TMP/cpm.md" "$(ticket_size "$TMP/cpm.md")"))" )
 }
 check "TP_PLAN: no setting, no line: review" "$(cpm "" "")" "review (default for medium)"
+check "  an easy ticket skips the plan by default" "$(cpm "" "size: easy")" "skip (default for easy)"
+check "  a hard one waits for review by default" "$(cpm "" "size: hard")" "review (default for hard)"
+check "TP_PLAN_EASY=review: an easy ticket is planned again" "$(cpm "TP_PLAN_EASY=review" "size: easy")" "review (from repo config: TP_PLAN_EASY)"
 check "TP_PLAN_EASY=skip: an easy ticket skips the plan" "$(cpm "TP_PLAN_EASY=skip" "size: easy")" "skip (from repo config: TP_PLAN_EASY)"
 check "  a medium one still waits for review" "$(cpm "TP_PLAN_EASY=skip" "")" "review (default for medium)"
 check "TP_PLAN=auto for every size; your shell's TP_PLAN_HARD over it" "$(cpm "TP_PLAN=auto" "size: hard" TP_PLAN_HARD=skip)" "skip (from your shell: TP_PLAN_HARD)"
@@ -2730,6 +2739,16 @@ check "a ticket's own plan: line wins over TP_PLAN" "$(cpm "TP_PLAN=skip" "plan:
 check "  any other word in the line is the ticket's review" "$(cpm "TP_PLAN=skip" "plan: maybe")" "review (from the ticket)"
 check "  and its auto, beside its size" "$(cpm "TP_PLAN_EASY=skip" "$(printf 'size: easy\nplan: auto')")" "auto (from the ticket)"
 check "the ticket template leaves the plan to TP_PLAN" "$( (printf 'TP_PLAN=auto\n' > "$cf/.ticket-to-pr/config"; config_resolve "$cf"; plan_mode "$ROOT/template/backlog/TEMPLATE.md") )" auto
+# ticket_plan: an easy ticket with no plan: line builds at once by default; --plan-pr plans it anyway.
+tpl_run() {  # tpl_run <PLAN_TO_PR>: what ticket_plan does for an easy ticket with no plan: line
+  ( unset TP_PLAN TP_PLAN_EASY TP_PLAN_MEDIUM TP_PLAN_HARD
+    : > "$cf/.ticket-to-pr/config"; : > "$XDG_CONFIG_HOME/ticket-to-pr/config"; config_resolve "$cf"
+    printf -- '---\nid: T-1\nsize: easy\n---\n' > "$TMP/tpl.md"
+    plan_new() { echo planned; }; plan_waiting() { return 1; }
+    ppr="" repo="$cf" tid=T-1 saved="" ticket="$TMP/tpl.md" PLAN_APPROVE=0 PLAN_TO_PR="$1"; ticket_plan && echo build )
+}
+check "ticket_plan: an easy ticket goes straight to the build" "$(tpl_run 0)" build
+check "  with --plan-pr it is planned" "$(tpl_run 1 | head -1)" planned
 # TP_BOX_MEMORY: a setting of the files too; a repo's old .ticket-to-pr/memory counts only when no layer sets it.
 cbm() {  # cbm <repo file> [env...]: BOX_MEMORY after config_resolve, then legacy_memory's answer
   local rf="$1"; shift
@@ -2998,7 +3017,7 @@ revise_run() {
   rv_runs > "$TMP/revise-before"
   rm -f "$TMP"/revise-prompt "$TMP"/revise-note "$TMP"/revise-edit "$TMP"/revise-reply
   ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }
-    attr_watch
+    attr_watch; [ -z "${RV_STALE:-}" ] || stale_before revise_bring_in s.enc
     agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" > "$TMP/revise-prompt"; }
     docker() { return 0; }; red_on_base() { echo red; }; gh() { rv_gh "$@"; }
     box() {
@@ -3165,6 +3184,14 @@ crypt_config; rm -f "$TMP/enc-seen"
 RV_DO='cp s.enc "$TMP/enc-seen"; echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" revise_run)"
 if [ "$OLD_GIT" = 1 ]; then skip_old "revise, a file main added under a filter: the agent sees it decoded, the pushed blob is main's"
 else check "revise, a file main added under a filter: the agent sees it decoded, the pushed blob is main's" "$(cat "$TMP/enc-seen" 2>/dev/null),$(git -C "$vo" show "$(vhead):s.enc")" "hello,ENC:hello"; fi
+# 1b: main adds the rule after the PR was opened, and the PR's file (same blob) was written before it: revise_bring_in writes it anew.
+rv_fixture 0; git -C "$vr" checkout -q "$vb"; echo ENC:hello > "$vr/s.enc"; git -C "$vr" add -A; git -C "$vr" commit -qm 'pr: s.enc'; git -C "$vr" push -q origin "$vb"; git -C "$vr" checkout -q main
+git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+printf '*.enc filter=crypt\n' > "$vm/.gitattributes"; git -C "$vm" add -A; git -C "$vm" commit -qm 'main: the rule'; git -C "$vm" push -q origin main
+rm -f "$TMP/enc-seen"; RV_DO='cp s.enc "$TMP/enc-seen"; echo "X = 2" > x.py; echo ok > .ticket-summary.md'
+out="$(GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" RV_STALE=1 revise_run)"
+if [ "$OLD_GIT" = 1 ]; then skip_old "revise_bring_in: a file whose blob did not change is written by main's attributes"
+else check "revise_bring_in: a file whose blob did not change is written by main's attributes" "$(cat "$TMP/enc-seen" 2>/dev/null),$(git -C "$vo" show "$(vhead):s.enc")" "hello,ENC:hello"; fi
 # 2: a file main added under text eol=crlf: the checkout of the PR (whose base lacks it) is not stopped by it.
 rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
 printf '*.bat text eol=crlf\n' > "$vm/.gitattributes"; printf 'a\nb\n' > "$vm/s.bat"; git -C "$vm" add -A; git -C "$vm" commit -qm 'main: s.bat'; git -C "$vm" push -q origin main
@@ -3178,13 +3205,19 @@ git -C "$vr" push -q origin "$vb"; git -C "$vr" checkout -q main; v0="$(vhead)"
 RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
 has   "revise, a PR that tracks .ticket.md: NOT DONE, and why" "$out" "NOT DONE T-5: $vb tracks .ticket.md"
 check "  the agent never ran and nothing was pushed" "$([ -e "$TMP/revise-prompt" ] && echo ran),$(vhead)" ",$v0"
+# pr_tracks_ticket: the name under any spelling a Mac's disk folds to it; the default branch tracking one stops the run too.
+pt="$TMP/pt"; git init -q "$pt"; echo x > "$pt/a"; git -C "$pt" add -A; git -C "$pt" commit -qm a
+for pn in .ticket.md .TICKET.md ".tic${KS}et.md"; do git -C "$pt" checkout -q --detach HEAD; rm -f "$pt"/.[tT]*; echo x > "$pt/$pn"; git -C "$pt" add -A -f; git -C "$pt" commit -qm "t $pn"
+  check "pr_tracks_ticket: $pn" "$(pr_tracks_ticket "$pt" HEAD && echo yes)" "yes"; done
+check "pr_tracks_ticket: a folder of that name, or nothing" "$(pr_tracks_ticket "$pt" HEAD~3 && echo yes)" ""
 # attr_fresh: a file whose blob is the same in two commits is written again by the attributes now in force.
 # The index holds s.enc as main has it (no rule); the PR's own checkout, under the filter, keeps that form
 # after attr_base alone, and writes it decoded after attr_fresh.
 af="$TMP/af"; git init -q "$af"; printf '*.enc filter=crypt\n' > "$af/.gitattributes"; echo hello > "$af/s.enc"; crypt_commit "$af" with
 git -C "$af" rm -q .gitattributes; git -C "$af" commit -qm without; afw="$(git -C "$af" rev-parse HEAD~1)"; afn="$(git -C "$af" rev-parse HEAD)"
 attr_read() {  # attr_read <attr_base|attr_fresh>: s.enc after the checkout of the commit with the rule, from the one without
-  git -C "$af" checkout -qf --detach "$afn"; "$1" "$af" "$afw"
+  git -C "$af" checkout -qf --detach "$afn"; echo hello > "$af/s.enc"; touch -t 202001010000 "$af/s.enc"; git -C "$af" update-index --refresh
+  "$1" "$af" "$afw"
   GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" git -C "$af" checkout -qf --detach "$afw"; cat "$af/s.enc"
 }
 crypt_config

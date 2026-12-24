@@ -30,7 +30,7 @@ bo_check() {
 # best_of_ticket <agent> <repo> <ticket> <open_pr>: work_ticket's place when TP_BEST_OF is 2 or more.
 best_of_ticket() {
   local agent="$1" repo="$2" ticket="$3" open_pr="$4" bo stamp k p t0 win rc=0
-  if [ "$PLAN_APPROVE" != 1 ] && [ "$(plan_mode "$ticket")" != skip ]; then
+  if [ "$PLAN_APPROVE" != 1 ] && { [ "${PLAN_TO_PR:-0}" = 1 ] || [ "$(plan_mode "$ticket")" != skip ]; }; then
     say "best of $BEST_OF: the plan first, once; it waits for your review, then --approve builds it $BEST_OF times"
     # shellcheck disable=SC2034  # plan_new (run.sh) reads it, within work_ticket
     local PLAN_WAIT=1

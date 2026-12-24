@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The planning phase: before code, an agent writes a plan with HumanLayer's rpi skill (vendored in
 # local/vendor/rpi). Every ticket gets one unless it says "plan: skip" (with no plan: line, TP_PLAN
-# decides, review by default), and every plan waits in the
+# decides: skip for easy tickets, review for medium and hard by default), and every plan waits in the
 # repo's .ticket-to-pr/plans/<ticket id>/ (uncommitted, gitignored) for the person at this Mac:
 # run.sh --approve builds it. With --plan-pr it waits in a draft PR until someone adds the
 # plan-approved label. A ticket that says "plan: auto" is built straight away, unless its plan
@@ -28,7 +28,7 @@ plan_dir() { printf '.agents/artifacts/%s' "$(printf '%s' "$1" | tr '[:upper:]' 
 
 # plan_mode <ticket>: review (wait for a person), auto (wait only when the plan touches a risky path)
 # or skip (no plan). The ticket's plan: line, else TP_PLAN for the ticket's size (config_value: your
-# shell, the repo's .ticket-to-pr/config, yours; review by default). "false" and "no" mean skip; any
+# shell, the repo's .ticket-to-pr/config, yours; by default skip for easy, review for medium and hard). "false" and "no" mean skip; any
 # other word is review.
 plan_mode() {
   local v z; v="$(plan_field "$1")"

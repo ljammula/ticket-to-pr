@@ -97,7 +97,7 @@ Set `TP_RED_ON_BASE=block` to stop bug and feature builds when the [test evidenc
 
 ### Review a plan
 
-Every ticket is planned first, on the Mac only. `plan: skip` in the ticket: no plan. `plan: auto`: no wait unless it touches a risky path. A ticket with no `plan:` line follows the repo's `TP_PLAN` in `.ticket-to-pr/config` (review by default; per size too, such as `TP_PLAN_EASY=skip`).
+Medium and hard tickets are planned first, on the Mac only; easy ones skip the plan by default. `plan: skip` in the ticket: no plan. `plan: auto`: no wait unless it touches a risky path. A ticket with no `plan:` line follows the repo's `TP_PLAN` in `.ticket-to-pr/config` (by default skip for easy tickets and review for medium and hard; per size too, such as `TP_PLAN_EASY=review`).
 
 ```text
  ticket-to-pr <id>

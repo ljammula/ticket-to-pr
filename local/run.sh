@@ -43,7 +43,8 @@
 #      only), with the kit:
 #      the repo's local kit (.ticket-to-pr/kit/, copied in and never committed), or the one
 #      committed on that branch
-#   2. a plan, unless the ticket says "plan: skip": an agent writes one (HumanLayer's rpi,
+#   2. a plan, unless the ticket says "plan: skip" or, with no plan: line, TP_PLAN skips it (by
+#      default for easy tickets); --plan-pr always plans: an agent writes one (HumanLayer's rpi,
 #      local/vendor/rpi) and no code. The plan is saved in the repo's .ticket-to-pr/plans/<ticket id>/
 #      (uncommitted, gitignored) and the run stops: edit it there, then --approve builds it, or notes in its feedback.md and a plain
 #      rerun revise it. --plan-pr opens a draft PR with it instead; then PR comments revise it and
@@ -779,7 +780,9 @@ ticket_clone() {
     in_repo="$rel"
     grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$work/$rel" || { ticket_end not-done "$rel is not status: ready"; return 1; }
   else
-    # Not committed (a local kit's backlog is excluded): the same rule, on your file.
+    # Not committed (a local kit's backlog is excluded): the same rule, on your file. A default branch that
+    # tracks .ticket.md (in any spelling) would have its file stand for yours: a person takes it out.
+    if pr_tracks_ticket "$work" "$base"; then ticket_end not-done "$ticket: $default tracks .ticket.md, the runner's copy of a ticket: a person has to take it out"; return 1; fi
     grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$ticket" || { ticket_end not-done "$rel is not status: ready"; return 1; }
     cp "$ticket" "$work/.ticket.md"; rel=".ticket.md"
   fi
@@ -852,8 +855,8 @@ ticket_plan() {
   elif plan_waiting "$repo" "$tid"; then plan_from_saved
   elif [ "$PLAN_APPROVE" = 1 ]; then
     end_run; ticket_end not-done "$tid: --approve, but no plan is waiting in $saved"; return 1
-  elif [ "$(plan_mode "$ticket")" != skip ]; then
-    plan_new
+  elif [ "$PLAN_TO_PR" = 1 ] || [ "$(plan_mode "$ticket")" != skip ]; then
+    plan_new   # --plan-pr asks for a plan PR: planned even where the ticket or TP_PLAN skips it
   fi
 }
 

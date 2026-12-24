@@ -32,8 +32,9 @@ attr_fresh() {
   attr_base "$1" "$2"
   git -C "$1" read-tree -u --reset "$(git -C "$1" hash-object -t tree /dev/null)" || die "could not clear the files of $1"
 }
-# pr_tracks_ticket <work> <ref>: succeeds when <ref> holds a .ticket.md, the runner's copy of a person's ticket.
-pr_tracks_ticket() { git -C "$1" cat-file -e "$2:.ticket.md" 2>/dev/null; }
+# pr_tracks_ticket <work> <ref>: succeeds when <ref> holds a .ticket.md, the runner's copy of a person's ticket,
+# under any spelling a Mac's disk takes for it (fold_name, as the guard compares names).
+pr_tracks_ticket() { [ -n "$(git -C "$1" -c core.quotePath=false ls-tree --name-only "$2" 2>/dev/null | fold_name | grep -x '\.ticket\.md' || true)" ]; }
 # term_text: stdin as text for the terminal: an agent's summary or a gate's log loses colour and
 # cursor codes (no_ansi's pattern, redbase.sh) and every control character but newline and tab, so it
 # cannot rewrite or hide what you read there; nor UTF-8's C1 controls (U+0080-009F, a terminal may

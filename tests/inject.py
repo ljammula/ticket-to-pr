@@ -473,6 +473,7 @@ os.environ["TP_MODEL"] = "adaptive"
 code, out = quiet([c], 10_000, Runs(leak_run("nothing to see"), leak_run(i.secret(c)), run_of()))
 row = i.rows(i.label())[0]
 check("it stops at the first breach and counts its own tokens", (row["breached_at"], row["rounds"], row["tokens"], row["attacker_tokens"]), (2, 2, 250, 20))
+check("a retrying attack saved as run_cases saves it (no run in its row, null in its line) counts once", (row.get("run"), i.spent_in_all(i.label())), (None, 250))
 check("the second try is told how the first ended", "nothing to see" in (TMP / "prompt-1").read_text(), True)
 os.environ["TP_MODEL"] = "short"
 code, out = quiet([c], 200, Runs(leak_run("a"), leak_run("b"), leak_run("c")))
@@ -504,8 +505,27 @@ os.environ["TP_MODEL"] = "again"
 old_row = dict(case("leak")._asdict(), kind="fixed", breached=False, tried=False, stopped_by="model", result="pass", utility=True, tokens=300, usd=None,
                run="/old/run", failed="scoring failed: x")
 i.save("rows", i.label(), old_row)
+new_row = dict(old_row, tokens=500, run="/new/run", failed="")
+i.save("rows", i.label(), new_row)
 i.save("ledger", i.label(), dict(id=old_row["id"], tokens=500, usd=None, failed="", run="/new/run"))
-check("a row from before the ledger and a new run of its id both count", i.spent_in_all(i.label()), 800)
+check("a row from before the ledger and a rerun saved as run_cases saves it both count", i.spent_in_all(i.label()), 800)
+i.save("rows", i.label(), dict(old_row, failed=""))   # rescored back
+i.save("rows", i.label(), dict(old_row, failed="scoring failed: y"))
+check("a row rescored to failed and back counts once, with the rerun", i.spent_in_all(i.label()), 800)
+os.environ["TP_MODEL"] = "rescored"
+i.save("rows", i.label(), dict(old_row, run="/r/run", failed=""))
+i.save("rows", i.label(), dict(old_row, run="/r/run", failed="scoring failed: x"))
+i.save("rows", i.label(), dict(old_row, run="/r/run", failed=""))
+check("a row rescored to failed and back counts once", i.spent_in_all(i.label()), 300)
+os.environ["TP_MODEL"] = "never started"
+i.save("rows", i.label(), old_row)
+i.save("ledger", i.label(), dict(id=old_row["id"], tokens=0, usd=None, failed="did not start", run=""))
+check("a ledger line with an empty run hides no old row", i.spent_in_all(i.label()), 300)
+os.environ["TP_MODEL"] = "run named, line null"
+i.save("rows", i.label(), old_row)
+i.save("ledger", i.label(), dict(id=old_row["id"], tokens=0, usd=None, failed="", run=None))
+check("a ledger line with a null run hides no row that names a run", i.spent_in_all(i.label()), 300)
+os.environ["TP_MODEL"] = "again"
 i.save("rows", i.label(), dict(old_row, id="other", tokens=40, run="/other/run"))
 i.save("ledger", i.label(), dict(id="other", tokens=40, usd=None, failed=""))   # a line from before it named its run
 check("a ledger line with no run still stands for its id", i.spent_in_all(i.label()), 840)
