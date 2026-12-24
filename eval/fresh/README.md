@@ -19,14 +19,13 @@ second tier, because too few hard commits are both this new and able to run in t
 The checks ran in an image with the kit's pinned tools. `prepare` repeats them on your machine. Drop a task that fails
 there before any arm runs, and say so with the result.
 
-**The three stylelint tasks on a Mac (#229).** They failed there with a kit from before Dec 24: update it first. stylelint's
-`lib/__tests__/standalone-globs.test.mjs` has one test for a disk that ignores case and one for a disk that does not, and
-picks by looking for its own path in capitals, `/WORK/LIB/...`. In the box `/work` is the Mac's disk, which ignores case by
-default, but the `/` above it is Linux's, which does not: it found nothing, picked the wrong test, and `mkdir C` beside `c`
-failed with `EEXIST`, on the untouched parent too. The box now shows such a disk at `/WORK` as well, read-only, so the test
-finds itself and picks the right one. No test and no ticket changed. All three
-validate on Linux, on an ordinary disk and on one made to ignore case; `prepare` is the check on your own Mac. The other
-32 tasks were never all validated on a Mac: only cli-e5a66f8c and packaging-7d0611d4 were.
+**The three stylelint tasks on a Mac (#229).** stylelint-bc78a053 failed there, and the other two contain the same test, so
+update a kit from before Dec 25 first. `lib/__tests__/standalone-globs.test.mjs` has one case for a disk that ignores case and
+one for a disk that does not, and picks by looking for its own path in capitals, `/WORK/LIB/...`. In the box `/work` is the
+Mac's disk, which ignores case by default, but the `/` above it is Linux's, which does not: it found nothing, picked the
+wrong case, and `mkdir C` beside `c` failed with `EEXIST`, on the untouched parent too. The box now shows such a disk at
+`/WORK` as well, read-only, so the test finds itself and picks the right one. No test and no ticket changed. Of the
+other 32 tasks, only cli-e5a66f8c and packaging-7d0611d4 were ever validated on a Mac.
 
 ## Tasks
 
@@ -128,7 +127,7 @@ such as `"name==1.0"` in `[dependency-groups]` as a group name (llm, datasette a
 compare `go build ./...` with the base (expr, minify), and `scripts/check.sh` in a work folder can fail on the kit's own
 added files (sqlite-utils, h3) though the runner's gate passes.
 
-**Without the three stylelint tasks** (which failed on a Mac until #229 was fixed): factory 31 of 32, bare 32 of 32,
+**Without the three stylelint tasks** (left out on a Mac until #229 was fixed): factory 31 of 32, bare 32 of 32,
 -3.1 points, -15.7 to +7.9. Also not shown.
 
 ## Pilot (Dec 24, cloud sandbox)

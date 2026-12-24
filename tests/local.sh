@@ -1513,6 +1513,11 @@ check "box: /WORK only on a disk that ignores case" "$(grep -c -e ':/WORK' "$dk/
 BOX_GIT="$cw/git" realbox tp-x "$cw/work" "$cw/home" none 10 -- true
 check "box: a disk that ignores case is told so at /WORK, .git masked by the gitfile" "$(grep -e ':/WORK' "$dk/run-args")" "$cw/work:/WORK:ro
 $cw/home.gitfile:/WORK/.git:ro"
+mv "$cw/work/.git" "$cw/gitfile.away"
+BOX_GIT="$cw/git" realbox tp-x "$cw/work" "$cw/home" none 10 -- true
+check "box: no .git there, none mounted at /WORK (docker could not make it on a read-only folder: no box)" "$(grep -e ':/WORK' "$dk/run-args")" "$cw/work:/WORK:ro"
+mv "$cw/gitfile.away" "$cw/work/.git"
+mkdir "$cw/2024"; check "ignores_case: a name without letters tells nothing" "$(ignores_case "$cw/2024" && echo yes || echo no)" no; rmdir "$cw/2024"
 [ "$same" = yes ] || { rm "$cw/WORK"; ln -s src "$bw/SRC"; }
 : > "$cw/home.gitfile"; realbox tp-x "$bw/src" "$cw/home" none 10 -- true 2>/dev/null
 check "box: and without BOX_GIT by the scratch copy" "$(grep -e ':/WORK' "$dk/run-args")" "$bw/src:/WORK:ro
