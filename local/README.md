@@ -556,8 +556,8 @@ run's head, unless the branch filter leaves out `ticket/**`; a draft check witho
 types; and a file it cannot read (a flow mapping, an anchor). The reading is loose (any `if:` that mentions
 `draft` counts as checking): read a warned file, and one that passes, by hand. Comment-triggered jobs need the
 same care: the kit's `claude.yml` (an
-`@claude` comment asks Claude to push a fix) runs only on a PR that is ready for review, and never on a comment the
-runner posted (they start with `<!-- ticket-to-pr`). The runner's comments and PR bodies quote the agent's words
+`@claude` comment asks Claude to push a fix) runs only on a PR that is ready for review and not from a fork, and
+never on a comment the runner posted (they start with `<!-- ticket-to-pr`). The runner's comments and PR bodies quote the agent's words
 with each `@`, `#N` and `://` broken by a zero-width space, so they read the same but trigger no mention, issue
 link or workflow that searches a comment for `@claude`.
 

@@ -11,6 +11,7 @@ name: Ticket to PR (reusable)
 # Called from a repo's .github/workflows/ticket.yml (see template/).
 # Caches are restored, never saved: agent and gate run the agent's code on the default branch's
 # cache scope, and a cache they saved would be restored by every later workflow on that branch.
+# Actions are pinned by commit, the version beside it: move both together.
 
 on:
   workflow_call:
@@ -64,6 +65,7 @@ jobs:
       branch: ${{ steps.ticket.outputs.branch }}
       tid: ${{ steps.ticket.outputs.tid }}
       title: ${{ steps.ticket.outputs.title }}
+      change_sha256: ${{ steps.package.outputs.change_sha256 }}
     env:
       TICKET: ${{ inputs.ticket }}
       AGENT: ${{ inputs.agent }}
@@ -72,7 +74,7 @@ jobs:
       # shorter: a check.sh can read this and test only what changed (see stacks/go/check.sh).
       TICKET_AUTHOR_CHECK: quick
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -92,29 +94,29 @@ jobs:
             echo "title=$(sed -n 's/^title:[[:space:]]*//p' "$TICKET" | head -1 | tr -d '\r')"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ inputs.go-version }}
           check-latest: true
           cache: false
       # Go's caches as trusted CI saved them on this branch (setup-go's paths and key), never saved here.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             /home/runner/go/pkg/mod
             /home/runner/.cache/go-build
           key: setup-go-restore-only
           restore-keys: setup-go-Linux-x64-
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: ${{ inputs.golangci-lint-version }}
           install-only: true
           skip-save-cache: true
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
-      - uses: astral-sh/setup-uv@v7  # Python repos: scripts/check.sh runs on uv
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0; Python repos: scripts/check.sh runs on uv
         with:
           save-cache: false
       - name: The prompt, the same for every agent
@@ -276,6 +278,7 @@ jobs:
           exit $status
 
       - name: Package the change
+        id: package
         env:
           BASE_SHA: ${{ steps.ticket.outputs.base_sha }}
         run: |
@@ -298,8 +301,10 @@ jobs:
             exit 1
           fi
           git diff --cached --stat "$BASE_SHA"
+          # The gate and publish jobs apply this patch and no other.
+          echo "change_sha256=$(sha256sum < "$RUNNER_TEMP/change.patch" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: change
           path: |
@@ -320,7 +325,7 @@ jobs:
 
       - name: Keep the logs
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-logs
           path: |
@@ -338,15 +343,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.agent.outputs.base_sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: change
           path: ${{ runner.temp }}/change
+      - name: The change is the one the agent job packaged
+        env:
+          CHANGE_SHA256: ${{ needs.agent.outputs.change_sha256 }}
+        run: |
+          got="$(sha256sum < "$RUNNER_TEMP/change/change.patch" | cut -d' ' -f1)"
+          if [ -z "$CHANGE_SHA256" ] || [ "$got" != "$CHANGE_SHA256" ]; then
+            echo "::error::the change is not the one the agent job packaged; no PR opened"; exit 1
+          fi
 
       - name: Apply the change and guard it
         # The local runner's guard (local/lib/guard.sh), from this kit at kit-ref: one set of rules.
@@ -368,31 +381,31 @@ jobs:
           while IFS= read -r f; do git diff --cached --no-renames "$BASE_SHA" -- "$f"; done < "$RUNNER_TEMP/guard/show.txt" \
             | head -c 30000 > "$RUNNER_TEMP/guard/show.diff" || true   # head may cut a diff short
           [ ! -s "$RUNNER_TEMP/guard/warnings.txt" ] || { echo "::warning::the guard names $(wc -l < "$RUNNER_TEMP/guard/warnings.txt") thing(s) to check"; cat "$RUNNER_TEMP/guard/warnings.txt"; }
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: guard
           path: ${{ runner.temp }}/guard
           if-no-files-found: ignore
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ inputs.go-version }}
           check-latest: true
           cache: false
       # Go's caches as trusted CI saved them on this branch (setup-go's paths and key), never saved here.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             /home/runner/go/pkg/mod
             /home/runner/.cache/go-build
           key: setup-go-restore-only
           restore-keys: setup-go-Linux-x64-
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: ${{ inputs.golangci-lint-version }}
           install-only: true
           skip-save-cache: true
-      - uses: astral-sh/setup-uv@v7  # Python repos: scripts/check.sh runs on uv
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0; Python repos: scripts/check.sh runs on uv
         with:
           save-cache: false
 
@@ -410,7 +423,7 @@ jobs:
           git -c core.hooksPath=/dev/null -c user.name=gate -c user.email=gate@localhost commit -q --no-verify -m change
           python3 "$RUNNER_TEMP/complexity.py" "$BASE_SHA" > "$RUNNER_TEMP/complexity.md"
           cat "$RUNNER_TEMP/complexity.md"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: complexity
           path: ${{ runner.temp }}/complexity.md
@@ -418,7 +431,7 @@ jobs:
 
       - name: Keep the gate log
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gate-log
           path: ${{ runner.temp }}/gate.log
@@ -436,21 +449,29 @@ jobs:
       TID: ${{ needs.agent.outputs.tid }}
       TITLE: ${{ needs.agent.outputs.title }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.agent.outputs.base_sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: change
           path: ${{ runner.temp }}/change
+      - name: The change is the one the agent job packaged
+        env:
+          CHANGE_SHA256: ${{ needs.agent.outputs.change_sha256 }}
+        run: |
+          got="$(sha256sum < "$RUNNER_TEMP/change/change.patch" | cut -d' ' -f1)"
+          if [ -z "$CHANGE_SHA256" ] || [ "$got" != "$CHANGE_SHA256" ]; then
+            echo "::error::the change is not the one the agent job packaged; no PR opened"; exit 1
+          fi
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         continue-on-error: true
         with:
           name: complexity
           path: ${{ runner.temp }}/complexity
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         continue-on-error: true
         with:
           name: guard
@@ -480,7 +501,7 @@ jobs:
         # Lives at most an hour and is revoked when the job ends. Only what publishing needs.
         id: app
         if: steps.auth.outputs.via == 'app'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.TICKET_APP_CLIENT_ID }}
           private-key: ${{ secrets.TICKET_APP_PRIVATE_KEY }}

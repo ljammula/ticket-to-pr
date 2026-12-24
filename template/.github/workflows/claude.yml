@@ -2,8 +2,8 @@ name: Claude (fix on request)
 
 # Comment "@claude <what to fix>" on a PR and Claude pushes a fix to that PR's branch. Never on a
 # draft (ticket-to-pr's PRs stay drafts until a person has read the change, and this job holds the
-# repo's secrets and can push), nor on a comment the runner posted (it starts with
-# "<!-- ticket-to-pr" and may quote the agent's own words).
+# Claude token and can push), nor on a PR from a fork, nor on a comment the runner posted (it starts
+# with "<!-- ticket-to-pr" and may quote the agent's own words).
 on:
   issue_comment:
     types: [created]
@@ -28,7 +28,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.issue.number || github.event.pull_request.number }}
-        run: echo "ready=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq '.draft == false')" >> "$GITHUB_OUTPUT"
+        run: echo "ready=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq '.draft == false and .head.repo.full_name == .base.repo.full_name')" >> "$GITHUB_OUTPUT"
   claude:
     needs: ready
     if: needs.ready.outputs.ready == 'true'
@@ -39,4 +39,5 @@ jobs:
       id-token: write
       actions: read
     uses: ljammula/ticket-to-pr/.github/workflows/fix.yml@v2
-    secrets: inherit
+    secrets:  # the one it needs, not every secret the repo has
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
