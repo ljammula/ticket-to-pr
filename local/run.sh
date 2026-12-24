@@ -182,12 +182,13 @@ build_parts() {
     echo "$9"; } > "$d/lead"
   {
     if [ -n "$in_repo" ]; then echo "Ticket: \`$in_repo\` · agent: $agent"
-    else echo "Ticket (not in the repo) · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi
+    else echo "Ticket (not in the repo) · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; ticket_quote "$ticket" "$ticket"; echo; echo '</details>'; fi
     [ -z "$plan_line" ] || { echo; echo "$plan_line"; }
   } > "$d/ticket"
   if [ -s "$summary" ]; then echo "The agent's summary, as it wrote it (not checked by the runner):"; echo; inert "$summary"
   else echo "_The agent wrote no summary._"; fi > "$d/summary"
-  local done_when; done_when="$(outcome "$ticket")"
+  local done_when; outcome "$ticket" > "$d/.outcome"
+  done_when="$([ ! -s "$d/.outcome" ] || ticket_quote "$ticket" "$d/.outcome")"; rm -f "$d/.outcome"
   [ -z "$done_when" ] || { echo "**How we'll know it worked** (check after merge):"; echo; echo "$done_when"; } > "$d/outcome"
   [ ! -s "$cx" ] || sed 's/<!--/<! --/g' "$cx" > "$d/cx"   # it names the change's files
   closes "$ticket" > "$d/closes"
@@ -495,6 +496,7 @@ find_ticket() {
   up="$(printf '%s' "$arg" | tr '[:lower:]' '[:upper:]')"
   for m in "$repo/backlog/$arg.md" "$repo/backlog/$arg"-*.md "$repo/backlog/$up.md" "$repo/backlog/$up"-*.md; do
     [ -f "$m" ] || continue
+    [ "${#found[@]}" = 0 ] || ! [ "$m" -ef "${found[0]}" ] || continue   # one file by two names, on a Mac's disk
     case " ${found[*]-} " in *" $m "*) ;; *) found+=("$m") ;; esac
   done
   case "${#found[@]}" in
@@ -1652,7 +1654,8 @@ main_opts() {
       --days) [ $# -ge 2 ] || die "--days takes a number"; PRUNE_DAYS="$2"; shift 2 ;;
       --agent) [ $# -ge 2 ] || die "--agent takes a name"; FLAG_TP_AGENT="$2"; shift 2 ;;
       --model) [ $# -ge 2 ] || die "--model takes a model name"; FLAG_TP_MODEL="$2"; shift 2 ;;
-      --issue) case "${2:-}" in ''|0*|*[!0-9]*) die "--issue takes one issue's number, such as 42" ;; esac; ISSUE="$2"; shift 2 ;;
+      --issue) case "${2:-}" in ''|0*|*[!0-9]*) die "--issue takes one issue's number, such as 42" ;; esac
+        [ -z "$ISSUE" ] || die "--issue takes one issue a run"; ISSUE="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
       --no-base-gate) BASE_GATE=off; shift ;;
       --rebuild) rebuild=1; shift ;;
@@ -1671,6 +1674,7 @@ main_opts() {
 
 # main_checks: the options and settings that do not go together, or are not known.
 main_checks() {
+  [ -z "$ISSUE" ] || [ -z "$sub" ] || die "--issue does not go with $sub"
   [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || [ "$sub" = prune ] || die "--check goes with update, uninstall or prune"
   case "$GATE_CACHE_MODE" in run|shared) ;; *) die "TP_GATE_CACHE is run (the default) or shared, not '$GATE_CACHE_MODE'" ;; esac
   case "$AGENT_CACHE_MODE" in run|shared) ;; *) die "TP_AGENT_CACHE is run (the default) or shared, not '$AGENT_CACHE_MODE'" ;; esac
@@ -1760,7 +1764,7 @@ main() {
   # default (local/lib/config.sh).
   config_resolve "$repo"
   agent="$TP_AGENT"
-  if [ -n "$ISSUE" ]; then local it; it="$(issue_ticket "$repo" "$ISSUE")" || exit 1; set -- "$@" "$it"; fi
+  [ -z "$ISSUE" ] || set -- "$@" "T-GH$ISSUE"   # made below, once the options are known to go together
   if [ "$gate" = 1 ]; then main_gate_only "$@"; return; fi
   [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr|--revise] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
@@ -1771,6 +1775,7 @@ main() {
   TP_MODEL="${TP_MODEL:-}"
   case "$TP_MODEL" in *[!A-Za-z0-9._:/-]*) die "--model takes a model name such as sonnet or gpt-5.6-luna" ;; esac
   export TP_MODEL
+  [ -z "$ISSUE" ] || issue_ticket "$repo" "$ISSUE" || exit 1
   [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
   local tickets=() t
   for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
