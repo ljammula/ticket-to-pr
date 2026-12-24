@@ -147,8 +147,9 @@ unchanged line because of the change is missed; ruff, ESLint and gofmt look only
 that repeats an error the base already has elsewhere (a new test in a repo whose typecheck lacks `@types/node`)
 counts as new.
 
-**What `--gate-only` proves.** On a branch it compares with where the branch left the default branch, so its commits are the change. On the default branch's untouched tree there is no change: build, tests, `go vet`, mypy and the
+**What `--gate-only` proves.** On a branch, or the default branch with commits origin lacks, it compares with where it left origin's default branch, so its commits are the change. With a remote but no base (no `origin`, an empty origin, a shallow clone) everything counts as new, and its last line names the way out (`git remote rename`, `git fetch --unshallow`, or `--no-verify` after a look); only a repo with no remote at all compares with `HEAD`, except in a push. On the default branch in sync with origin there is no change: build, tests, `go vet`, mypy and the
 repo's own scripts and make targets run whole, and one red on the base is reported as an old failure, not judged.
+A pre-push hook that is already installed stays as it is: delete `.git/hooks/pre-push` and run `install.sh --hook` again to get the new one.
 Lint and format have nothing to judge, so they count the whole repo's issues instead and report the count in a
 `TP-NOTE` (Go: golangci-lint and gofmt; Python: ruff and ruff format). A gate that passes here can still fail a
 ticket on the issues it adds.
