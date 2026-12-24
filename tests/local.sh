@@ -1713,6 +1713,18 @@ check "gate-only: each push-triggered workflow warned, the fix once" \
 git -C "$lr" reset -q --keep HEAD~1; git -C "$lr" update-ref refs/remotes/origin/main "$lo"
 out="$( (EGRESS=off; gate_only "$lr") 2>&1)"
 check "gate-only: no such workflow, no warning" "$(grep -c -e '^warning: ' -e 'fix: under' <<<"$out")" 0
+# On a branch the base is where it left origin's default branch, so a committed change is judged; on the default branch, HEAD.
+# shellcheck disable=SC2329  # called by gate_only
+box() { echo "$1|$([ -f "$2/committed.py" ] && echo file)|$(git -C "$2" log --format=%s -1)" >> "$dk/box"; }
+gmain="$(git -C "$lr" rev-parse HEAD)"; check "gate_base: on the default branch, HEAD" "$(gate_base "$lr" 2>&1)" "$gmain|HEAD, the default branch: only uncommitted work is judged"
+git -C "$lr" checkout -q -b feat; echo 'y = 3' > "$lr/committed.py"; git -C "$lr" add committed.py; git -C "$lr" commit -qm branchwork
+check "gate_base: on a branch, the merge-base with origin's default" "$(gate_base "$lr" 2>&1)" "$gmain|origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
+: > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
+check "gate-only: a committed file on a branch is judged against the merge-base (the box sees base as HEAD)" "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|file|init"
+has   "gate-only: the last line says what it compared with" "$out" "GATE PASSED in the box, compared with origin/main ("
+git -C "$lr" remote set-url origin "$TMP/nowhere.git"
+has   "gate_base: a failed fetch is said, the fetched origin used" "$(gate_base "$lr" 2>&1)" "note: could not fetch origin"
+git -C "$lr" remote set-url origin "$lo"; git -C "$lr" checkout -q main; git -C "$lr" branch -qD feat; rm -f "$lr/committed.py"
 rm -f "$lr/.env"; unset -f compose_up; eval "$real_svc"
 unset -f docker box agent_check agent_prepare agent_finish agent_command
 

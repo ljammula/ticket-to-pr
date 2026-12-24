@@ -7,7 +7,7 @@ parent and a ticket; the commit's own tests are the hidden tests. How they were 
 
 **Status: run once, on Dec 24, with Opus 5.6. The verdict is "not shown"** ([Full run](#full-run-dec-24-cloud-sandbox)).
 
-Every task was proven both ways with `eval/validate.sh`: the hidden tests fail on the parent commit 3 of 3 times and pass
+In a cloud sandbox (Linux), every task was proven both ways with `eval/validate.sh`: the hidden tests fail on the parent commit 3 of 3 times and pass
 on the real commit 3 of 3 times, the whole suite passes on the real commit, and the kit's gate passes on the parent.
 A ticket is a description of the behaviour, the public names and the messages the hidden tests need. Unlike the hard
 set's, these tickets were written by an agent (Claude Opus 5.6, from the commit's diff, by a fixed brief) and checked
@@ -16,8 +16,16 @@ by script and by sample, not each read by a person: read a task's ticket before 
 **Not all are hard.** 19 come from the hard tier (several source files, 60 to 800 changed lines) and 16 from the smaller
 second tier, because too few hard commits are both this new and able to run in the locked box.
 
-The checks ran in a cloud sandbox, in an image with the kit's pinned tools. `prepare` repeats them on your machine. Drop
-a task that fails there before any arm runs, and say so with the result.
+The checks ran in an image with the kit's pinned tools. `prepare` repeats them on your machine. Drop a task that fails
+there before any arm runs, and say so with the result.
+
+**On a Mac, leave out the three stylelint tasks.** stylelint-bc78a053 failed there (#229), and the other two contain the
+same test. `lib/__tests__/standalone-globs.test.mjs` makes the folders `c` and `C`, unless it finds that the disk ignores
+case. It looks for its own path in capitals, `/WORK/LIB/...`. In the box `/work` is the Mac's disk, which ignores case by
+default, but the `/` above it is Linux's, which does not. So the test wrongly expects two folders, and `mkdir C` fails with
+`EEXIST`, on the untouched parent too. This is read from the test and its error, not rerun on a Mac; all three were
+validated again on Linux and held. That leaves 32 tasks, too few to show a tie within 10 points when both arms pass them
+all (that takes 35).
 
 ## Tasks
 
@@ -118,6 +126,9 @@ agents were not in the box. Kit faults found on the way, not fixed here: the Pyt
 such as `"name==1.0"` in `[dependency-groups]` as a group name (llm, datasette and black fail), the Go gate does not
 compare `go build ./...` with the base (expr, minify), and `scripts/check.sh` in a work folder can fail on the kit's own
 added files (sqlite-utils, h3) though the runner's gate passes.
+
+**Without the three stylelint tasks** (the set a Mac can run): factory 31 of 32, bare 32 of 32, -3.1 points,
+-15.7 to +7.9. Also not shown.
 
 ## Pilot (Dec 24, cloud sandbox)
 
