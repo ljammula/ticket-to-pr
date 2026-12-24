@@ -10,6 +10,7 @@ export GIT_CONFIG_GLOBAL="$ALL/gitconfig" GIT_CONFIG_NOSYSTEM=1 CLAIM_AS=cloud
 unset TP_CHECK_QUIET TICKET_AUTHOR_CHECK   # set where the runner runs this very test
 git config --global user.name tester; git config --global user.email tester@private.example
 git config --global init.defaultBranch main; git config --global advice.detachedHead false
+git config --global grep.patternType fixed; git config --global log.showSignature true   # a person's settings must not matter
 
 ok()    { printf 'ok   %s\n' "$1"; }
 fail()  { printf 'FAIL %s\n' "$1"; }
@@ -164,6 +165,18 @@ t_rebase() {
 fresh; run a 218; run b --release claim/218 "$(tip claim/218)"; run b 218
 (cd "$TMP/seed" && git commit -q --allow-empty -m two && git push -q "$ORIGIN" main); git clone -q "$ORIGIN" "$TMP/c"; (cd "$TMP/c" && git switch -q claim/218 && git rebase -q main && git push -q -f) >/dev/null 2>&1
 is "rebased claim: the release is the last commit" "$(git -C "$ORIGIN" log -1 --format=%s claim/218)" "release 218"; run b 218; is "rebased claim: still taken" "$rc" 3
+# a rebase or an amend, though forbidden, never makes a live claim look free: not one made over an old pointer...
+for w in "" work; do
+  fresh; mkdir "$TMP/a/backlog"; printf 'Closes #218\n' > "$TMP/a/backlog/T-132-x.md"; run a T-132; run b --release T-132 "$(tip claim/t-132)"; run b 218
+  (cd "$TMP/seed" && git commit -q --allow-empty -m two && git push -q "$ORIGIN" main
+   cd "$TMP/b" && { [ -z "$w" ] || { echo w > w; git add w; git commit -qm w; }; git fetch -q; git rebase -q origin/main; git push -q -f; }) >/dev/null 2>&1
+  run a 218; is "rebased over an old pointer${w:+, with work}: still taken" "$rc" 3
+  run a --release claim/218 "$(tip claim/218)"; run a 218 --lock; is "rebased over an old pointer${w:+, with work}: can be released" "$rc" 0
+done
+# ... nor the issue of a ticket's claim
+fresh; mkdir "$TMP/a/backlog"; printf 'Closes #218\n' > "$TMP/a/backlog/T-132-x.md"; run a T-132 --pr
+(cd "$TMP/seed" && git commit -q --allow-empty -m two && git push -q "$ORIGIN" main; cd "$TMP/a" && echo w > w && git add w && git commit -qm w && git fetch -q && git rebase -q origin/main && git push -q -f) >/dev/null 2>&1
+run b 218; is "a rebased ticket: its issue is still taken" "$rc" 3
 # an old holder that looked at the list has not "seen" the new holder's work
 fresh; run a 5; run b --release claim/5 "$(tip claim/5)"; run b 5; (cd "$TMP/b" && git commit -q --allow-empty -m new && git push -q); run a --list
 is "old holder: --force-with-lease fails after --list" "$(cd "$TMP/a" && git commit -q --amend --allow-empty -m mine && git push -q --force-with-lease >/dev/null 2>&1; echo $?)" 1
