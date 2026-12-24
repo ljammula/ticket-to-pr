@@ -1145,6 +1145,15 @@ check "gate_infra: a test failure is the change's" "$(gate_infra 1 "$gt" 3)" ""
 has   "gate_infra: a timeout is not" "$(gate_infra 124 "$gt" 3)" "past its time limit"
 has   "gate_infra: nor a kill for memory" "$(gate_infra 137 "$gt" 3)" "out of memory"
 oom_msg="$(docker() { echo 12; }; BOX_MEMORY=3g; gate_infra 137 "$gt" 3)"
+for lim in 4 16; do
+  out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g BOX_CPUS=$lim; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
+  case $lim in
+    4) has "doctor: a limit of 4 cores for 3g is fine" "$out" "fails=0"; check "doctor: and no cores warning" "$(printf '%s' "$out" | grep -c 'cores for a box')" 0 ;;
+    *) has "doctor: a limit above the VM's cores fails, naming the setting" "$out" "TP_BOX_CPUS is 16, but the VM has 12 cores"; has "doctor: counts as a failure" "$out" "fails=1" ;;
+  esac
+done
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=""; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1) 2>&1)"
+has "doctor: no limit, the warning offers TP_BOX_CPUS" "$out" "or set TP_BOX_CPUS"
 has   "gate_infra: a memory kill names the box's limit and the VM's cores" "$oom_msg" "had 3g and the VM gives it 12 cores"
 for sz in 3g 3072m; do
   out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=$sz; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
@@ -1527,6 +1536,22 @@ has   "box: HOME is still the mount" "$(cat "$dk/run-args")" "$bw/run/home:/home
 check "box: no volume for either path" "$(grep -c -e ':/tmp' "$dk/run-args")" 0
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e TMPDIR=/x -- true
 check "box: -e TMPDIR wins" "$(grep -c '^TMPDIR=' "$dk/run-args"):$(grep -c '^TMPDIR=/x$' "$dk/run-args")" "1:1"
+BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+check "box: TP_BOX_CPUS=4 adds --cpus 4, GOMAXPROCS and OMP_NUM_THREADS" "$(grep -c -x -e '--cpus' -e '4' -e 'GOMAXPROCS=4' -e 'OMP_NUM_THREADS=4' "$dk/run-args")" 4
+BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e GOMAXPROCS=2 -- true
+check "box: a GOMAXPROCS of the repo's wins" "$(grep -c '^GOMAXPROCS=' "$dk/run-args"):$(grep -c '^GOMAXPROCS=2$' "$dk/run-args")" "1:1"
+BOX_CPUS="" BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+check "box: no limit, no flag and no env" "$(grep -c -e '--cpus' -e GOMAXPROCS -e OMP_NUM "$dk/run-args")" 0
+for v in 0 abc 2.5 -1 00 12345; do
+  out="$( (docker() { echo 8; }; BOX_CPUS=$v; repo_cpus) 2>&1 )"; st=$?
+  has "repo_cpus: '$v' is refused by name" "$out" "TP_BOX_CPUS must be a whole number above 0"; check "repo_cpus: '$v' stops" "$st" 1
+done
+out="$( (docker() { echo 8; }; BOX_CPUS=9; repo_cpus) 2>&1 )"; st=$?
+has "repo_cpus: more than the VM has names both" "$out" "TP_BOX_CPUS is 9, but the docker VM has 8 cores"; check "repo_cpus: and stops" "$st" 1
+check "repo_cpus: 08 on an 8 core VM is 8" "$( (docker() { echo 8; }; BOX_CPUS=08; repo_cpus; echo "$BOX_CPUS") 2>&1 )" 8
+check "repo_cpus: VM's cores unreadable, a good value passes" "$( (docker() { return 1; }; BOX_CPUS=4; repo_cpus; echo ok) 2>&1 )" ok
+check "repo_cpus: unset passes" "$( (docker() { echo bad; }; BOX_CPUS=""; repo_cpus; echo ok) 2>&1 )" ok
+check "gate_infra: a limit is named" "$(docker() { echo 12; }; BOX_MEMORY=3g BOX_CPUS=4 gate_infra 137 "$gt" 3 | grep -o 'had 3g and 4 of the VM.s 12 cores (TP_BOX_CPUS)')" "had 3g and 4 of the VM's 12 cores (TP_BOX_CPUS)"
 printf 'XDG_CACHE_HOME=/mine\n' > "$bw/env"
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 --env-file "$bw/env" -- true
 check "box: an env-file's XDG_CACHE_HOME wins" "$(grep -c '^XDG_CACHE_HOME=' "$dk/run-args")" 0

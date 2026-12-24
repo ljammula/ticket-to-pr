@@ -10,6 +10,7 @@ AGENT_CACHE_MODE="${TP_AGENT_CACHE:-run}"   # a ticket's agent box (agent_cache)
 GATE_CACHE_MODE="${TP_GATE_CACHE:-run}"     # the gate's (gate_cache): never mounted in an agent's box
 AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
 GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
+BOX_CPUS="${TP_BOX_CPUS:-}"                # cores per box; empty: every core of the VM (config_apply)
 BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; also a setting of .ticket-to-pr/config (config_apply)
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
 
@@ -236,6 +237,18 @@ box_env_set() {
   return 1
 }
 
+# repo_cpus: stop, before any box, unless BOX_CPUS (TP_BOX_CPUS) is empty or a whole number from 1 to
+# the VM's cores (when docker tells them).
+repo_cpus() {
+  [ -n "$BOX_CPUS" ] || return 0
+  case "$BOX_CPUS" in ''|*[!0-9]*|?????*) die "TP_BOX_CPUS must be a whole number above 0, not '$BOX_CPUS'" ;; esac
+  [ "$((10#$BOX_CPUS))" -gt 0 ] || die "TP_BOX_CPUS must be a whole number above 0, not '$BOX_CPUS'"
+  BOX_CPUS="$((10#$BOX_CPUS))"
+  local vm; vm="$(docker info --format '{{.NCPU}}' 2>/dev/null)"
+  case "$vm" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$BOX_CPUS" -le "$vm" ] || die "TP_BOX_CPUS is $BOX_CPUS, but the docker VM has $vm cores: set it to $vm or fewer"
+}
+
 box() {
   local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
   local scratch="$home.git" ids="$home.ids" gd="${BOX_GIT:-$work/.git}" gitm
@@ -264,6 +277,11 @@ box() {
   # Under run.sh's signal trap (BOX_WAIT=1) docker runs in the background and the shell waits: a
   # Ctrl-C reaches the trap at once, which removes the box (docker's own client would take three).
   [ "${BOX_WAIT:-0}" != 1 ] || drun+=(--sig-proxy=false)
+  if [ -n "$BOX_CPUS" ]; then   # tools read the cores from GOMAXPROCS and OMP_NUM_THREADS (nproc), not from the quota
+    drun+=(--cpus "$BOX_CPUS")
+    box_env_set GOMAXPROCS ${extra[@]+"${extra[@]}"} || extra+=(-e "GOMAXPROCS=$BOX_CPUS")
+    box_env_set OMP_NUM_THREADS ${extra[@]+"${extra[@]}"} || extra+=(-e "OMP_NUM_THREADS=$BOX_CPUS")
+  fi
   drun+=(--user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
     --network "$net" --memory "$BOX_MEMORY" --pids-limit 2048 \
     -v "$work:/work" "${gitm[@]}" \
