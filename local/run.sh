@@ -355,10 +355,15 @@ run_cleanup() {
 
 # on_signal: an interrupted run (Ctrl-C, a closed terminal, kill) leaves nothing running behind it.
 on_signal() {
-  trap - INT TERM HUP
+  # A step that fails (a closed terminal, a gone tee, a full disk) does not stop the rest, nor does a closed
+  # terminal's second HUP; a second Ctrl-C does.
+  set +e; trap '' PIPE HUP; trap - INT TERM
+  records_interrupted
   exec 2>&9   # the terminal's stderr (main kept it): the signal may land inside a box's log redirect
   say "interrupted: taking down the run's containers, network and volumes"
-  [ -z "${PUBLISH_WAITER:-}" ] || kill "$PUBLISH_WAITER" 2>/dev/null
+  interrupted_say
+  # Waited for here, silently: bash would print a "Terminated" line for it later.
+  [ -z "${PUBLISH_WAITER:-}" ] || { kill "$PUBLISH_WAITER"; wait "$PUBLISH_WAITER"; } 2>/dev/null
   bo_stop
   run_cleanup
   # A ticket's work folder, as the box left it: no nested .git stays for your git to meet there.

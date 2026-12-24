@@ -67,15 +67,17 @@ publish_pr() {
 # claim_fields: the claim has every field recovery needs; else the ticket ends, naming the file. A claim
 # with a field gone is never read as a push that did not land.
 claim_fields() {
-  local f slug branch
+  local f slug branch stamp
   for f in plan branch commit target body body_hash subject; do
     [ -n "$(record_get "$claim" "$f")" ] || {
       ticket_end not-done "the publication claim $claim lacks \"$f\". Check branch \"$(record_get "$claim" branch)\" on origin and for a PR, then delete the claim to build again"; return 1; }
   done
-  # A branch cut short is not a push that never landed: ticket/<slug>-<agent>-<the run's stamp>.
+  # A branch cut short is not a push that never landed: ticket/<slug>-<agent>-<the run's stamp>, and the body's
+  # path names the run's folder, <stamp>-<slug>, so a stamp cut inside its last number is seen too.
   slug="$(ticket_slug "$t")"; branch="$(record_get "$claim" branch)"
-  [[ "$branch" =~ ^ticket/"$slug"-.+-[0-9]{8}-[0-9]{6}-[0-9]+$ ]] && return 0
-  ticket_end not-done "the publication claim $claim has a branch \"$branch\" that is not ticket/$slug-<agent>-<stamp>. Check origin and for a PR, then delete the claim to build again"; return 1
+  stamp="$(record_get "$claim" body)"; stamp="${stamp%/*}"; stamp="${stamp##*/}"; stamp="${stamp%-"$slug"}"
+  [[ "$branch" =~ ^ticket/"$slug"-.+-"$stamp"$ ]] && return 0
+  ticket_end not-done "the publication claim $claim has a branch \"$branch\" that is not ticket/$slug-<agent>-<stamp>, with the stamp of its run's folder ($(record_get "$claim" body)). Check origin and for a PR, then delete the claim to build again"; return 1
 }
 
 # publish_row <row> <sha> <target>: the PR a claim's branch already has: its URL in $link when it is the

@@ -2379,6 +2379,7 @@ chmod +x "$sg/bin/docker"
 sigrun() {
   local sig="$1" what="$2" mode="$3" pid i st=0 full=0 args=(--gate-only "$bg/repo")
   [ "$what" != ticket ] || args=(--agent claude --no-pr "$bg/repo" backlog/T-1.md)
+  [ "$what" != two ] || args=(--agent claude --no-pr "$bg/repo" backlog/T-1.md backlog/T-9.md)
   [ "$mode" != wait ] || full=1
   room_idle "$TP_HOME"
   rm -rf "$sg/state"; mkdir -p "$sg/state"; : > "$sg/state/calls"; : > "$sg/out"; rm -rf "$TP_HOME/base-gate"
@@ -2400,6 +2401,14 @@ for sg_what in gate ticket; do
     check "signal: $sg_sig while the box waits for room ($sg_what): 130, nothing started" "$(sigrun "$sg_sig" "$sg_what" wait)" "130|1|0|0"
   done
 done
+if [ "$OLD_GIT" != 1 ]; then
+  # The records of both tickets of an interrupted run say so, in history and in status (issue 224).
+  printf 'id: T-9\ntitle: nine\nstatus: ready\n' > "$bg/repo/backlog/T-9.md"
+  sg_keep="$TP_HOME"; TP_HOME="$sg/home"; mkdir -p "$TP_HOME"; sigrun TERM two run >/dev/null
+  check "signal: history has the state of every ticket of the run" "$("$ROOT/local/run.sh" history | jq -r '.id + " " + .state' | sort | paste -sd, -)" "T-1 interrupted,T-9 interrupted"
+  has   "signal: status says the run was interrupted" "$("$ROOT/local/run.sh" status 2>&1)" "interrupted: T-9: the run was interrupted before this ticket's turn"
+  TP_HOME="$sg_keep"; rm -f "$bg/repo/backlog/T-9.md"
+fi
 check "signal: no room.py is left behind" "$(pgrep -f "$ROOT/local/lib/room.py" || true)" ""
 
 # A push from a linked worktree: the hook hands the runner GIT_DIR and GIT_WORK_TREE of that worktree. The
@@ -3783,8 +3792,10 @@ check "no grep -q on git ls-tree or docker logs output" "$long" ""
 # Publication recovery uses a real Git remote and the original PR body.
 publication_case() (
   local repo="$TMP/bs" work="$TMP/bs-bo/attempt-1/work" branch="ticket/t-5-claude-20260101-120000-1" default=main
-  local ticket="$repo/T-5.md" t="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
-  mkdir "$r"; echo "review evidence" > "$r/body.md"
+  local ticket="$repo/T-5.md" t="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0 stamp=20260101-120000-1
+  # The run's folder, <stamp>-<slug>: the claim's branch must carry its stamp (cutnumber: it lost the last digits).
+  case "$mode" in (absent) stamp=20260101-120000-2 ;; (cutnumber) stamp=20260101-120000-1234 ;; esac
+  r="$r/$stamp-t-5"; mkdir -p "$r"; echo "review evidence" > "$r/body.md"
   run_record "$r" "$repo" "$repo/T-5.md"
   sha="$(git -C "$work" rev-parse HEAD)"
   if [ "$mode" = plan ]; then PLAN_APPROVE=1; fi
@@ -3841,6 +3852,8 @@ done
 check "a claim without slug is recovered (a name with no ASCII letter has none)" "$(publication_case no-slug)" "0|https://github.com/o/r/pull/10|"
 check "a claim whose branch is cut short stays" "$(publication_case shortbranch)" "1||held"
 has   "  and the message names the branch" "$(cat "$TMP/pc-msg-shortbranch")" "has a branch \"ticket/t-5-claude\""
+check "a claim whose branch is cut inside its last number stays" "$(publication_case cutnumber)" "1||held"
+has   "  and the message names the branch" "$(cat "$TMP/pc-msg-cutnumber")" "has a branch \"ticket/t-5-claude-20260101-120000-1\""
 check "a PR merged since: the claim stays" "$(publication_case merged)" "1||held"
 has   "  and the message says to delete the claim to build again" "$(cat "$TMP/pc-msg-merged")" "was merged. If its change is not wanted again, close the ticket; to build it again, delete $TMP/pending-merged"
 check "a PR closed since: the claim stays" "$(publication_case closed)" "1||held"
@@ -3873,6 +3886,10 @@ mutant "the claim in locked_ticket" lib/publish.sh 'if [ -f "$claim" ]; then' 'i
 mutant "publish_clear in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear "$repo" "$slug" || return 1' 'publish_slot "$slug" || return 1' normal-other bestof-other
 mutant "the check of the remote tip" lib/publish.sh 'if [ "$tip" != "$sha"$'"'"'\t'"'"'"refs/heads/$ref" ] || [ ! -f "$body" ] ||' 'if [ ! -f "$body" ] ||' normal-moved bestof-moved
 mutant "the check of the body's hash" lib/publish.sh '[ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]' 'false' normal-edited bestof-edited
+mutant "publish_unlock in run_one" run.sh $'  publish_unlock\n' "" normal-two
+mutant "the stamp in claim_fields" lib/publish.sh '-.+-"$stamp"$ ]]' '-.+-[0-9]{8}-[0-9]{6}-[0-9]+$ ]]' normal-cut
+mutant "the records of an interrupted run" run.sh $'  records_interrupted\n' "" normal-term
+mutant "the cleanup of an interrupted run going on past a failed step" run.sh $'  set +e; trap \'\' PIPE HUP' $'  trap \'\' PIPE HUP' normal-term
 mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear' 'publish_clear' normal-spelled
 
 # The wait for room itself (local/lib/room.py), against a stub docker, with a limit on every wait.
