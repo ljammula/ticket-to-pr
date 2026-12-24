@@ -103,6 +103,11 @@ check("attempt: guard warnings counted", [x["warnings"] for x in cands], [0, 1, 
 check("attempt: the review's counts from result.tsv, () where none ran", [x["review"] for x in cands], [(0, 1, 2), (), (), ()])
 check("attempt: a failed run is out", [x["ok"] for x in cands], [True, True, True, False])
 check("attempt: its own tokens, not the plan's", [x["tokens"] for x in cands], [15, 25, 37, 45])
+for word, want in (("red_needed\tno\n", False), ("red_needed\tyes\n", True), ("", True)):   # as ticket_result writes it; none: an older run's
+    e = tempfile.mkdtemp(dir=d)
+    os.makedirs(os.path.join(e, "attempt-1"))
+    open(os.path.join(e, "attempt-1", "result.tsv"), "w").write(f"result\tpass\n{word}")
+    check(f"attempt: red_needed read from result.tsv ({word.strip() or 'no row'})", b.attempt(e, 1)["red_needed"], want)
 check("pick: 2 and 3 agree; 3 has no guard warning", b.pick(cands), 3)
 rows = b.merged_sessions(d, 4)
 check("spend: the plan once, then each attempt's sessions marked",

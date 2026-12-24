@@ -773,8 +773,12 @@ printf 'type: DOCS\n' > "$TMP/type.md"
 check "DOCS is read as docs" "$(ticket_type "$TMP/type.md")" docs
 # red_verdict: what a red-on-base result means for the ticket, by mode and type.
 RED_ON_BASE=warn
-check "red_needed: a bug yes, a chore no" "$(red_needed bug && echo y; red_needed chore || echo n)" "y
-n"
+check "red_needed: a bug yes, a chore, docs and a refactor no" "$(for t in bug chore docs refactor; do red_needed "$t" && echo "$t"; done)" bug
+# ticket_result writes it into result.tsv, where best of N reads it (bestof.py's attempt).
+rn="$TMP/red-needed"; mkdir -p "$rn"
+rn_row() ( run="$rn" base=b t0="$(date +%s)" gate_ok=1 why="" red=green red_v=ok rev_v="" tid=T-1 agent=x attempt=1 first=pass glogs="" mem="" ttype="$1" REVISE=0 RUN_RECORD="" REPRO_STATE="" REPRO_CHECK=""
+  ticket_result 2>/dev/null && awk -F'\t' '$1 == "red_needed" { print $2 }' "$rn/result.tsv" )
+check "ticket_result: records red_needed, yes for a bug and no for docs" "$(rn_row bug),$(rn_row docs)" "yes,no"
 check "red_verdict: red is what we want"            "$(red_verdict red feature)" ok
 check "red_verdict: green warns on a feature"       "$(red_verdict green feature)" warn
 check "red_verdict: no test changed warns on a bug" "$(red_verdict none bug)" warn
