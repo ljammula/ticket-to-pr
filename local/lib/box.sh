@@ -15,6 +15,9 @@ BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; also a setting of .ticket
 ROOM_WAIT="${TP_BOX_WAIT:-on}"              # on: a box waits until the VM has room for it (local/lib/room.py); off: starts at once
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
 
+# attr.tree (attr_base) is the only source of attributes: one from your shell would win over it.
+unset GIT_ATTR_SOURCE
+
 say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
 
@@ -23,6 +26,16 @@ die() { say "error: $*"; exit 1; }
 # the files of a commit (checkout, read-tree), and again wherever the base moves; stops the run when it
 # cannot (the agent's file would be read).
 attr_base() { git -C "$1" config attr.tree "$2" || die "could not tell git to read .gitattributes from $2"; }
+# attr_fresh <work> <rev>: attr_base, then every file of the index removed, so the checkout or read-tree
+# that follows writes each file anew by the attributes now in force (git keeps a file whose blob is the
+# same, in the form an older rule gave it).
+attr_fresh() {
+  attr_base "$1" "$2"
+  git -C "$1" read-tree -u --reset "$(git -C "$1" hash-object -t tree /dev/null)" || die "could not clear the files of $1"
+}
+# pr_tracks_ticket <work> <ref>: succeeds when <ref> holds a .ticket.md, the runner's copy of a person's ticket,
+# under any spelling a Mac's disk takes for it (fold_name, as the guard compares names).
+pr_tracks_ticket() { [ -n "$(git -C "$1" -c core.quotePath=false ls-tree --name-only "$2" 2>/dev/null | fold_name | grep -x '\.ticket\.md' || true)" ]; }
 # term_text: stdin as text for the terminal: an agent's summary or a gate's log loses colour and
 # cursor codes (no_ansi's pattern, redbase.sh) and every control character but newline and tab, so it
 # cannot rewrite or hide what you read there; nor UTF-8's C1 controls (U+0080-009F, a terminal may
