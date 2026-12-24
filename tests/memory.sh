@@ -12,16 +12,12 @@ TMP="$(cd "$(mktemp -d)" && pwd -P)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP
 export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg" TP_EGRESS=off TP_RED_ON_BASE=off
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
-# A git older than 2.43 (a sandbox's) cannot read attributes from a commit, and the runner and guard stop on it. Here such a
-# git says 2.43 so the rest runs; tests/local.sh tests the stop, and CI has a git that reads attributes.
-# shellcheck disable=SC2016  # the shim's own text
-if ! bash -c '. "$1"; git_min_ok' _ "$ROOT/local/lib/guard.sh"; then
-  mkdir -p "$TMP/oldgit"; printf '#!/bin/sh\n[ "$1" = --version ] && { echo "git version 2.43.0"; exit 0; }\nexec %s "$@"\n' "$(command -v git)" > "$TMP/oldgit/git"
-  chmod +x "$TMP/oldgit/git"; export PATH="$TMP/oldgit:$PATH"
-fi
+# shellcheck source=tests/gitattr.sh
+. "$ROOT/tests/gitattr.sh"   # a git older than 2.43: tests skipped by name and counted
 # shellcheck source=local/run.sh
 . "$ROOT/local/run.sh"
 set +e   # run.sh sets -e; a test checks failures itself
+old_git_pass
 
 fails=0
 ok()   { printf 'ok   %s\n' "$1"; }
@@ -167,4 +163,4 @@ check "on, ticket 3: shown and the gate passed: used once" "$(jq -r '.uses' "$mf
 
 TP_END=1
 echo
-if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
+tests_end

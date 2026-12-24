@@ -7,8 +7,8 @@
 # the runner's reply on the PR names the newest it has read (plan_seen).
 # When the default branch has moved since the PR was branched, the revision brings it in, as a merge
 # commit on the PR's branch (never a rebase, never a force-push): git merge-tree makes the merged tree,
-# with no host git config (so no merge driver runs; a PR that changed a .gitattributes is not revised, see
-# revise_attrs, so the host's own filters, such as LFS, can run everywhere else); a clean one goes to the agent as it is, a conflicting
+# with no host git config (so no merge driver runs; the host's own filters, such as LFS, run by the base's
+# attributes, attr_base); a clean one goes to the agent as it is, a conflicting
 # one with its markers and the files named in the prompt. The default's tip is then the base, so the guard,
 # the gate, red on base and the review judge the change against it, and nothing from the default branch is
 # the agent's. A conflict marker left in a file that conflicted refuses the change (revise_markers). With
@@ -183,6 +183,7 @@ revise_bring_in() {
   tip="$(git -C "$work" rev-parse "refs/remotes/origin/$default")" || return 1
   out="$(revise_merge "$work" refs/tp/pr "$tip")" || rc=$?
   [ "$rc" -le 1 ] || return 1
+  attr_base "$work" "$tip"   # before read-tree writes the files: the merged tree is the tip's
   git -C "$work" read-tree -u --reset "$(printf '%s\n' "$out" | head -1)" || return 1
   # A file git made up for a clash is dropped, and its conflict named by the file it came from.
   printf '%s\n' "$out" | tail -n +2 > "$run/conflicts.raw"
@@ -197,7 +198,7 @@ revise_bring_in() {
   revise_unmarked "$work" refs/tp/pr "$tip" "$(printf '%s\n' "$out" | head -1)" "$run/conflicts" > "$run/unmarked"
   # The files that hold markers: the rest of the conflicts.
   sed 's/: the PR .*, the default branch .*$//' "$run/unmarked" > "$run/unmarked.names"; grep -vxF -f "$run/unmarked.names" "$run/conflicts" > "$run/marked" || true
-  base="$tip"; merge_tip="$tip"; attr_base "$work" "$base"
+  base="$tip"; merge_tip="$tip"
   say "$default has moved: merged into the PR$([ -s "$run/conflicts" ] && echo ", with conflicts in $(paste -sd' ' "$run/conflicts" | term_text)")"
 }
 
@@ -217,7 +218,7 @@ ticket_revise() {
     base="$(git -C "$work" merge-base refs/tp/pr "origin/$default")"; } \
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
   attr_base "$work" "$base"
-  git -C "$work" checkout -q --detach refs/tp/pr || { end_run; ticket_end not-done "$tid: could not check out $pbranch"; return 1; }
+  git -C "$work" checkout -qf --detach refs/tp/pr || { end_run; ticket_end not-done "$tid: could not check out $pbranch"; return 1; }
   : > "$run/conflicts"; : > "$run/unmarked"
   if [ "$base" != "$(git -C "$work" rev-parse "refs/remotes/origin/$default")" ]; then
     revise_bring_in || { rc=$?; end_run

@@ -74,20 +74,20 @@ LINT_SECTIONS='^\[(tool\.(ruff|mypy|black|isort|codespell|pylint|flake8|pyright|
 LINT_SECTION_FILES='(^|/)(pyproject\.toml|setup\.cfg|tox\.ini)$'
 LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 
+# git_version: git's major and minor, "2 43" (2.43-rc0 is 2.43); fails when it cannot be read.
+git_version() {
+  local v maj min; v="$(git --version 2>/dev/null | awk '{ print $3 }')"
+  maj="${v%%.*}"; min="${v#*.}"; min="${min%%.*}"; min="${min%%-*}"
+  case "$maj$min" in ''|*[!0-9]*) return 1 ;; esac
+  echo "$maj $min"
+}
 # git_min_ok: whether git is 2.43 or later, the least that reads attributes from a commit (attr.tree,
 # GIT_ATTR_SOURCE); an older git ignores both without a word. git_min_why says why that is needed.
 git_min_ok() {
-  local v maj min; v="$(git --version 2>/dev/null | awk '{ print $3 }')"
-  maj="${v%%.*}"; min="${v#*.}"; min="${min%%.*}"
-  case "$maj$min" in ''|*[!0-9]*) return 1 ;; esac
+  local mm maj min; mm="$(git_version)" || return 1; read -r maj min <<< "$mm"
   [ "$maj" -gt 2 ] || { [ "$maj" = 2 ] && [ "$min" -ge 43 ]; }
 }
-git_min_why() { echo "git is older than 2.43 ($(git --version 2>/dev/null)): it cannot read .gitattributes from the base (attr.tree), so a file of the agent's could make it run a filter from your git config"; }
-
-# attr_base <work> <rev>: the work repository's git reads .gitattributes from <rev> (its git folder is
-# outside the work folder), not from the files there. Called wherever the base is set or moves; stops
-# the run when it cannot (the agent's file would be read).
-attr_base() { git -C "$1" config attr.tree "$2" || die "could not tell git to read .gitattributes from $2"; }
+git_min_why() { echo "git is older than 2.43 ($(git --version 2>/dev/null || echo 'no git')): it cannot read .gitattributes from the base (attr.tree), so a file of the agent's could make it run a filter from your git config"; }
 
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, tests deleted or
 # taken out of a kept file (a move to another test file, or a rename, is fine), skipped tests (also
@@ -105,8 +105,8 @@ guard() {
   local work="$1" base="$2" pdir="${3:-}" changed bad TP_AVA ns gone moves
   # git reads .gitattributes from the base, never from the work folder, which the agent writes: a
   # filter it names from your git config would not run, nor a -diff hide a test's diff.
-  git_min_ok || { say "$(git_min_why)"; return 1; }
   local -x GIT_ATTR_SOURCE="$base"
+  git_min_ok || { say "$(git_min_why)"; return 1; }
   TP_AVA="$(ava_repo "$work" "$base")"
   git -C "$work" add -A
   [ -z "$pdir" ] || [ ! -d "$work/$pdir" ] || git -C "$work" add -f -- "$pdir"

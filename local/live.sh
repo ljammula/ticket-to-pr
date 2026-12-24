@@ -50,6 +50,14 @@ live_comment() {
   (cd "$repo" && gh pr comment "$pr" --body-file "$run/comment.md" >/dev/null)
 }
 
+# live_checkout <work> <default branch> <sha>: the PR checked out, git reading .gitattributes from the default
+# branch (attr_base), never from the PR's files: set before the checkout writes them.
+live_checkout() {
+  git_min_ok || die "$(git_min_why)"
+  attr_base "$1" "$(git -C "$1" rev-parse "refs/remotes/origin/$2")"
+  git -C "$1" checkout -q --detach "$3"
+}
+
 main_live() {
   local yes=0 comment=1
   while [ $# -gt 0 ]; do
@@ -90,7 +98,7 @@ main_live() {
 
   # Its own tool cache: the agent's box shares the repo's cache, so an agent could leave a binary or a built
   # package there that would then run here, with keys, without being in the reviewed diff.
-  need_docker; repo_memory "$repo"; repo_cache "$repo" tp-live-cache; ensure_image 0
+  need_docker; repo_memory "$repo"; repo_cpus; repo_cache "$repo" tp-live-cache; ensure_image 0
   local stamp run work net=bridge proj="" status=0
   stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-live-pr$pr"; work="$run/work"
   mkdir -p "$run/home"; chmod 700 "$run"
@@ -105,7 +113,7 @@ main_live() {
          git -C "$work" fetch -q --no-tags "$repo" "+refs/remotes/origin/$default:refs/remotes/origin/$default"; }; then
     die "could not copy PR #$pr and origin/$default from $repo"
   fi
-  git -C "$work" checkout -q --detach "$sha"
+  live_checkout "$work" "$default" "$sha"
   if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/compose.yml" 2>/dev/null; then
     git -C "$repo" show "origin/$default:.ticket-to-pr/compose.yml" > "$run/compose.yml"
     # Checked like a ticket's (compose_up refuses a build, host paths, .git, other volumes); on the

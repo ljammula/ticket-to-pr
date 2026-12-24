@@ -14,11 +14,9 @@ git config --global init.defaultBranch main
 . "$ROOT/local/run.sh"
 set +e   # run.sh sets -e; a test checks failures itself
 eval "real_$(declare -f box)"   # box as box.sh has it: later tests stub box
-# A git older than 2.43 (a sandbox's) ignores attr.tree: its cases are skipped, and the rest runs as if git were new
-# enough. Test 5 (the doctor section) puts the real check back.
-eval "real_$(declare -f git_min_ok)"
-OLD_GIT=0; git_min_ok || OLD_GIT=1
-[ "$OLD_GIT" = 0 ] || git_min_ok() { return 0; }
+# shellcheck source=tests/gitattr.sh
+. "$ROOT/tests/gitattr.sh"   # a git older than 2.43 ignores attr.tree: its cases are skipped by name; the rest runs as if git were new
+old_git_pass                 # (the doctor section puts the real check back: real_git_min_ok)
 
 fails=0
 ok()   { printf 'ok   %s\n' "$1"; }
@@ -26,6 +24,14 @@ fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1"; printf '  want: %s\n  got:  %s\n' "$3" "$2"; fi; }
 has()   { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to contain: %s\n  got: %s\n' "$3" "$2" ;; esac; }
 
+# attr_watch: in a subshell, git logs the source of attributes (attr.tree) at each checkout and read-tree of a work
+# folder into $TMP/attr-log, whatever the git's version: where the source is set before the files are written.
+# shellcheck disable=SC2032  # git is wrapped for the subshell it runs in
+attr_watch() { git() { case "${3:-}" in checkout|read-tree) [ "$1" != -C ] || printf '%s %s\n' "$3" "$(command git -C "$2" config attr.tree 2>/dev/null)" >> "$TMP/attr-log" ;; esac; command git "$@"; }; }
+# attr_names <tip> <merge base>: the log with the commits named.
+attr_names() { sed -e "s/$1/tip/" -e "s/$2/mb/" "$TMP/attr-log" | paste -sd, -; }
+crypt_config() { printf '[user]\n\tname = t\n\temail = t@example.com\n[filter "crypt"]\n\tclean = sed s/^/ENC:/\n\tsmudge = sed s/^ENC://\n' > "$TMP/rv-crypt-config"; }
+crypt_commit() { git -C "$1" -c 'filter.crypt.clean=sed s/^/ENC:/' -c 'filter.crypt.smudge=sed s/^ENC://' add -A; git -C "$1" commit -qm "$2"; }
 # A repo with an origin; the kit's files are written, not committed.
 kit_files() {
   mkdir -p "$1/scripts" "$1/.claude/skills/tdd" "$1/.claude/skills/before-done" "$1/backlog"
@@ -869,7 +875,7 @@ echo b > "$nc/a"; no_change "$nc" "$ncb" .agents/artifacts/t-1; check "no_change
 # The filter logs to fr whenever git runs it.
 fr="$TMP/filter-ran"; git config --global filter.tpdemo.clean "sh -c 'echo ran >> $fr; cat'"
 git config --global filter.tpdemo.smudge "sh -c 'echo ran >> $fr; cat'"
-nofilter() { if [ "$OLD_GIT" = 1 ]; then ok "$1, skipped: git older than 2.43"; else check "$1" "$(cat "$fr" 2>/dev/null)" ""; fi; }
+nofilter() { if [ "$OLD_GIT" = 1 ]; then skip_old "$1"; else check "$1" "$(cat "$fr" 2>/dev/null)" ""; fi; }
 # --- names a Mac folds: U+017F is s and U+212A is k (fold_name), so .gitattribute(long s) is .gitattributes ----
 LS="$(printf '\305\277')"; KS="$(printf '\342\204\252')"
 check "fold_name: long s, the Kelvin sign and A-Z, in any locale" "$(printf '.GitAttribute%s\nMaKefile\nMa%sefile\n' "$LS" "$KS" | fold_name | paste -sd, -)" ".gitattributes,makefile,makefile"
@@ -999,6 +1005,19 @@ check "gate_infra: a test failure is the change's" "$(gate_infra 1 "$gt" 3)" ""
 has   "gate_infra: a timeout is not" "$(gate_infra 124 "$gt" 3)" "past its time limit"
 has   "gate_infra: nor a kill for memory" "$(gate_infra 137 "$gt" 3)" "out of memory"
 oom_msg="$(docker() { echo 12; }; BOX_MEMORY=3g; gate_infra 137 "$gt" 3)"
+for lim in 4 16; do
+  out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g BOX_CPUS=$lim; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
+  case $lim in
+    4) has "doctor: a limit of 4 cores for 3g is fine" "$out" "fails=0"; check "doctor: and no cores warning" "$(printf '%s' "$out" | grep -c 'cores for a box')" 0 ;;
+    *) has "doctor: a limit above the VM's cores fails, naming the setting" "$out" "TP_BOX_CPUS is 16, but the VM has 12 cores"; has "doctor: counts as a failure" "$out" "fails=1" ;;
+  esac
+done
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=""; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1) 2>&1)"
+has "doctor: no limit, the warning offers TP_BOX_CPUS" "$out" "or set TP_BOX_CPUS"
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=8; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1) 2>&1)"
+has "doctor: a limit still too high for the memory says lower" "$out" "or lower TP_BOX_CPUS"
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=abc; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
+has "doctor: a limit that is no number fails with repo_cpus's sentence" "$out" "TP_BOX_CPUS must be a whole number above 0, not 'abc'"; has "doctor: counts as a failure (abc)" "$out" "fails=1"
 has   "gate_infra: a memory kill names the box's limit and the VM's cores" "$oom_msg" "had 3g and the VM gives it 12 cores"
 for sz in 3g 3072m; do
   out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=$sz; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
@@ -1140,6 +1159,35 @@ git -C "$p16/c" checkout -q plan; printf 'greet.go\n' > "$p16/c/$PLANS/T-3/$PLAN
 git -C "$p16/c" push -q -f origin plan:refs/heads/ticket/t-3-plan; git -C "$p16/c" checkout -q main
 : > "$dk/box"; out="$(p16run 1)"
 check "plan PR, approved: a plan with no protected path is built" "$(grep -c '^tp-agent' "$dk/box")|$(grep -c 'protected paths' <<<"$out")" "1|0"
+# The plan PR's checkout reads attributes from the merge base, set before the files are written: main moves on after the
+# plan forked (so its tip and the merge base differ), and the second case drops the filter main had.
+p17="$TMP/p17"; git init -q --bare "$p17/o.git"; git init -q "$p17/c"; kit_files "$p17/c"
+printf 'id: T-3\ntitle: three\ntype: feature\nstatus: ready\n' > "$p17/c/backlog/T-3.md"; printf '*.enc filter=crypt\n' > "$p17/c/.gitattributes"; echo hello > "$p17/c/s.enc"
+crypt_commit "$p17/c" init; git -C "$p17/c" remote add origin "$p17/o.git"
+git -C "$p17/c" push -q origin HEAD:refs/heads/main; git -C "$p17/c" fetch -q origin; git -C "$p17/c" remote set-head origin main
+git -C "$p17/c" checkout -q -b plan; mkdir -p "$p17/c/$PLANS/T-3"; echo '# o' > "$p17/c/$PLANS/T-3/05-structure-outline.md"; printf 'greet.go\n' > "$p17/c/$PLANS/T-3/$PLAN_LIST"
+git -C "$p17/c" add -f "$PLANS"; git -C "$p17/c" commit -qm plan; git -C "$p17/c" push -q origin plan:refs/heads/ticket/t-3-plan; git -C "$p17/c" checkout -q main
+git -C "$p17/c" rm -q .gitattributes; git -C "$p17/c" commit -qm 'main drops the filter'; git -C "$p17/c" push -q origin main; git -C "$p17/c" fetch -q origin
+p17tip="$(git -C "$p17/o.git" rev-parse main)"; p17mb="$(git -C "$p17/o.git" merge-base main ticket/t-3-plan)"
+p17run() (
+  plan_pr() { printf '7\thttps://example.com/pull/7\t1\t0\n'; }; pr_comments() { :; }; attr_watch
+  box() { case "$1" in tp-agent-*) cp "$2/s.enc" "$TMP/plan-enc" 2>/dev/null; echo 'X' > "$2/greet.go" ;; esac; }
+  EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$p17/c" "$p17/c/backlog/T-3.md" 1 2>&1
+)
+rm -f "$TMP/attr-log" "$TMP/plan-enc"; crypt_config; out="$(GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" p17run)"
+has   "plan PR: the checkout of the plan reads attributes from the merge base, set before it" "$(attr_names "$p17tip" "$p17mb" | cut -d, -f1-2)" "checkout tip,checkout mb"
+if [ "$OLD_GIT" = 1 ]; then skip_old "plan PR: a filter main dropped after the plan forked still decodes the plan's files"
+else check "plan PR: a filter main dropped after the plan forked still decodes the plan's files" "$(cat "$TMP/plan-enc" 2>/dev/null)" "hello"; fi
+
+# The guard reads attributes from the base in every git call it makes (GIT_ATTR_SOURCE), guard_warnings too.
+ga="$TMP/ga"; git init -q "$ga"; echo a > "$ga/a.txt"; git -C "$ga" add -A; git -C "$ga" commit -qm base; gab="$(git -C "$ga" rev-parse HEAD)"
+echo b >> "$ga/a.txt"; rm -f "$TMP/gas-log"
+( git() { case " $* " in *" diff "*|*" ls-tree "*) printf '%s\n' "${GIT_ATTR_SOURCE:-unset}" >> "$TMP/gas-log" ;; esac; command git "$@"; }; guard "$ga" "$gab" >/dev/null 2>&1 )
+check "guard: every diff reads attributes from the base" "$(sort -u "$TMP/gas-log" 2>/dev/null)" "$gab"
+rm -f "$TMP/gas-log"; ( git() { case " $* " in *" diff "*) printf '%s\n' "${GIT_ATTR_SOURCE:-unset}" >> "$TMP/gas-log" ;; esac; command git "$@"; }; guard_warnings "$ga" "$gab" >/dev/null 2>&1 )
+check "guard_warnings: every diff reads attributes from the base" "$(sort -u "$TMP/gas-log" 2>/dev/null)" "$gab"
+# GIT_ATTR_SOURCE from your shell does not win over attr.tree: run.sh drops it.
+check "run.sh unsets GIT_ATTR_SOURCE from the shell" "$(GIT_ATTR_SOURCE=HEAD bash -c '. "$1"; echo "${GIT_ATTR_SOURCE-unset}"' _ "$ROOT/local/run.sh")" "unset"
 GATE_RC="137"; : > "$dk/box"
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "out-of-memory gate: not done" "$st" 1
@@ -1243,7 +1291,7 @@ has   "needs human: says so, with the agent's reason" "$out" "NEEDS HUMAN T-2"
 has   "  the reason under it" "$out" "The ticket asks for both 200 and 404 on the same input."
 check "needs human: the reason kept in the run folder" "$(cat "$(lastrun)/needs-human.md")" "The ticket asks for both 200 and 404 on the same input."
 has   "the prompt offers the needs-human stop" "$(agent_prompt t.md)" "write why in .ticket-needs-human.md"
-unset -f guard; . "$ROOT/local/lib/guard.sh"; [ "$OLD_GIT" = 0 ] || git_min_ok() { return 0; }
+unset -f guard; . "$ROOT/local/lib/guard.sh"; old_git_pass
 # A .git the box left that git_home cannot remove (it says so and fails): the ticket stops, nothing is
 # committed or pushed, and the work folder goes (git run there would meet that repo's config).
 eval "real_$(declare -f git_home)"
@@ -1381,6 +1429,22 @@ has   "box: HOME is still the mount" "$(cat "$dk/run-args")" "$bw/run/home:/home
 check "box: no volume for either path" "$(grep -c -e ':/tmp' "$dk/run-args")" 0
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e TMPDIR=/x -- true
 check "box: -e TMPDIR wins" "$(grep -c '^TMPDIR=' "$dk/run-args"):$(grep -c '^TMPDIR=/x$' "$dk/run-args")" "1:1"
+BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+check "box: TP_BOX_CPUS=4 adds --cpus 4, GOMAXPROCS and OMP_NUM_THREADS" "$(grep -c -x -e '--cpus' -e '4' -e 'GOMAXPROCS=4' -e 'OMP_NUM_THREADS=4' "$dk/run-args")" 4
+BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e GOMAXPROCS=2 -- true
+check "box: a GOMAXPROCS of the repo's wins" "$(grep -c '^GOMAXPROCS=' "$dk/run-args"):$(grep -c '^GOMAXPROCS=2$' "$dk/run-args")" "1:1"
+BOX_CPUS="" BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+check "box: no limit, no flag and no env" "$(grep -c -e '--cpus' -e GOMAXPROCS -e OMP_NUM "$dk/run-args")" 0
+for v in 0 abc 2.5 -1 00 12345; do
+  out="$( (docker() { echo 8; }; BOX_CPUS=$v; repo_cpus) 2>&1 )"; st=$?
+  has "repo_cpus: '$v' is refused by name" "$out" "TP_BOX_CPUS must be a whole number above 0"; check "repo_cpus: '$v' stops" "$st" 1
+done
+out="$( (docker() { echo 8; }; BOX_CPUS=9; repo_cpus) 2>&1 )"; st=$?
+has "repo_cpus: more than the VM has names both" "$out" "TP_BOX_CPUS is 9, but the docker VM has 8 cores"; check "repo_cpus: and stops" "$st" 1
+check "repo_cpus: 08 on an 8 core VM is 8" "$( (docker() { echo 8; }; BOX_CPUS=08; repo_cpus; echo "$BOX_CPUS") 2>&1 )" 8
+check "repo_cpus: VM's cores unreadable (docker info fails), a good value passes, under set -e" "$( (set -euo pipefail; docker() { return 1; }; BOX_CPUS=4; repo_cpus; echo ok) 2>&1 )" ok
+check "repo_cpus: unset passes" "$( (docker() { echo bad; }; BOX_CPUS=""; repo_cpus; echo ok) 2>&1 )" ok
+check "gate_infra: a limit is named" "$(docker() { echo 12; }; BOX_MEMORY=3g BOX_CPUS=4 gate_infra 137 "$gt" 3 | grep -o 'had 3g and 4 of the VM.s 12 cores (TP_BOX_CPUS)')" "had 3g and 4 of the VM's 12 cores (TP_BOX_CPUS)"
 printf 'XDG_CACHE_HOME=/mine\n' > "$bw/env"
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 --env-file "$bw/env" -- true
 check "box: an env-file's XDG_CACHE_HOME wins" "$(grep -c '^XDG_CACHE_HOME=' "$dk/run-args")" 0
@@ -1716,6 +1780,9 @@ has   "need_tools: git 2.42 stops the run and says why" "$(gold need_tools 0; ec
 has   "guard: git 2.42 refuses and says why" "$(gold guard "$TMP/repo" HEAD)" "git is older than 2.43"
 has   "doctor: Apple's git 2.43 works, 2.45 recommended" "$(gv '2.43.0 (Apple Git-154)')" "git 2.43.0 works; 2.45 or later is recommended"
 check "doctor: git 2.47 is fine" "$(gv 2.47.0 | tail -1)" "fails=0"
+check "doctor: git 2.43-rc0 counts as 2.43" "$(gv 2.43-rc0 | tail -1)" "fails=0"
+has   "doctor: a version it cannot read is a failure, as the run's stop is" "$(gv unreadable)" "git version unknown"
+check "  counted" "$(gv unreadable | tail -1)" "fails=1"
 has   "  and says so" "$(gv 2.47.0)" "git 2.47.0"
 
 # --- model spend: each agent's own figures, per session, into cost.tsv, result.tsv, the PR and the terminal ---
@@ -2614,6 +2681,10 @@ check "TP_BOX_MEMORY from the repo's file; the old memory file is not read" "$(c
 check "  your shell over it" "$(cbm "TP_BOX_MEMORY=6g" TP_BOX_MEMORY=4g)" "4g (your shell) legacy="
 check "  no layer sets it: the old file still counts" "$(cbm "")" "3g (default) legacy=8g"
 rm -f "$cf/.ticket-to-pr/memory"
+# TP_BOX_CPUS from the repo's file reaches a box (stub docker).
+( unset TP_BOX_CPUS; printf 'TP_BOX_CPUS=3\n' > "$cf/.ticket-to-pr/config"; : > "$XDG_CONFIG_HOME/ticket-to-pr/config"
+  config_resolve "$cf" >/dev/null; BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true )
+check "TP_BOX_CPUS from the repo's file reaches the box" "$(grep -c -x -e '--cpus' -e '3' -e 'GOMAXPROCS=3' "$dk/run-args")" 3
 check "  no old file: nothing" "$(cbm "")" "3g (default) legacy="
 # Every setting the template shows, its # taken off, is a line the files take.
 bad=""; n=0
@@ -2861,6 +2932,7 @@ rv_gh() {  # gh as the runner calls it
 revise_run() {
   rm -f "$TMP"/revise-prompt "$TMP"/revise-note "$TMP"/revise-edit "$TMP"/revise-reply
   ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }
+    attr_watch
     agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" > "$TMP/revise-prompt"; }
     docker() { return 0; }; red_on_base() { echo red; }; gh() { rv_gh "$@"; }
     box() {
@@ -3005,11 +3077,34 @@ check "revise, a filter of the person's own git config runs on the files" "$([ -
 has   "  and the revision goes" "$out" "min: https://github.com/o/r/pull/7"
 # A PR that added a .gitattributes (any depth, any case): git reads the base's, so the filter never runs
 # in the checkout, the merge or the build, and the guard refuses the PR's file as a protected path.
-rv_fixture 1; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q "$vb"; mkdir -p "$vm/sub"; echo '*.py filter=evil' > "$vm/sub/.GitAttributes"
+rv_fixture 1; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q "$vb"; mkdir -p "$vm/sub"; echo '*.py filter=evil' > "$vm/sub/.GitAttributes"; echo '*.py filter=evil' >> "$vm/.gitattributes"   # one that matches x.py
 git -C "$vm" add -A; git -C "$vm" commit -qm 'attrs'; git -C "$vm" push -q origin "$vb"; rv_main y.py 'Y = 1'; v0="$(vhead)"; rm -f "$TMP/smudge-ran"
 out="$(GIT_CONFIG_GLOBAL="$TMP/rv-gitconfig" revise_run)"
-if [ "$OLD_GIT" = 1 ]; then ok "revise, a PR's .gitattributes names the person's filter: it never runs, skipped: git older than 2.43"
+if [ "$OLD_GIT" = 1 ]; then skip_old "revise, a PR's .gitattributes names the person's filter: it never runs"
 else check "revise, a PR's .gitattributes names the person's filter: it never runs, the PR is not pushed" "$([ -e "$TMP/smudge-ran" ] && echo ran),$(vhead)" ",$v0"; fi
+
+# The source of attributes is set before the first command that writes or reads the files of a commit, and follows the
+# base: the clone at the default's tip, the PR's checkout at the merge base, the merged tree at the tip. (Whatever the
+# git's version: the setting is read back, not its effect.)
+rv_fixture 0; rv_main y.py 'Y = 1'; mtip="$(git -C "$vo" rev-parse main)"; mb="$(git -C "$vo" merge-base main "$vb")"; rm -f "$TMP/attr-log"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+has   "revise: the work folder's git reads attributes from the base before every checkout and read-tree" "$(attr_names "$mtip" "$mb" | cut -d, -f1-3)" "checkout tip,checkout mb,read-tree tip"
+check "  and from main's tip once it is the base" "$(git -C "$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-5' | sort | tail -1)/work" config attr.tree)" "$mtip"
+
+# The same with the real thing (git 2.43 or later): a filter of the person's git config and main's attributes.
+# 1: a file main added after the PR was opened, under a filter: the agent sees it as it is, and the pushed blob is main's.
+rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+printf '*.enc filter=crypt\n' > "$vm/.gitattributes"; echo hello > "$vm/s.enc"; crypt_commit "$vm" 'main: s.enc'; git -C "$vm" push -q origin main
+crypt_config; rm -f "$TMP/enc-seen"
+RV_DO='cp s.enc "$TMP/enc-seen"; echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" revise_run)"
+if [ "$OLD_GIT" = 1 ]; then skip_old "revise, a file main added under a filter: the agent sees it decoded, the pushed blob is main's"
+else check "revise, a file main added under a filter: the agent sees it decoded, the pushed blob is main's" "$(cat "$TMP/enc-seen" 2>/dev/null),$(git -C "$vo" show "$(vhead):s.enc")" "hello,ENC:hello"; fi
+# 2: a file main added under text eol=crlf: the checkout of the PR (whose base lacks it) is not stopped by it.
+rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+printf '*.bat text eol=crlf\n' > "$vm/.gitattributes"; printf 'a\nb\n' > "$vm/s.bat"; git -C "$vm" add -A; git -C "$vm" commit -qm 'main: s.bat'; git -C "$vm" push -q origin main
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+if [ "$OLD_GIT" = 1 ]; then skip_old "revise, a file main added under eol=crlf: the PR is checked out all the same"
+else has "revise, a file main added under eol=crlf: the PR is checked out all the same" "$out" "min: https://github.com/o/r/pull/7"; fi
 
 # One side deletes a file the other changes: no marker, so the agent and the PR are told.
 rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" rm -q x.py; git -C "$vm" commit -qm 'main: rm x'; git -C "$vm" push -q origin main
@@ -3395,4 +3490,4 @@ check "a push that never landed allows another build" "$(publication_case absent
 
 TP_END=1
 echo
-if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
+tests_end

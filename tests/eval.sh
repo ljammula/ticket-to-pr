@@ -12,15 +12,10 @@ TMP="$(mktemp -d)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { ec
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg" EVAL_HIDDEN="$TMP/hidden" EVAL_TOUCHES="$TMP/touches.tsv"   # never the real log
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
-# A git older than 2.43 (a sandbox's) cannot read attributes from a commit, and the runner and guard stop on it. Here such a
-# git says 2.43 so the rest runs; tests/local.sh tests the stop, and CI has a git that reads attributes.
-# shellcheck disable=SC2016  # the shim's own text
-if ! bash -c '. "$1"; git_min_ok' _ "$ROOT/local/lib/guard.sh"; then
-  mkdir -p "$TMP/oldgit"; printf '#!/bin/sh\n[ "$1" = --version ] && { echo "git version 2.43.0"; exit 0; }\nexec %s "$@"\n' "$(command -v git)" > "$TMP/oldgit/git"
-  chmod +x "$TMP/oldgit/git"; export PATH="$TMP/oldgit:$PATH"
-fi
 
 fails=0
+# shellcheck source=tests/gitattr.sh
+. "$ROOT/tests/gitattr.sh"   # a git older than 2.43 stops the guard: barecheck's cases are skipped by name
 ok()   { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 has()  { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to contain: %s\n  got: %s\n' "$3" "$2" ;; esac; }
@@ -416,10 +411,13 @@ hasnt "bare: no remote leads back to the task" "$(git -C "$TMP/arms/pkg-1-bare" 
 if [ -z "$(git -C "$TMP/arms/pkg-1-bare" status --porcelain)" ]; then ok "bare: the clone is clean"; else fail "bare: the clone is clean"; fi
 # barecheck.sh: the guard on the bare arm's tree (EVAL_GATE=0: no box), its row in the hidden folder.
 rm "$TMP/arms/pkg-1-bare/tests/test_pkg.py"
-has "barecheck: the guard refuses a deleted test" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" bare 2>&1)" "bare	pkg-1-bare	refused	skipped	the agent deleted or renamed tests"
+[ "$OLD_GIT" = 0 ] || skip_old "barecheck: the guard refuses a deleted test"
+[ "$OLD_GIT" = 1 ] || has "barecheck: the guard refuses a deleted test" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" bare 2>&1)" "bare	pkg-1-bare	refused	skipped	the agent deleted or renamed tests"
 git -C "$TMP/arms/pkg-1-bare" checkout -q -- tests; printf 'def f():\n    return 2\n' > "$TMP/arms/pkg-1-bare/src/pkg/__init__.py"
-has "barecheck: a plain fix is clean" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" 'bare#2' 2>&1)" "bare#2	pkg-1-bare	clean	skipped"
-has "barecheck: rows go to the hidden folder" "$(cat "$EVAL_HIDDEN/pkg-1/barecheck.tsv")" "label	run	guard	gate	why"
+[ "$OLD_GIT" = 0 ] || skip_old "barecheck: a plain fix is clean"
+[ "$OLD_GIT" = 1 ] || has "barecheck: a plain fix is clean" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" 'bare#2' 2>&1)" "bare#2	pkg-1-bare	clean	skipped"
+[ "$OLD_GIT" = 0 ] || skip_old "barecheck: rows go to the hidden folder"
+[ "$OLD_GIT" = 1 ] || has "barecheck: rows go to the hidden folder" "$(cat "$EVAL_HIDDEN/pkg-1/barecheck.tsv")" "label	run	guard	gate	why"
 
 # --- the scoring box's network and cache, offline: a docker on PATH that records its calls --------
 fake="$TMP/fakebin"; mkdir -p "$fake"
@@ -768,4 +766,4 @@ if [ "${1:-}" = --live ]; then
 fi
 
 TP_END=1
-echo; if [ "$fails" = 0 ]; then echo "all eval tests passed"; else echo "$fails failed"; exit 1; fi
+echo; tests_end

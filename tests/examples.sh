@@ -26,16 +26,12 @@ TMP="$(mktemp -d)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { ec
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
-# A git older than 2.43 (a sandbox's) cannot read attributes from a commit, and the runner and guard stop on it. Here such a
-# git says 2.43 so the rest runs; tests/local.sh tests the stop, and CI has a git that reads attributes.
-# shellcheck disable=SC2016  # the shim's own text
-if ! bash -c '. "$1"; git_min_ok' _ "$ROOT/local/lib/guard.sh"; then
-  mkdir -p "$TMP/oldgit"; printf '#!/bin/sh\n[ "$1" = --version ] && { echo "git version 2.43.0"; exit 0; }\nexec %s "$@"\n' "$(command -v git)" > "$TMP/oldgit/git"
-  chmod +x "$TMP/oldgit/git"; export PATH="$TMP/oldgit:$PATH"
-fi
+# shellcheck source=tests/gitattr.sh
+. "$ROOT/tests/gitattr.sh"   # a git older than 2.43: tests skipped by name and counted
 # shellcheck source=local/run.sh
 . "$ROOT/local/run.sh"
 set +e   # run.sh sets -e; a test checks failures itself
+old_git_pass
 
 mode=native
 case "${1:-}" in --no-gate) mode=none; shift ;; --box) mode=box; shift ;; esac
@@ -144,8 +140,10 @@ for name in "${names[@]}"; do
       [ "$st" = 0 ] || printf '%s\n' "$gate" | tail -20
       debt "$name" "$repo" "$(sed -n 's/^stack: *//p' "$ex/expect")" ;;
     box)   # as installs run it: the box lints only uncommitted changes, so lint is checked natively
-      "$ROOT/local/run.sh" --gate-only "$repo" >/dev/null 2>&1; st=$?
-      check "$name: the gate passes in the box" "$st" 0 ;;
+      if [ "$OLD_GIT" = 1 ]; then skip_old "$name: the gate passes in the box"; else
+        "$ROOT/local/run.sh" --gate-only "$repo" >/dev/null 2>&1; st=$?
+        check "$name: the gate passes in the box" "$st" 0
+      fi ;;
   esac
 
   # Uninstall: the kit's files go and the repo's own files are as they were (gate output ignored).
@@ -167,8 +165,10 @@ for name in "${names[@]}"; do
       check "$name: local kit: the gate passes" "$st" 0
       [ "$st" = 0 ] || printf '%s\n' "$gate" | tail -20 ;;
     box)
-      "$ROOT/local/run.sh" --gate-only "$repo" >/dev/null 2>&1; st=$?
-      check "$name: local kit: the gate passes in the box" "$st" 0 ;;
+      if [ "$OLD_GIT" = 1 ]; then skip_old "$name: local kit: the gate passes in the box"; else
+        "$ROOT/local/run.sh" --gate-only "$repo" >/dev/null 2>&1; st=$?
+        check "$name: local kit: the gate passes in the box" "$st" 0
+      fi ;;
   esac
   "$ROOT/install.sh" --uninstall "$repo" >/dev/null 2>&1
   check "$name: local kit: uninstall leaves nothing" "$(git -C "$repo" status --porcelain --ignored)" ""
@@ -176,4 +176,4 @@ done
 
 TP_END=1
 echo
-if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
+tests_end

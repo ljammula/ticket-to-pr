@@ -14,8 +14,9 @@ git config --global init.defaultBranch main
 # shellcheck source=local/run.sh
 . "$ROOT/local/run.sh"
 set +e   # run.sh sets -e; a test checks failures itself
-# A git older than 2.43 (a sandbox's) stops need_tools: here it runs as if it were new enough (tests/local.sh tests the stop).
-git_min_ok || git_min_ok() { return 0; }
+# shellcheck source=tests/gitattr.sh
+. "$ROOT/tests/gitattr.sh"   # a git older than 2.43 stops need_tools: here it runs as if it were new enough
+old_git_pass
 
 fails=0
 ok()   { printf 'ok   %s\n' "$1"; }
@@ -389,7 +390,7 @@ printf '#!/bin/sh\n' > "$lv/scripts/check-live.sh"; chmod +x "$lv/scripts/check-
 git -C "$lv" add -A; git -C "$lv" commit -qm a; git -C "$lv" push -q origin main HEAD:refs/pull/1/head; git -C "$lv" remote set-head origin -a >/dev/null
 live() {  # live <what the box prints>: the comment live.sh posts
   ( # shellcheck source=local/live.sh
-    . "$ROOT/local/live.sh"; set +e
+    . "$ROOT/local/live.sh"; old_git_pass; set +e
     need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
     # shellcheck disable=SC2329  # called by main_live
     box() { printf '%s\n' "$LIVE_OUT"; return 1; }
@@ -406,7 +407,7 @@ check "  the comment starts with the runner's marker (claude.yml skips it)" "$(h
 # branches (an old .env on one) or their objects.
 git -C "$lv" checkout -q -b private; echo 'KEY=old' > "$lv/.env"; git -C "$lv" add -f .env; git -C "$lv" commit -qm env
 secret="$(git -C "$lv" rev-parse HEAD)"; git -C "$lv" checkout -q main
-out="$( ( . "$ROOT/local/live.sh"; set +e
+out="$( ( . "$ROOT/local/live.sh"; old_git_pass; set +e
     need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
     # shellcheck disable=SC2329  # called by main_live
     box() { echo "refs: $(git -C "$2" for-each-ref --format='%(refname)' | paste -sd' ' -)"; echo "head: $(git -C "$2" rev-parse HEAD)"
@@ -424,7 +425,7 @@ hasnt "  no comment opener" "$out" "<!-- y"
 git -C "$lv" checkout -q main; git -C "$lv" commit -q --allow-empty -m "$(printf 'ok\033[2J \342\200\256gnp.exe\302\233')"
 git -C "$lv" push -q origin HEAD:refs/pull/2/head
 lh="$(mktemp -d "$TMP/lh.XXXXXX")"
-out="$( ( . "$ROOT/local/live.sh"; set +e
+out="$( ( . "$ROOT/local/live.sh"; old_git_pass; set +e
     need_docker() { :; }; repo_memory() { :; }; ensure_image() { :; }
     # shellcheck disable=SC2329  # called by main_live
     box() { return 0; }
@@ -654,5 +655,4 @@ for t in "$ROOT"/tests/*.sh; do
 done
 
 TP_END=1
-echo; echo "$fails failed"
-[ "$fails" = 0 ]
+echo; tests_end

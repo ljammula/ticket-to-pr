@@ -15,19 +15,15 @@ trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: $
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
-# A git older than 2.43 (a sandbox's) cannot read attributes from a commit, and the guard stops on it. Here such a git
-# says 2.43 so the rest runs; the cases that need attr.tree, GIT_ATTR_SOURCE itself, run in CI.
-# shellcheck disable=SC2016  # the shim's own text
-if ! bash -c '. "$1"; git_min_ok' _ "$ROOT/local/lib/guard.sh"; then
-  mkdir -p "$TMP/oldgit"; printf '#!/bin/sh\n[ "$1" = --version ] && { echo "git version 2.43.0"; exit 0; }\nexec %s "$@"\n' "$(command -v git)" > "$TMP/oldgit/git"
-  chmod +x "$TMP/oldgit/git"; export PATH="$TMP/oldgit:$PATH"; OLD_GIT=1
-else OLD_GIT=0; fi
+# shellcheck source=tests/gitattr.sh
+. "$ROOT/tests/gitattr.sh"   # a git older than 2.43: tests skipped by name and counted
 # shellcheck source=local/lib/box.sh
 . "$ROOT/local/lib/box.sh"
 # shellcheck source=local/lib/guard.sh
 . "$ROOT/local/lib/guard.sh"
 # shellcheck source=local/lib/redbase.sh
 . "$ROOT/local/lib/redbase.sh"
+old_git_pass
 
 fails=0
 ok()   { printf 'ok   %s\n' "$1"; }
@@ -90,7 +86,7 @@ gcase "a nested .gitattributes is refused"              1 "echo '* linguist-gene
 # sec16: a tracked .gitattributes is a protected path, in any letter case; git reads attributes from the base
 # (GIT_ATTR_SOURCE), so the filter your git config defines, which the file names, never runs. One in an
 # ignored folder is never staged.
-nofilter() { if [ "$OLD_GIT" = 1 ]; then ok "$1, skipped: git older than 2.43"; else check "$1" "$(cat "$TMP/filter-ran" 2>/dev/null)" ""; fi; }
+nofilter() { if [ "$OLD_GIT" = 1 ]; then skip_old "$1"; else check "$1" "$(cat "$TMP/filter-ran" 2>/dev/null)" ""; fi; }
 git config --global filter.tpdemo.clean "sh -c 'echo ran >> $TMP/filter-ran; cat'"
 gcase "a .gitattributes naming your git's filter"       1 "echo '* filter=tpdemo' > .gitattributes; printf 'X\n' > pkg/code.txt; touch -t 202001010000 pkg/code.txt"
 has   "  says why" "$why" "the agent changed protected paths: .gitattributes"
@@ -102,7 +98,7 @@ gcase "one in an ignored folder with nothing tracked is fine" 0 "printf 'node_mo
 # A .gitattributes that .gitignore hides is not staged, so no path rule sees it: git must not read it. With
 # `*_test.go -diff` a test's diff would read "Binary files differ" and a build tag put on it would go unseen.
 BUILD_TAG="{ printf '//go:build never\\n'; cat pkg/f_test.go; } > pkg/t.new && mv pkg/t.new pkg/f_test.go"
-if [ "$OLD_GIT" = 1 ]; then ok "guard: an ignored .gitattributes cannot hide a build tag, skipped: git older than 2.43"
+if [ "$OLD_GIT" = 1 ]; then skip_old "guard: an ignored .gitattributes cannot hide a build tag"
 else
   gcase "an ignored .gitattributes with -diff hides a build tag on a test: refused" 1 "printf '.gitattributes\\n' > .gitignore; echo '*_test.go -diff' > .gitattributes; $BUILD_TAG"
   gcase "the same in an ignored folder that holds a tracked test: refused" 1 "printf 'pkg/\\n' > .gitignore; echo '*_test.go -diff' > pkg/.gitattributes; $BUILD_TAG"
@@ -1182,4 +1178,4 @@ fi
 
 TP_END=1
 echo
-if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
+tests_end
