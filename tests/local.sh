@@ -2369,7 +2369,7 @@ check "local kit: a changed .golangci.yml runs the base gate again" "$(bg_gates)
 
 # --- ticket-to-pr update --check with a kit behind: the repo's files are judged against the new kit -----
 uk="$TMP/upd"; mkdir -p "$uk/kit"
-(cd "$ROOT" && git ls-files -z | xargs -0 tar -cf -) | tar -xf - -C "$uk/kit"
+(cd "$ROOT" && git ls-files -co --exclude-standard -z | xargs -0 tar -cf -) | tar -xf - -C "$uk/kit"
 git -C "$uk/kit" init -q; git -C "$uk/kit" add -A; git -C "$uk/kit" commit -qm old
 git clone -q --bare "$uk/kit" "$uk/origin.git"; git -C "$uk/kit" remote add origin "$uk/origin.git"
 git -C "$uk/kit" fetch -q origin; git -C "$uk/kit" branch -q -u origin/main
@@ -3572,27 +3572,37 @@ check "no grep -q on git ls-tree or docker logs output" "$long" ""
 # Publication recovery uses a real Git remote and the original PR body.
 publication_case() (
   local repo="$TMP/bs" work="$TMP/bs-bo/attempt-1/work" branch="ticket/t-5-claude-20260101-120000-1" default=main
-  local ticket="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
+  local ticket="$repo/T-5.md" t="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
   mkdir "$r"; echo "review evidence" > "$r/body.md"
   run_record "$r" "$repo" "$repo/T-5.md"
   sha="$(git -C "$work" rev-parse HEAD)"
   if [ "$mode" = plan ]; then PLAN_APPROVE=1; fi
-  if [ "$mode" = absent ]; then branch="ticket/no-push"; fi
+  if [ "$mode" = ready ]; then TP_PR_READY=1; fi
+  if [ "$mode" = refused ]; then TP_PR_READY=""; fi
+  if [ "$mode" = absent ]; then branch="ticket/t-5-claude-20260101-120000-2"; fi
   # shellcheck disable=SC2329  # publish_clear checks again on recovery
   code_prs() { if [ "$mode" = other ] && [ -f "$claim" ]; then echo other; fi; }
   publish_claim "$r" || return 1
   RUN_RECORD="$r/retry.tsv"; touch "$RUN_RECORD"
+  case "$mode" in
+    (empty) : > "$claim" ;;
+    (no-*) grep -v "^${mode#no-}$(printf '\t')" "$claim" > "$r/cut.tsv"; cat "$r/cut.tsv" > "$claim" ;;   # in place: the claim is a link
+  esac
+  if [ "$mode" = shortbranch ]; then printf 'branch\tticket/t-5-claude\n' >> "$claim"; fi
   if [ "$mode" = edited ]; then echo altered > "$r/body.md"; fi
   gh() {
     if [ "$2" = create ]; then
-      [ "$3" = --draft ] && [ "$(cat "${@: -1}")" = "review evidence" ] || return 1
+      [ "$mode" != refused ] || return 1
+      if [ "${TP_PR_READY:-0}" = 1 ]; then [ "$3" != --draft ]; else [ "$3" = --draft ]; fi && [ "$(cat "${@: -1}")" = "review evidence" ] || return 1
       echo https://github.com/o/r/pull/10
-    elif [ "$mode" = lost ] || [ "$mode" = mismatch ]; then
-      [ "$mode" = lost ] || sha=bad
-      printf '[{"headRefName":"%s","headRefOid":"%s","isCrossRepository":false,"baseRefName":"main","url":"https://github.com/o/r/pull/9","state":"OPEN"}]' "$branch" "$sha"
+    elif [[ "$mode" = lost || "$mode" = mismatch || "$mode" = merged || "$mode" = closed ]]; then
+      [ "$mode" != mismatch ] && [ "$mode" != merged ] && [ "$mode" != closed ] || sha=bad
+      printf '[{"headRefName":"%s","headRefOid":"%s","isCrossRepository":false,"baseRefName":"main","url":"https://github.com/o/r/pull/9","state":"%s"}]' "$branch" "$sha" \
+        "$(case "$mode" in (merged) echo MERGED ;; (closed) echo CLOSED ;; (*) echo OPEN ;; esac)"
     else echo '[]'; fi
   }
   publish_pending 2>/dev/null || rc=$?
+  record_get "$RUN_RECORD" message > "$TMP/pc-msg-$mode"
   echo "$rc|$(record_get "$RUN_RECORD" url)|$([ -f "$claim" ] && echo held)"
 )
 # shellcheck disable=SC2329  # the lock must stop before these functions run
@@ -3607,6 +3617,47 @@ check "a draft on another machine blocks recovery" "$(publication_case other)" "
 check "a different head cannot be claimed" "$(publication_case mismatch)" "1||held"
 check "a replaced body cannot be published" "$(publication_case edited)" "1||held"
 check "a push that never landed allows another build" "$(publication_case absent)" "2||"
+check "recovery opens the PR ready when TP_PR_READY=1, as a build does" "$(publication_case ready)" "0|https://github.com/o/r/pull/10|"
+check "a refused PR keeps the claim" "$(publication_case refused)" "1||held"
+has   "  and names TP_PR_READY=1 and that the branch is pushed" "$(cat "$TMP/pc-msg-refused")" "is pushed; run the ticket again to retry); if the repo cannot have draft PRs"
+# A claim that lacks a field is never a push that did not land: it stays, and the message names it.
+check "an empty claim stays" "$(publication_case empty)" "1||held"
+has   "  and the message names the file" "$(cat "$TMP/pc-msg-empty")" "pending-empty lacks \"plan\""
+for f in plan branch commit target body body_hash subject; do
+  check "a claim without $f stays" "$(publication_case "no-$f")" "1||held"
+  has   "  and the message names the file and $f" "$(cat "$TMP/pc-msg-no-$f")" "pending-no-$f lacks \"$f\""
+done
+check "a claim without slug is recovered (a name with no ASCII letter has none)" "$(publication_case no-slug)" "0|https://github.com/o/r/pull/10|"
+check "a claim whose branch is cut short stays" "$(publication_case shortbranch)" "1||held"
+has   "  and the message names the branch" "$(cat "$TMP/pc-msg-shortbranch")" "has a branch \"ticket/t-5-claude\""
+check "a PR merged since: the claim stays" "$(publication_case merged)" "1||held"
+has   "  and the message says to delete the claim to build again" "$(cat "$TMP/pc-msg-merged")" "was merged. If its change is not wanted again, close the ticket; to build it again, delete $TMP/pending-merged"
+check "a PR closed since: the claim stays" "$(publication_case closed)" "1||held"
+has   "  and the message says to reopen it or delete the claim" "$(cat "$TMP/pc-msg-closed")" "was closed. To open it again, reopen it; to build the ticket again, delete $TMP/pending-closed"
+
+# The publication through the real main: tests/publish.sh. Then, in a copy of the kit with one safeguard removed, the same
+# test must fail: a run that ends between push and PR, and its retry, end with one PR only because each is there.
+check "main: a run that ends between push and PR, then a retry (a build, best of 2, other spellings, locks)" "$(bash "$ROOT/tests/publish.sh" "$ROOT" 2>&1 | grep -v '^ok' | tail -20)" "all passed"
+mut_n=0
+mutant() {  # mutant <what> <file in local/> <old text> <new text> <case>...
+  local what="$1" f="$2" dir="$TMP/mut-$((mut_n += 1))"; shift 2
+  mkdir -p "$dir"; cp -R "$ROOT/local" "$dir/local"
+  if ! python3 -I -c 'import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+if old not in s: sys.exit(1)
+open(p, "w").write(s.replace(old, new, 1))' "$dir/local/$f" "$1" "$2"; then fail "mutant: $what: the text to remove is not in $f"; return; fi
+  shift 2
+  if bash "$ROOT/tests/publish.sh" "$dir" "$@" >/dev/null 2>&1; then fail "without $what: the test still passes"; else ok "without $what: the test fails"; fi
+  rm -rf "$dir"
+}
+mutant "publish_claim in work_ticket" run.sh $'  publish_claim "$run" || return 1\n' "" normal-ready
+mutant "publish_claim in bo_ship" lib/bestof.sh $'  publish_claim "$bo" || return 1\n' "" bestof-ready
+mutant "the claim in locked_ticket" lib/publish.sh 'if [ -f "$claim" ]; then' 'if false; then' normal-ready bestof-ready
+mutant "publish_clear in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear "$repo" "$slug" || return 1' 'publish_slot "$slug" || return 1' normal-other bestof-other
+mutant "the check of the remote tip" lib/publish.sh 'if [ "$tip" != "$sha"$'"'"'\t'"'"'"refs/heads/$ref" ] || [ ! -f "$body" ] ||' 'if [ ! -f "$body" ] ||' normal-moved bestof-moved
+mutant "the check of the body's hash" lib/publish.sh '[ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]' 'false' normal-edited bestof-edited
+mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear' 'publish_clear' normal-spelled
 
 TP_END=1
 echo

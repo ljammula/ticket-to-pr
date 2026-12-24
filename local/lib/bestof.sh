@@ -124,15 +124,13 @@ bo_ship() {
     return 0
   fi
   default="$(base_branch "$repo")"; branch="ticket/$(ticket_slug "$ticket")-$agent-$7"
-  local pr_draft=(--draft); [ "${TP_PR_READY:-0}" != 1 ] || pr_draft=()   # as work_ticket's
   # It may conflict with the default branch, which moved while the attempts ran: said as work_ticket's PR is.
   conflicts="$(pr_conflicts "$work" HEAD "$default")"
   [ -z "$conflicts" ] || { { conflict_warn; echo; echo; cat "$bo/body.md"; } > "$bo/body.md.n" && mv "$bo/body.md.n" "$bo/body.md"; }
   publish_claim "$bo" || return 1
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$bo/push.log" \
     || { term_text < "$bo/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
-  url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$bo/body.md" 2>"$bo/pr.log")" \
-    || { term_text < "$bo/pr.log" >&2; ticket_end not-done "$tid: gh pr create failed (branch $branch is pushed)$(draft_hint)"; return 1; }
+  url="$(publish_pr "$bo" "$work" "$default" "$branch" "$tid: $title" "$bo/body.md")" || return 1
   bo_built "$bo" "$w" "$repo" "$tid" "$url"
   ticket_end "done" "$tid in ${mins} min: $url$(pr_state "$url")$(conflict_note)" "$url"
   # shellcheck disable=SC2154  # run_one holds the ticket lock

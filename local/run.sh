@@ -109,6 +109,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 . "$HERE/lib/revise.sh"
 # shellcheck source=local/lib/status.sh
 . "$HERE/lib/status.sh"
+# shellcheck source=local/lib/publish.sh
+. "$HERE/lib/publish.sh"
 BOX_CACHE=""   # each box's cache is named where it runs: a ticket's agent its own (agent_cache), the gate its own
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stopped the first attempt]
@@ -339,6 +341,7 @@ on_signal() {
   trap - INT TERM HUP
   exec 2>&9   # the terminal's stderr (main kept it): the signal may land inside a box's log redirect
   say "interrupted: taking down the run's containers, network and volumes"
+  [ -z "${PUBLISH_WAITER:-}" ] || kill "$PUBLISH_WAITER" 2>/dev/null
   bo_stop
   run_cleanup
   # A ticket's work folder, as the box left it: no nested .git stays for your git to meet there.
@@ -1290,8 +1293,7 @@ ticket_publish() {
   publish_claim "$run" || return 1
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$run/push.log" \
     || { term_text < "$run/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
-  url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$run/body.md" 2>"$run/pr.log")" \
-    || { term_text < "$run/pr.log" >&2; ticket_end not-done "$tid: gh pr create failed (branch $branch is pushed)$(draft_hint)"; return 1; }
+  url="$(publish_pr "$run" "$work" "$default" "$branch" "$tid: $title" "$run/body.md")" || return 1
   [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "$url" "$run/cost.tsv"
   ticket_end "done" "$tid in ${mins} min: $url$(pr_state "$url")$(conflict_note)" "$url"
   rm -f "$claim"
@@ -1766,12 +1768,16 @@ build_ticket() {
 }
 
 run_one() {
-  local claim key
+  local claim key dir="$TP_HOME/publishing" rc
   if [ "$open_pr" != 1 ]; then build_ticket; return; fi
   RUN_RECORD="$queued_run/status.tsv"
-  key="$(publish_key "$repo" "$t")" && (umask 077; mkdir -p "$TP_HOME/publishing") || return 1
-  claim="$TP_HOME/publishing/$key"
-  locked_ticket 8>>"$claim.lock"
+  key="$(publish_key "$repo" "$t")" || { ticket_end not-done "$(field id "$t"): cannot name the publication lock: git cannot read $repo's origin"; return 1; }
+  (umask 077; mkdir -p "$dir") 2>/dev/null || { ticket_end not-done "$(field id "$t"): cannot create $dir for the publication lock. Check that it is a folder you can write"; return 1; }
+  claim="$dir/$key"
+  { exec 8>>"$claim.lock"; } 2>/dev/null || { ticket_end not-done "$(field id "$t"): cannot open $claim.lock for the publication lock. Check that you can write there"; return 1; }
+  rc=0; locked_ticket || rc=$?
+  publish_unlock
+  return "$rc"
 }
 
 # run_tickets <ticket>...: the base gate, then each ticket, then what came of them; fails when one did.
