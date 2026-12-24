@@ -46,5 +46,6 @@ the selection order: 2 Go, 2 Python, 1 Node. Their rows count in the full run on
 unchanged; otherwise those tasks run again. A pilot arm that passes 0.5M tokens is a reason to stop and trim before
 the full run. Five tasks say nothing about which arm is better.
 
-**Tokens** are counted for each agent from its own session's usage records, split into new input, cache writes, cache
-reads and output, since `--agent external` runs leave `cost.tsv` empty.
+**Tokens** are the total each agent's harness reports when it ends (`--agent external` runs leave `cost.tsv` empty), the
+same count the earlier runs in `eval/hard/README.md` used, so the numbers can be compared. It has no split into input,
+output and cache.
