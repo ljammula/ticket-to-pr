@@ -164,7 +164,7 @@ ticket on the issues it adds.
 | is big | If step 3 fails with exit 137 (out of memory), set `TP_BOX_MEMORY=6g` (or more) in `.ticket-to-pr/config`. |
 | builds or reviews with another agent or model | Set `TP_AGENT`, `TP_MODEL`, `TP_REVIEW_AGENT` or `TP_REVIEW_MODEL` in the `.ticket-to-pr/config` the install wrote (all commented out), or in your own `~/.config/ticket-to-pr/config` for every repo; no secrets ([Settings files](local/README.md#settings-files)). |
 | has risky paths (schema, migrations, protos, money, auth) | List them in `.ticket-to-pr/plan-paths`, one glob per line: a `plan: auto` ticket touching them waits for review. |
-| has small tickets that need no plan | Set `TP_PLAN_EASY=skip` (or `TP_PLAN=auto` for every size) in `.ticket-to-pr/config`: a ticket with no `plan:` line follows it. |
+| wants plans on small tickets too, or none at all | Easy tickets skip the plan by default. Set `TP_PLAN_EASY=review` (or `TP_PLAN=skip` for every size) in `.ticket-to-pr/config`: a ticket with no `plan:` line follows it. |
 
 Where runs read `compose.yml` and `env` from: the default branch with a committed kit (an unmerged file
 has no effect); with a local kit, your checkout's copy unless the default branch tracks the file. `ticket-to-pr

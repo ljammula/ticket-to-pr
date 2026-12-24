@@ -39,7 +39,7 @@ CONFIG=(
   "TP_REVIEW_TIMEOUT|900|review timeout|"
   "TP_REVIEW_FENCE|file|review fix fence|"
   "TP_REVIEW_FENCE_SLACK|10|review fence slack|"
-  "TP_PLAN|review|plan||easy=review medium=review hard=review"
+  "TP_PLAN|review|plan||easy=skip medium=review hard=review"
   "TP_REVIEW|on|review||easy=on medium=on hard=on"
   "TP_REVIEW_FIX|1|review fix rounds||easy=0 medium=1 hard=2"
   "TP_GATE_RETRIES|1|gate retries||easy=1 medium=1 hard=1"

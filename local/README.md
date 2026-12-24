@@ -460,7 +460,7 @@ other branches, stash or tags the PR does not hold.
 ## Plan before code
 
 Every ticket gets a plan first, unless it says `plan: skip`, or has no `plan:` line and the repo's `TP_PLAN`
-says `skip` (per size too, such as `TP_PLAN_EASY=skip`; see [Settings](#settings)). The agent writes only the plan: research, a design
+says `skip` for its size: by default easy tickets skip it (`TP_PLAN_EASY=review` plans them too; see [Settings](#settings)). The agent writes only the plan: research, a design
 discussion with open questions, an outline of testable phases.
 
 The flow and what to do in each state: [Review a plan](../README.md#review-a-plan).
@@ -789,7 +789,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 |---|---|---|---|
 | `TP_AGENT` | file | `claude` | the agent that plans and builds (`--agent`): `claude`, `codex`, `copilot`, `opencode`, `pi` or `external` ([agents](agents/README.md)) |
 | `TP_MODEL` | file | the agent's own | its model (`--model`), such as `sonnet` |
-| `TP_PLAN` | file, by size | `review` | for a ticket with no `plan:` line (its own line wins): `review` (the plan waits for you), `auto` (built at once unless it touches `.ticket-to-pr/plan-paths`) or `skip` (no plan); such as `TP_PLAN_EASY=skip` ([Plan before code](#plan-before-code)) |
+| `TP_PLAN` | file, by size | `skip` for easy, `review` for medium and hard | for a ticket with no `plan:` line (its own line wins): `review` (the plan waits for you), `auto` (built at once unless it touches `.ticket-to-pr/plan-paths`) or `skip` (no plan); such as `TP_PLAN_EASY=review` ([Plan before code](#plan-before-code)) |
 | `TP_GATE_RETRIES` | file, by size | `1` | more attempts after a failed guard or gate (0 to 2) |
 | `TP_REPRO` | file, by size | `off` | `on`: tests from the ticket before the build ([Reproduce first](#reproduce-first)), such as `TP_REPRO_HARD=on` |
 | `TP_REVIEW_AGENT` | file | none | an agent that reviews each change after the gate (see [Cross-model review](#cross-model-review)) |

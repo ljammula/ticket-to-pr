@@ -2736,6 +2736,9 @@ cpm() {  # cpm <repo file> <ticket lines> [env...]: plan_mode and plan_from for 
     config_resolve "$cf"; echo "$(plan_mode "$TMP/cpm.md") ($(plan_from "$TMP/cpm.md" "$(ticket_size "$TMP/cpm.md")"))" )
 }
 check "TP_PLAN: no setting, no line: review" "$(cpm "" "")" "review (default for medium)"
+check "  an easy ticket skips the plan by default" "$(cpm "" "size: easy")" "skip (default for easy)"
+check "  a hard one waits for review by default" "$(cpm "" "size: hard")" "review (default for hard)"
+check "TP_PLAN_EASY=review: an easy ticket is planned again" "$(cpm "TP_PLAN_EASY=review" "size: easy")" "review (from repo config: TP_PLAN_EASY)"
 check "TP_PLAN_EASY=skip: an easy ticket skips the plan" "$(cpm "TP_PLAN_EASY=skip" "size: easy")" "skip (from repo config: TP_PLAN_EASY)"
 check "  a medium one still waits for review" "$(cpm "TP_PLAN_EASY=skip" "")" "review (default for medium)"
 check "TP_PLAN=auto for every size; your shell's TP_PLAN_HARD over it" "$(cpm "TP_PLAN=auto" "size: hard" TP_PLAN_HARD=skip)" "skip (from your shell: TP_PLAN_HARD)"
