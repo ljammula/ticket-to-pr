@@ -2452,7 +2452,7 @@ bg_secs() ( # bg_secs <what the kept pass holds, or -: none kept>: base_gate's s
 eval "real_$(declare -f gate_run)"
 check "base gate: a fresh pass leaves its seconds, in the run and in the kept pass alone" "$(bg_secs -)|$(cat "$TP_HOME"/base-gate/*)|$(bg_marks)" "0,33,1|33|1"
 check "base gate: a skipped one has them from the kept pass" "$(bg_secs 42) $(bg_secs 08)" "0,42,0 0,8,0"
-check "base gate: a pass with none (an older kit's), or damaged: the gate runs once more" "$(bg_secs "") $(bg_secs x) $(bg_secs 4x)" "0,33,1 0,33,1 0,33,1"
+check "base gate: a pass with none (an older kit's), or damaged: the gate runs once more" "$(bg_secs "") $(bg_secs x) $(bg_secs $'42\n43')" "0,33,1 0,33,1 0,33,1"
 check "base gate: none to run, no seconds of another repo's" "$(BASE_GATE_SECS=7; base_gate "$TMP" 2>/dev/null; echo "$BASE_GATE_SECS")" ""
 # box_run times the box itself, not its wait for room.
 check "box_run: BOX_SECS is the box's time, without the wait" "$(room_wait() { sleep 3; }; box_run x 1 sleep 1; [ "$BOX_SECS" -ge 1 ] && [ "$BOX_SECS" -le 2 ] && echo yes)" yes

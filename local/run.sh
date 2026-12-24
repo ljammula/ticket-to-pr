@@ -1590,8 +1590,10 @@ base_gate() {
       find . -maxdepth 1 -type f -name '.golangci.*' 2>/dev/null || true; } \
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
   mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$fp" | tr -c 'A-Za-z0-9._-' '_')"
-  if grep -qxE '[0-9]{1,9}' "$mark" 2>/dev/null; then   # an older kit's is empty, without the seconds: the gate runs once more
-    BASE_GATE_SECS=$(( 10#$(cat "$mark") )); say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
+  BASE_GATE_SECS="$(cat "$mark" 2>/dev/null)" || BASE_GATE_SECS=""
+  if [[ "$BASE_GATE_SECS" =~ ^[0-9]{1,9}$ ]]; then   # an older kit's is empty, without the seconds: the gate runs once more
+    BASE_GATE_SECS=$(( 10#$BASE_GATE_SECS )); say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
+  BASE_GATE_SECS=""
   say "base gate: running the gate on ${sha:0:9} ($default) before any ticket"
   gate_run "$run" "$stamp" "$repo" "$sha" "$ref" || status=$?
   CUR_STAMP=""
