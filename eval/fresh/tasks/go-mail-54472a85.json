@@ -1,0 +1,19 @@
+{
+  "repo": "https://github.com/wneessen/go-mail",
+  "commit": "54472a8599b8c03a2f2c0a251a6480e50bb3708a",
+  "base": "3424c96524f7c20239443185a85ece21463a751b",
+  "subject": "Add MDN methods for mail.Address and validate formats",
+  "files": [
+    "msg.go",
+    "msg_test.go"
+  ],
+  "test_files": [
+    "msg_test.go"
+  ],
+  "lines": 96,
+  "started": "2026-11-08",
+  "id": "go-mail-54472a85",
+  "type": "bug",
+  "title": "RequestMDNToFormat and RequestMDNAddToFormat break on names with quotes or backslashes",
+  "ticket": "## Problem\n`Msg.RequestMDNToFormat(name, addr)` and `Msg.RequestMDNAddToFormat(name, addr)` paste the name into the address text without escaping it. Names that contain a double quote, a backslash or an angle bracket either fail to parse or come out wrong. The other `...Format` methods (`FromFormat`, `AddToFormat`, `ReplyToFormat` and so on) already handle these names.\n\nThere is also no way to pass a `*mail.Address` for the \"Disposition-Notification-To\" header, although other address headers allow it.\n\n## What we want\n1. `RequestMDNToFormat` and `RequestMDNAddToFormat` accept any display name that the other `...Format` methods accept. The stored header value is the text that `(&mail.Address{Name: name, Address: addr}).String()` gives, with the name taken literally.\n2. An invalid address still returns an error and leaves the header as it was.\n3. New method `func (m *Msg) RequestMDNToMailAddr(rcpts ...*mail.Address)`. It sets the header to the given addresses and replaces earlier ones.\n4. New method `func (m *Msg) RequestMDNAddToMailAddr(rcpt *mail.Address) error`. It appends one address to the header and returns `nil`.\n5. The two new methods do no further validation.\n\n## How we'll know it worked\n- On a new message, `RequestMDNAddToFormat` returns no error and stores exactly one \"Disposition-Notification-To\" value for each of these names:\n  - `Robert \"Bob\" Smith` with `robert@example.com` gives `\"Robert \\\"Bob\\\" Smith\" <robert@example.com>`\n  - `C:\\Temp\\Mailer` with `sender-bot@example.com` gives `\"C:\\\\Temp\\\\Mailer\" <sender-bot@example.com>`\n  - `Tina\" <tina.tester@example.com>` with `tina.tester@example.com`, `Julio \"Ju\" González` with `ju.gonzalez@example.com`, and `\"Ed Miller 3'rd\"` with `ed.miller@example.com` give what `mail.Address.String()` returns for that name and address\n- `RequestMDNToFormat` stores the same values for the same input.\n- `RequestMDNToFormat(\"invalid\", \"invalid\")` and `RequestMDNAddToFormat(\"invalid\", \"invalid\")` still return an error.\n- `RequestMDNToMailAddr(a, b)` followed by `RequestMDNAddToMailAddr(c)` leaves three values, in that order.\n"
+}

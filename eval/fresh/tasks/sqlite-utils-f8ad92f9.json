@@ -1,0 +1,21 @@
+{
+  "repo": "https://github.com/simonw/sqlite-utils",
+  "commit": "f8ad92f9cb7e7a2d02ce1ff29d3cfa544d41f9cf",
+  "base": "9c4d8f5d9a864dae37dcdae3f3476a39185e21bd",
+  "subject": "Keep memory imports separate when a generated table name matches a filename (#1006)",
+  "files": [
+    "docs/cli.rst",
+    "sqlite_utils/cli.py",
+    "sqlite_utils/utils.py",
+    "tests/test_cli_memory.py"
+  ],
+  "test_files": [
+    "tests/test_cli_memory.py"
+  ],
+  "lines": 113,
+  "started": "2026-12-06",
+  "id": "sqlite-utils-f8ad92f9",
+  "type": "bug",
+  "title": "`sqlite-utils memory` mixes up files when a made-up table name equals another file's name",
+  "ticket": "## Problem\n`sqlite-utils memory` names each table after its file. When two files have the same name without the extension, the second becomes `data_2`. If a third file is really called `data_2.csv`, two files end up under one table name, and their rows are mixed or the command fails:\n\n```\nsqlite-utils memory data.csv data.tsv data_2.csv \"select ...\"\n```\n\nSQLite also treats `A` and `a` as the same table, but the command does not notice that `A.csv` and `a.csv` clash.\n\n## What we want\n1. Every input file gets a table of its own, whatever the order of the files.\n2. A name that a file really has is kept for that file. A file that needs a made-up name gets the first free suffix, counting from `_2`, that is neither a real file's name nor already given out. The first file with a name keeps it as it is.\n3. Two names clash when SQLite would see them as the same: ASCII letters without regard to case, all other characters exactly. The table keeps the spelling of its own file name.\n4. The short names `t1`, `t2`, `t3`... still point at the files in the order given.\n5. Standard input keeps the table name `stdin`.\n\n## How we'll know it worked\n- For `data.csv data.tsv data_2.csv`, and for `data.csv data_2.csv data.tsv`, `t1`, `t2` and `t3` each hold the row of their own file.\n- Files `A`, `a` and `A_2` give the tables `A`, `a_3` and `A_2`, created in that order.\n- Files `Ä`, `ä` and `Ä_2` give the tables `Ä`, `ä` and `Ä_2`.\n"
+}

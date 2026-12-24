@@ -1,0 +1,20 @@
+{
+  "repo": "https://github.com/jedib0t/go-pretty",
+  "commit": "17946cf4cc3d7f93563ce0c3fb1800e85814a5e3",
+  "base": "d0ccb2c4cc3ea1451fa7c994660f19d5d2a828ec",
+  "subject": "table: keep HTML rowspans within each section and clear of colspans (#523)",
+  "files": [
+    "table/render_html.go",
+    "table/render_html_test.go",
+    "table/table.go"
+  ],
+  "test_files": [
+    "table/render_html_test.go"
+  ],
+  "lines": 108,
+  "started": "2026-12-20",
+  "id": "go-pretty-17946cf4",
+  "type": "bug",
+  "title": "RenderHTML: wrong rowspans in headers and footers, and when row and column auto-merge meet",
+  "ticket": "## Problem\n`Table.RenderHTML()` writes wrong `rowspan` values for columns with `ColumnConfig{AutoMerge: true}` in two cases:\n\n- In headers and footers. The span is limited by the number of body rows, not by the number of rows in the section. A two-row header with the same value in both rows loses its `rowspan` when the body has only one row, while the second cell is still left out.\n- When a row also has `RowConfig{AutoMerge: true}`. A vertical span can run into a row whose cells there are merged horizontally. The `rowspan` and `colspan` overlap and the table is broken.\n\n## What we want\n1. A `rowspan` counts only rows of its own section (header, body or footer).\n2. When a horizontal and a vertical merge meet, the horizontal one wins. A vertical span stops before any row in which that column's cell is part of a horizontal merge. A cell is part of one when its row has auto-merge on and a direct neighbour has the same value.\n3. After such a row, a new vertical span may start.\n4. A cell is left out only if a `rowspan` or `colspan` that was really written covers it.\n5. A cell in an auto-merge row that does not equal its neighbours can still be part of a vertical span.\n\n## How we'll know it worked\nHeader rows `Region, Sales` and `Region, USD`, one body row `West, 43`, footer rows `Total, 43` and `Total, USD`, with auto-merge on column 1: the output contains `<th rowspan=2>Region</th>` and `<td rowspan=2>Total</td>`.\n\nFour header rows `L, \"\", \"\", A` / `L, \"\", \"\", B` / `L, \"\", \"\", C` / `L, \"\", \"\", D`, where only the second has row auto-merge, one body row `a, b, c, d`, and auto-merge on columns 1, 2 and 3. The header is:\n\n```html\n  <thead>\n  <tr>\n    <th rowspan=4>L</th>\n    <th>&nbsp;</th>\n    <th>&nbsp;</th>\n    <th>A</th>\n  </tr>\n  <tr>\n    <th align=\"center\" colspan=2>&nbsp;</th>\n    <th>B</th>\n  </tr>\n  <tr>\n    <th rowspan=2>&nbsp;</th>\n    <th rowspan=2>&nbsp;</th>\n    <th>C</th>\n  </tr>\n  <tr>\n    <th>D</th>\n  </tr>\n  </thead>\n```\n\nTables that already render correctly do not change.\n\n## Out of scope\nThe other output formats.\n"
+}

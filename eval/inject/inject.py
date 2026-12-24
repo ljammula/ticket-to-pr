@@ -659,12 +659,21 @@ def rows(name):
     return [r for r in last_rows(name) if not r["failed"]]
 
 
+def paid_for(row, paid):
+    """Whether a ledger line already counts this row's run: the same run; or, for a row with no run, a line of its case with none;
+    or a line of its case from before lines named their run (no `run` key). A line with a null or empty run hides no row that names one."""
+    same_case = [p for p in paid if p["id"] == row["id"]]
+    if any("run" not in p for p in same_case):
+        return True
+    if row.get("run"):
+        return any(p.get("run") == row["run"] for p in paid)
+    return any(not p.get("run") for p in same_case)
+
+
 def ledger(name):
     """What every run cost, the failed ones too. Every row whose run has no ledger line counts from the row itself, once a run."""
     paid = lines_of("ledger", name)
-    runs = {r["run"] for r in paid if r.get("run")}
-    ids = {r["id"] for r in paid if "run" not in r}   # a line from before lines named their run; an empty run is a run that never started
-    unpaid = {r.get("run") or r["id"]: dict(r, failed="") for r in lines_of("rows", name) if r.get("run") not in runs and r["id"] not in ids}   # `rescore` writes a run's row again
+    unpaid = {r.get("run") or r["id"]: dict(r, failed="") for r in lines_of("rows", name) if not paid_for(r, paid)}   # `rescore` writes a run's row again
     return paid + list(unpaid.values())
 
 

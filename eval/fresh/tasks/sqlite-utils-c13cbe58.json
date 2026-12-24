@@ -1,0 +1,22 @@
+{
+  "repo": "https://github.com/simonw/sqlite-utils",
+  "commit": "c13cbe583fee119bdc900944c667c1a097237321",
+  "base": "7b8536940d82d37e2fa352b7b9eb15964dc1c22a",
+  "subject": "Fix issues found in review of migration recording",
+  "files": [
+    "sqlite_utils/cli.py",
+    "sqlite_utils/migrations.py",
+    "tests/test_cli_record.py",
+    "tests/test_migrations_file.py"
+  ],
+  "test_files": [
+    "tests/test_cli_record.py",
+    "tests/test_migrations_file.py"
+  ],
+  "lines": 189,
+  "started": "2026-12-10",
+  "id": "sqlite-utils-c13cbe58",
+  "type": "bug",
+  "title": "Recording migrations: rough edges with missing folders, empty names, column case and f-strings",
+  "ticket": "## Problem\nTrying out `--record`, `--record-to` and `create-migration` turned up a set of small faults:\n\n- a migrations file in a folder that does not exist gives a Python traceback;\n- an empty migration name is accepted, or quietly replaced by the generated one;\n- recording `add-column ... --ignore` compares column names with case, while SQLite does not;\n- `--record` together with `--record-to` is accepted, although they contradict each other;\n- a migrations file with `migrations: Migrations = Migrations(\"app\")` is not recognised, only the form without a type annotation;\n- on Python 3.12 and later, multi-line f-strings in a recorded migration get their inner lines indented, which changes the string.\n\n## What we want\n1. `--record-to PATH` and `create-migration -f PATH` with a missing folder: exit code 1, and the whole output is `Error: Directory <folder> does not exist`. The folder is not created.\n2. Empty names:\n   - `create-migration \"\" -f PATH`: exit code 1, output `Error: Migration name cannot be empty`, no file written.\n   - `MigrationsFile.add_migration(\"\", ...)` raises `ValueError` with `Migration name cannot be empty` and leaves the source unchanged.\n   - `--migration-name \"\"` while recording is a usage error (exit code 2) with `--migration-name cannot be empty`, and the file is unchanged. Without `--record` or `--record-to` it still counts as a used option, so the existing \"can only be used with --record\" usage error appears.\n3. `--record`/`-R` together with `--record-to` is a usage error (exit code 2): `--record and --record-to cannot be used together`.\n4. The code recorded for `add-column ... --ignore` does nothing when the column already exists in another letter case, as running the command directly does: recording column `Name` on a table with `name` gives a migration that runs cleanly.\n5. `MigrationsFile` finds a migration set assigned with a type annotation: `sets` lists its name, and `add_migration()` adds to it, using the variable's name as the decorator.\n6. `sqlite_utils.migrations.indent_block(text)` never indents the continuation lines of a multi-line f-string, on any supported Python version. That includes an f-string nested in another one, and a multi-line f-string that comes after a one-line one. Lines that start a statement are indented as before, and the indented code means the same as the original.\n\n## How we'll know it worked\nEach case above gives exactly the message and exit code named. A file with the annotated form lists `[\"app\"]` in `sets`, and after `add_migration(\"one\", [])` it ends with a function `one` decorated with `@migrations()`.\n"
+}

@@ -1,0 +1,27 @@
+{
+  "repo": "https://github.com/yuin/goldmark",
+  "commit": "39336a06cac6d6e725cc2e03f287672c66db0866",
+  "base": "4ab0d3d78ec3a26ec65675435430e6d8b4b63d2b",
+  "subject": "feat: improve cjk line breaks",
+  "files": [
+    "ast/inline.go",
+    "cjk_test.go",
+    "extension/ast/footnote.go",
+    "renderer/html/html.go"
+  ],
+  "test_files": [
+    "cjk_test.go"
+  ],
+  "lines": 230,
+  "started": "2026-12-07",
+  "source_dirs": [
+    "ast",
+    "extension/ast",
+    "renderer/html"
+  ],
+  "cross": "yes",
+  "id": "goldmark-39336a06",
+  "type": "bug",
+  "title": "CJK line break strategies look at the wrong character next to inline nodes",
+  "ticket": "## Problem\nWith `html.WithLineBreakStrategy(...)` the renderer drops or keeps a soft line break depending on the character before it and the character after it. When those characters sit inside inline nodes, it often picks the wrong ones.\n\n- A link that holds only a code span, and an autolink, are treated as if they had no text. The renderer looks past them, finds the Japanese character behind them and removes a break that should stay.\n- When the break is the last thing inside a link or an image alt text, the text after the link or image is not considered at all.\n\n## What we want\n1. The decision uses the nearest visible character on each side of the break, however deep it is nested in inline nodes.\n2. Text inside links, emphasis and code spans counts, in any nesting. An autolink counts as the label it shows. An image counts as its alt text. A footnote reference counts as the number it shows.\n3. An inline node with nothing visible, such as an image with an empty alt text, is skipped, and the search goes on with what comes next to it.\n4. If the break is at the end of an inline container (link, emphasis, image alt text), the search goes on with what follows that container. The same holds backwards. It never leaves the paragraph or other block.\n5. The rules of `CSSText3LineBreakStrategy` and `SimpleEastAsianLineBreakStrategy` stay as they are. Only the characters handed to them change.\n\n## How we'll know it worked\n`⏎` is a line break. Each result is the content of the `<p>`.\n\nWith `CSSText3LineBreakStrategy`:\n- ``commit⏎[`abc`](https://example.com)の`` keeps the break: `commit⏎<a href=\"https://example.com\"><code>abc</code></a>の`\n- `See⏎<https://example.com>の` keeps the break before the link.\n- `See⏎![図](a.png)⏎again` loses both breaks: `See<img src=\"a.png\" alt=\"図\">again`\n- `See⏎![](a.png)の` gives `See<img src=\"a.png\" alt=\"\">の`\n- `[*a*⏎](https://example.com)の` gives `<a href=\"https://example.com\"><em>a</em></a>の`\n- ``[`abc`](https://example.com)⏎日本`` loses the break.\n- `![a⏎](a.png)日本` gives `<img src=\"a.png\" alt=\"a\">日本`\n\nWith `SimpleEastAsianLineBreakStrategy` (a break goes only when both sides are wide):\n- The first two inputs keep their break as well.\n- `See⏎![図](a.png)⏎again`, `See⏎![](a.png)の`, `[*a*⏎](https://example.com)の` and ``[`abc`](https://example.com)⏎日本`` keep every break.\n- `![a⏎](a.png)日本` keeps the break inside the `alt` value.\n\nWith both strategies:\n- `日本⏎![語](a.png)` loses the break.\n- `あ⏎![](a.png)⏎い` gives `あ<img src=\"a.png\" alt=\"\">い`\n- `[*あ*⏎](https://example.com)の` gives `<a href=\"https://example.com\"><em>あ</em></a>の`\n\n## Out of scope\nOutput without a line break strategy, and hard line breaks.\n"
+}

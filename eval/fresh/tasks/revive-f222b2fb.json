@@ -1,0 +1,22 @@
+{
+  "repo": "https://github.com/mgechev/revive",
+  "commit": "f222b2fb4f06bb3194ec47a4bebb3bd0881b5a8a",
+  "base": "2c1547be5d636d8bf3fc88cb42f6b1f0b13cde21",
+  "subject": "fix(lint): split package files by package name and type-check deterministically (#1973)",
+  "files": [
+    "lint/linter.go",
+    "lint/linter_test.go",
+    "lint/package.go",
+    "test/unexported_return_test.go"
+  ],
+  "test_files": [
+    "lint/linter_test.go",
+    "test/unexported_return_test.go"
+  ],
+  "lines": 164,
+  "started": "2026-12-10",
+  "id": "revive-f222b2fb",
+  "type": "bug",
+  "title": "Rules give different results from run to run when a folder holds an external test package",
+  "ticket": "## Problem\nA Go folder can hold two packages: `pub` and its external tests, `pub_test`. revive puts all files of a folder into one package before it type-checks them. The type check then sees two package names, reports errors, and picks the package's name from whichever file comes first in a random order. So `unexported-return`, and any other rule that uses type information, sometimes reports a problem and sometimes does not, on the same code.\n\n## What we want\n1. `Linter.Lint` treats files of one folder with different `package` names as separate packages. For a rule, `file.Pkg` holds only the files with the same package name as `file`: `Files()`, `TypesPkg()`, `TypeOf()` and `TypeCheck()` all go by that package.\n2. In-package tests (`package pub` in a `_test.go` file) stay in the same package as the code.\n3. The type check gives the same result on every run. It handles the files in a fixed order.\n4. Every file is still linted exactly once, and files that are skipped today, such as generated ones, are still skipped.\n\n## How we'll know it worked\nTake a folder with `pub.go` (`package pub`, with `func New[T any](v T) *impl[T]`, where `impl` is a type of the package), `pub_internal_test.go` (`package pub`) and `pub_external_test.go` (`package pub_test`), linted 20 times:\n- A rule sees 2 files in the package of `pub.go` and of `pub_internal_test.go`, and 1 in the package of `pub_external_test.go`. The type-checked packages are named `pub`, `pub` and `pub_test`, and the type check of each gives no error when the files import nothing that is missing.\n- The type of `New`'s result reads `*pub.impl[T]`.\n- `unexported-return` reports exactly one failure each time: `exported func New returns unexported type *pub.impl[T], which can be annoying to use`. That also holds when the external test imports the package under test by a path that cannot be resolved.\n"
+}

@@ -1,0 +1,35 @@
+{
+  "repo": "https://github.com/spf13/pflag",
+  "commit": "eef4aa0ccde11adacf2490d59c640d11c3fff432",
+  "base": "d77ebfaebd65f3d860d1351b6b4b01827e54e8e5",
+  "subject": "Distinguish numeric flag overflow from invalid syntax",
+  "files": [
+    "errors.go",
+    "float32.go",
+    "float64.go",
+    "int.go",
+    "int16.go",
+    "int32.go",
+    "int64.go",
+    "int8.go",
+    "numeric_error_go1.13_test.go",
+    "uint.go",
+    "uint16.go",
+    "uint32.go",
+    "uint64.go",
+    "uint8.go"
+  ],
+  "test_files": [
+    "numeric_error_go1.13_test.go"
+  ],
+  "lines": 157,
+  "started": "2026-11-18",
+  "source_dirs": [
+    ""
+  ],
+  "cross": "yes",
+  "id": "pflag-eef4aa0c",
+  "type": "bug",
+  "title": "Numeric flags report out-of-range values as if they were not numbers",
+  "ticket": "## Problem\nWhen a numeric flag gets a value that is a valid number but too large or too small for its type, the error is misleading. `--port=70000` on a `Uint16` flag says `must be a non-negative integer`, although 70000 is one. The user cannot tell a typo from an overflow.\n\nPrograms cannot tell either. The original `strconv` error is thrown away, so `errors.Is(err, strconv.ErrRange)` and `errors.As` with `*strconv.NumError` never match the error returned by `Parse`.\n\n## What we want\nThis applies to the scalar numeric flags: `Int`, `Int8`, `Int16`, `Int32`, `Int64`, `Uint`, `Uint8`, `Uint16`, `Uint32`, `Uint64`, `Float32` and `Float64`.\n\n1. A value outside the range of the type is reported as `value out of range` instead of the \"must be ...\" hint. The surrounding text from `Parse` stays as it is, so the full message ends in `: value out of range`.\n2. A value that is not a number keeps today's messages: `must be an integer`, `must be a non-negative integer` or `must be a number`.\n3. In both cases the original `*strconv.NumError` can be reached from the error returned by `Parse` with `errors.As`. `errors.Is` matches `strconv.ErrRange` for range errors and `strconv.ErrSyntax` for syntax errors.\n4. The raw `strconv` text (such as `strconv.ParseInt: parsing ...`) must not show up in the message.\n\n## How we'll know it worked\n- `--uint8=256` gives `invalid argument \"256\" for \"--uint8\" flag: value out of range`.\n- `--int8=-129`, `--int32=2147483648`, `--uint64=18446744073709551616`, `--float32=1e39` and `--float64=1e309` also end in `: value out of range`, and `errors.Is(err, strconv.ErrRange)` is true.\n- `--int=abc` gives `invalid argument \"abc\" for \"--int\" flag: must be an integer`, and `errors.Is(err, strconv.ErrSyntax)` is true.\n- For each of these, `errors.As` finds a `*strconv.NumError` whose `Num` is the value the user typed.\n\n## Out of scope\nSlice, map, count and duration flags.\n"
+}
