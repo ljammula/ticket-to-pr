@@ -305,7 +305,8 @@ jobs:
           tp-as-agent sh -c 'cat .ticket-summary.md 2>/dev/null; rm -rf .ticket-summary.md' > "$RUNNER_TEMP/summary.md"
           [ -s "$RUNNER_TEMP/summary.md" ] || rm -f "$RUNNER_TEMP/summary.md"
           tp-as-agent git add -A
-          tp-as-agent git diff --cached --binary "$BASE_SHA" > "$RUNNER_TEMP/change.patch"
+          # The patch's form is fixed here, whatever the agent's git config says.
+          tp-as-agent git diff --cached --binary --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ "$BASE_SHA" > "$RUNNER_TEMP/change.patch"
           if [ ! -s "$RUNNER_TEMP/change.patch" ]; then
             {
               echo "## The agent made no change"

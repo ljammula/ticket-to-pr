@@ -303,7 +303,7 @@ printf '#!/bin/sh\n[ "$AS_AGENT" = 1 ] || { echo "the runner ran git" >&2; exit 
 printf '#!/bin/sh\ncd "%s" && AS_AGENT=1 exec "$@"\n' "$pk/work" > "$pk/stub/tp-as-agent"; cp "$TMP/shabin/sha256sum" "$pk/stub/" 2>/dev/null; chmod +x "$pk/stub/"*
 pack() { : > "$pk/out"; (cd "$pk/ws" && RUNNER_TEMP="$pk/temp" BASE_SHA="$pkb" GITHUB_OUTPUT="$pk/out" GITHUB_STEP_SUMMARY="$pk/sum" PATH="$pk/stub:$PATH" bash -eo pipefail -c "$WF_PACK") >"$pk/log" 2>&1; echo $?; }
 check "package: no change stops the job" "$(pack)" 1
-echo b > "$pk/work/b"; echo "did b" > "$pk/work/.ticket-summary.md"
+git -C "$pk/work" config diff.noprefix true; echo b > "$pk/work/b"; echo "did b" > "$pk/work/.ticket-summary.md"
 check "package: a change is taken as tp-agent" "$(pack)" 0
 check "  the new file and not the summary" "$(sed -n 's/^+++ //p' "$pk/temp/change.patch")" "b/b"
 check "  the summary by itself" "$(cat "$pk/temp/summary.md")" "did b"
