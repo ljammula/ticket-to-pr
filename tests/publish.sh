@@ -247,7 +247,7 @@ EOS
   ( export PATH="$pt/bin:$PATH" PT_DIR="$pt" TP_CA_DIR="$pt/ca" TP_EGRESS=off
     exec "$ROOT/local/run.sh" --agent external --no-base-gate "$pt/repo" backlog/T-2.md > "$pt/pipe" 2>&1 ) & run=$!
   for ((i = 0; i < 300; i++)); do [ ! -f "$pt/there" ] || break; sleep 0.1; done
-  { kill "$reader"; wait "$reader"; } 2>/dev/null; kill -TERM "$run"; wait "$run" || st=$?
+  { kill "$reader"; wait "$reader"; kill -TERM "$run"; wait "$run" || st=$?; } 2>/dev/null   # bash 3.2 says "Terminated" for an ended job
   if [ "$st" != 0 ]; then ok "$1: the run fails"; else fail "$1: the run fails"; fi
   has "$1: the run's record has the step" "$(ended)" "message	preflight stopped at Docker and image setup"
 }
