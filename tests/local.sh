@@ -13,6 +13,7 @@ git config --global init.defaultBranch main
 # shellcheck source=local/run.sh
 . "$ROOT/local/run.sh"
 set +e   # run.sh sets -e; a test checks failures itself
+ROOM_WAIT=off   # a box starts at once in these tests, with no docker for room.py to ask; the room tests turn it on (rbox)
 eval "real_$(declare -f box)"   # box as box.sh has it: later tests stub box
 # shellcheck source=tests/gitattr.sh
 . "$ROOT/tests/gitattr.sh"   # a git older than 2.43 ignores attr.tree: its cases are skipped by name; the rest runs as if git were new
@@ -1473,6 +1474,106 @@ BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 --env-f
 check "box: an env-file's XDG_CACHE_HOME wins" "$(grep -c '^XDG_CACHE_HOME=' "$dk/run-args")" 0
 BOX_CACHE=vol BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
 check "box: with a cache volume XDG_CACHE_HOME is the image's" "$(grep -c '^XDG_CACHE_HOME=' "$dk/run-args")" 0
+# --- a new box waits until the VM has room (TP_BOX_WAIT) --------------------------------------------
+# The waiting itself is room.py's, tested in tests/room.py (run at the end of this file). Here: that box calls
+# it, goes on, says what it waits for on the terminal, and that a signal ends a run that waits or runs a box
+# (below, with main's tests). Every wait has a limit: await fails a step still going after it. The stub docker
+# keeps what runs in $rm/state/boxes (the label's bytes, one a line), as docker ps would list it; a box "runs"
+# until $rm/state/end-<name>.
+rm="$TMP/room"; mkdir -p "$rm/bin"
+cat > "$rm/bin/docker" <<'EOS'
+#!/bin/sh
+d="$ROOM_STATE"
+echo "$*" >> "$d/calls"
+case "$1" in
+  info) [ ! -f "$d/infofail" ] || exit 1; echo $(( $(cat "$d/vm") * 1073741824 )) ;;
+  ps) if [ "$2" = -q ]; then n="${4#name=^/}"; n="${n%\$}"; [ ! -f "$d/up-$n" ] || echo id; else cat "$d/boxes"; fi ;;
+  run) n=""; b=""; p=""
+    for a in "$@"; do case "$p" in --name) n="$a" ;; --label) case "$a" in ticket-to-pr.box=*) b="${a#*=}" ;; esac ;; esac; p="$a"; done
+    printf '%s\n' "$*" > "$d/args-$n"; echo "$n" >> "$d/starts"; echo "$b" >> "$d/boxes"; : > "$d/up-$n"
+    until [ -f "$d/end-$n" ]; do sleep 0.1; done
+    grep -vxF "$b" "$d/boxes" > "$d/boxes.n"; mv "$d/boxes.n" "$d/boxes" ;;
+esac
+exit 0
+EOS
+chmod +x "$rm/bin/docker"
+await() {   # await <seconds> <pid>: the pid's status, or 124 when it is still going after that
+  local i
+  for ((i = 0; i < $1 * 10; i++)); do kill -0 "$2" 2>/dev/null || { wait "$2"; return; }; sleep 0.1; done
+  kill -9 "$2" 2>/dev/null; wait "$2" 2>/dev/null; return 124
+}
+room_idle() {   # waits (at most 10 s) until the box lock is free: the last box's holder has seen its container listed
+  python3 -c 'import fcntl, sys, time
+f = open(sys.argv[1], "a")
+for _ in range(100):
+    try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+    except OSError: time.sleep(0.1)' "${1:-$rm/home}/box.lock" 2>/dev/null
+}
+room_reset() {
+  room_idle
+  rm -rf "$rm/state"; mkdir -p "$rm/state"; rm -f "$rm"/out-* "$rm"/term-*
+  echo "$1" > "$rm/state/vm"; : > "$rm/state/boxes"; : > "$rm/state/starts"; : > "$rm/state/calls"
+}
+# rbox <name> <memory>: box tp-<name>, run in the background only; its output in $rm/out-<name>, the terminal
+# (descriptor 9, where run.sh keeps it) in $rm/term-<name>. RW=off: TP_BOX_WAIT=off. TP_BOX_POLL shortens room.py's looks.
+rbox() {
+  unset -f docker   # an earlier test's function would stand in for the stub
+  { PATH="$rm/bin:$PATH" ROOM_STATE="$rm/state" TP_BOX_POLL=0.2 ROOM_WAIT="${RW:-on}" BOX_MEMORY="$2" BOX_GIT="$bw/run/git" TP_HOME="$rm/home" \
+      real_box "tp-$1" "$bw/run/work" "$rm/h-$1" none 10 -- true; } 9> "$rm/term-$1" > "$rm/out-$1" 2>&1
+}
+nstarts() { wc -l < "$rm/state/starts" | tr -d ' '; }
+G6=6442450944
+room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-a"
+rbox a 6g & pa=$!
+sleep 1; check "room: 6 GB beside a running 6 GB box in a 7 GB VM does not start" "$(nstarts)" 0
+: > "$rm/state/boxes"
+await 5 "$pa"; check "room: it starts once there is room" "$(cat "$rm/state/starts")" "tp-a"
+has "room: it said what it waited for, on the terminal" "$(cat "$rm/term-a")" "waiting for room in the VM: 7 of the VM's 7 GB are in use by running boxes, this one needs 7"
+check "room: and not in the box's log" "$(grep -c 'waiting for room' "$rm/out-a")" 0
+has "room: the box carries its memory as a label" "$(cat "$rm/state/args-tp-a")" "--label ticket-to-pr.box=$G6"
+has "room: the wait is not in the box's time limit" "$(cat "$rm/state/args-tp-a")" "timeout --kill-after=30 10 true"
+room_reset 8; : > "$rm/state/end-tp-b"
+rbox b 3g & await 3 $!; check "room: a run that fits starts at once, saying nothing" "$(cat "$rm/state/starts")|$(cat "$rm/term-b")" "tp-b|"
+room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-d"
+RW=off rbox d 6g & await 3 $!
+check "room: TP_BOX_WAIT=off starts at once, never asking docker what runs" "$(cat "$rm/state/starts")|$(grep -c '^ps' "$rm/state/calls")" "tp-d|0"
+out="$(ROOM_WAIT=maybe room_setting 2>&1)"; has "room: another value names the setting" "$out" "TP_BOX_WAIT must be on or off, not 'maybe'"
+rc="$TMP/room-repo"; mkdir -p "$rc/.ticket-to-pr"; echo 'TP_BOX_WAIT=off' > "$rc/.ticket-to-pr/config"
+check "room: TP_BOX_WAIT=off in the repo's config" "$( (unset TP_BOX_WAIT; config_resolve "$rc" >/dev/null 2>&1; echo "$ROOM_WAIT") )" off
+# Descriptor 7 of a caller is not where the wait is said; a best-of attempt's TP_TTY_FD=7 is.
+room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-e"
+( exec 7> "$rm/seven"; rbox e 6g ) & pe=$!; sleep 0.8; : > "$rm/state/boxes"; await 5 "$pe"
+check "room: a caller's descriptor 7 does not take the message away" "$(wc -c < "$rm/seven" | tr -d ' ')|$(grep -c 'waiting for room' "$rm/term-e")" "0|1"
+room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-e2"
+( exec 7> "$rm/seven"; TP_TTY_FD=7 rbox e2 6g ) & pe=$!; sleep 0.8; : > "$rm/state/boxes"; await 5 "$pe"
+has "room: a best-of attempt's TP_TTY_FD=7 does" "$(cat "$rm/seven")" "waiting for room in the VM"
+check "room: live.sh keeps the terminal where it is said" "$(grep -c 'exec 9>&2' "$ROOT/local/live.sh")" 1
+# status shows the wait, and not once it is over.
+room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-j"; st_run 10-w T-8; rec="$sh/runs/10-w/status.tsv"
+( RUN_RECORD="$rec"; rbox j 6g ) & pj=$!; sleep 0.8
+has "room: status shows a run that waits" "$(st_out)" "waiting for room in the VM: 7 of the VM's 7 GB are in use"
+: > "$rm/state/boxes"; await 5 "$pj"
+check "room: the record's wait is cleared once the box starts" "$(st_out | grep -c 'waiting for room')" 0
+room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-k"
+( TP_WAIT_RECORD="$rec"; rbox k 6g ) & pk=$!; sleep 0.8
+has "room: an attempt's wait shows in its run's status" "$(st_out)" "waiting for room in the VM: 7 of the VM's 7 GB are in use"
+: > "$rm/state/boxes"; await 5 "$pk"; rm -rf "$sh/runs/10-w"
+# Where the wait itself fails, the box starts, and it says so.
+mkdir -p "$rm/py"; printf '#!/bin/sh\necho boom >&2\nexit 2\n' > "$rm/py/python3"; chmod +x "$rm/py/python3"
+room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-n"
+PATH="$rm/py:$PATH" rbox n 6g & pn=$!; sleep 1.2
+check "room: python3 failing: the box starts" "$(cat "$rm/state/starts")" "tp-n"
+has "room: and it says so" "$(cat "$rm/term-n")" "no wait for room in the VM (room.py ended with 2): starting the box"; await 5 "$pn"
+room_reset 7; : > "$rm/state/end-tp-m"; : > "$rm/state/infofail"
+rbox m 6g & pm=$!; sleep 1.5
+check "room: docker silent: the box starts, saying so" "$(cat "$rm/state/starts")|$(grep -c 'is not known' "$rm/term-m")|$(grep -c 'starting the box' "$rm/term-m")" "tp-m|1|2"; await 5 "$pm"
+# Without the signal trap (live.sh) docker's client keeps the signals; under it (BOX_WAIT=1) it runs in the
+# background and the shell waits, so that a signal acts at once (the signal tests below).
+room_reset 16; : > "$rm/state/end-tp-o"; : > "$rm/state/end-tp-o2"
+rbox o 3g & po=$!; await 3 "$po"
+BOX_WAIT=1 rbox o2 3g & po=$!; await 3 "$po"
+check "room: BOX_WAIT=0, the client is left its signals" "$(grep -c -e '--sig-proxy=false' "$rm/state/args-tp-o")" 0
+check "room: BOX_WAIT=1, it is not, and the shell waits for it" "$(grep -c -e '--sig-proxy=false' "$rm/state/args-tp-o2")" 1
 ln -s "$bw/run/git" "$bw/l"; rm -f "$bw/run/work/.git"; ln -s "$bw/l" "$bw/run/work/.git"
 has   "box: a .git that is a link gets no box" "$(realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true 2>&1; echo "rc=$?")" "no box
 rc=1"
@@ -2143,6 +2244,9 @@ check "repo_memory: and stops" "$st" 1
 out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=6g; BOX_MEMORY=6g; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
 check "repo_memory: TP_BOX_MEMORY=6g is accepted" "$out" "ok 6g"
 # shellcheck disable=SC2030,SC2031  # PATH is set again inside this subshell
+out="$( PATH="$TMP/fake8g:$PATH"; BOX_MEMORY=1g; ROOM_WAIT=maybe; repo_memory "$mm" 2>&1 )"
+has   "repo_memory: a bad TP_BOX_WAIT is refused before any box" "$out" "TP_BOX_WAIT must be on or off"
+# shellcheck disable=SC2030,SC2031  # PATH is set again inside this subshell
 out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=512m; BOX_MEMORY=512m; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
 check "repo_memory: TP_BOX_MEMORY=512m is accepted (a size below a GB)" "$out" "ok 512m"
 # T-113: the header shows what the box gets: the old file's size from the file, a set size as before.
@@ -2168,6 +2272,7 @@ cat > "$bg/bin/docker" <<'EOS'
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
   "info --format"*) echo 8589934592 ;;
+  "ps -q"*) echo id ;;   # the box is listed at once: the box lock is let go (room.py)
   "image inspect -f {{.Id}}"*) echo "${FAKE_ID:-sha256:one}" ;;
   "image inspect"*) echo none ;;
   *scripts/check.sh*) exit "${GATE_EXIT:-0}" ;;   # the whole path: a temp name such as .mount-check.shX4kQ is no gate
@@ -2213,6 +2318,55 @@ check "a new commit runs the gate again" "$(bg_gates)" 1
 rm -rf "$TP_HOME/base-gate"; : > "$bg/log"
 bg_main 0 --gate-only "$bg/repo" >/dev/null
 check "--gate-only: runs the gate once and keeps no mark" "$(bg_gates),$(bg_marks)" "1,0"
+
+# sigrun <signal> <what runs: gate|ticket> <wait|run>: the real run.sh, its docker stubbed (a box "runs" until its
+# container is removed), and the signal sent once the box runs or waits. Prints the run's exit status, then how
+# often it said it took things down, removed containers and started a box. A background job ignores INT, which
+# python3 gives back before it starts run.sh.
+sg="$TMP/sig"; mkdir -p "$sg/bin"
+cat > "$sg/bin/docker" <<'EOS'
+#!/bin/sh
+d="$SIG_STATE"
+echo "$*" >> "$d/calls"
+case "$*" in
+  "info --format"*) echo 8589934592 ;;
+  "image inspect -f {{.Id}}"*) echo sha256:one ;;
+  "image inspect"*) echo none ;;
+  "ps -a"*) cat "$d/names" 2>/dev/null ;;
+  "ps -q"*) [ ! -f "$d/runpid" ] || echo id ;;
+  "ps --filter label"*) [ "$SIG_FULL" != 1 ] || echo 7516192768 ;;
+  "rm -f tp-"*) [ ! -f "$d/runpid" ] || kill "$(cat "$d/runpid")" 2>/dev/null ;;
+  "run "*--name*) p=""; for a in "$@"; do [ "$p" != --name ] || echo "$a" > "$d/names"; p="$a"; done
+    echo $$ > "$d/runpid"; exec sleep 60 ;;
+esac
+exit 0
+EOS
+chmod +x "$sg/bin/docker"
+sigrun() {
+  local sig="$1" what="$2" mode="$3" pid i st=0 full=0 args=(--gate-only "$bg/repo")
+  [ "$what" != ticket ] || args=(--agent claude --no-pr "$bg/repo" backlog/T-1.md)
+  [ "$mode" != wait ] || full=1
+  room_idle "$TP_HOME"
+  rm -rf "$sg/state"; mkdir -p "$sg/state"; : > "$sg/state/calls"; : > "$sg/out"; rm -rf "$TP_HOME/base-gate"
+  ( cd "$TMP" && PATH="$sg/bin:$PATH" SIG_STATE="$sg/state" SIG_FULL="$full" TP_BOX_POLL=0.2 TP_BOX_WAIT=on TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+      exec python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' \
+      "$ROOT/local/run.sh" "${args[@]}" > "$sg/out" 2>&1 ) & pid=$!
+  for ((i = 0; i < 100; i++)); do   # up to 10 seconds
+    if [ "$mode" = run ]; then [ -f "$sg/state/runpid" ] && break
+    else grep -q 'waiting for room' "$sg/out" && break; fi
+    sleep 0.1
+  done
+  kill -"$sig" "$pid" 2>/dev/null; await 10 "$pid" || st=$?
+  echo "$st|$(grep -c 'interrupted: taking down' "$sg/out")|$(grep -c '^rm -f tp-' "$sg/state/calls")|$(grep -c '^run --rm --name ' "$sg/state/calls")"
+}
+for sg_what in gate ticket; do
+  for sg_sig in INT TERM HUP; do
+    if [ "$OLD_GIT" = 1 ]; then skip_old "signal: $sg_sig, $sg_what (the real run.sh stops on this git)"; continue; fi
+    check "signal: $sg_sig while a box runs ($sg_what): 130, the box and the run's containers taken down" "$(sigrun "$sg_sig" "$sg_what" run)" "130|1|1|1"
+    check "signal: $sg_sig while the box waits for room ($sg_what): 130, nothing started" "$(sigrun "$sg_sig" "$sg_what" wait)" "130|1|0|0"
+  done
+done
+check "signal: no room.py is left behind" "$(pgrep -f "$ROOT/local/lib/room.py" || true)" ""
 
 # A push from a linked worktree: the hook hands the runner GIT_DIR and GIT_WORK_TREE of that worktree. The
 # runner takes them off, and the repository is left as it was (not bare, HEAD where it was, no refs/tp/base).
@@ -3216,7 +3370,7 @@ check "pr_tracks_ticket: a folder of that name, or nothing" "$(pr_tracks_ticket 
 af="$TMP/af"; git init -q "$af"; printf '*.enc filter=crypt\n' > "$af/.gitattributes"; echo hello > "$af/s.enc"; crypt_commit "$af" with
 git -C "$af" rm -q .gitattributes; git -C "$af" commit -qm without; afw="$(git -C "$af" rev-parse HEAD~1)"; afn="$(git -C "$af" rev-parse HEAD)"
 attr_read() {  # attr_read <attr_base|attr_fresh>: s.enc after the checkout of the commit with the rule, from the one without
-  git -C "$af" checkout -qf --detach "$afn"; echo hello > "$af/s.enc"; touch -t 202001010000 "$af/s.enc"; git -C "$af" update-index --refresh
+  git -C "$af" checkout -qf --detach "$afn"; echo ENC:hello > "$af/s.enc"; touch -t 202001010000 "$af/s.enc"; git -C "$af" update-index --refresh
   "$1" "$af" "$afw"
   GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" git -C "$af" checkout -qf --detach "$afw"; cat "$af/s.enc"
 }
@@ -3672,6 +3826,11 @@ mutant "publish_clear in publish_claim" lib/publish.sh 'publish_slot "$slug" && 
 mutant "the check of the remote tip" lib/publish.sh 'if [ "$tip" != "$sha"$'"'"'\t'"'"'"refs/heads/$ref" ] || [ ! -f "$body" ] ||' 'if [ ! -f "$body" ] ||' normal-moved bestof-moved
 mutant "the check of the body's hash" lib/publish.sh '[ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]' 'false' normal-edited bestof-edited
 mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear' 'publish_clear' normal-spelled
+
+# The wait for room itself (local/lib/room.py), against a stub docker, with a limit on every wait.
+out="$(python3 "$ROOT/tests/room.py" 2>&1)"; st=$?
+check "room.py: tests/room.py passes" "$st" 0
+[ "$st" = 0 ] || printf '%s\n' "$out" | grep -v '^ok'
 
 TP_END=1
 echo

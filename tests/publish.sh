@@ -39,6 +39,7 @@ fresh() {
 # The external agent's box: write the change where it is mounted, and say it is done. All else succeeds.
 case "$*" in
   "info --format"*) echo 8589934592 ;;
+  "ps -q"*) echo id ;;   # the box is listed at once: the box lock is let go (room.py)
   "image inspect -f {{.Id}}"*) echo sha256:one ;;
   "image inspect"*) echo none ;;
   *.ticket-done*) w=""; p=""
