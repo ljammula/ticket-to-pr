@@ -36,7 +36,7 @@ best_of_ticket() {
     local PLAN_WAIT=1
     work_ticket "$@" || rc=$?; return "$rc"
   fi
-  stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"; bo="$TP_HOME/runs/$stamp-$(ticket_slug "$ticket")"
+  stamp="$(run_stamp "$(ticket_slug "$ticket")")"; bo="$TP_HOME/runs/$stamp-$(ticket_slug "$ticket")"
   mkdir -p "$bo"; chmod 700 "$bo"; t0=$(date +%s)
   say "== $ticket ($agent, best of $BEST_OF at once) -> $bo"
   run_record "$bo" "$repo" "$ticket"
@@ -91,6 +91,9 @@ bo_result() {
     [ ! -f "$bo/cost.tsv" ] || spend_rows "$bo/cost.tsv"
     printf 'best_of\t%s\nbest_of_passed\t%s\nbest_of_pick\t%s\n' "$BEST_OF" "$(bo_passed "$bo")" "$w"
   } > "$bo/result.tsv"
+  if [ -f "$RUN_RECORD" ]; then
+    awk -F'\t' '$1 ~ /^(base|gate_ok|red_policy|red_on_base|best_of_pick|commit)$/' "$bo/result.tsv" >> "$RUN_RECORD"
+  fi
   [ "$w" != 0 ] || return 0
   ln -s "attempt-$w/work" "$bo/work"
   for f in "$src"/summary.md "$src"/guard-*.log "$src"/agent-*.log; do [ ! -f "$f" ] || cp -p "$f" "$bo/"; done
@@ -122,15 +125,18 @@ bo_ship() {
   fi
   default="$(base_branch "$repo")"; branch="ticket/$(ticket_slug "$ticket")-$agent-$7"
   local pr_draft=(--draft); [ "${TP_PR_READY:-0}" != 1 ] || pr_draft=()   # as work_ticket's
-  git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$bo/push.log" \
-    || { term_text < "$bo/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
   # It may conflict with the default branch, which moved while the attempts ran: said as work_ticket's PR is.
   conflicts="$(pr_conflicts "$work" HEAD "$default")"
   [ -z "$conflicts" ] || { { conflict_warn; echo; echo; cat "$bo/body.md"; } > "$bo/body.md.n" && mv "$bo/body.md.n" "$bo/body.md"; }
+  publish_claim "$bo" || return 1
+  git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$bo/push.log" \
+    || { term_text < "$bo/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
   url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$bo/body.md" 2>"$bo/pr.log")" \
     || { term_text < "$bo/pr.log" >&2; ticket_end not-done "$tid: gh pr create failed (branch $branch is pushed)$(draft_hint)"; return 1; }
   bo_built "$bo" "$w" "$repo" "$tid" "$url"
   ticket_end "done" "$tid in ${mins} min: $url$(pr_state "$url")$(conflict_note)" "$url"
+  # shellcheck disable=SC2154  # run_one holds the ticket lock
+  rm -f "$claim"
   conflict_record
   echo "$url"
 }

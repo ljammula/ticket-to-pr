@@ -44,6 +44,7 @@ check "work_ticket: uncommitted install fails" "$st" 1
 has   "work_ticket: says the default branch lacks the files" "$out" "main ("
 has   "work_ticket: names the gate" "$out" "  - scripts/check.sh"
 has   "work_ticket: says to commit and merge" "$out" "Commit them and merge them into main on origin"
+has "missing kit retains the reason in history" "$("$ROOT/local/run.sh" history)" "lacks the kit"
 check "work_ticket: leaves no run folder behind" "$(find "$TP_HOME/runs" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" 0
 
 # Committed locally but not pushed: origin's main still lacks it.
@@ -552,6 +553,20 @@ printf '#!/bin/sh\necho "HTTP 502"\nexit 1\n' > "$TMP/status-bin/gh"; st_out >/d
 printf '#!/bin/sh\necho null\n' > "$TMP/status-bin/gh"
 has   "status: an open PR stays listed through gh's failures" "$(st_out)" "state unknown (gh could not read it): https://github.com/o/r/pull/1"
 
+st_run 11-j T-1 not-done "preflight stopped"
+has "a failed retry retains the previous PR" "$(st_out)" "https://github.com/o/r/pull/1"
+TP_HOME="$sh" remove_run "$sh/runs/11-j"
+has "archived failure remains visible" "$(st_out)" "preflight stopped"
+check "history keeps a pruned run once" "$(TP_HOME="$sh" "$ROOT/local/run.sh" history | jq -rs '[.[] | select(.archived and .run == "11-j") | .state] | join(",")')" not-done
+
+st_run 12-k T-6 not-done "duplicate"
+has "duplicate cannot hide the live publisher" "$(st_out)" "now: tail -f $sh/runs/09-h/agent-1.log"
+ln "$sh/runs/12-k/status.tsv" "$sh/claim"
+touch -t 202001010000 "$sh/runs/12-k"
+check "prune keeps pending publication" "$(TP_HOME="$sh" "$ROOT/local/run.sh" prune --days 7 --check 2>&1 | grep -c 12-k)" 0
+[ -f "$sh/claim" ] && rm "$sh/claim"
+has "prune resumes after publication" "$(TP_HOME="$sh" "$ROOT/local/run.sh" prune --days 7 --check 2>&1)" "12-k"
+
 # --- the local kit in a run: kit_in, kit_out, and what a run commits ---------------------------
 lr="$(cd "$TMP" && pwd -P)/lk-repo"; git init -q "$lr"
 printf '# Team rules\n' > "$lr/AGENTS.md"; printf 'test:\n\ttrue\n' > "$lr/Makefile"; touch "$lr/go.mod"
@@ -734,13 +749,15 @@ gomod_load "$gm/work" "$gm/run" bridge tp-gomod-1 >/dev/null 2>&1; st=$?; unset 
 check "gomod_load: a failed copy stops the run and leaves no copy in the clone" "$st,$([ -e "$gm/work/.ticket-gomod" ] && echo left)" "1,"
 unset -f go box
 
+printf 'type: bug  # feature | bug | chore\n' > "$TMP/type.md"
+check "inline type comments cannot bypass bug proof" "$(RED_ON_BASE=block; red_verdict 'red (new API)' "$(ticket_type "$TMP/type.md")")" block
 # red_verdict: what a red-on-base result means for the ticket, by mode and type.
 RED_ON_BASE=warn
 check "red_verdict: red is what we want"            "$(red_verdict red feature)" ok
 check "red_verdict: green warns on a feature"       "$(red_verdict green feature)" warn
 check "red_verdict: no test changed warns on a bug" "$(red_verdict none bug)" warn
 check "red_verdict: a chore is not judged"          "$(red_verdict green chore)" ok
-check "red_verdict: no test command is not judged"  "$(red_verdict unknown bug)" ok
+check "red_verdict: no test command warns"  "$(red_verdict unknown bug)" warn
 RED_ON_BASE=block; check "red_verdict: block mode blocks green" "$(red_verdict green bug)" block
 RED_ON_BASE=off;   check "red_verdict: off judges nothing"      "$(red_verdict green bug)" ok
 RED_ON_BASE=warn
@@ -2208,6 +2225,7 @@ bg_gates() { grep -c 'check.sh' "$bg/log" 2>/dev/null || true; }
 bg_marks() { find "$TP_HOME/base-gate" -type f 2>/dev/null | wc -l | tr -d ' '; }
 
 : > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md)"; st=$?
+has "base gate failure survives in history" "$("$ROOT/local/run.sh" history)" "base gate failed before build"
 check "base gate fails: the run exits 1" "$st" 1
 has   "base gate fails: one line says so, not a ticket" "$out" "BASE GATE FAILED"
 has   "base gate fails: and names the log" "$out" "gate.log"
@@ -2633,7 +2651,8 @@ out="$(review_ticket off)"; r="$(rrun)"
 has   "review off: the ticket is done" "$out" "DONE T-4"
 has   "  the PR's top warning names the findings" "$(cat "$r/body.md")" "1 finding(s), 1 of high severity; read them under Review findings below."
 has   "  the findings, inert, in the details" "$(cat "$r/body.md")" "[high severity, high confidence] secrets: x.py:1: leaks @$ZW"
-check "  result.tsv: findings, not blocking by setting" "$(grep -E '^(result|review)	' "$r/result.tsv" | paste -sd'|' -)" "$(printf 'result\tpass|review\tfindings')"
+has "unjudged tests remain visible alongside review findings" "$(cat "$r/result.tsv")" "unknown (no runner for: test_x.py)"
+check "  result.tsv: findings, not blocking by setting" "$(grep -E '^(result|review)	' "$r/result.tsv" | paste -sd'|' -)" "$(printf 'result\twarn|review\tfindings')"
 REVIEW_OUT='{"findings":[],"summary":"fine"}'
 out="$(review_ticket high)"; r="$(rrun)"
 has   "review, nothing found: done" "$out" "review: no findings"
@@ -2661,8 +2680,8 @@ has   "  the agent's prompt names the findings file" "$(cat "$TMP/rw-prompts")" 
 check "  which held the blocking findings, structured" "$(cat "$TMP/rw-findings")" "$(printf 'Finding 1\nFile: x.py\nLines: 1-1\nProblem: hard-coded key. x\nExpected fix: (none given)')"
 has   "  the re-check said how many it closed" "$out" "review re-check: 1 of 1 earlier finding(s) closed"
 check "  the commit is the fixed change, without the findings file" "$(git -C "$r/work" show HEAD:x.py),$(git -C "$r/work" show HEAD:.ticket-review-findings.md 2>/dev/null)" "X = 2,"
-check "  result.tsv: pass after one round, size medium" "$(grep -E '^(result|review|review_fix_rounds|size)	' "$r/result.tsv" | paste -sd'|' -)" \
-  "$(printf 'result\tpass|review\tpass|review_fix_rounds\t1|size\tmedium')"
+check "  result.tsv: review passes after a round, missing test runner still warns" "$(grep -E '^(result|review|review_fix_rounds|size)	' "$r/result.tsv" | paste -sd'|' -)" \
+  "$(printf 'result\twarn|review\tpass|review_fix_rounds\t1|size\tmedium')"
 check "  cost.tsv: the fix session is its own step" "$(cut -f1 "$r/cost.tsv" | grep -c '^review-fix-1$')" 1
 has   "  the PR says a fix round ran" "$(cat "$r/body.md")" "the agent got the findings for 1 fix round(s)"
 check "compare.py: a fix round is its own step" "$(python3 -c "import sys; sys.path.insert(0, '$ROOT/eval'); import compare; print(compare.step_of('review-fix-1'))")" "fix"
@@ -3248,10 +3267,49 @@ echo body > "$TMP/bs-bo/attempt-1/body.md"; printf 'ticket\tT-5\nminutes\t3\n' >
 git clone -q "$TMP/bs-origin.git" "$TMP/bs-mover" 2>/dev/null; echo 'X = 9' > "$TMP/bs-mover/x.py"; git -C "$TMP/bs-mover" commit -qam 'main moved'; git -C "$TMP/bs-mover" push -q origin main
 out="$( (gh() { case "$1 $2" in ("pr create") cp "${@: -1}" "$TMP/bs-body"; echo https://github.com/o/r/pull/9 ;; (*) return 0 ;; esac; }
   # shellcheck disable=SC2329
-  pr_state() { :; }; BEST_OF=1 PLAN_APPROVE=0 bo_ship "$TMP/bs-bo" 1 claude "$TMP/bs" "$TMP/bs/T-5.md" 1 20260101-120000-1 2>&1) )"
+  pr_state() { :; }; run_record "$TMP/bs-bo" "$TMP/bs" "$TMP/bs/T-5.md"; claim="$TMP/bo-claim"; BEST_OF=1 PLAN_APPROVE=0 bo_ship "$TMP/bs-bo" 1 claude "$TMP/bs" "$TMP/bs/T-5.md" 1 20260101-120000-1 2>&1) )"
 has   "best of N, main moved into a conflict: the last line says so" "$out" "CONFLICTS with main, so it cannot be merged yet: x.py"
 has   "  and the PR's body" "$(cat "$TMP/bs-body")" "**Conflicts with \`main\`**"
 
+
+# Publication recovery uses a real Git remote and the original PR body.
+publication_case() (
+  local repo="$TMP/bs" work="$TMP/bs-bo/attempt-1/work" branch="ticket/t-5-claude-20260101-120000-1" default=main
+  local ticket="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
+  mkdir "$r"; echo "review evidence" > "$r/body.md"
+  run_record "$r" "$repo" "$repo/T-5.md"
+  sha="$(git -C "$work" rev-parse HEAD)"
+  if [ "$mode" = plan ]; then PLAN_APPROVE=1; fi
+  if [ "$mode" = absent ]; then branch="ticket/no-push"; fi
+  # shellcheck disable=SC2329  # publish_clear checks again on recovery
+  code_prs() { if [ "$mode" = other ] && [ -f "$claim" ]; then echo other; fi; }
+  publish_claim "$r" || return 1
+  RUN_RECORD="$r/retry.tsv"; touch "$RUN_RECORD"
+  if [ "$mode" = edited ]; then echo altered > "$r/body.md"; fi
+  gh() {
+    if [ "$2" = create ]; then
+      [ "$3" = --draft ] && [ "$(cat "${@: -1}")" = "review evidence" ] || return 1
+      echo https://github.com/o/r/pull/10
+    elif [ "$mode" = lost ] || [ "$mode" = mismatch ]; then
+      [ "$mode" = lost ] || sha=bad
+      printf '[{"headRefName":"%s","headRefOid":"%s","isCrossRepository":false,"baseRefName":"main","url":"https://github.com/o/r/pull/9","state":"OPEN"}]' "$branch" "$sha"
+    else echo '[]'; fi
+  }
+  publish_pending 2>/dev/null || rc=$?
+  echo "$rc|$(record_get "$RUN_RECORD" url)|$([ -f "$claim" ] && echo held)"
+)
+# shellcheck disable=SC2329  # the lock must stop before these functions run
+out="$( ( t=T-5; REVISE=0; RUN_RECORD=""; code_prs() { echo unexpected; }; build_ticket() { echo unexpected; }
+  python3 -c 'import fcntl; fcntl.flock(7, fcntl.LOCK_EX)'
+  locked_ticket 8>>"$TMP/held" ) 7>>"$TMP/held" 2>&1)"
+has "a second publisher cannot start" "$out" "could not lock"
+check "recover an acknowledged push without a PR as a draft" "$(publication_case pushed)" "0|https://github.com/o/r/pull/10|"
+check "a lost response links the matching draft" "$(publication_case lost)" "0|https://github.com/o/r/pull/9|"
+check "recovery asks for saved plan reconciliation" "$(publication_case plan)" "1|https://github.com/o/r/pull/10|"
+check "a draft on another machine blocks recovery" "$(publication_case other)" "1||held"
+check "a different head cannot be claimed" "$(publication_case mismatch)" "1||held"
+check "a replaced body cannot be published" "$(publication_case edited)" "1||held"
+check "a push that never landed allows another build" "$(publication_case absent)" "2||"
 
 TP_END=1
 echo
