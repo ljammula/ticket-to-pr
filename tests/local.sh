@@ -3253,6 +3253,13 @@ has   "best of N, main moved into a conflict: the last line says so" "$out" "CON
 has   "  and the PR's body" "$(cat "$TMP/bs-body")" "**Conflicts with \`main\`**"
 
 
+# --- a pipe's reader must read it all (an awk that exits early gives the writer SIGPIPE: 141 under pipefail) ---
+early="$(grep -nE '\| *awk[^|]*[{;] *exit *[;}]' "$ROOT/install.sh" "$ROOT/get.sh" "$ROOT"/local/*.sh "$ROOT"/local/lib/*.sh | grep -v 'END *{ *exit' || true)"
+check "no pipe into an awk that exits before its input ends (install.sh, get.sh, local/)" "$early" ""
+# ...and where a writer may be long, grep -q is not used on it.
+long="$(grep -nE 'ls-tree[^|]*\| *grep -q|docker logs[^|]*\| *grep -q' "$ROOT/install.sh" "$ROOT"/local/lib/*.sh "$ROOT"/local/*.sh || true)"
+check "no grep -q on git ls-tree or docker logs output" "$long" ""
+
 TP_END=1
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

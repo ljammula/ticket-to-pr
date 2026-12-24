@@ -73,7 +73,7 @@ kit_in() {
     fi
     [ "$rel" != CLAUDE.md ] || ! tracked "$work" "$base" CLAUDE.md || continue
     # The repo's own lint settings win over the kit's (any name golangci-lint reads).
-    case "$rel" in .golangci.*) ! git -C "$work" ls-tree --name-only "$base" | grep -q '^\.golangci\.' || continue ;; esac
+    case "$rel" in .golangci.*) ! git -C "$work" ls-tree --name-only "$base" | grep '^\.golangci\.' >/dev/null || continue ;; esac
     clear_path "$work" "$rel"; cp -p "$kit/$rel" "$work/$rel"
     tracked "$work" "$base" "$rel" || add_ex "/$rel"
   done < <(kit_list "$kit")
