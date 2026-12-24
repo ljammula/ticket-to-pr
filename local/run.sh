@@ -284,16 +284,33 @@ JUDGED="fails with this change|failing tests with this change|new with this chan
 # gate_log_has <run> <pattern>: whether the run's gate log, without colours, has a line like it.
 gate_log_has() { [ "$(no_ansi 2>/dev/null < "$1/gate.log" | grep -cE "$2")" -gt 0 ]; }
 
+# gate_late <status>: the gate's box ran to its time limit (BOX_SECS, from box_run): timeout's 124, or 137 when the
+# checks ignore TERM and are killed 30 seconds later. Not a check that exits 124 itself, or a kill before the limit.
+gate_late() {
+  case "$1" in 124|137) ;; *) return 1 ;; esac
+  case "$GATE_TIMEOUT" in *[!0-9]*) [ "$1" = 124 ] ;; *) [ "$GATE_TIMEOUT" -gt 0 ] && [ "$BOX_SECS" -ge "$GATE_TIMEOUT" ] ;; esac   # 30m, from your shell: no seconds to compare; 0: no limit
+}
+
+# BASE_GATE_SECS: how long the gate took on the base (base_gate); empty when it is not known.
+# base_quick: it took at most half of the time limit, so a gate that runs into the limit does so for the change.
+BASE_GATE_SECS=""
+base_quick() {
+  case "$BASE_GATE_SECS|$GATE_TIMEOUT" in \|*|*\|*[!0-9]*) return 1 ;; esac
+  [ $(( BASE_GATE_SECS * 2 )) -le "$GATE_TIMEOUT" ]
+}
+
 # gate_infra <status> <run> <log lines before the gate>: why a failed gate could not judge the change,
 # or nothing: its time limit, its memory (BOX_OOM, from box), or hosts the network lock refused while
-# it ran, unless its log ($run/gate.log) shows a judged failure. The agent cannot fix these, so they
-# cost it no second attempt.
+# it ran, unless its log ($run/gate.log) shows a judged failure. These cost the agent no second attempt.
+# The time limit alone is the change's to answer for when the base's gate is quick (base_quick): nothing.
 gate_infra() {
-  local why="" hosts oom=""
+  local why="" hosts oom="" late=""
   if [ "${BOX_OOM:-0}" = 1 ] && ! gate_log_has "$2" "$TEST_FAILED"; then
     why="a process in the box was killed for memory (exit $1): raise TP_BOX_MEMORY (now $BOX_MEMORY), in your shell or .ticket-to-pr/config"; oom=1
+  elif gate_late "$1"; then
+    late="it ran past its time limit (TP_GATE_TIMEOUT=$GATE_TIMEOUT${BASE_GATE_SECS:+; the gate on the base took ${BASE_GATE_SECS}s})"
+    base_quick || why="$late"
   else case "$1" in
-    124) why="it ran past its time limit (TP_GATE_TIMEOUT=${GATE_TIMEOUT}s)" ;;
     137) why="it was killed (exit 137): out of memory (TP_BOX_MEMORY in your shell or .ticket-to-pr/config, now $BOX_MEMORY), or past its time limit"; oom=1 ;;
   esac; fi
   if [ -n "$oom" ]; then
@@ -314,6 +331,8 @@ gate_infra() {
   if [ -n "$up" ] && { [ -n "$why" ] || [ "$judged" = 0 ]; }; then
     why="${why:+$why; }your upstream proxy (TP_UPSTREAM_PROXY) refused $up, which the lock allowed: ask whoever runs that proxy, allow-hosts will not help"
   fi
+  # Another cause at the time limit: both are named.
+  [ -z "$late" ] || case "$why" in ''|"$late"*) ;; *) why="$late; $why" ;; esac
   printf '%s' "$why"
 }
 
@@ -707,7 +726,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
 
   # 3-5. the build, guard and gate, with one retry: a guard refusal or a gate failure gives the agent
   # the reasons and one more try; a gate that could not judge the change (infra) does not.
-  local attempt gate_ok=0 why="" tree="" infra="" gl retry="" first="" glogs="" rerun=""
+  # unended: the gate failed because the checks did not end, in words for the agent and the result.
+  local attempt gate_ok=0 why="" unended="" tree="" infra="" gl retry="" first="" glogs="" rerun=""
   local TP_GUARD_SHOW; export TP_GUARD_SHOW   # guard.sh lists there the changed files a reviewer should read
   local mem=""; mem_start
   local REPRO_STATE="" REPRO_CHECK=""   # reproduce first (local/lib/repro.sh, TP_REPRO; off by default), ticket_build's first step
@@ -997,7 +1017,8 @@ ticket_build() {
   for attempt in $(seq 1 $(( ${GATE_RETRIES:-1} + 1 ))); do
     local prompt quick=()
     # clear_path first: the agent had /work, and a link there would aim the host's write elsewhere.
-    [ -z "$retry" ] || { clear_path "$work" .ticket-gate.log; tail -150 "$retry" > "$work/.ticket-gate.log"; }
+    [ -z "$retry" ] || { clear_path "$work" .ticket-gate.log; tail -150 "$retry" > "$work/.ticket-gate.log"
+      [ -z "$unended" ] || printf '\n%s; the last output was the lines above. The same checks end in %ss without your change: something in it may never end, or be so slow, or fail and be run again, that the time ran out.\n' "$unended" "$BASE_GATE_SECS" >> "$work/.ticket-gate.log"; }
     prompt="$(agent_prompt "$rel" "${retry:+$why}")"
     [ -z "$pdir" ] || prompt="$prompt$(build_with_plan "$pdir")"
     prompt="$prompt$(mem_prompt)$(repro_build_prompt)$(revise_prompt_part)"
@@ -1036,7 +1057,7 @@ attempt_check() {
   take .ticket-summary.md "$run/summary.md"
   mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
   [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
-  why=""; TP_GUARD_SHOW="$run/guard-show-$attempt"; : > "$TP_GUARD_SHOW"
+  why="" unended=""; TP_GUARD_SHOW="$run/guard-show-$attempt"; : > "$TP_GUARD_SHOW"
   # The agent's own stop: the ticket needs a person (unclear, contradicts the code, needs a protected
   # path). No guard, gate or PR: its reason is printed instead, and no retry is spent guessing.
   if [ -s "$work/.ticket-needs-human.md" ]; then take .ticket-needs-human.md "$run/needs-human.md"; why="needs-human"; return 0; fi
@@ -1146,10 +1167,11 @@ gate_attempt() {
   if [ "$gsvc" = 1 ]; then
     infra="the repo's services did not start again for the gate"; why="infra"; say "gate not run (attempt $attempt): $infra"; return
   fi
-  # Not the change's fault (time, memory, a host the lock refused): no second attempt.
+  # The gate could not judge the change (time, memory, a host the lock refused): no second attempt.
   infra="$(gate_infra "$gs" "$run" "${lines0:-0}")"
-  if [ -n "$infra" ]; then why="infra"; say "gate failed (attempt $attempt), not for the change: $infra; log $run/gate-$attempt.log"; return; fi
-  why="gate"; retry="$run/gate-$attempt.log"; say "gate failed (attempt $attempt); log $run/gate-$attempt.log"
+  if [ -n "$infra" ]; then why="infra"; say "the gate could not judge the change (attempt $attempt): $infra; log $run/gate-$attempt.log"; return; fi
+  ! gate_late "$gs" || unended="the checks did not end within the time limit (TP_GATE_TIMEOUT=$GATE_TIMEOUT)"
+  why="gate"; retry="$run/gate-$attempt.log"; say "gate failed (attempt $attempt)${unended:+: $unended}; log $run/gate-$attempt.log"
   [ "${BOX_OOM:-0}" != 1 ] || say "TP-NOTE: a process in the gate's box was also killed for memory: raise TP_BOX_MEMORY (now $BOX_MEMORY) or limit the cores with TP_BOX_CPUS (now ${BOX_CPUS:-all cores}) if it happens again"
   [ -z "$mem" ] || mem_failed "$mem" "$(mem_checks "$retry")" "$work" "$base" "$tid" "$attempt" gate "$run" || true
 }
@@ -1226,11 +1248,11 @@ ticket_result() {
     return 1
   fi
   if [ "$why" = infra ]; then
-    ticket_end not-done "$tid after ${mins} min: the gate could not judge the change, not the agent's to fix (so no second attempt): $infra. Work kept in $run"
+    ticket_end not-done "$tid after ${mins} min: the gate could not judge the change (so no second attempt): $infra. Work kept in $run"
     return 1
   fi
   if [ "$gate_ok" != 1 ]; then
-    ticket_end not-done "$tid after ${mins} min: $why failed$([ "$attempt" = 1 ] || echo " (the first attempt: $first)"). Work kept in $run${glogs:+ (gate logs: $glogs)}"
+    ticket_end not-done "$tid after ${mins} min: $why failed${unended:+: $unended}$([ "$attempt" = 1 ] || echo " (the first attempt: $first)"). Work kept in $run${glogs:+ (gate logs: $glogs)}"
     return 1
   fi
   if [ "$red_v" = block ]; then
@@ -1535,7 +1557,7 @@ gate_only() {  # gate_only <repo>
   gate_show "$run"
   local infra=""; [ "$status" = 0 ] || infra="$(gate_infra "$status" "$run" 0)"
   if [ "$status" = 0 ]; then say "GATE PASSED in the box, compared with $gb (log $run/gate.log)"; rm_tree "$run/work"
-  else say "GATE FAILED in the box, compared with $gb (exit $status${infra:+; not for the code: $infra}). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
+  else say "GATE FAILED in the box, compared with $gb (exit $status${infra:+; it could not judge the code: $infra}). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
   return "$status"
 }
 
@@ -1547,6 +1569,7 @@ gate_only() {  # gate_only <repo>
 # allow-hosts, env), so the next run on the same ones skips it.
 base_gate() {
   local repo="$1" rb default sha ref stamp run mark id fp status=0 kit
+  BASE_GATE_SECS=""
   git_safe
   rb="$(resolve_base "$repo" 2>/dev/null)" || return 0   # work_ticket says why
   default="${rb% *}"; sha="${rb#* }"
@@ -1567,12 +1590,15 @@ base_gate() {
       find . -maxdepth 1 -type f -name '.golangci.*' 2>/dev/null || true; } \
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
   mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$fp" | tr -c 'A-Za-z0-9._-' '_')"
-  if [ -f "$mark" ]; then say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
+  if [ -s "$mark" ]; then   # an empty one is an older kit's, without the seconds: the gate runs once more
+    BASE_GATE_SECS=$(( 10#0$(head -c 9 "$mark" | tr -cd 0-9) )); say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
   say "base gate: running the gate on ${sha:0:9} ($default) before any ticket"
   gate_run "$run" "$stamp" "$repo" "$sha" "$ref" || status=$?
   CUR_STAMP=""
   if [ "$status" = 0 ]; then
-    mkdir -p "$TP_HOME/base-gate"; touch "$mark"; rm_tree "$run"; return 0
+    # Its seconds in the mark, for the runs that skip it (gate_infra); moved there whole, as another run may read it.
+    BASE_GATE_SECS="$BOX_SECS"; mkdir -p "$TP_HOME/base-gate"
+    printf '%s\n' "$BASE_GATE_SECS" > "$mark.$$" && mv "$mark.$$" "$mark"; rm_tree "$run"; return 0
   fi
   local infra
   if [ -f "$run/gate-not-run" ]; then infra="the gate did not start: $(cat "$run/gate-not-run")"

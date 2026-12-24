@@ -329,7 +329,7 @@ from git tags) only: no other branch or tag, stash or commit a reset dropped fro
 PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto, or TP_PLAN does)
 DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42 (a draft: read it, then mark it ready with gh pr ready 42 or its Ready for review button)
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
-NOT DONE T-001 after 9 min: the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory ...
+NOT DONE T-001 after 9 min: the gate could not judge the change (so no second attempt): it was killed (exit 137): out of memory ...
 NO CHANGE T-001 after 2 min: the agent changed no file, so there is no PR. Its summary (perhaps the answer to a question):
 NEEDS HUMAN T-001 after 3 min: the agent stopped without a change and asks a person to decide, so there is no PR. Its reason:
 ```
@@ -342,9 +342,11 @@ guard refuses a change or the gate fails it, the agent gets the reasons (the gua
 log) and one more attempt. While a failed gate leaves another attempt, the agent's own run of
 `scripts/check.sh` gets `TICKET_AUTHOR_CHECK=quick` (the Go gate then tests only the changed packages); after a
 failed gate, on the last attempt and in a review's fix round it is the full check, and the gate that judges the
-change always is. A gate that ran past `TP_GATE_TIMEOUT` (124), had a process killed for memory (the
-box's own count, whatever the exit code) or hit a host the network lock refused is not the agent's to fix: the
-run stops there, names the cause, and spends no second attempt. A host your own `TP_UPSTREAM_PROXY` refused
+change always is. A gate that had a process killed for memory (the
+box's own count, whatever the exit code), hit a host the network lock refused or ran past `TP_GATE_TIMEOUT` could not judge the change: the
+run stops there, names the cause, and spends no second attempt. The time limit alone is different when the gate on the
+base took at most half of it: then the change is what makes the checks run on (it never ends, or fails and is run again), and the agent gets the end of the log, told that
+the checks did not end, and its other attempt. With the base gate off, how long the base takes is not known, and the run stops. A host your own `TP_UPSTREAM_PROXY` refused
 (the lock allowed it) is named apart, as your proxy's refusal: `allow-hosts` will not help there. A refused host does not excuse a failure the
 gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
 is the change's. Nor does a memory kill excuse a test that ran and failed. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
