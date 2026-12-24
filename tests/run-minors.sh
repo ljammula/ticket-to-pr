@@ -436,6 +436,46 @@ hasnt "  or its bidi override" "$out" "342 200 256"
 hasnt "  or a C1 control" "$out" "302 233"
 check "live.sh: the PR's copy is removed after the box" "$(ls -d "$lh"/runs/*/work 2>/dev/null)" ""
 
+# A signal while live.sh waits for room in the VM ends as it does while the box runs: the box's status is 130,
+# the verdict is said, the services are taken down and no copy of the PR is left. The real box, room.py and
+# live.sh, a stub docker whose VM is full; the signal goes to live.sh once it says it waits.
+lw="$TMP/lw"; git clone -q "$lvo" "$lw" 2>/dev/null; mkdir -p "$lw/.ticket-to-pr"
+printf 'services: {}\n' > "$lw/.ticket-to-pr/compose.yml"; git -C "$lw" add -A; git -C "$lw" commit -qm compose
+git -C "$lw" push -q origin main; git -C "$lw" remote set-head origin -a >/dev/null
+lwb="$TMP/lw-bin"; mkdir -p "$lwb"
+cat > "$lwb/docker" <<'EOS'
+#!/bin/sh
+echo "$*" >> "$LW_OUT/docker-calls"
+case "$*" in
+  "info --format"*) echo 8589934592 ;;
+  "ps --filter label"*) echo 7516192768 ;;
+esac
+exit 0
+EOS
+chmod +x "$lwb/docker"
+cat > "$TMP/lw-run.sh" <<'EOS'
+. "$ROOT/local/live.sh"; . "$ROOT/tests/gitattr.sh"; old_git_pass; set +e
+need_docker() { :; }; repo_memory() { BOX_MEMORY=6g; }; ensure_image() { :; }; repo_cpus() { :; }
+compose_up() { echo none; }
+services_down() { echo "down $2" >> "$LW_OUT/down"; }
+gh() { echo comment >> "$LW_OUT/gh"; }
+main_live --yes "$lw" 1
+EOS
+live_signal() {  # live_signal <signal>: the exit status, the verdict, the services taken down, the box started, and the copies left
+  local sig="$1" o="$TMP/lw-out-$1" pid i st=0; rm -rf "$o"; mkdir -p "$o"
+  ( PATH="$lwb:$PATH" ROOT="$ROOT" LW_OUT="$o" lw="$lw" TP_HOME="$o/home" TP_BOX_POLL=0.2 TP_BOX_WAIT=on LIVE_KEY=sk-live-0123456789abcdef \
+      exec python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash"] + sys.argv[1:])' "$TMP/lw-run.sh" > "$o/out" 2>&1 ) & pid=$!
+  for ((i = 0; i < 100; i++)); do grep -q 'waiting for room' "$o/out" && break; sleep 0.1; done
+  kill -"$sig" "$pid" 2>/dev/null
+  for ((i = 0; i < 100; i++)); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid"; fi
+  wait "$pid" || st=$?
+  echo "$st|$(grep -c 'failed (exit 130)' "$o/out")|$(grep -c '^down' "$o/down" 2>/dev/null)|$(grep -c '^run ' "$o/docker-calls")|$(find "$o/home/runs" -name work -maxdepth 2 2>/dev/null | wc -l | tr -d ' ')|$(pgrep -f "$ROOT/local/lib/room.py" | wc -l | tr -d ' ')"
+}
+for sig in INT TERM HUP; do
+  check "live.sh: $sig while it waits for room: the verdict, the services down, no copy, no box, no room.py" "$(live_signal "$sig")" "1|1|1|0|0|0"
+done
+
 # --- hints follow the OS: brew and colima on a Mac only -----------------------------------------------
 # shellcheck disable=SC2329  # called by the hints
 uname() { echo Linux; }

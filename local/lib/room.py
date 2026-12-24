@@ -7,13 +7,14 @@ Takes the lock, waits until the running boxes (docker ps, by the label ticket-to
 in bytes, each with 1 GB for its services) and this one fit in the VM, and says once on stderr what it
 waits for (the record file, when it exists, gets a `waiting` row for `ticket-to-pr status`, empty when
 the wait is over). When there is room it forks: the first process ends with 0 and the shell starts the
-box; the child keeps the lock until docker lists the box, the run's pid is gone, or 10 seconds have
-passed. The lock is no descriptor of any process but these two (Python closes it for each child it
+box; the child keeps the lock until docker lists the box, the shell says the box's client ended (the file
+<lock>.done-<box name>, which the child removes), the run's pid is gone, or 10 seconds have passed. The lock is no descriptor of any process but these two (Python closes it for each child it
 starts), and the program ends by itself, within a second, once the run's pid is gone, in every phase.
 Any other end (docker silent, the lock unusable, a box the VM can never hold): said on stderr, exit 1;
 the box then starts without the wait. TP_BOX_POLL: seconds between looks (1).
 """
 import fcntl
+import glob
 import os
 import signal
 import subprocess
@@ -149,10 +150,25 @@ def wait_for_room(name, need, lock, pid, record):
     return fd
 
 
-def hold(name, pid):
-    """Until docker lists the box, the run is gone or HOLD seconds have passed."""
+def marker(lock, name):
+    return f"{lock}.done-{name}"
+
+
+def take_marker(path):
+    """True once, when the shell has said the box's client ended."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def hold(name, pid, done):
+    """Until docker lists the box, its client ended (the `done` file), the run is gone or HOLD seconds have passed."""
     end = time.monotonic() + HOLD
     while time.monotonic() < end:
+        if take_marker(done):
+            return
         out = docker(pid, "ps", "-q", "--filter", f"name=^/{name}$", limit=1)
         if out and out.strip():
             return
@@ -162,7 +178,12 @@ def hold(name, pid):
 def main(argv):
     name, need, lock, pid = argv[1], int(argv[2]), argv[3], int(argv[4])
     record = argv[5] if len(argv) > 5 else ""
+    done = marker(lock, name)
     try:
+        take_marker(done)   # one left by an earlier box of this name
+        for old in glob.glob(lock + ".done-*"):   # and those whose box was listed before its client ended
+            if time.time() - os.path.getmtime(old) > 3600:
+                take_marker(old)
         fd = wait_for_room(name, need, lock, pid, record)
         if fd is None:
             return 1
@@ -173,7 +194,7 @@ def main(argv):
             os.dup2(null, std)
         os.closerange(3, fd)
         os.closerange(fd + 1, 4096)
-        hold(name, pid)
+        hold(name, pid, done)
     except Gone:
         return 1
     except OSError as e:

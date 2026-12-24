@@ -1545,6 +1545,15 @@ room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-k"
 ( TP_WAIT_RECORD="$rec"; rbox k 6g ) & pk=$!; sleep 0.8
 has "room: an attempt's wait shows in its run's status" "$(st_out)" "waiting for room in the VM: 7 of the VM's 7 GB are in use"
 : > "$rm/state/boxes"; await 5 "$pk"; rm -rf "$sh/runs/10-w"
+# A room.py killed with kill -9 cannot clear its row: the box starts, and the record says "waiting" no more.
+room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-s"; st_run 11-w T-9; rec9="$sh/runs/11-w/status.tsv"
+( TP_WAIT_RECORD="$rec9"; rbox s 6g ) & ps9=$!
+for ((i = 0; i < 100; i++)); do grep -q 'in use' "$rec9" && break; sleep 0.1; done
+has "room: a run that waits is shown" "$(st_out)" "waiting for room in the VM"
+pkill -9 -f "lib/room.py tp-s" || true; await 10 "$ps9"
+check "room: room.py killed with kill -9: the box starts" "$(cat "$rm/state/starts")" "tp-s"
+check "room: and the record says waiting no more" "$(st_out | grep -c 'waiting for room')" 0
+rm -rf "$sh/runs/11-w"
 # Where the wait itself fails, the box starts, and it says so.
 mkdir -p "$rm/py"; printf '#!/bin/sh\necho boom >&2\nexit 2\n' > "$rm/py/python3"; chmod +x "$rm/py/python3"
 room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-n"
@@ -3770,10 +3779,51 @@ mutant "the check of the remote tip" lib/publish.sh 'if [ "$tip" != "$sha"$'"'"'
 mutant "the check of the body's hash" lib/publish.sh '[ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]' 'false' normal-edited bestof-edited
 mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear' 'publish_clear' normal-spelled
 
+# bo_attempt (local/lib/bestof.sh) hands an attempt its run's record and the terminal's descriptor 7: the attempt's
+# run.sh here is a stub that prints what it got. A copy of bestof.sh with one of the three additions removed must differ.
+boa="$TMP/boa"; mkdir -p "$boa/kit"
+printf '#!/bin/sh\necho "record=$TP_WAIT_RECORD fd=$TP_TTY_FD"\necho terminal >&7\n' > "$boa/kit/run.sh"; chmod +x "$boa/kit/run.sh"
+bo_case() {  # bo_case [<bestof.sh>]: what the attempt saw, and what reached the terminal
+  local f="${1:-$ROOT/local/lib/bestof.sh}"; rm -rf "${boa:?}/run"; mkdir -p "$boa/run"
+  # shellcheck source=/dev/null
+  ( . "$f"; HERE="$boa/kit"; PLAN_APPROVE=0; BASE_GATE=x; exec 9> "$boa/run/term"; bo_attempt "$boa/run" 1 claude repo t.md )
+  echo "$(cat "$boa/run/attempt-1.log")|$(cat "$boa/run/term")|$(cat "$boa/run/attempt-1.status")"
+}
+want="record=$boa/run/status.tsv fd=7|terminal|0"
+check "bo_attempt: the run's record, descriptor 7 and the terminal reach the attempt" "$(bo_case)" "$want"
+bo_mutant() {  # bo_mutant <what> <text to remove>
+  local d="$TMP/bom-$((mut_n += 1))"; mkdir -p "$d"
+  python3 -I -c 'import sys
+s = open(sys.argv[1]).read()
+if sys.argv[3] not in s: sys.exit(1)
+open(sys.argv[2], "w").write(s.replace(sys.argv[3], "", 1))' "$ROOT/local/lib/bestof.sh" "$d/bestof.sh" "$2" || { fail "mutant: $1: the text to remove is not in bestof.sh"; return; }
+  if [ "$(bo_case "$d/bestof.sh")" != "$want" ]; then ok "without $1: the test fails"; else fail "without $1: the test still passes"; fi
+}
+mut_n=0
+bo_mutant "TP_WAIT_RECORD in bo_attempt" 'TP_WAIT_RECORD="$1/status.tsv" '
+bo_mutant "TP_TTY_FD in bo_attempt" 'TP_TTY_FD=7 '
+bo_mutant "descriptor 7 in bo_attempt" '7>&"$tty"'
+
 # The wait for room itself (local/lib/room.py), against a stub docker, with a limit on every wait.
 out="$(python3 "$ROOT/tests/room.py" 2>&1)"; st=$?
 check "room.py: tests/room.py passes" "$st" 0
 [ "$st" = 0 ] || printf '%s\n' "$out" | grep -v '^ok'
+
+# The same tests against a copy of room.py with one safeguard removed: each must fail.
+room_mutant() {  # room_mutant <what> <old text> <new text>
+  local d="$TMP/rmut-$((mut_n += 1))"; mkdir -p "$d"
+  python3 -I -c 'import sys
+s = open(sys.argv[1]).read()
+if sys.argv[3] not in s: sys.exit(1)
+open(sys.argv[2], "w").write(s.replace(sys.argv[3], sys.argv[4], 1))' "$ROOT/local/lib/room.py" "$d/room.py" "$2" "$3" || { fail "mutant: $1: the text is not in room.py"; return; }
+  if ROOM_PY="$d/room.py" python3 "$ROOT/tests/room.py" >/dev/null 2>&1; then fail "without $1: tests/room.py still passes"; else ok "without $1: tests/room.py fails"; fi
+}
+room_mutant "the handler for OSError" 'except OSError as e:' 'except KeyError as e:'
+room_mutant "the marker check in hold" 'if take_marker(done):' 'if False:'
+room_mutant "the time limit of docker in hold" 'limit=1)' 'limit=100)'
+room_mutant "the time limit's kill in docker" 'if time.monotonic() > end or not alive(pid):' 'if not alive(pid):'
+room_mutant "the three tries" 'TRIES = 3 ' 'TRIES = 1 '
+room_mutant "the removal of an old marker" '        take_marker(done)   # one left' '        pass   # one left'
 
 TP_END=1
 echo

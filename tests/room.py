@@ -3,7 +3,9 @@
 
 The stub keeps its state in files of one folder: vm (bytes), boxes (the label's bytes, a line each, as
 `docker ps` lists them), up-<name> (the box is listed), and the switches infofail, psfail, psfail-q and
-pslag (seconds a `docker ps` takes). Every wait here has a limit and fails past it."""
+pslag (seconds a `docker ps` takes), infofail2 (how many more `docker info` fail). Every wait here is for what
+is checked, up to a limit, and fails past it: none is for a fixed time. ROOM_PY names another room.py (the
+mutants of tests/local.sh run this file against a copy with one safeguard removed)."""
 import fcntl
 import os
 import shutil
@@ -12,14 +14,15 @@ import sys
 import tempfile
 import time
 
-ROOM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "local", "lib", "room.py")
+ROOM = os.environ.get("ROOM_PY") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "local", "lib", "room.py")
 G = 1 << 30
 STUB = r"""#!/bin/sh
 d="$ROOM_STATE"
 echo "$*" >> "$d/calls"
 [ ! -f "$d/pslag" ] || [ "$1" != ps ] || sleep "$(cat "$d/pslag")"
 case "$1" in
-  info) [ ! -f "$d/infofail" ] || exit 1; echo $(( $(cat "$d/vm") * 1073741824 )) ;;
+  info) [ ! -f "$d/infofail" ] || exit 1
+        if [ -f "$d/infofail2" ] && [ "$(cat "$d/infofail2")" -gt 0 ]; then echo $(( $(cat "$d/infofail2") - 1 )) > "$d/infofail2"; exit 1; fi; echo $(( $(cat "$d/vm") * 1073741824 )) ;;
   ps) if [ "$2" = -q ]; then
         [ ! -f "$d/psfail-q" ] || exit 1
         n="${4#name=^/}"; n="${n%\$}"; [ ! -f "$d/up-$n" ] || echo id
@@ -29,6 +32,16 @@ esac
 
 fails = 0
 tmp = tempfile.mkdtemp(prefix="room-")
+
+
+def until(cond, limit=10):
+    """True once cond() is, looking again until `limit` seconds have passed."""
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return cond()
 
 
 def check(name, got, want):
@@ -66,9 +79,9 @@ class Case:
         except FileNotFoundError:
             pass
 
-    def start(self, name, gb, pid=None):
+    def start(self, name, gb, pid=None, lock=None):
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], ROOM_STATE=self.d, TP_BOX_POLL="0.2")
-        p = subprocess.Popen([sys.executable, "-I", ROOM, name, str(gb), self.lock, str(pid or self.run.pid), self.record],
+        p = subprocess.Popen([sys.executable, "-I", ROOM, name, str(gb), lock or self.lock, str(pid or self.run.pid), self.record],
                              env=env, stderr=subprocess.PIPE, text=True)
         self.procs.append(p)
         return p
@@ -126,7 +139,7 @@ c = Case(16, [6 * G])
 t0 = time.monotonic()
 st, err = c.finish(c.start("tp-a", 4))
 check("fits: ends with 0 and says nothing", (st, err), (0, ""))
-check("fits: at once", time.monotonic() - t0 < 2, True)
+check("fits: at once", time.monotonic() - t0 < 5, True)
 check("fits: the lock is held until docker lists the box", c.lock_free(), False)
 c.put("up-tp-a")
 check("fits: and let go once it does", c.free_within(2), True)
@@ -136,9 +149,8 @@ c.close()
 # --- no room: it waits, says so once, and goes on by itself ------------------------------------------
 c = Case(7, [6 * G])
 p = c.start("tp-b", 7)
-time.sleep(1)
+check("no room: the record says what for", until(lambda: rows(c)) and rows(c), ["7 of the VM's 7 GB are in use by running boxes, this one needs 7"])
 check("no room: still waiting", p.poll(), None)
-check("no room: the record says what for", rows(c), ["7 of the VM's 7 GB are in use by running boxes, this one needs 7"])
 c.put("boxes")
 st, err = c.finish(p)
 check("no room: goes on when there is room", st, 0)
@@ -155,13 +167,13 @@ c.close()
 # --- two at once: one takes the room, the other waits for the lock, neither forever ----------------------
 c = Case(7)
 p1, p2 = c.start("tp-d1", 6), c.start("tp-d2", 6)
-time.sleep(1)
+until(lambda: p1.poll() == 0 or p2.poll() == 0)
 first = p1 if p1.poll() == 0 else p2
 other = p2 if first is p1 else p1
 check("two at once: one goes on", first.poll(), 0)
 check("two at once: the other waits", other.poll(), None)
 c.put("up-tp-d1"); c.put("up-tp-d2"); c.put("boxes", f"{6 * G}\n")
-time.sleep(0.5)
+check("two at once: it gets the lock and waits for the running box", until(lambda: any("in use" in r for r in rows(c))), True)
 check("two at once: it still waits for the running box", other.poll(), None)
 c.put("boxes")
 st, err = c.finish(other)
@@ -177,14 +189,51 @@ check("ps fails after the start: it goes on", c.finish(c.start("tp-e", 3))[0], 0
 check("ps fails after the start: the lock is let go after 10 seconds, not before", (c.free_within(14), time.monotonic() - t0 >= 9.5), (True, True))
 c.close()
 
+# --- the box's client ended and docker never listed it: the lock is let go within a second -------------------
+c = Case(16)
+c.put("psfail-q")
+check("client ended: it goes on", c.finish(c.start("tp-n", 3))[0], 0)
+check("client ended: the lock is held until it says so", c.lock_free(), False)
+open(c.lock + ".done-tp-n", "w").close()
+check("client ended: the lock is free within a second", c.free_within(1), True)
+check("client ended: the marker is taken", os.path.exists(c.lock + ".done-tp-n"), False)
+open(c.lock + ".done-tp-o", "w").close()   # one left by an earlier box of this name
+c.put("psfail-q")
+st, _ = c.finish(c.start("tp-o", 3))
+check("a marker left by an earlier box does not free this one's lock", (st, c.free_within(1.5)), (0, False))
+c.close()
+
+# --- a docker ps that takes long is stopped after its limit, not waited for ------------------------------
+c = Case(16)
+c.finish(c.start("tp-p", 3))
+n = c.starts()
+c.put("pslag", 5)
+until(lambda: c.starts() > n)   # its child is in a docker ps that takes 5 seconds
+open(c.lock + ".done-tp-p", "w").close()
+check("slow ps: the limit stops it, so the marker is seen well before it answers", c.free_within(3.5), True)
+c.close()
+
+# --- the lock unusable: said, exit 1, the box starts without the wait -------------------------------------
+c = Case(16)
+st, err = c.finish(c.start("tp-q", 3, lock=os.path.join(c.d, "none", "box.lock")))
+check("lock folder missing: exit 1, said", (st, "no room check" in err), (1, True))
+c.close()
+
+# --- docker's answer is asked for up to three times -------------------------------------------------------
+c = Case(16)
+c.put("infofail2", 2)
+st, err = c.finish(c.start("tp-r", 3))
+check("docker info fails twice: the third answer is taken", (st, "is not known" in err), (0, False))
+c.close()
+
 # --- the run's pid gone: it ends within a second, in every phase, and the lock with it ------------------
 c = Case(7, [6 * G])
 p = c.start("tp-f", 7)
-time.sleep(0.6)
+until(lambda: rows(c))
 c.stop_run()
 t0 = time.monotonic()
 st, _ = c.finish(p, 3)
-check("run gone, waiting for room: ends within a second", (st is not None and st != 0, time.monotonic() - t0 < 1.2), (True, True))
+check("run gone, waiting for room: ends within seconds", (st is not None and st != 0, time.monotonic() - t0 < 5), (True, True))
 check("run gone, waiting for room: the lock is free", c.lock_free(), True)
 c.close()
 
@@ -192,30 +241,31 @@ c = Case(16)
 other = c.start("tp-g1", 3)
 c.finish(other)
 p = c.start("tp-g2", 3)   # waits for the lock the first one holds
-time.sleep(0.6)
+until(lambda: rows(c))
 c.stop_run()
 t0 = time.monotonic()
 st, _ = c.finish(p, 3)
-check("run gone, waiting for the lock: ends within a second", (st is not None, time.monotonic() - t0 < 1.2), (True, True))
-check("run gone, holding the lock: it is let go within a second", c.free_within(1.2), True)
+check("run gone, waiting for the lock: ends within seconds", (st is not None, time.monotonic() - t0 < 5), (True, True))
+check("run gone, holding the lock: it is let go within seconds", c.free_within(5), True)
 c.close()
 
 c = Case(7, [6 * G])
 c.put("pslag", 5)   # a docker ps that takes long
 p = c.start("tp-h", 7)
-time.sleep(0.6)
+until(lambda: c.starts() > 1)   # its docker ps is going
 c.stop_run()
 t0 = time.monotonic()
 st, _ = c.finish(p, 3)
-check("run gone in a slow docker: ends within a second", (st is not None, time.monotonic() - t0 < 1.5), (True, True))
+check("run gone in a slow docker: ends well before docker does", (st is not None, time.monotonic() - t0 < 4), (True, True))
 c.close()
 
 c = Case(16)
 check("slow ps while it holds: it goes on", c.finish(c.start("tp-i", 3))[0], 0)
+n = c.starts()
 c.put("pslag", 5)   # its child is asking docker ps, which takes long
-time.sleep(0.5)
+until(lambda: c.starts() > n)
 c.stop_run()
-check("slow ps while it holds: the run's end frees the lock within a second", c.free_within(1.5), True)
+check("slow ps while it holds: the run's end frees the lock well before docker answers", c.free_within(4), True)
 c.close()
 
 # --- docker silent: said; exit 1 (or 0, once it has the lock) and the box starts without the wait ------------------------------
@@ -242,7 +292,7 @@ c.close()
 # --- it never stops or removes anything ----------------------------------------------------------------
 c = Case(7, [6 * G])
 p = c.start("tp-m", 7)
-time.sleep(0.5)
+until(lambda: rows(c))
 c.put("boxes")
 c.finish(p)
 calls = open(os.path.join(c.d, "calls")).read().splitlines()

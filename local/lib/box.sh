@@ -119,7 +119,7 @@ vm_gb() {
 # What runs is read from Docker alone: each box of the runner carries its memory (bytes) in the label
 # ticket-to-pr.box. local/lib/room.py holds the lock $TP_HOME/box.lock for the box that is next, waits
 # until its memory, 1 GB for the services and every running box's fit in the VM, and lets go once Docker
-# lists the container. It ends by itself when this run's pid is gone, so no signal needs to stop it.
+# lists the container or its client ends (room_release). It ends by itself when this run's pid is gone, so no signal needs to stop it.
 # The wait is before the box's own time limit starts. Containers without the label are not counted.
 ROOM_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/room.py"
 
@@ -138,16 +138,40 @@ room_tty() {
 # (no python3, docker silent) it says so and returns: the box starts without the wait. Started in the
 # background and waited for, so that a signal acts at once.
 room_wait() {
+  ROOM_HELD=0
   room_setting
   [ "$ROOM_WAIT" = on ] && [ "${2:-0}" -gt 0 ] || return 0
-  local tty pid rc=0; tty="$(room_tty)"
+  local tty pid="" rc=0 rec="${TP_WAIT_RECORD:-${RUN_RECORD:-}}" stopped=0; tty="$(room_tty)"
   command -v python3 >/dev/null 2>&1 || { say "python3 is missing: starting the box without waiting for room in the VM" 2>&"$tty"; return 0; }
   mkdir -p "$TP_HOME"
-  python3 "$ROOM_PY" "$1" "$(( $(gb_up "$2") + 1 ))" "$TP_HOME/box.lock" "$$" "${TP_WAIT_RECORD:-${RUN_RECORD:-}}" 2>&"$tty" & pid=$!
-  wait "$pid" || rc=$?
-  [ "$rc" = 0 ] || say "no wait for room in the VM (room.py ended with $rc): starting the box" 2>&"$tty"
+  # Where run.sh's trap (BOX_WAIT=1) is not set (live.sh), a signal ends the wait: 130, no box.
+  if [ "${BOX_WAIT:-0}" != 1 ]; then trap 'stopped=1; [ -z "$pid" ] || kill "$pid" 2>/dev/null' INT TERM HUP; fi
+  if [ "$stopped" = 0 ]; then
+    python3 "$ROOM_PY" "$1" "$(( $(gb_up "$2") + 1 ))" "$TP_HOME/box.lock" "$$" "$rec" 2>&"$tty" & pid=$!
+    wait "$pid" || rc=$?
+  fi
+  if [ "${BOX_WAIT:-0}" != 1 ]; then
+    [ -z "$pid" ] || wait "$pid" 2>/dev/null || true
+    trap - INT TERM HUP
+    [ "$stopped" = 0 ] || { room_clear "$rec"; return 130; }
+  fi
+  if [ "$rc" != 0 ]; then
+    say "no wait for room in the VM (room.py ended with $rc): starting the box" 2>&"$tty"
+    room_clear "$rec"
+  else ROOM_HELD=1; fi
   return 0
 }
+
+# room_clear <record>: the record says "waiting" only while something waits: room.py, which writes the
+# empty row when its wait is over, ended some other way (kill -9, an error).
+room_clear() {
+  [ -f "${1:-}" ] || return 0
+  [ -z "$(awk -F'\t' '$1 == "waiting" { v = $2 } END { print v }' "$1")" ] || printf 'waiting\t\n' >> "$1"
+}
+
+# room_release <name>: the box's client ended: room.py may let go of the lock (it would else wait for
+# docker to list a box that never started). The marker is a file next to the lock; room.py removes it.
+room_release() { : > "$TP_HOME/box.lock.done-$1"; }
 
 # mem_bytes <size>: a memory size as docker takes it (plain bytes, or a whole number with k, m or g,
 # any case, an optional b after) in bytes; fails on anything else.
@@ -308,9 +332,10 @@ repo_cpus() {
 # signal acts at once.
 box_run() {
   local name="$1" bytes="$2" pid st=0; shift 2
-  room_wait "$name" "$bytes"
+  room_wait "$name" "$bytes" || return $?
   if [ "${BOX_WAIT:-0}" = 1 ]; then "$@" & pid=$!; wait "$pid" || st=$?
   else "$@" || st=$?; fi
+  [ "$ROOM_HELD" != 1 ] || room_release "$name"
   return "$st"
 }
 
