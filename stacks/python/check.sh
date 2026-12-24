@@ -10,8 +10,9 @@ set -euo pipefail
 # another git folder than the one this file sits in (a person's own GIT_DIR and work tree), the gate refuses. Not GIT_CONFIG_*.
 tp_a=; [ -z "${GIT_DIR:-}" ] || tp_a="$(git rev-parse --absolute-git-dir)" || exit 1
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
-tp_b=; [ -z "$tp_a" ] || tp_b="$(cd "$(dirname "$0")/.." && git rev-parse --absolute-git-dir)" || tp_b=
-if [ -n "$tp_a" ] && { [ -z "$tp_b" ] || ! [ "$tp_a" -ef "$tp_b" ]; }; then
+unset CDPATH   # set, a cd here can go to another folder, and prints the one it went to
+tp_b=; [ -z "$tp_a" ] || tp_b="$(git -C "$(dirname "$0")/.." rev-parse --absolute-git-dir)" || tp_b=
+if [ -n "$tp_a" ] && ! [ "$tp_a" -ef "$tp_b" ]; then
   echo "REFUSED: GIT_DIR names $tp_a, which is not the repository of the folder judged (${tp_b:-git found none there, see its message above}). Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
 fi
 # TP_CHECK_QUIET=1: the local runner sets it for the agent's session, never for the gate that judges

@@ -638,7 +638,7 @@ tp_t="$(git rev-parse --show-toplevel)" || exit 1
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
 cd "$tp_t" || exit 1
 tp_b="$(git rev-parse --absolute-git-dir)" || tp_b=
-if [ -z "$tp_b" ] || ! [ "$tp_a" -ef "$tp_b" ]; then
+if ! [ "$tp_a" -ef "$tp_b" ]; then
   echo "REFUSED: GIT_DIR names $tp_a, which is not the repository of the folder judged (${tp_b:-git found none there, see its message above}). Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
 fi
 # The gate judges the commit checked out. A push of another branch is not judged: say which, do not refuse.
