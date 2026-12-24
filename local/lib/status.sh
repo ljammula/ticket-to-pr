@@ -39,7 +39,7 @@ ticket_end() {
 # record_pr <url>: the PR a run made or works on; its record keeps it however the run ends.
 record_pr() { [ ! -f "$RUN_RECORD" ] || record_row url "$1" >> "$RUN_RECORD"; }
 
-process_start() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null || true; }   # process_start <pid>: nothing when there is none
+process_start() { TZ=UTC0 LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null || true; }   # process_start <pid>, in UTC whatever the caller's zone: nothing when there is none
 
 # status_alive <record>: the process that started the run is still there.
 status_alive() {

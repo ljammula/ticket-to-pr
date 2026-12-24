@@ -1527,8 +1527,9 @@ base_gate() {
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
   mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$fp" | tr -c 'A-Za-z0-9._-' '_')"
   if [ -f "$mark" ]; then say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
-  # From cron, a red base is judged once: again when it, or what its gate hangs on, changes.
-  if [ "$REVISE_ALL" = 1 ] && [ -f "$mark.failed" ]; then say "BASE GATE FAILED on ${sha:0:9} before, not run again: $(cat "$mark.failed")"; rm_tree "$run"; CUR_STAMP=""; return 1; fi
+  # From cron, a red base is judged again when it, or what its gate hangs on, changes, or after 6 hours (a flaky one).
+  if [ "$REVISE_ALL" = 1 ] && [ -n "$(find "$mark.failed" -mmin -360 2>/dev/null)" ]; then
+    say "BASE GATE FAILED on ${sha:0:9} in the last 6 hours, not run again yet (a run by hand does): $(cat "$mark.failed")"; rm_tree "$run"; CUR_STAMP=""; return 1; fi
   say "base gate: running the gate on ${sha:0:9} ($default) before any ticket"
   gate_run "$run" "$stamp" "$repo" "$sha" "$ref" || status=$?
   CUR_STAMP=""

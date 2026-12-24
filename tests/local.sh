@@ -2899,7 +2899,9 @@ rv_gh() {  # gh as the runner calls it
     "pr edit") echo "$*" > "$TMP/revise-edit" ;;
     "pr comment") cp "$5" "$TMP/revise-reply" ;;
     "repo view") echo o/r ;;
-    *) case "$p" in */actions/jobs/*/logs) p="${p%/logs}"; cat "$TMP/rv-log-${p##*/}" 2>/dev/null ;; */dev/permission) echo write ;; */permission) echo read ;; */"${RV_FAILS:-none}") return 1 ;;
+    "api --help") echo '      --allow-escape-sequences' ;;
+    *) case "$p" in */actions/jobs/*/logs) p="${p%/logs}"   # as gh 2.97 and later: colours only when asked for
+           case " $* " in *' --allow-escape-sequences '*) ;; *) return 1 ;; esac; cat "$TMP/rv-log-${p##*/}" 2>/dev/null ;; */dev/permission) echo write ;; */permission) echo read ;; */"${RV_FAILS:-none}") return 1 ;;
          */issues/7/comments) jq -cr "$q" <<< "$RV_COMMENTS" ;; */pulls/7/comments) jq -cr "$q" <<< "${RV_INLINE:-[]}" ;;
          */pulls/7/reviews) jq -cr "$q" <<< "${RV_REVIEWS:-[]}" ;; esac ;;
   esac
@@ -3251,13 +3253,18 @@ check "  the commit says so" "$(git -C "$vo" log -1 --format=%s "$(vhead)")" "T-
 has   "  and the reply" "$(cat "$TMP/revise-reply")" "Revised from the failed checks since the last version"
 hasnt "revise, comments only: the prompt says nothing of checks" "$(RV_CHECKS='[]' RV_COMMENTS="$RV_FIRST" revise_run; cat "$TMP/revise-prompt")" "failed checks"
 none="has no new comment"
-has   "a job still running: its PR's failures wait" "$(RV_CHECKS="[$(rv_check 11 FAILURE),$(rv_check 12 '' QUEUED other)]" revise_run)" "$none"
+out="$(RV_CHECKS="[$(rv_check 11 FAILURE),$(rv_check 12 '' QUEUED other)]" revise_run)"
+has   "a job still running: its PR's failures wait" "$out" "$none"
+has   "  and it says so" "$out" "PR #7: a check failed; it waits until every job has ended"
 has   "a failure a later run of the job passed: nothing" "$(RV_CHECKS="[$(rv_check 12 SUCCESS),$(rv_check 11 FAILURE)]" revise_run)" "$none"
 fc() { ( gh() { rv_gh "$@"; }; RV_CHECKS="$1"; pr_failed_checks "$vr" 7 ) | grep '^### ' | paste -sd, -; }   # fc <jobs>: the headings of what the agent gets
 check "  one that was skipped or cancelled later still counts" "$(fc "[$(rv_check 11 FAILURE),$(rv_check 12 SKIPPED),$(rv_check 13 CANCELLED)]")" "### Failed check: test"
 check "  a job of the same name in another workflow is another job" "$(fc "[$(rv_check 11 TIMED_OUT),$(rv_check 12 SUCCESS | sed 's/"CI"/"Lint"/')]")" "### Failed check: test"
-check "  5 jobs at most" "$(fc "$(for i in 1 2 3 4 5 6 7; do rv_check 11 FAILURE COMPLETED "j$i"; done | jq -cs .)" | tr , '\n' | wc -l | tr -d ' ')" 5
-has   "a job with no log (billing): nothing" "$(RV_CHECKS="[$(rv_check 99 FAILURE)]" revise_run)" "$none"
+check "  5 jobs with their logs, the rest by name" "$(fc "$(for i in 1 2 3 4 5 6 7; do rv_check 11 FAILURE COMPLETED "j$i"; done | jq -cs .)" | cut -d, -f5-)" "### Failed check: j5,### Failed too, with no log here: j6, j7"
+has   "a job with no log (billing): nothing, and it says so" "$(RV_CHECKS="[$(rv_check 99 FAILURE)]" revise_run)" "failed check test has no log gh can read"
+# Two steps fail, the second with if: always() and a long log: both are given.
+{ printf '##[group]Run setup\nERROR: a step that passed\n##[group]Run make test\nTestA broke\n##[error]Process completed with exit code 2.\n##[group]Run always\n--- FAIL: TestB\n'; seq 150; echo '##[error]Process completed with exit code 1.'; } > "$TMP/rv-log-19"
+check "a second failing step does not hide the first" "$(log_failures < "$TMP/rv-log-19" | sed -n '1,7p' | sed 's/^    //' | paste -sd, -)" "##[group]Run make test,TestA broke,##[error]Process completed with exit code 2.,[...],--- FAIL: TestB,1,2"
 has   "another app's check: nothing" "$(RV_CHECKS='[{"context":"ci/x","state":"FAILURE","targetUrl":"https://x.example"}]' revise_run)" "$none"
 
 check "--revise by hand counts no round" "$(rounds)" 0
@@ -3283,6 +3290,11 @@ rv_keys() { for i in "$@"; do ( gh() { rv_gh "$@"; }; RV_CHECKS="[$(rv_check "$i
 for i in 17:f1812e76-3d0c-4f2b-9c1a-0a1b2c3d4e5f:0.41s 18:0b9e4c11-77aa-4e0f-8d2b-ffeeddccbbaa:'(cached)'; do
   printf 'git-credentials-%s.config\nok pkg %s\nlint: bad\n##[error]Process completed with exit code 1.\n' "$(echo "$i" | cut -d: -f2)" "${i##*:}" > "$TMP/rv-log-${i%%:*}"
 done
+printf '##[group]Run t\n%s\n##[error]x\n' 'FAIL a (58s)' 'FAIL b in /tmp/tmp.aB3x/y.go' 'got ABCDEF012345' > "$TMP/rv-log-20"
+printf '##[group]Run t\n%s\n##[error]x\n' 'ok Tue, c' 'FAIL b in /tmp/tmp.Zz9q/y.go' 'got 98765432FFFF' 'FAIL a (1m2s)' > "$TMP/rv-log-21"
+check "revise_keys: the same tests fail, in another order, times and temp names: one key" "$(rv_keys 20 21)" 1
+printf '##[group]Run t\nbad x 850ms abcdef1\nbad y Tue, 3\n##[error]x\n' > "$TMP/rv-log-22"; printf '##[group]Run t\nbad y Wed, 4\nbad x 1.1s 0123ABCDEF\n##[error]x\n' > "$TMP/rv-log-23"
+check "  no line names a failure: all of them count, the same way" "$(rv_keys 22 23)" 1
 check "revise_keys: the same failure, other ids and times: one key" "$(rv_keys 17 18)" 1
 check "  another failure: another key" "$(rv_keys 15 16)" 2
 RV_COMMENTS='[]'; A="$(rv_check 15 FAILURE COMPLETED a)"; B="$(rv_check 16 FAILURE COMPLETED b)"
@@ -3304,8 +3316,11 @@ has   "main --revise-all, nothing waits: says so, status 0" "$out" "check to wor
 check "  and starts nothing" "$(cat "$bg/log")" ""
 rm -rf "$TP_HOME/base-gate"; out="$(RV_CHECKS="[$A]" rv_main_all)"
 has   "main --revise-all, a red default branch: said" "$out" "BASE GATE FAILED"
-has   "  the next call does not run its gate again" "$(RV_CHECKS="[$A]" rv_main_all),$(bg_gates),$(rounds)" "before, not run again: log "
+has   "  the next call does not run its gate again" "$(RV_CHECKS="[$A]" rv_main_all),$(bg_gates),$(rounds)" "not run again yet (a run by hand does): log "
 check "  one gate, no round" "$(bg_gates),$(rounds)" "1,0"
+find "$TP_HOME/base-gate" -name '*.failed' -exec touch -t 202601010000 {} +
+has   "  after a while it does (a flaky one)" "$(RV_CHECKS="[$A]" rv_main_all),$(bg_gates)" "without any ticket"
+check "  two gates" "$(bg_gates)" 2
 rm -rf "$TP_HOME/base-gate" "$TP_HOME/revise"
 RV_COMMENTS='[{"user":{"login":"dev"},"created_at":"2026-01-04T00:00:00Z","body":"again"}]'
 check "a comment of someone who may not write starts nothing" "$(RV_CHECKS='[]' RV_COMMENTS='[{"user":{"login":"drive-by"},"created_at":"2026-01-05T00:00:00Z","body":"x"}]' revise_run --all | grep -c round)" 0
@@ -3320,8 +3335,13 @@ has   "--revise-all while a ticket of the repo runs: waits" "$(revise_run --all)
 check "  another repo's does not count" "$( (revise_busy "$TMP/other") && echo busy)" ""
 rm -rf "$TP_HOME/runs/99990101-000000-live"
 ( me="$(revise_dir "$vr").running"; mkdir -p "$TP_HOME/revise"; sleep 60 & { record_row pid "$!"; record_row process "$(process_start "$!")"; } > "$me"
-  revise_run --all > "$TMP/rv-running"; kill "$!" )
+  revise_run --all > "$TMP/rv-running"; kill "$!"; rm -f "$me" )
 has   "  while another call is at its base gate too" "$(cat "$TMP/rv-running"),$(rounds)" "is being worked on: --revise-all looks again on its next run,0"
+# A PR another process revises (from another checkout, or by hand) is left alone by both, whatever its time zone.
+( sleep 60 & lk="$(revise_dir https://github.com/o/r/pull/7).running"; { record_row pid "$!"; record_row process "$(TZ=Asia/Kolkata process_start "$!")"; } > "$lk"
+  { TZ=America/New_York revise_run; TZ=America/New_York revise_run --all; } > "$TMP/rv-running" 2>&1; kill "$!"; rm -f "$lk" )
+has   "--revise, another process on the PR: not done" "$(cat "$TMP/rv-running")" "NOT DONE T-5: another run is revising https://github.com/o/r/pull/7"
+check "  --revise-all: no round, no agent" "$(grep -c 'another run has it' "$TMP/rv-running"),$(rounds),$([ -e "$TMP/revise-prompt" ] && echo ran)" "1,0,"
 claim() { ( gh() { rv_gh "$@"; }; repo="$vr" REVISE_WAITING="$vr/backlog/T-5.md"$'\t7\t'"https://github.com/o/r/pull/7"; revise_claim "$vr/backlog/T-5.md" 2>&1 ); }
 check "revise_claim: a PR merged since the scan takes no round" "$(RV_PRS='[]' claim | grep -c 'nothing to do any more'),$(rounds)" "1,0"
 ( for i in 1 2 3 4 5; do claim > "$TMP/claim-$i" & done; wait )

@@ -24,6 +24,8 @@ REVISE=0          # 1: --revise, and --revise-all
 REVISE_ALL=0      # 1: --revise-all
 REVISE_MAX=3      # --revise-all's rounds per PR; --revise by hand is not counted
 REVISE_WAITING="" # revise_scan's: ticket file, PR number, PR url, one PR a line
+# A line of a CI log that names a failure.
+REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror: '
 REVISE_WHY="" REVISE_TRIES="" REVISE_CHECKS=""   # revise_new's, of the PR it read last
 
 # code_prs <work> <slug> [<gh pr list option>...]: the ticket's open PRs that carry code, one a line: number, url, branch. By the
@@ -210,6 +212,7 @@ ticket_revise() {
   fi
   IFS=$'\t' read -r ppr purl pbranch <<< "$prs"
   record_pr "$purl"
+  revise_lock "$(revise_dir "$purl").running" || { end_run; ticket_end not-done "$tid: another run is revising $purl"; return 1; }
   REPRO_ON=off   # its tests are written before a first build
   { git -C "$work" fetch -q origin "+refs/heads/$pbranch:refs/tp/pr" &&
     base="$(git -C "$work" merge-base refs/tp/pr "origin/$default")"; } \
@@ -311,42 +314,64 @@ revise_reply() {
     || say "TP-NOTE: could not reply on $purl; the next --revise will read the same comments again"
 }
 
-# pr_failed_checks <work> <pr>: the failed GitHub Actions jobs of the PR's head as markdown for the agent (5 at most),
-# each with its failing step's log: 100 lines up to the last error, after the failures named further up (60 lines).
-# Nothing while a job still runs: a push starts them all again.
-# A job with no log (GitHub billing kept it from starting) and another app's check are left out: nothing to read.
+# job_log <repo> <job id>: a job's log, plain. gh 2.97 and later refuse one with colours unless told not to.
+job_log() {
+  local esc=()
+  ! gh api --help 2>/dev/null | grep -e --allow-escape-sequences >/dev/null || esc=(--allow-escape-sequences)
+  gh api ${esc[@]+"${esc[@]}"} "repos/$1/actions/jobs/$2/logs" 2>/dev/null | LC_ALL=C sed -E 's/^[0-9-]+T[0-9:.]+Z //' | term_text
+}
+
+# log_failures: of a job's log on stdin, each failing step's part (one with an error): the 100 lines up to each error
+# and the failures named further up (60 lines in all), 300 lines at most; the last 100 lines when no step says error.
+log_failures() {
+  LC_ALL=C awk -v fail="$REVISE_FAIL" '
+    /^##\[group\]Run / { g = NR }
+    { l[NR] = substr($0, 1, 400); step[NR] = g }
+    /^##\[error\]/ { bad[g] = 1; e = NR; for (i = NR; i > NR - 100 && i >= g && i > 0; i--) m[i] = 1 }
+    END { if (!e) for (i = NR; i > NR - 100 && i > 0; i--) m[i] = 1
+      for (i = 1; i <= e; i++) if (!(i in m) && (step[i] in bad)) {
+        if (l[i] ~ fail) k = 3
+        if (k-- > 0 && n++ < 60) m[i] = 1 }
+      for (i = 1; i <= NR && c < 300; i++) if (i in m) { if (p && p < i - 1) print "    [...]"; print "    " l[i]; p = i; c++ } }'
+}
+
+# pr_failed_checks <work> <pr>: the failed GitHub Actions jobs of the PR's head as markdown for the agent, with their
+# logs (log_failures), 5 at most and the rest by name. Nothing while a job still runs: a push starts them all again.
+# A job with no log (GitHub billing kept it from starting) is said and left out; another app's check is left out.
 pr_failed_checks() {
-  local repo jobs id name log n=0
+  local repo jobs id name log n=0 more=""
   repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)" || return 1
+  # shellcheck disable=SC2016  # $wait is jq's
   jobs="$(cd "$1" && gh pr view "$2" --json statusCheckRollup --jq '[.statusCheckRollup[]?
     | select(.detailsUrl // "" | test("/actions/runs/[0-9]+/job/[0-9]+"))
     | select(.conclusion // "" | IN("SKIPPED", "CANCELLED") | not)]
-    | group_by([.workflowName, .name]) | map(max_by(.startedAt))
-    | if any(.status | IN("QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED")) then empty else .[] end
-    | select(.conclusion | IN("FAILURE", "TIMED_OUT")) | [(.detailsUrl | capture("/job/(?<id>[0-9]+)").id), .name] | @tsv' 2>/dev/null)" || return 1
+    | group_by([.workflowName, .name]) | map(max_by(.startedAt)) | any(.status | IN("QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED")) as $wait
+    | map(select(.conclusion | IN("FAILURE", "TIMED_OUT"))) | if $wait then .[:1][] | ["wait", ""]
+      else .[] | [(.detailsUrl | capture("/job/(?<id>[0-9]+)").id), .name] end | @tsv' 2>/dev/null)" || return 1
   while IFS=$'\t' read -r id name; do
-    [ -n "$id" ] && [ "$n" -lt 5 ] || continue
-    log="$(gh api "repos/$repo/actions/jobs/$id/logs" 2>/dev/null | LC_ALL=C sed -E 's/^[0-9-]+T[0-9:.]+Z //' | term_text | LC_ALL=C awk '
-      { l[NR] = substr($0, 1, 400) } /^##\[group\]Run / { g = NR } /^##\[error\]/ { e = NR; b = g }
-      END { if (!e) { e = NR; b = g }; if (!b) b = 1; s = (e - b > 99 ? e - 99 : b)
-        for (i = b; i < s && n < 60; i++) {
-          if (l[i] ~ /(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror: /) k = 3
-          if (k-- > 0) { print "    " l[i]; n++ } }
-        if (n) print "    [...]"
-        for (i = s; i <= e; i++) print "    " l[i] }')" || continue
-    [ -n "$log" ] || continue
-    n=$((n + 1)); printf '### Failed check: %s\n\n%s\n\n' "$(printf '%s' "$name" | term_text)" "$log"
+    [ -n "$id" ] || continue
+    if [ "$id" = wait ]; then say "PR #$2: a check failed; it waits until every job has ended"; return 0; fi
+    name="$(printf '%s' "$name" | term_text)"
+    if [ "$n" = 5 ]; then more="$more${more:+, }$name"; continue; fi
+    log="$(job_log "$repo" "$id" | log_failures)" || log=""
+    [ -n "$log" ] || { say "PR #$2: failed check $name has no log gh can read (a job GitHub did not start has none): left out"; continue; }
+    n=$((n + 1)); printf '### Failed check: %s\n\n%s\n\n' "$name" "$log"
   done <<< "$jobs"
+  [ -z "$more" ] || printf '### Failed too, with no log here: %s\n\n' "$more"
 }
 
 # revise_keys <text>: pr_failed_checks' text as "checks <key>" lines, one a job. The key is the same for the same
-# failure in another run: line order, numbers (times, line numbers) and ids do not count.
+# failure in another run: the lines that name a failure, or all when none does, in any order; numbers, times, ids and
+# temp names do not count.
 revise_keys() {
-  local i=1 n   # no seq: a Mac's counts down from 1 to 0
+  local i=1 n t f   # no seq: a Mac's counts down from 1 to 0
   n="$(printf '%s\n' "$1" | grep -c '^### Failed check: ')" || n=0
   while [ "$i" -le "$n" ]; do
-    printf 'checks '; printf '%s\n' "$1" | awk -v i="$i" '/^### Failed check: / { n++ } n == i' \
-      | LC_ALL=C sed -E 's/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/N/g; s/[0-9a-f]{7,}/N/g; s/[0-9]+/N/g; s/\(cached\)/N.Ns/g; s/ \(N(:N)+\)//g' \
+    t="$(printf '%s\n' "$1" | awk -v i="$i" '/^### / { n++ } n == i')"
+    f="$(printf '%s\n' "$t" | tail -n +2 | LC_ALL=C grep -E "$REVISE_FAIL")" || f="$t"
+    printf 'checks '; printf '%s\n%s\n' "$(printf '%s\n' "$t" | head -1)" "$f" | LC_ALL=C sed -E 's/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/N/g
+        s/[0-9A-Fa-f]{7,}/N/g; s/[0-9]+/N/g; s#(/tmp/|/T/|tmp\.)[A-Za-z0-9._-]+#TMP#g; s/\(cached\)/T/g; s/ \(N(:N)+\)//g; s/(N(\.N)?(ms|s|m|h))+/T/g
+        s/(Mon|Tue|Wed|Thu|Fri|Sat|Sun),? /D /g' \
       | LC_ALL=C sort -u | shasum -a 256 | cut -c1-16
     i=$((i + 1))
   done
@@ -360,7 +385,9 @@ revise_dir() { printf '%s/revise/%s' "$TP_HOME" "$(printf '%s' "${1#https://}" |
 # comments could not be read.
 revise_new() {
   local since new l
-  REVISE_WHY="" REVISE_TRIES=""
+  # A line of a CI log that names a failure.
+REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror: '
+REVISE_WHY="" REVISE_TRIES=""
   since="$(plan_seen "$1" "$2")" && new="$(pr_comments_since "$1" "$2" "$since")" || return 1
   REVISE_CHECKS="$(pr_failed_checks "$1" "$2")" || REVISE_CHECKS=""
   REVISE_TRIES="$([ -z "$new" ] || printf 'comments %s\n' "$(printf '%s\n' "$new" | jq -rs 'map(.at) | max')"; revise_keys "$REVISE_CHECKS")"
@@ -368,6 +395,18 @@ revise_new() {
     if [ -z "$l" ] || grep -qsxF -- "$l" "$3"/*; then continue; fi
     case "$l" in comments*) REVISE_WHY="new comments" ;; *) REVISE_WHY="${REVISE_WHY:+new comments and }failed checks"; break ;; esac
   done <<< "$REVISE_TRIES"
+}
+
+# revise_lock <file>: this process has <file> (a repo's scan or a PR), for as long as it lives; fails while another has it.
+revise_lock() {
+  local new; mkdir -p "$(dirname "$1")"; new="$(mktemp "$1.XXXXXX")" || return 1
+  { record_row pid "$$"; record_row process "$(process_start "$$")"; } > "$new"
+  # An ended process's is moved away, then looked at again: another call may have just taken it.
+  if [ -f "$1" ] && { [ "$(record_get "$1" pid)" = "$$" ] || ! status_alive "$1"; } && mv "$1" "$new.old" 2>/dev/null; then
+    [ "$(record_get "$new.old" pid)" = "$$" ] || ! status_alive "$new.old" || ln "$new.old" "$1" 2>/dev/null || true
+  fi
+  # ln makes the whole file or fails: of two calls at the same moment, one has it.
+  if ln "$new" "$1" 2>/dev/null; then rm -f "$new" "$new.old"; else rm -f "$new" "$new.old"; return 1; fi
 }
 
 # revise_busy <repo>: a ticket of that repo is being worked on this machine.
@@ -391,11 +430,9 @@ revise_ticket() {
 # revise_scan <repo>: your open ticket PRs with a comment or a failure no round has tried yet, into REVISE_WAITING.
 # Reads GitHub only: no box, no agent. A PR past its rounds, or with no ticket here, is said and left.
 revise_scan() {
-  local prs slugs n url head slug t d me
-  me="$(revise_dir "$1").running"
-  if revise_busy "$1" || { [ -f "$me" ] && [ "$(record_get "$me" pid)" != "$$" ] && status_alive "$me"; }; then
+  local prs slugs n url head slug t d
+  if revise_busy "$1" || ! revise_lock "$(revise_dir "$1").running"; then
     say "a ticket of this repo is being worked on: --revise-all looks again on its next run"; return 0; fi
-  mkdir -p "$TP_HOME/revise"; { record_row pid "$$"; record_row process "$(process_start "$$")"; } > "$me"
   prs="$(code_prs "$1" '[a-z0-9-]+' --author @me)" || die "could not list the repo's open PRs"
   slugs="$(printf '%s\n' "$prs" | cut -f3 | sed -E 's#^ticket/##; s/-(plan|[a-z0-9]+-[0-9]{8}-[0-9]{6}-[0-9]+)$//')"
   while IFS=$'\t' read -r n url head <&3 && IFS= read -r slug <&4; do
@@ -423,10 +460,9 @@ revise_claim() {
   d="$(revise_dir "$url")"; mkdir -p "$d"
   while [ -e "$d/$r" ]; do r=$((r + 1)); done   # before the PR is read: a round taken from here on makes ln fail
   revise_new "$repo" "$n" "$d" || REVISE_WHY=""
-  new="$(mktemp "$d/.round.XXXXXX")"; printf '%s\n' "$REVISE_TRIES" > "$new"
-  # ln makes the whole file or fails: of two calls at the same moment, one has the round.
-  if [ -z "$REVISE_WHY" ] || revise_busy "$repo" || [ "$r" -gt "$REVISE_MAX" ] || ! code_prs "$repo" '[a-z0-9-]+' | cut -f2 | grep -xF -- "$url" >/dev/null \
-    || ! ln "$new" "$d/$r" 2>/dev/null; then
+  new="$(mktemp "$d/.round.XXXXXX")" || return 1
+  if [ -z "$REVISE_WHY" ] || [ "$r" -gt "$REVISE_MAX" ] || ! code_prs "$repo" '[a-z0-9-]+' | cut -f2 | grep -xF -- "$url" >/dev/null \
+    || ! revise_lock "$d.running" || ! printf '%s\n' "$REVISE_TRIES" > "$new" || ! ln "$new" "$d/$r" 2>/dev/null; then
     rm -f "$new"; say "$url: nothing to do any more, or another run has it"; return 1
   fi
   rm -f "$new"

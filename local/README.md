@@ -169,7 +169,7 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
 
 - **What the agent gets:** the PR's code and the comments since the last revision, only from people who can write to
   the repo. A bot's review does not reach it: quote what you want done. Also each failed GitHub Actions job of the PR,
-  with the end of its failing step's log and the failures named further up in it (5 jobs at most), once no job is still running. A failed check alone is enough to run.
+  with the end of its failing step's log and the failures named further up in it (5 jobs at most, the rest by name), once no job is still running. A failed check alone is enough to run.
 - **What is checked:** the whole PR again, as a first build is: the guard, the gate with its retry, red on base, the
   cross-model review when it is on. Commits you pushed to the branch stay, and are judged too.
 - **What it changes:** one commit on the PR's branch (never a force-push), the PR's body with this run's facts, and a
@@ -210,11 +210,11 @@ PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 - **At most 3 rounds a PR.** A round counts when it starts, so one that fails or is killed counts too. After 3 it says so
   and leaves the PR to you; `--revise` by hand still works and is not counted. The count is on this machine, in
   `~/.cache/ticket-to-pr/revise/` (`clean` and `prune` leave it): run it from one machine only.
-- **Nothing is tried twice.** A comment, or a job that fails with the same log (numbers and ids aside), gets one
+- **Nothing is tried twice.** A comment, or a job that fails the same way (the same lines name a failure; numbers, times and ids aside), gets one
   round. If that round fails, `ticket-to-pr status` shows it. Put comments that belong together in one review, so that they are one round.
   Any comment starts one, a "looks good" or an `@claude` one too.
-- **A red default branch** is said and left: its gate is not run again until the branch changes.
-- **Two calls at once:** a call does nothing while a ticket of the repo is being worked on, and a round is taken by one call only.
+- **A red default branch** is said and left: its gate is not run again until the branch changes, or for 6 hours (`--revise` by hand runs it).
+- **Two calls at once:** a call does nothing while a ticket of the repo is being worked on, and one PR is revised by one run at a time, `--revise` by hand included.
 - **Not a failure to fix:** a job GitHub did not start (billing), another app's check, a job that a later run passed.
 - **Left to you:** a PR whose ticket is not in `backlog/` with `status: ready`, a ticket with several open PRs, a conflict alone.
 - If cron cannot read your keychain (`gh` or the agent then says that it is not signed in), run the same line from a LaunchAgent.
