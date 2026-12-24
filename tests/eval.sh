@@ -485,6 +485,7 @@ has "score: the boxes mount a tree under TP_HOME" "$boxes" "-v $TMP/tphome/tmp/e
 has "score: the egress proxy's folder is under TP_HOME" "$d1" "/egress:/egress"
 hasnt "score: ...never a mktemp folder" "$(grep -o -- '-v [^ ]*:/\(work\|egress\)' <<<"$d1" | grep -v "$TMP/tphome/tmp/eval-")" "-v"
 has "score: checks the folder mounts before scoring" "$d1" "test -f /tp/.mount-check"
+has "score: and the kit's, which the egress proxy runs from" "$d1" "/local/egress:/kit:ro"
 if [ -z "$(ls -A "$TMP/tphome/tmp" 2>/dev/null)" ]; then ok "score: its scratch folder is removed after"; else fail "score: its scratch folder is removed after"; fi
 # With a dev's git config that hides diff lines (an external diff, colour always, no a/ b/ prefixes):
 # code that reaches into pytest is still suspect, and the patches prepare.sh writes still apply.

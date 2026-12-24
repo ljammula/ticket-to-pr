@@ -16,6 +16,8 @@ set -euo pipefail
 . "$HERE/lib/guard.sh"    # secret_in: no log with a key's value reaches the PR
 # shellcheck source=local/lib/prbody.sh
 . "$HERE/lib/prbody.sh"   # inert: the log in a fence nothing in it can close
+# shellcheck source=local/lib/config.sh
+. "$HERE/lib/config.sh"   # config_resolve: the box's settings from the files too (live_config)
 
 # live_keys: each key named in .ticket-to-pr/secrets, from the environment or the keychain, for the box
 # (env_args) and for the log check (SECRETS); main_live's locals.
@@ -58,6 +60,15 @@ live_checkout() {
   git -C "$1" checkout -q --detach "$3"
 }
 
+# live_config <repo> <default branch>: the box's settings (TP_GATE_TIMEOUT, TP_BOX_MEMORY, TP_BOX_WAIT, TP_BOX_CPUS)
+# as a run resolves them, but the repo's file as the default branch has it: a PR checked out here must not set its own.
+live_config() {
+  local d; d="$(mktemp -d)"; mkdir "$d/.ticket-to-pr"
+  git -C "$1" show "origin/$2:.ticket-to-pr/config" > "$d/.ticket-to-pr/config" 2>/dev/null || : > "$d/.ticket-to-pr/config"
+  ( config_resolve "$d" ) || { rm -rf "$d"; die "the settings files do not read (see above; the repo's is origin/$2:.ticket-to-pr/config)"; }
+  config_resolve "$d"; rm -rf "$d"
+}
+
 main_live() {
   local yes=0 comment=1
   while [ $# -gt 0 ]; do
@@ -96,6 +107,7 @@ main_live() {
   local env_args=() SECRETS=() SECRET_FROM=()
   live_keys
 
+  live_config "$repo" "$default"
   # Its own tool cache: the agent's box shares the repo's cache, so an agent could leave a binary or a built
   # package there that would then run here, with keys, without being in the reviewed diff.
   need_docker; repo_memory "$repo"; repo_cpus; repo_cache "$repo" tp-live-cache; ensure_image 0
@@ -122,6 +134,7 @@ main_live() {
     net="$(compose_up "$run/compose.yml" "$proj" "$work")" \
       || { services_down "$run/compose.yml" "$proj"; die "the services in .ticket-to-pr/compose.yml were refused or did not start (see above)"; }
   fi
+  say "box: $BOX_MEMORY of memory, ${BOX_CPUS:-all} cores, $GATE_TIMEOUT seconds"
   exec 9>&2   # the terminal, where the wait for room in the VM is said (room_tty)
   box "tp-live-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${env_args[@]}" -- \
     ./scripts/check-live.sh > "$run/live.log" 2>&1 || status=$?

@@ -8,7 +8,7 @@
 #   5. the runner's default
 # Each run of tickets starts by printing what it chose and where from (config_say), such as
 #   review model: gpt-6-luna (from repo config)
-# Sourced by run.sh, never run.
+# Sourced by run.sh and live.sh, never run.
 #
 # The files: one KEY=value a line; blank lines and lines starting with # are skipped. install.sh
 # writes both with every setting commented out (yours once, when it is missing), and never replaces

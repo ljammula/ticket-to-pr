@@ -1020,7 +1020,7 @@ for lim in 4 16; do
   out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g BOX_CPUS=$lim; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
   case $lim in
     4) has "doctor: a limit of 4 cores for 3g is fine" "$out" "fails=0"; check "doctor: and no cores warning" "$(printf '%s' "$out" | grep -c 'cores for a box')" 0 ;;
-    *) has "doctor: a limit above the VM's cores fails, naming the setting" "$out" "TP_BOX_CPUS is 16, but the VM has 12 cores"; has "doctor: counts as a failure" "$out" "fails=1" ;;
+    *) has "doctor: a limit above the VM's cores fails, naming the setting" "$out" "TP_BOX_CPUS is 16, but the docker VM has 12 cores: set it to 12 or fewer"; has "doctor: counts as a failure" "$out" "fails=1" ;;
   esac
 done
 out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=""; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1) 2>&1)"
@@ -1029,6 +1029,10 @@ out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST="";
 has "doctor: a limit still too high for the memory says lower" "$out" "or lower TP_BOX_CPUS"
 out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=abc; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
 has "doctor: a limit that is no number fails with repo_cpus's sentence" "$out" "TP_BOX_CPUS must be a whole number above 0, not 'abc'"; has "doctor: counts as a failure (abc)" "$out" "fails=1"
+for dc in "0 3g" "1 lots"; do   # docker down; a box memory nobody can read
+  out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY="${dc#* }"; BOX_CPUS=abc; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" "${dc%% *}"; echo "fails=$DOC_FAIL") 2>&1)"
+  has "doctor: a limit that is no number fails too with docker up ${dc%% *}, memory ${dc#* }" "$out" "TP_BOX_CPUS must be a whole number above 0, not 'abc'"; has "doctor: counts as a failure" "$out" "fails=1"
+done
 has   "gate_infra: a memory kill names the box's limit and the VM's cores" "$oom_msg" "had 3g and the VM gives it 12 cores"
 for sz in 3g 3072m; do
   out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=$sz; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
@@ -1388,6 +1392,22 @@ pc="$TMP/pc"; mkdir -p "$pc/.agents/artifacts/t-1/notes/objects" "$pc/.agents/ar
 echo 'ref: refs/heads/main' > "$pc/.agents/artifacts/t-1/HEAD"; echo notes > "$pc/.agents/artifacts/t-1/commondir"
 plain_tree "$pc" .agents/artifacts/t-1 2>/dev/null; st=$?
 check "plain_tree: the plan folder itself with HEAD and commondir fails, and goes" "$st|$([ -e "$pc/.agents/artifacts/t-1" ] && echo kept)" "1|"
+# ensure_image: a folder the VM does not share is mounted empty: the run stops, naming it (issue 209).
+ei="$TMP/ei"; mkdir -p "$ei/ca"
+# shellcheck disable=SC2329  # docker is called by ensure_image
+ei_run() ( # ei_run <not shared: home|kit|none> <network lock on|off>
+  docker() { case "$*" in
+    "image inspect"*) echo none ;;
+    "run "*":/tp "*) [ "$ei_not" != home ] ;;
+    "run "*"$HERE/egress:/kit:ro "*) [ "$ei_not" != kit ] ;; esac; }
+  ei_not="$1"; TP_HOME="$ei" TP_CA_DIR="$ei/ca" BOX_CACHE="" ensure_image 0 "$2" 2>&1; echo passed )
+has   "ensure_image: TP_HOME not shared stops the run, naming it" "$(ei_run home on)" "does not share $ei with containers"
+out="$(ei_run kit on)"
+has   "ensure_image: the kit's folder not shared stops the run, naming it" "$out" "error: the docker VM does not share the kit's folder $HERE with containers"
+check "ensure_image: and nothing follows" "$(printf '%s\n' "$out" | grep -c '^passed')" 0
+check "ensure_image: with the network lock off the kit's folder is not needed" "$(ei_run kit off)" passed
+check "ensure_image: both shared" "$(ei_run none on)" passed
+check "ensure_image: each start of boxes says whether the lock is on" "$(grep -hcE 'ensure_image ("\$rebuild"|0) "\$EGRESS"' "$ROOT/local/run.sh" "$ROOT/eval/review/run.sh" | paste -sd, -),$(grep -c '^kit_shared$' "$ROOT/eval/score.sh")" "2,1,1"
 # --- review 4: the clone's git directory lives outside the work folder ------------------------------
 # The agent (or a service that binds the work folder) plants its own .git there: a gitfile aimed at a
 # config whose fsmonitor would run on this Mac. The host's git never reads it: git_home puts the
@@ -1444,6 +1464,9 @@ BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none
 check "box: TP_BOX_CPUS=4 adds --cpus 4, GOMAXPROCS and OMP_NUM_THREADS" "$(grep -c -x -e '--cpus' -e '4' -e 'GOMAXPROCS=4' -e 'OMP_NUM_THREADS=4' "$dk/run-args")" 4
 BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e GOMAXPROCS=2 -- true
 check "box: a GOMAXPROCS of the repo's wins" "$(grep -c '^GOMAXPROCS=' "$dk/run-args"):$(grep -c '^GOMAXPROCS=2$' "$dk/run-args")" "1:1"
+BOX_CPUS="" BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+OMP_CASE="$( BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e OMP_NUM_THREADS=2 -- true; grep '^OMP_NUM_THREADS=' "$dk/run-args" )"
+check "box: an OMP_NUM_THREADS of the repo's wins" "$OMP_CASE" "OMP_NUM_THREADS=2"
 BOX_CPUS="" BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
 check "box: no limit, no flag and no env" "$(grep -c -e '--cpus' -e GOMAXPROCS -e OMP_NUM "$dk/run-args")" 0
 for v in 0 abc 2.5 -1 00 12345; do
@@ -2402,12 +2425,16 @@ has   "base gate fails: the line names the override" "$out" "--no-base-gate"
 # A setting the gate's verdict hangs on runs it again: not a stale pass.
 rm -rf "$TP_HOME/base-gate"; bg_main 0 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null
 # (box.sh reads TP_BOX_MEMORY, TP_GATE_TIMEOUT and TP_GATE_CACHE into these when sourced)
-for bg_set in BOX_MEMORY=2g GATE_TIMEOUT=99 GATE_CACHE_MODE=shared; do
+for bg_set in BOX_CPUS=1 BOX_MEMORY=2g GATE_TIMEOUT=99 GATE_CACHE_MODE=shared; do
   : > "$bg/log"; ( declare "$bg_set"; bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null )
   check "a changed $bg_set runs the base gate again" "$(bg_gates)" 1
 done
 : > "$bg/log"; bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null
 check "the same settings again: the pass still holds" "$(bg_gates)" 0
+# With no limit on the cores the pass's name says nothing of them: one kept before the setting existed still holds.
+( shasum() { cat > "$bg/fp"; echo x; }; BOX_CPUS=""; bg_main 0 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null )
+check "no TP_BOX_CPUS: no cpus= in what the pass is kept under" "$(head -1 "$bg/fp" | grep -c '^off  3g '),$(grep -c 'cpus=' "$bg/fp")" "1,0"
+rm -f "$TP_HOME"/base-gate/*-x
 echo 'example.org' > "$TP_HOME/allow-hosts"; : > "$bg/log"
 bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null; rm -f "$TP_HOME/allow-hosts"
 check "a changed \$TP_HOME/allow-hosts runs the base gate again" "$(bg_gates)" 1

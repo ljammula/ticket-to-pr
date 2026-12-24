@@ -192,6 +192,8 @@ build_context() {
   find "$2" -maxdepth 1 -name '*.crt' -type f -exec cp {} "$1/ca/" \; 2>/dev/null || true
 }
 
+# ensure_image <rebuild 0|1> [<network lock on|off>]: the image, built when missing or old, and the folders the VM must share.
+VM_SHARES="colima shares \$HOME by default; check the profile's mounts"
 ensure_image() {
   local ca id have
   ca="$(ca_dir)"; id="$(ca_id "$ca")"
@@ -208,8 +210,14 @@ ensure_image() {
   # Docker mounts an empty folder when the VM does not share a path: check that it does.
   mkdir -p "$TP_HOME"; local mark; mark="$(mktemp "$TP_HOME/.mount-check.XXXXXX")"
   docker run --rm -v "$TP_HOME:/tp" "$IMAGE" test -f "/tp/$(basename "$mark")" || {
-    rm -f "$mark"; die "the docker VM does not share $TP_HOME with containers (colima shares \$HOME by default; check the profile's mounts)"; }
+    rm -f "$mark"; die "the docker VM does not share $TP_HOME with containers ($VM_SHARES)"; }
   rm -f "$mark"
+  if [ "${2:-off}" = on ]; then kit_shared; fi
+}
+# kit_shared: the network lock's proxy runs from the kit's folder: the same check for it.
+kit_shared() {
+  docker run --rm -v "$HERE/egress:/kit:ro" "$IMAGE" test -f /kit/egress.py \
+    || die "the docker VM does not share the kit's folder $HERE with containers ($VM_SHARES): move the kit under a shared folder"
 }
 
 # ensure_cache <volume>: a docker volume for the tool caches, owned by this Mac's user.
@@ -286,21 +294,20 @@ box_env_set() {
   return 1
 }
 
-# cpus_error <value>: why a TP_BOX_CPUS value is no whole number above 0 (nothing, and 0, when it is one).
+# cpus_error <value> <the VM's cores>: why a TP_BOX_CPUS value cannot be used: no whole number above 0, or more
+# than the VM's cores (where docker tells them). Nothing, and 0, for one that can.
 cpus_error() {
-  case "$1" in ''|*[!0-9]*|?????*) ;; (*) [ "$((10#$1))" -gt 0 ] && return 0 ;; esac
-  echo "TP_BOX_CPUS must be a whole number above 0, not '$1'"; return 1
+  case "$1" in ''|*[!0-9]*|?????*|0|00|000|0000) echo "TP_BOX_CPUS must be a whole number above 0, not '$1'"; return 1 ;; esac
+  case "$2" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$((10#$1))" -le "$2" ] || { echo "TP_BOX_CPUS is $1, but the docker VM has $2 cores: set it to $2 or fewer"; return 1; }
 }
 
-# repo_cpus: stop, before any box, unless BOX_CPUS (TP_BOX_CPUS) is empty or a whole number from 1 to
-# the VM's cores (when docker tells them).
+# repo_cpus: stop, before any box, unless BOX_CPUS (TP_BOX_CPUS) is empty or cpus_error has nothing against it.
 repo_cpus() {
   [ -n "$BOX_CPUS" ] || return 0
-  local msg vm; msg="$(cpus_error "$BOX_CPUS")" || die "$msg"
+  local msg vm; vm="$(docker info --format '{{.NCPU}}' 2>/dev/null)" || vm=""
+  msg="$(cpus_error "$BOX_CPUS" "$vm")" || die "$msg"
   BOX_CPUS="$((10#$BOX_CPUS))"
-  vm="$(docker info --format '{{.NCPU}}' 2>/dev/null)" || vm=""
-  case "$vm" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$BOX_CPUS" -le "$vm" ] || die "TP_BOX_CPUS is $BOX_CPUS, but the docker VM has $vm cores: set it to $vm or fewer"
 }
 
 # box_run <name> <bytes> <docker run command...>: the command, once the VM has room (room_wait). In the
