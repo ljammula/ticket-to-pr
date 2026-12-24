@@ -331,7 +331,7 @@ gate_infra() {
   if [ -n "$up" ] && { [ -n "$why" ] || [ "$judged" = 0 ]; }; then
     why="${why:+$why; }your upstream proxy (TP_UPSTREAM_PROXY) refused $up, which the lock allowed: ask whoever runs that proxy, allow-hosts will not help"
   fi
-  # Another cause at the time limit: both are named.
+  # A host or the disk at the time limit: both are named.
   [ -z "$late" ] || case "$why" in ''|"$late"*) ;; *) why="$late; $why" ;; esac
   printf '%s' "$why"
 }
@@ -1018,7 +1018,7 @@ ticket_build() {
     local prompt quick=()
     # clear_path first: the agent had /work, and a link there would aim the host's write elsewhere.
     [ -z "$retry" ] || { clear_path "$work" .ticket-gate.log; tail -150 "$retry" > "$work/.ticket-gate.log"
-      [ -z "$unended" ] || printf '\n%s; the last output was the lines above. The same checks end in %ss without your change: something in it may never end, or be so slow, or fail and be run again, that the time ran out.\n' "$unended" "$BASE_GATE_SECS" >> "$work/.ticket-gate.log"; }
+      [ -z "$unended" ] || printf '\n%s; the last output was the lines above. Without your change the same checks end in %ss. Something in it may never end, or be so slow, or fail and be run again, that the time ran out.\n' "$unended" "$BASE_GATE_SECS" >> "$work/.ticket-gate.log"; }
     prompt="$(agent_prompt "$rel" "${retry:+$why}")"
     [ -z "$pdir" ] || prompt="$prompt$(build_with_plan "$pdir")"
     prompt="$prompt$(mem_prompt)$(repro_build_prompt)$(revise_prompt_part)"
@@ -1590,8 +1590,8 @@ base_gate() {
       find . -maxdepth 1 -type f -name '.golangci.*' 2>/dev/null || true; } \
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
   mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$fp" | tr -c 'A-Za-z0-9._-' '_')"
-  if [ -s "$mark" ]; then   # an empty one is an older kit's, without the seconds: the gate runs once more
-    BASE_GATE_SECS=$(( 10#0$(head -c 9 "$mark" | tr -cd 0-9) )); say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
+  if grep -qxE '[0-9]{1,9}' "$mark" 2>/dev/null; then   # an older kit's is empty, without the seconds: the gate runs once more
+    BASE_GATE_SECS=$(( 10#$(cat "$mark") )); say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
   say "base gate: running the gate on ${sha:0:9} ($default) before any ticket"
   gate_run "$run" "$stamp" "$repo" "$sha" "$ref" || status=$?
   CUR_STAMP=""

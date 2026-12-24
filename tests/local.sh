@@ -1251,8 +1251,8 @@ gu_run() { GATE_RC="$2"; BASE_GATE_SECS="$1" GATE_TIMEOUT=100 gl_run; }   # gu_r
 gu_run 50 "124 0"
 check "gate never ends, the base in half the limit: a second attempt, and done" "$st|$(grep -c '^tp-agent' "$dk/box")|$(tsv first_attempt)" "0|2|gate"
 has   "  the run says why" "$out" "gate failed (attempt 1): the checks did not end within the time limit (TP_GATE_TIMEOUT=100); log"
-check "  the agent gets the end of the log, then the words" "$(sed -n '1p;$p' "$dk/gate-log-2" | cut -c1-173)" "ok   the last line of the change's own test
-the checks did not end within the time limit (TP_GATE_TIMEOUT=100); the last output was the lines above. The same checks end in 50s without your change: something in it may"
+check "  the agent gets the end of the log, then the words" "$(sed -n '1p;$p' "$dk/gate-log-2" | cut -d" " -f1-27)" "ok   the last line of the change's own test
+the checks did not end within the time limit (TP_GATE_TIMEOUT=100); the last output was the lines above. Without your change the same checks end in 50s. Something"
 gu_run 50 "124 124"
 has   "gate never ends twice: the result says so" "$out" "min: gate failed: the checks did not end within the time limit (TP_GATE_TIMEOUT=100) (the first attempt: gate)"
 gu_run 50 "124 1"
@@ -2451,8 +2451,8 @@ bg_secs() ( # bg_secs <what the kept pass holds, or -: none kept>: base_gate's s
   BASE_GATE_SECS=7; base_gate "$bg/repo" 2>/dev/null; echo "$?,$BASE_GATE_SECS,$(bg_gates)" )
 eval "real_$(declare -f gate_run)"
 check "base gate: a fresh pass leaves its seconds, in the run and in the kept pass alone" "$(bg_secs -)|$(cat "$TP_HOME"/base-gate/*)|$(bg_marks)" "0,33,1|33|1"
-check "base gate: a skipped one has them from the kept pass, whatever it holds" "$(bg_secs 42) $(bg_secs 08) $(bg_secs x)" "0,42,0 0,8,0 0,0,0"
-check "base gate: a pass an older kit kept has none: the gate runs once more" "$(bg_secs "")" "0,33,1"
+check "base gate: a skipped one has them from the kept pass" "$(bg_secs 42) $(bg_secs 08)" "0,42,0 0,8,0"
+check "base gate: a pass with none (an older kit's), or damaged: the gate runs once more" "$(bg_secs "") $(bg_secs x) $(bg_secs 4x)" "0,33,1 0,33,1 0,33,1"
 check "base gate: none to run, no seconds of another repo's" "$(BASE_GATE_SECS=7; base_gate "$TMP" 2>/dev/null; echo "$BASE_GATE_SECS")" ""
 # box_run times the box itself, not its wait for room.
 check "box_run: BOX_SECS is the box's time, without the wait" "$(room_wait() { sleep 3; }; box_run x 1 sleep 1; [ "$BOX_SECS" -ge 1 ] && [ "$BOX_SECS" -le 2 ] && echo yes)" yes
