@@ -165,7 +165,7 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `--no-base-gate` | Skip the base gate (below; or `TP_BASE_GATE=off`): for a ticket that makes a red default branch pass. A `TP-NOTE` line and a note in each PR's warnings say so; each ticket's own gate still runs. |
 | `TP_PR_READY=1` | Open PRs ready for review rather than as drafts (see [CI and drafts](#ci-and-drafts)). |
 | `--approve` | Build a plan you reviewed. |
-| `--plan-pr` | Put the plan in a draft PR for a coworker. |
+| `--plan-pr` | Put the plan in a draft PR for a coworker (planned even where the ticket or `TP_PLAN` would skip it). |
 | `--revise` | Give the agent the review comments on the ticket's open PR ([Revise a PR](#revise-a-pr)). |
 | `--revise-all` | The same for each of your open ticket PRs in the repo with a new comment or failed check, for cron ([Revise every waiting PR](#revise-every-waiting-pr)). |
 | `--rebuild` | Rebuild the container image, after a kit update. |
@@ -444,7 +444,7 @@ spend. The PR is the pick's and says it was one of N, with the spend of every at
 is `NOT DONE` and nothing is pushed.
 
 - **Plans:** a new plan is made once and always waits for your review (even with `plan: auto`); `--approve` then
-  builds it N times. A plan PR (`--plan-pr`) builds once, as without best of N. `plan: skip` builds N times at once.
+  builds it N times. A plan PR (`--plan-pr`) builds once, as without best of N. `plan: skip`, or an easy ticket with no `plan:` line by default, builds N times at once.
 - **Cost:** about N times the tokens of one run, and the time of the slowest attempt.
 - **Memory:** N boxes run at once in the VM, each up to `TP_BOX_MEMORY` (3 GB by default). Give the VM room
   (`colima stop ticket-to-pr; colima start ticket-to-pr --memory 10` for 3), or an attempt's gate can be killed for
@@ -495,7 +495,8 @@ with anything else (an escape sequence, `<!--`, a space, `..`) is dropped and th
 
 | `plan:` in the ticket | What happens |
 |---|---|
-| none, or `review` (the template's value) | The plan waits for you. |
+| none | `TP_PLAN` for the ticket's size decides: by default an easy ticket gets no plan, a medium or hard one waits for you. |
+| `review` | The plan waits for you. |
 | `auto` | Built straight away, unless the plan touches a path in `.ticket-to-pr/plan-paths`. |
 | `skip` | No plan; built straight away. |
 

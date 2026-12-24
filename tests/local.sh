@@ -255,7 +255,7 @@ check "plan_seen: a marker a non-writer posted is not the runner's" "$(plan_seen
 GH_COMMENTS='[{"user":{"login":"drive-by"},"body":"<!-- ticket-to-pr seen=2026-12-31T00:00:00Z -->"}]'
 check "plan_seen: none from a writer: from the start" "$(plan_seen "$TMP" 5)" 1970-01-01T00:00:00Z
 unset -f gh
-# Every plan waits for review unless the ticket says plan: auto (or skip).
+# A ticket's own plan: line: review unless it says auto (or skip).
 pm="$TMP/pm.md"
 for c in ":review" "review:review" "auto:auto" "AUTO # build now:auto" "skip:skip" "no:skip" "yes:review" "maybe:review"; do
   v="${c%:*}"; want="${c##*:}"
@@ -2817,6 +2817,16 @@ check "a ticket's own plan: line wins over TP_PLAN" "$(cpm "TP_PLAN=skip" "plan:
 check "  any other word in the line is the ticket's review" "$(cpm "TP_PLAN=skip" "plan: maybe")" "review (from the ticket)"
 check "  and its auto, beside its size" "$(cpm "TP_PLAN_EASY=skip" "$(printf 'size: easy\nplan: auto')")" "auto (from the ticket)"
 check "the ticket template leaves the plan to TP_PLAN" "$( (printf 'TP_PLAN=auto\n' > "$cf/.ticket-to-pr/config"; config_resolve "$cf"; plan_mode "$ROOT/template/backlog/TEMPLATE.md") )" auto
+# ticket_plan: an easy ticket with no plan: line builds at once by default; --plan-pr plans it anyway.
+tpl_run() {  # tpl_run <PLAN_TO_PR>: what ticket_plan does for an easy ticket with no plan: line
+  ( unset TP_PLAN TP_PLAN_EASY TP_PLAN_MEDIUM TP_PLAN_HARD
+    : > "$cf/.ticket-to-pr/config"; : > "$XDG_CONFIG_HOME/ticket-to-pr/config"; config_resolve "$cf"
+    printf -- '---\nid: T-1\nsize: easy\n---\n' > "$TMP/tpl.md"
+    plan_new() { echo planned; }; plan_waiting() { return 1; }
+    ppr="" repo="$cf" tid=T-1 saved="" ticket="$TMP/tpl.md" PLAN_APPROVE=0 PLAN_TO_PR="$1"; ticket_plan && echo build )
+}
+check "ticket_plan: an easy ticket goes straight to the build" "$(tpl_run 0)" build
+check "  with --plan-pr it is planned" "$(tpl_run 1 | head -1)" planned
 # TP_BOX_MEMORY: a setting of the files too; a repo's old .ticket-to-pr/memory counts only when no layer sets it.
 cbm() {  # cbm <repo file> [env...]: BOX_MEMORY after config_resolve, then legacy_memory's answer
   local rf="$1"; shift
