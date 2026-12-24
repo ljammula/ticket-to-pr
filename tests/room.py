@@ -9,6 +9,7 @@ mutants of tests/local.sh run this file against a copy with one safeguard remove
 import fcntl
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -193,14 +194,70 @@ c.close()
 c = Case(16)
 c.put("psfail-q")
 check("client ended: it goes on", c.finish(c.start("tp-n", 3))[0], 0)
-check("client ended: the lock is held until it says so", c.lock_free(), False)
-open(c.lock + ".done-tp-n", "w").close()
+check("client ended: the file is made once it holds the lock", os.path.exists(c.lock + ".tp-n"), True)
+check("client ended: the lock is held until the file is removed", c.lock_free(), False)
+time.sleep(1)
+check("a second after the fork the lock is still held", c.lock_free(), False)
+os.remove(c.lock + ".tp-n")
 check("client ended: the lock is free within a second", c.free_within(1), True)
-check("client ended: the marker is taken", os.path.exists(c.lock + ".done-tp-n"), False)
-open(c.lock + ".done-tp-o", "w").close()   # one left by an earlier box of this name
+c.close()
+
+# --- nothing is left behind, and a name used again waits for nobody's file --------------------------------
+c = Case(16)
+for i in range(5):
+    open(f"{c.lock}.old-{i}", "w").close()   # files of an earlier time beside the lock
+    os.utime(f"{c.lock}.old-{i}", (1, 1))
 c.put("psfail-q")
-st, _ = c.finish(c.start("tp-o", 3))
-check("a marker left by an earlier box does not free this one's lock", (st, c.free_within(1.5)), (0, False))
+c.finish(c.start("tp-s", 3))
+os.remove(c.lock + ".tp-s")
+check("reused name: the first holder lets go", c.free_within(1), True)
+t0 = time.monotonic()
+st, _ = c.finish(c.start("tp-s", 3))
+check("reused name: the next one holds its own lock, with no wait", (st, time.monotonic() - t0 < 5), (0, True))
+check("reused name: its file is its own", os.path.exists(c.lock + ".tp-s"), True)
+os.remove(c.lock + ".tp-s")
+check("reused name: and the lock goes with it", c.free_within(1), True)
+check("old files beside the lock stay as they are", sorted(f for f in os.listdir(c.d) if ".old-" in f), [f"box.lock.old-{i}" for i in range(5)])
+c.put("psfail-q"); c.rm("up-tp-s")
+c.finish(c.start("tp-s2", 3))
+c.put("up-tp-s2"); c.rm("psfail-q")
+check("the holder removes its file when docker lists the box", until(lambda: not os.path.exists(c.lock + ".tp-s2"), 3), True)
+c.close()
+
+# several at once beside old files: none fails, and they go on one after another
+c = Case(16)
+for i in range(20):
+    open(f"{c.lock}.done-old-{i}", "w").close()
+    os.utime(f"{c.lock}.done-old-{i}", (1, 1))
+c.put("psfail-q")
+ps = [c.start(f"tp-m{i}", 3) for i in range(6)]
+def release_all():   # each box's client ends once its box has started
+    for i in range(6):
+        try:
+            os.remove(f"{c.lock}.tp-m{i}")
+        except FileNotFoundError:
+            pass
+    return all(p.poll() == 0 for p in ps)
+check("several at once: all go on, one after another", until(release_all, 30), True)
+check("several at once: no failure said", any("no room check" in (p.stderr.read() or "") for p in ps), False)
+c.close()
+
+# --- a run handed to another parent (a zombie) while room.py waits ends it ----------------------------------
+c = Case(7, [6 * G])
+mid = subprocess.Popen(["sh", "-c", f'"{sys.executable}" -I "{ROOM}" tp-z 7 "{c.lock}" {c.run.pid} "{c.record}" 2>/dev/null & echo $!; wait'],
+                       env=dict(os.environ, PATH=c.bin + os.pathsep + os.environ["PATH"], ROOM_STATE=c.d, TP_BOX_POLL="0.2"),
+                       stdout=subprocess.PIPE, text=True)
+rpid = int(mid.stdout.readline())
+until(lambda: rows(c))
+os.kill(mid.pid, signal.SIGKILL)   # its parent goes, the run's pid lives
+mid.wait()
+def gone(pid):
+    try:
+        os.kill(pid, 0)
+        return False
+    except ProcessLookupError:
+        return True
+check("parent changed while waiting: room.py ends though the run lives", until(lambda: gone(rpid) or "Z" in open(f"/proc/{rpid}/stat").read().split(")")[-1][:3] if os.path.exists(f"/proc/{rpid}/stat") else True, 5), True)
 c.close()
 
 # --- a docker ps that takes long is stopped after its limit, not waited for ------------------------------
@@ -209,7 +266,7 @@ c.finish(c.start("tp-p", 3))
 n = c.starts()
 c.put("pslag", 5)
 until(lambda: c.starts() > n)   # its child is in a docker ps that takes 5 seconds
-open(c.lock + ".done-tp-p", "w").close()
+os.remove(c.lock + ".tp-p")
 check("slow ps: the limit stops it, so the marker is seen well before it answers", c.free_within(3.5), True)
 c.close()
 
@@ -266,6 +323,15 @@ c.put("pslag", 5)   # its child is asking docker ps, which takes long
 until(lambda: c.starts() > n)
 c.stop_run()
 check("slow ps while it holds: the run's end frees the lock well before docker answers", c.free_within(4), True)
+c.close()
+
+# --- a "digit" that int() cannot read does not stop the check ---------------------------------------------
+c = Case(16)
+c.put("boxes", "\u00b2\n")
+check("not a decimal: the label is skipped", c.finish(c.start("tp-u", 3))[0], 0)
+c.put("vm", "\u00b2")
+st, err = c.finish(c.start("tp-u2", 3))
+check("not a decimal VM size: said, exit 1 (never a traceback)", (st, "Traceback" in err), (1, False))
 c.close()
 
 # --- docker silent: said; exit 1 (or 0, once it has the lock) and the box starts without the wait ------------------------------

@@ -241,11 +241,11 @@ PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 | Under `RUNNING`: the minutes so far and the log being written | the run ends |
 | A plan to read, with the command that builds it | it is built |
 | A PR (draft or ready, `CI failed` when a check did, `CI did not start (GitHub billing)` when every failed check's annotation says GitHub kept the job from starting for billing, `conflicts with the default branch` with the files the run recorded when GitHub says so), read with `gh` | it is merged or closed |
-| Any other end (`not done`, `needs human`, `no change`, `stopped`), with the reason | the ticket runs again, or is no longer `status: ready` |
+| Any other end (`not done`, `needs human`, `no change`, `interrupted`, `stopped`), with the reason | the ticket runs again, or is no longer `status: ready` |
 
 A successful `--no-pr` run leaves the inbox. Use `ticket-to-pr history` to read all recorded runs
 as JSON Lines, including failed starts. After the command resolves the ticket files, it records each one
-before sign-in checks, Docker and the base gate. A record without a final state may be running or interrupted.
+before sign-in checks, Docker and the base gate. A run interrupted by Ctrl-C, a closed terminal or `kill` records `interrupted`, or, during the sign-in and Docker checks, `not-done` with the step it stopped at. A record without a final state may be running or killed.
 Use `status` to check liveness. A waiting plan is a successful handoff and can exit zero.
 
 ```bash
@@ -329,8 +329,9 @@ from git tags) only: no other branch or tag, stash or commit a reset dropped fro
 PLAN READY T-001: it needs your review (every plan waits for your review unless the ticket says plan: auto, or TP_PLAN does)
 DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42 (a draft: read it, then mark it ready with gh pr ready 42 or its Ready for review button)
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
-NOT DONE T-001 after 9 min: the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory ...
+NOT DONE T-001 after 9 min: the gate could not judge the change (so no second attempt): it was killed (exit 137): out of memory ...
 NO CHANGE T-001 after 2 min: the agent changed no file, so there is no PR. Its summary (perhaps the answer to a question):
+INTERRUPTED T-001: the run was interrupted (Ctrl-C, a closed terminal or kill). Its folder: ~/.cache/ticket-to-pr/runs/<run>
 NEEDS HUMAN T-001 after 3 min: the agent stopped without a change and asks a person to decide, so there is no PR. Its reason:
 ```
 
@@ -342,9 +343,11 @@ guard refuses a change or the gate fails it, the agent gets the reasons (the gua
 log) and one more attempt. While a failed gate leaves another attempt, the agent's own run of
 `scripts/check.sh` gets `TICKET_AUTHOR_CHECK=quick` (the Go gate then tests only the changed packages); after a
 failed gate, on the last attempt and in a review's fix round it is the full check, and the gate that judges the
-change always is. A gate that ran past `TP_GATE_TIMEOUT` (124), had a process killed for memory (the
-box's own count, whatever the exit code) or hit a host the network lock refused is not the agent's to fix: the
-run stops there, names the cause, and spends no second attempt. A host your own `TP_UPSTREAM_PROXY` refused
+change always is. A gate that had a process killed for memory (the
+box's own count, whatever the exit code), hit a host the network lock refused or ran past `TP_GATE_TIMEOUT` could not judge the change: the
+run stops there, names the cause, and spends no second attempt. The time limit alone is different when the gate on the
+base took at most half of it: then the change is what makes the checks run on (it never ends, or fails and is run again), and the agent gets the end of the log, told that
+the checks did not end, and its other attempt. With the base gate off, how long the base takes is not known, and the run stops. A host your own `TP_UPSTREAM_PROXY` refused
 (the lock allowed it) is named apart, as your proxy's refusal: `allow-hosts` will not help there. A refused host does not excuse a failure the
 gate judged (a test that ran and failed, a check that passes on the base and fails with the change): that one
 is the change's. Nor does a memory kill excuse a test that ran and failed. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
@@ -449,7 +452,7 @@ is `NOT DONE` and nothing is pushed.
 - **Memory:** N boxes run at once in the VM, each up to `TP_BOX_MEMORY` (3 GB by default). Give the VM room
   (`colima stop ticket-to-pr; colima start ticket-to-pr --memory 12` for 3: each box counts 3 GB and 1 GB for its services); a box that does not fit waits for the
   others (`TP_BOX_WAIT`), so a smaller VM is slower, not killed for memory.
-  A signal (Ctrl-C, TERM, HUP) while a run waits ends it as while its box runs, `live.sh` too; the record says "waiting" only while something waits.
+  A signal (Ctrl-C, TERM, HUP) while `run.sh` waits ends it as while its box runs. In `live.sh` INT, TERM and HUP while it waits end with the verdict, the services down and no work tree; TERM or HUP while its box runs still end it without the verdict and the clean-up, as before. The record says "waiting" only while something waits.
   The wait has two known limits: a container that docker lists after more than 10 s, and a run killed with `kill -9` before its box is listed, let a
   second box start while the first is not counted, so two boxes can share the memory. The lock is let go when docker's client ends, so a `docker run` that fails at once holds it for no more than a second.
 - Shared caches (`TP_AGENT_CACHE=shared`, `TP_GATE_CACHE=shared`) are shared by the attempts at the same time.
