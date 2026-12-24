@@ -762,8 +762,18 @@ unset -f go box
 
 printf 'type: bug  # feature | bug | chore\n' > "$TMP/type.md"
 check "inline type comments cannot bypass bug proof" "$(RED_ON_BASE=block; red_verdict 'red (new API)' "$(ticket_type "$TMP/type.md")")" block
+printf 'type: Bug\n' > "$TMP/type.md"
+check "a ticket's type is read in any case" "$(ticket_type "$TMP/type.md")" bug
+check "Bug gets the bug rule: red (new API) blocks" "$(RED_ON_BASE=block; red_verdict 'red (new API)' "$(ticket_type "$TMP/type.md")")" block
+for t in 'type: "Bug"' "type: 'bug'" 'type: bug# c'; do
+  printf '%s\n' "$t" > "$TMP/type.md"; check "ticket_type reads [$t] as bug" "$(ticket_type "$TMP/type.md")" bug
+done
+printf 'type: DOCS\n' > "$TMP/type.md"
+check "DOCS is read as docs" "$(ticket_type "$TMP/type.md")" docs
 # red_verdict: what a red-on-base result means for the ticket, by mode and type.
 RED_ON_BASE=warn
+check "red_needed: a bug yes, a chore no" "$(red_needed bug && echo y; red_needed chore || echo n)" "y
+n"
 check "red_verdict: red is what we want"            "$(red_verdict red feature)" ok
 check "red_verdict: green warns on a feature"       "$(red_verdict green feature)" warn
 check "red_verdict: no test changed warns on a bug" "$(red_verdict none bug)" warn
@@ -2179,6 +2189,38 @@ rm -rf "$TP_HOME/base-gate"; : > "$bg/log"
 bg_main 0 --gate-only "$bg/repo" >/dev/null
 check "--gate-only: runs the gate once and keeps no mark" "$(bg_gates),$(bg_marks)" "1,0"
 
+# A push from a linked worktree: the hook hands the runner GIT_DIR and GIT_WORK_TREE of that worktree. The
+# runner takes them off, and the repository is left as it was (not bare, HEAD where it was, no refs/tp/base).
+git -C "$bg/repo" worktree add -q -b wtb "$TMP/bg-wt" HEAD
+bg_state() { git -C "$bg/repo" config core.bare; git -C "$bg/repo" rev-parse HEAD; git -C "$bg/repo" for-each-ref refs/tp; git -C "$TMP/bg-wt" symbolic-ref HEAD; }
+bg_before="$(bg_state)"; : > "$bg/log"
+bg_wtgit="$(git -C "$TMP/bg-wt" rev-parse --absolute-git-dir)"
+# shellcheck disable=SC2031  # the earlier PATH change was in a subshell on purpose
+( cd "$TMP/bg-wt" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="$bg_wtgit" GIT_WORK_TREE="$TMP/bg-wt" "$ROOT/local/run.sh" --gate-only "$TMP/bg-wt" >"$bg/wt.out" 2>&1 )
+if [ "$OLD_GIT" = 1 ]; then skip_old "a push from a linked worktree: the runner ran the gate"; else check "a push from a linked worktree: the runner ran the gate" "$(bg_gates)" 1; fi
+check "a push from a linked worktree: the repository is as it was" "$(bg_state)" "$bg_before"
+git -C "$bg/repo" worktree remove --force "$TMP/bg-wt"; git -C "$bg/repo" branch -qD wtb
+
+# A person's own GIT_DIR naming another repository than the one found here: refused with the reason, and
+# neither repository is touched (no bare, no moved HEAD, no refs/tp/base).
+git init -q "$TMP/bg-other"; git -C "$TMP/bg-other" -c user.name=t -c user.email=t@t commit -q --allow-empty -m o
+bg_ostate() { git -C "$TMP/bg-other" config core.bare || true; git -C "$TMP/bg-other" rev-parse HEAD; git -C "$TMP/bg-other" for-each-ref; }
+bg_before="$(bg_state)$(bg_ostate)"; : > "$bg/log"
+for bg_gd in "$TMP/bg-other/.git|$bg/repo" "bg-other/.git|$TMP"; do
+  # shellcheck disable=SC2031
+  bg_out="$( cd "${bg_gd#*|}" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="${bg_gd%|*}" "$ROOT/local/run.sh" --gate-only "$bg/repo" 2>&1 || true )"
+  has "a GIT_DIR naming another repository (${bg_gd%|*}): refused with the reason" "$bg_out" "REFUSED: GIT_DIR names"
+done
+check "a GIT_DIR naming another repository: no gate ran, nothing changed" "$(bg_gates)|$(bg_state)$(bg_ostate)" "0|$bg_before"
+# The same repository named from elsewhere (GIT_DIR=<repo>/.git, started in another folder): judged, not refused.
+: > "$bg/log"
+# shellcheck disable=SC2031
+( cd "$TMP" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="$bg/repo/.git" "$ROOT/local/run.sh" --gate-only "$bg/repo" >"$bg/same.out" 2>&1 )
+if [ "$OLD_GIT" = 1 ]; then skip_old "a GIT_DIR naming the repository given: the runner ran the gate"; else check "a GIT_DIR naming the repository given: the runner ran the gate" "$(bg_gates)" 1; fi
+
 # A red base with the override: the gate is not run, a TP-NOTE says so, the ticket starts.
 rm -rf "$TP_HOME/base-gate"; : > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr --no-base-gate "$bg/repo" backlog/T-1.md)"
 has   "--no-base-gate: a TP-NOTE line says the base gate was skipped" "$out" "TP-NOTE: base gate skipped"
@@ -2224,7 +2266,7 @@ check "local kit: a changed .golangci.yml runs the base gate again" "$(bg_gates)
 
 # --- ticket-to-pr update --check with a kit behind: the repo's files are judged against the new kit -----
 uk="$TMP/upd"; mkdir -p "$uk/kit"
-(cd "$ROOT" && git ls-files -z | xargs -0 tar -cf -) | tar -xf - -C "$uk/kit"
+(cd "$ROOT" && git ls-files -co --exclude-standard -z | xargs -0 tar -cf -) | tar -xf - -C "$uk/kit"
 git -C "$uk/kit" init -q; git -C "$uk/kit" add -A; git -C "$uk/kit" commit -qm old
 git clone -q --bare "$uk/kit" "$uk/origin.git"; git -C "$uk/kit" remote add origin "$uk/origin.git"
 git -C "$uk/kit" fetch -q origin; git -C "$uk/kit" branch -q -u origin/main
@@ -2929,7 +2971,12 @@ rv_gh() {  # gh as the runner calls it
 # revise_run [<ticket>]: --revise T-5, or that ticket, where the agent runs RV_DO in its folder and the gate exits RV_GATE. What it was
 # given, the PR's edit and the reply are kept in $TMP/revise-*.
 # shellcheck disable=SC2329  # the stubs are called by work_ticket
+# revise_rundir: the run folder the last revise_run made (the folders of T-5 it did not find before it started).
+# Names sort by second, pid and $RANDOM: two runs in one second sort at random, so the newest is never "the last".
+rv_runs() { find "$TP_HOME/runs" -maxdepth 1 -name '*-t-5' 2>/dev/null | sort; }
+revise_rundir() { comm -13 "$TMP/revise-before" <(rv_runs) | tail -1; }
 revise_run() {
+  rv_runs > "$TMP/revise-before"
   rm -f "$TMP"/revise-prompt "$TMP"/revise-note "$TMP"/revise-edit "$TMP"/revise-reply
   ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }
     attr_watch
@@ -2973,7 +3020,7 @@ RV_DO='echo "X = 3" > x.py'
 out="$(RV_GATE=1 revise_run)"
 has   "revise, a failed gate: not done" "$out" "gate failed"
 check "  the PR is as it was, with no reply, so the comments are read again" "$(vhead),$([ -e "$TMP/revise-reply" ] && echo replied)" "$v1,"
-check "  its record still names the PR" "$(record_get "$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-5' | sort | tail -1)/status.tsv" url)" "https://github.com/o/r/pull/7"
+check "  its record still names the PR" "$(record_get "$(revise_rundir)/status.tsv" url)" "https://github.com/o/r/pull/7"
 has   "revise, no new comment: says so" "$(RV_COMMENTS='[]' revise_run)" "NO COMMENTS T-5: https://github.com/o/r/pull/7 has no new comment"
 check "  and runs no agent" "$([ -e "$TMP/revise-prompt" ] && echo ran)" ""
 # After the runner's reply: read comments stay read; one on a line counts from when its review was sent.
@@ -3089,7 +3136,7 @@ else check "revise, a PR's .gitattributes names the person's filter: it never ru
 rv_fixture 0; rv_main y.py 'Y = 1'; mtip="$(git -C "$vo" rev-parse main)"; mb="$(git -C "$vo" merge-base main "$vb")"; rm -f "$TMP/attr-log"
 RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
 has   "revise: the work folder's git reads attributes from the base before every checkout and read-tree" "$(attr_names "$mtip" "$mb" | cut -d, -f1-3)" "checkout tip,checkout mb,read-tree tip"
-check "  and from main's tip once it is the base" "$(git -C "$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-5' | sort | tail -1)/work" config attr.tree)" "$mtip"
+check "  and from main's tip once it is the base" "$(git -C "$(revise_rundir)/work" config attr.tree)" "$mtip"
 
 # The same with the real thing (git 2.43 or later): a filter of the person's git config and main's attributes.
 # 1: a file main added after the PR was opened, under a filter: the agent sees it as it is, and the pushed blob is main's.
@@ -3452,27 +3499,37 @@ check "no grep -q on git ls-tree or docker logs output" "$long" ""
 # Publication recovery uses a real Git remote and the original PR body.
 publication_case() (
   local repo="$TMP/bs" work="$TMP/bs-bo/attempt-1/work" branch="ticket/t-5-claude-20260101-120000-1" default=main
-  local ticket="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
+  local ticket="$repo/T-5.md" t="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
   mkdir "$r"; echo "review evidence" > "$r/body.md"
   run_record "$r" "$repo" "$repo/T-5.md"
   sha="$(git -C "$work" rev-parse HEAD)"
   if [ "$mode" = plan ]; then PLAN_APPROVE=1; fi
-  if [ "$mode" = absent ]; then branch="ticket/no-push"; fi
+  if [ "$mode" = ready ]; then TP_PR_READY=1; fi
+  if [ "$mode" = refused ]; then TP_PR_READY=""; fi
+  if [ "$mode" = absent ]; then branch="ticket/t-5-claude-20260101-120000-2"; fi
   # shellcheck disable=SC2329  # publish_clear checks again on recovery
   code_prs() { if [ "$mode" = other ] && [ -f "$claim" ]; then echo other; fi; }
   publish_claim "$r" || return 1
   RUN_RECORD="$r/retry.tsv"; touch "$RUN_RECORD"
+  case "$mode" in
+    (empty) : > "$claim" ;;
+    (no-*) grep -v "^${mode#no-}$(printf '\t')" "$claim" > "$r/cut.tsv"; cat "$r/cut.tsv" > "$claim" ;;   # in place: the claim is a link
+  esac
+  if [ "$mode" = shortbranch ]; then printf 'branch\tticket/t-5-claude\n' >> "$claim"; fi
   if [ "$mode" = edited ]; then echo altered > "$r/body.md"; fi
   gh() {
     if [ "$2" = create ]; then
-      [ "$3" = --draft ] && [ "$(cat "${@: -1}")" = "review evidence" ] || return 1
+      [ "$mode" != refused ] || return 1
+      if [ "${TP_PR_READY:-0}" = 1 ]; then [ "$3" != --draft ]; else [ "$3" = --draft ]; fi && [ "$(cat "${@: -1}")" = "review evidence" ] || return 1
       echo https://github.com/o/r/pull/10
-    elif [ "$mode" = lost ] || [ "$mode" = mismatch ]; then
-      [ "$mode" = lost ] || sha=bad
-      printf '[{"headRefName":"%s","headRefOid":"%s","isCrossRepository":false,"baseRefName":"main","url":"https://github.com/o/r/pull/9","state":"OPEN"}]' "$branch" "$sha"
+    elif [[ "$mode" = lost || "$mode" = mismatch || "$mode" = merged || "$mode" = closed ]]; then
+      [ "$mode" != mismatch ] && [ "$mode" != merged ] && [ "$mode" != closed ] || sha=bad
+      printf '[{"headRefName":"%s","headRefOid":"%s","isCrossRepository":false,"baseRefName":"main","url":"https://github.com/o/r/pull/9","state":"%s"}]' "$branch" "$sha" \
+        "$(case "$mode" in (merged) echo MERGED ;; (closed) echo CLOSED ;; (*) echo OPEN ;; esac)"
     else echo '[]'; fi
   }
   publish_pending 2>/dev/null || rc=$?
+  record_get "$RUN_RECORD" message > "$TMP/pc-msg-$mode"
   echo "$rc|$(record_get "$RUN_RECORD" url)|$([ -f "$claim" ] && echo held)"
 )
 # shellcheck disable=SC2329  # the lock must stop before these functions run
@@ -3487,6 +3544,52 @@ check "a draft on another machine blocks recovery" "$(publication_case other)" "
 check "a different head cannot be claimed" "$(publication_case mismatch)" "1||held"
 check "a replaced body cannot be published" "$(publication_case edited)" "1||held"
 check "a push that never landed allows another build" "$(publication_case absent)" "2||"
+check "recovery opens the PR ready when TP_PR_READY=1, as a build does" "$(publication_case ready)" "0|https://github.com/o/r/pull/10|"
+check "a refused PR keeps the claim" "$(publication_case refused)" "1||held"
+has   "  and names TP_PR_READY=1 and that the branch is pushed" "$(cat "$TMP/pc-msg-refused")" "is pushed; run the ticket again to retry); if the repo cannot have draft PRs"
+# A claim that lacks a field is never a push that did not land: it stays, and the message names it.
+check "an empty claim stays" "$(publication_case empty)" "1||held"
+has   "  and the message names the file" "$(cat "$TMP/pc-msg-empty")" "pending-empty lacks \"plan\""
+for f in plan branch commit target body body_hash subject; do
+  check "a claim without $f stays" "$(publication_case "no-$f")" "1||held"
+  has   "  and the message names the file and $f" "$(cat "$TMP/pc-msg-no-$f")" "pending-no-$f lacks \"$f\""
+done
+check "a claim without slug is recovered (a name with no ASCII letter has none)" "$(publication_case no-slug)" "0|https://github.com/o/r/pull/10|"
+check "a claim whose branch is cut short stays" "$(publication_case shortbranch)" "1||held"
+has   "  and the message names the branch" "$(cat "$TMP/pc-msg-shortbranch")" "has a branch \"ticket/t-5-claude\""
+check "a PR merged since: the claim stays" "$(publication_case merged)" "1||held"
+has   "  and the message says to delete the claim to build again" "$(cat "$TMP/pc-msg-merged")" "was merged. If its change is not wanted again, close the ticket; to build it again, delete $TMP/pending-merged"
+check "a PR closed since: the claim stays" "$(publication_case closed)" "1||held"
+has   "  and the message says to reopen it or delete the claim" "$(cat "$TMP/pc-msg-closed")" "was closed. To open it again, reopen it; to build the ticket again, delete $TMP/pending-closed"
+
+# The publication through the real main: tests/publish.sh. Then, in a copy of the kit with one safeguard removed, the same
+# test must fail: a run that ends between push and PR, and its retry, end with one PR only because each is there.
+check "main: a run that ends between push and PR, then a retry (a build, best of 2, other spellings, locks)" "$(bash "$ROOT/tests/publish.sh" "$ROOT" 2>&1 | grep -v '^ok\|^skip' | tail -20 | sed 's/, [0-9]* skipped.*//')" "all passed"
+mut_n=0
+mutant() {  # mutant <what> <file in local/> <old text> <new text> <case>...
+  local what="$1" f="$2" dir="$TMP/mut-$((mut_n += 1))"; shift 2
+  mkdir -p "$dir"; cp -R "$ROOT/local" "$dir/local"
+  if ! python3 -I -c 'import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+if old not in s: sys.exit(1)
+open(p, "w").write(s.replace(old, new, 1))' "$dir/local/$f" "$1" "$2"; then fail "mutant: $what: the text to remove is not in $f"; return; fi
+  shift 2
+  if [ "$OLD_GIT" = 1 ]; then   # the attempts of a best of N are runs of run.sh of their own: they stop at the version check
+    local c keep=(); for c in "$@"; do case "$c" in (bestof-*) ;; (*) keep+=("$c") ;; esac; done
+    [ "${#keep[@]}" -gt 0 ] || { skip_old "without $what: the test fails"; rm -rf "$dir"; return; }
+    set -- "${keep[@]}"
+  fi
+  if bash "$ROOT/tests/publish.sh" "$dir" "$@" >/dev/null 2>&1; then fail "without $what: the test still passes"; else ok "without $what: the test fails"; fi
+  rm -rf "$dir"
+}
+mutant "publish_claim in work_ticket" run.sh $'  publish_claim "$run" || return 1\n' "" normal-ready
+mutant "publish_claim in bo_ship" lib/bestof.sh $'  publish_claim "$bo" || return 1\n' "" bestof-ready
+mutant "the claim in locked_ticket" lib/publish.sh 'if [ -f "$claim" ]; then' 'if false; then' normal-ready bestof-ready
+mutant "publish_clear in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear "$repo" "$slug" || return 1' 'publish_slot "$slug" || return 1' normal-other bestof-other
+mutant "the check of the remote tip" lib/publish.sh 'if [ "$tip" != "$sha"$'"'"'\t'"'"'"refs/heads/$ref" ] || [ ! -f "$body" ] ||' 'if [ ! -f "$body" ] ||' normal-moved bestof-moved
+mutant "the check of the body's hash" lib/publish.sh '[ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]' 'false' normal-edited bestof-edited
+mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear' 'publish_clear' normal-spelled
 
 TP_END=1
 echo

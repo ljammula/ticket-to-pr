@@ -391,6 +391,7 @@ has "hook: falls back to the gate" "$body" "./scripts/check.sh"
 has "hook: header names --no-verify" "$body" "git push --no-verify"
 has "hook: marked as the kit's" "$body" "Added by ticket-to-pr"
 has "hook: takes off git's own variables" "$body" "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY"
+has "hook: refuses a push that names another repository" "$body" "REFUSED: GIT_DIR names"
 # shellcheck disable=SC2016  # $OUT expands in the fake script, not here
 printf '#!/bin/sh\necho mac > "$OUT"\n' > "$d/scripts/check.sh"; chmod +x "$d/scripts/check.sh"
 mkdir -p "$TMP/bin" "$TMP/nobin"

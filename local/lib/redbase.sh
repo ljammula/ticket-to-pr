@@ -538,11 +538,14 @@ js_module_added() {
   return 1
 }
 
+# red_needed <ticket type>: whether the type asks for a failing test (not chore, docs, refactor).
+red_needed() { case "$1" in chore|docs|refactor) return 1 ;; esac; }
+
 # red_verdict <result> <ticket type>: ok | warn | block, by TP_RED_ON_BASE and the ticket's type.
 # A bug needs a failing test. A missing new API alone only demonstrates a dependency.
 red_verdict() {
   [ "$RED_ON_BASE" != off ] || { echo ok; return; }
-  case "$2" in chore|docs|refactor) echo ok; return ;; esac
+  red_needed "$2" || { echo ok; return; }
   case "$1" in
     red) echo ok; return ;;
     "red (new API)") if [ "$2" != bug ]; then echo ok; return; fi ;;

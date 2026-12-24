@@ -19,19 +19,27 @@ def check(name, got, want):
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else f"\n  want {want!r} got {got!r}"))
 
 
-def c(k, ok=True, result="pass", patch=None, warnings=0, lines=10, red="red", review=()):
+def c(k, ok=True, result="pass", patch=None, warnings=0, lines=10, red="red", review=(), need=True):
     return {"k": k, "ok": ok, "result": result, "patch": patch or f"p{k}", "warnings": warnings, "lines": lines, "red": red,
-            "review": review}
+            "review": review, "red_needed": need}
 
 
 # --- the order: DONE, red on base, votes, guard warnings, size, number --------------------------------
 check("none passed: 0", b.pick([c(1, ok=False), c(2, ok=False)]), 0)
 check("only a passing attempt can win, however small the rest", b.pick([c(1, ok=False, lines=1), c(2, lines=99)]), 2)
 check("red on base passed beats a warning, even with more votes",
-      b.pick([c(1, result="warn", patch="a"), c(2, result="warn", patch="a"), c(3, lines=50)]), 3)
+      b.pick([c(1, red="green", patch="a"), c(2, red="green", patch="a"), c(3, lines=50)]), 3)
 check("red beats red on base not judged, which beats a warning",
-      b.pick([c(1, result="warn", lines=1), c(2, red="unknown (a build error)", lines=2), c(3, lines=50)]), 3)
-check("not judged beats a warning", b.pick([c(1, result="warn", lines=1), c(2, red="unknown", lines=50)]), 2)
+      b.pick([c(1, red="green", lines=1), c(2, red="unknown (a build error)", lines=2), c(3, lines=50)]), 3)
+check("not judged beats a warning", b.pick([c(1, red="green", lines=1), c(2, red="unknown", lines=50)]), 2)
+# the rank is what red on base recorded, whatever result the runner gave (it records warn for these)
+check("red (no runner for ...) beats green, though larger",
+      b.pick([c(1, result="warn", red="red (no runner for: tests/a.sh)", lines=40), c(2, red="green", lines=3)]), 1)
+check("not judged (unknown) beats green", b.pick([c(1, result="warn", red="unknown", lines=40), c(2, red="green", lines=3)]), 1)
+check("a bug's red (new API) beats green", b.pick([c(1, result="warn", red="red (new API)", lines=40), c(2, red="green", lines=3)]), 1)
+check("green last only where a failing test is asked for: a chore's green is not penalised",
+      b.pick([c(1, red="green", lines=3, need=False), c(2, red="none", lines=40, need=False)]), 1)
+check("red (no runner for ...) is not unknown", b.pick([c(1, red="unknown", lines=3), c(2, red="red (no runner for: x)", lines=40)]), 2)
 check("more attempts with the same change beat a smaller change",
       b.pick([c(1, lines=1, patch="a"), c(2, lines=40, patch="b"), c(3, lines=40, patch="b")]), 2)
 check("votes count passing attempts only",
@@ -44,7 +52,7 @@ check("then fewer findings", b.pick([c(1, review=(0, 0, 3)), c(2, lines=50, revi
 check("an unreviewed attempt (review error) after a reviewed one", b.pick([c(1, review=None), c(2, lines=50, review=(0, 1, 9))]), 2)
 check("votes still beat the review", b.pick([c(1, patch="a", review=(0, 0, 4)), c(2, patch="a", review=(0, 0, 4)),
                                              c(3, review=(0, 0, 0))]), 1)
-check("red on base still beats the review", b.pick([c(1, result="warn", review=(0, 0, 0)), c(2, review=(1, 1, 1))]), 2)
+check("red on base still beats the review", b.pick([c(1, red="green", review=(0, 0, 0)), c(2, review=(1, 1, 1))]), 2)
 check("no review ran: the pick is as before", b.pick([c(1, warnings=2, lines=1), c(2, warnings=0, lines=30)]), 2)
 check("review(): no row is (), error is None", (b.review({}), b.review({"review": "error"})), ((), None))
 check("review(): the counts after fix rounds",
