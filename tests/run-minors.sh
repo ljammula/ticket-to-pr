@@ -424,7 +424,8 @@ out="$(lv_box)"
 has   "live.sh: cores, memory, time limit and wait come from the default branch's config" "$out" "box: 2 5g 77 off"
 has   "  and it says what the box gets" "$out" "box: 5g of memory, 2 cores, 77 seconds"
 has   "  your shell wins" "$(lv_box TP_BOX_CPUS=3)" "box: 3 5g 77 off"
-has   "  one that is empty there is not set" "$(lv_box TP_GATE_TIMEOUT= TP_BOX_MEMORY= TP_BOX_WAIT= TP_BOX_CPUS=)" "box: 2 5g 77 off"
+has   "  one that is empty there is not set" "$(lv_box TP_GATE_TIMEOUT= TP_BOX_MEMORY= TP_BOX_WAIT=)" "box: 2 5g 77 off"
+has   "  but empty cores are every core" "$(lv_box TP_BOX_CPUS=)" "box:  5g 77 off"
 has   "  more cores than the VM has stop it" "$(lv_box TP_BOX_CPUS=9)" "TP_BOX_CPUS is 9, but the docker VM has 8 cores"
 # The old memory file: the default branch's too, never the checkout's; and with no other run going the VM grows for it.
 echo 12g > "$lv/.ticket-to-pr/memory"; echo '# none' > "$lv/.ticket-to-pr/config"; git -C "$lv" add -A; git -C "$lv" commit -qm memory; git -C "$lv" push -q origin main

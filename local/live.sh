@@ -64,14 +64,15 @@ live_checkout() {
 
 # live_config <repo> <default branch> <dir>: the box's settings (TP_GATE_TIMEOUT, TP_BOX_MEMORY, TP_BOX_WAIT,
 # TP_BOX_CPUS) as a run resolves them, but the repo's files as the default branch has them, kept in <dir>: a PR
-# checked out here must not set its own. One that is set but empty in your shell is not set.
+# checked out here must not set its own. A limit, memory or wait that is empty in your shell is not set; empty
+# TP_BOX_CPUS is every core, as in a run.
 live_config() {
   local f
   mkdir -p "$3/.ticket-to-pr"
   for f in config memory; do
     ! git -C "$1" cat-file -e "origin/$2:.ticket-to-pr/$f" 2>/dev/null || git -C "$1" show "origin/$2:.ticket-to-pr/$f" > "$3/.ticket-to-pr/$f"
   done
-  for f in TP_GATE_TIMEOUT TP_BOX_MEMORY TP_BOX_WAIT TP_BOX_CPUS; do [ -n "${!f:-}" ] || unset "$f"; done
+  for f in TP_GATE_TIMEOUT TP_BOX_MEMORY TP_BOX_WAIT; do [ -n "${!f:-}" ] || unset "$f"; done
   config_resolve "$3"
 }
 
