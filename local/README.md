@@ -171,7 +171,7 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `--rebuild` | Rebuild the container image, after a kit update. |
 | `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
 | `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
-| `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. Separate from the base gate below. |
+| `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. On a branch other than origin's default it compares with where the branch left it (the merge-base, after a fetch), so the pushed commits are judged, as the pre-push hook needs; on the default branch, or with no origin, with `HEAD`. Its last line says what it compared with. It judges the checked-out branch: a push of another one is not judged. Separate from the base gate below. |
 
 ### Revise a PR
 

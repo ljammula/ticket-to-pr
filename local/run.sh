@@ -1494,11 +1494,27 @@ gate_show() {
   grep '^TP-NOTE: ' "$1/gate.log" | term_text >&2 || true
 }
 
+# gate_base <repo>: "<sha>|<what it is>", the commit --gate-only compares with: on a branch other than
+# origin's default, where the branch left it (merge-base with origin/<default>, fetched first, a stale
+# copy if the fetch fails), so the pushed commits are judged too; else HEAD (the default branch, no
+# origin, no common history), where only uncommitted work is. A reason it fell back is said on stderr.
+gate_base() {
+  local repo="$1" head default cur mb
+  head="$(git -C "$repo" rev-parse -q --verify 'HEAD^{commit}')" || return 1
+  git -C "$repo" remote get-url origin >/dev/null 2>&1 || { echo "$head|HEAD, no origin: only uncommitted work is judged"; return; }
+  default="$(base_branch "$repo")"; cur="$(git -C "$repo" symbolic-ref -q --short HEAD 2>/dev/null)" || cur=""
+  [ "$cur" != "$default" ] || { echo "$head|HEAD, the default branch: only uncommitted work is judged"; return; }
+  git -C "$repo" fetch -q origin >/dev/null 2>&1 || say "note: could not fetch origin: comparing with the origin/$default already here"
+  mb="$(git -C "$repo" merge-base HEAD "origin/$default" 2>/dev/null)" \
+    || { say "note: no common history with origin/$default"; echo "$head|HEAD: only uncommitted work is judged"; return; }
+  echo "$mb|origin/$default ($(git -C "$repo" rev-parse --short "$mb"))"
+}
+
 # Run the gate on a repo's working tree exactly as a ticket's gate runs: in a box with no keys, on a
 # fresh checkout of what a commit of the working tree would hold (never what git ignores, such as a
 # .env or a .venv), with the services from .ticket-to-pr/compose.yml. Used when installing the kit.
 gate_only() {  # gate_only <repo>
-  local repo="$1" stamp run status=0 base tree pw l
+  local repo="$1" stamp run status=0 base tree pw l gb
   git_safe
   # A workflow a push to a ticket's branch runs (doctor.sh): warned here too, as installing runs this.
   pw="$(push_warnings "$repo" | term_text)"
@@ -1506,7 +1522,8 @@ gate_only() {  # gate_only <repo>
   stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"; run="$TP_HOME/runs/$stamp-gate-only"
   mkdir -p "$run/home"
   CUR_STAMP="$stamp" CUR_RUN="$run" CUR_HOME="" CUR_PROJ="" CUR_FINISH=0
-  base="$(git -C "$repo" rev-parse -q --verify 'HEAD^{commit}')" || { say "GATE NOT RUN: $repo has no commit yet"; return 1; }
+  gb="$(gate_base "$repo")" || { say "GATE NOT RUN: $repo has no commit yet"; return 1; }
+  base="${gb%%|*}"; gb="${gb#*|}"
   # The working tree's own new objects come with it: a gate that needs a tag, or that a stray branch
   # would satisfy, fails here as it would for a ticket.
   { tree="$(worktree_tree "$repo" "$run/index")" && gate_tree "$repo" "$run" "$base" HEAD "$tree"; } \
@@ -1515,8 +1532,8 @@ gate_only() {  # gate_only <repo>
   [ ! -f "$run/gate-not-run" ] || { say "GATE NOT RUN: $(cat "$run/gate-not-run")"; return 1; }
   gate_show "$run"
   local infra=""; [ "$status" = 0 ] || infra="$(gate_infra "$status" "$run" 0)"
-  if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm_tree "$run/work"
-  else say "GATE FAILED in the box (exit $status${infra:+; not for the code: $infra}). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
+  if [ "$status" = 0 ]; then say "GATE PASSED in the box, compared with $gb (log $run/gate.log)"; rm_tree "$run/work"
+  else say "GATE FAILED in the box, compared with $gb (exit $status${infra:+; not for the code: $infra}). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
   return "$status"
 }
 
