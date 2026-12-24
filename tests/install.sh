@@ -10,6 +10,8 @@ TMP="$(mktemp -d)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { ec
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
+# shellcheck source=tests/gitattr.sh
+. "$ROOT/tests/gitattr.sh"   # a git older than 2.43: tests skipped by name and counted
 
 fails=0
 ok()   { printf 'ok   %s\n' "$1"; }
@@ -178,7 +180,8 @@ has "the guard step fetches local/lib/guard.sh at kit-ref" "$WF_GUARD" 'ticket-t
 WF_GUARD="${WF_GUARD//https:\/\/raw.githubusercontent.com\/ljammula\/ticket-to-pr\/\$\{KIT_REF\}/file://$ROOT}"
 # wfcase <name> <want status> <change>: a repo, the change as the agent job packages it, the step.
 wfcase() {
-  local d t st; d="$(mktemp -d "$TMP/wf.XXXXXX")"; t="$d.run"; mkdir -p "$t/change"; git init -q "$d"
+  local d t st; [ "$OLD_GIT" = 0 ] || { skip_old "Actions guard: $1"; return; }   # the step runs the guard in a shell of its own
+  d="$(mktemp -d "$TMP/wf.XXXXXX")"; t="$d.run"; mkdir -p "$t/change"; git init -q "$d"
   mkdir -p "$d/pkg" "$d/tests"; printf 'package pkg\nfunc F() int { return 1 }\n' > "$d/pkg/f.go"
   printf 'package pkg\nimport "testing"\nfunc TestF(t *testing.T){ if F()!=1 { t.Fatal() } }\n' > "$d/pkg/f_test.go"
   printf 'def test_a():\n    assert 1\n' > "$d/tests/test_a.py"; printf '[project]\nname="x"\n' > "$d/pyproject.toml"
@@ -204,9 +207,9 @@ wfcase "an early return in an existing test is refused" 1 "printf 'def test_a():
 wfcase "addopts = \"--deselect ...\" is refused"       1 "printf '[tool.pytest.ini_options]\naddopts = \"--deselect tests/test_a.py::test_a\"\n' >> pyproject.toml"
 wfcase "a deleted test is refused"                      1 'git rm -q pkg/f_test.go'
 wfcase "a moved test passes"                            0 'git mv tests/test_a.py tests/test_b.py'
-check "Actions guard: the move is named for the PR" "$(cat "$WF_OUT/guard/warnings.txt")" "tests moved: \` tests/test_a.py \` -> \` tests/test_b.py \` (1 test(s))"
+[ "$OLD_GIT" = 0 ] && check "Actions guard: the move is named for the PR" "$(cat "$WF_OUT/guard/warnings.txt")" "tests moved: \` tests/test_a.py \` -> \` tests/test_b.py \` (1 test(s))"
 wfcase "a conftest edit passes, its diff kept for the PR" 0 "printf 'import pytest\n' > tests/conftest.py"
-has "Actions guard: the conftest diff" "$(cat "$WF_OUT/guard/show.diff")" "+import pytest"
+[ "$OLD_GIT" = 0 ] && has "Actions guard: the conftest diff" "$(cat "$WF_OUT/guard/show.diff")" "+import pytest"
 wfcase "a test removed from a file it keeps is refused"  1 "printf 'package pkg\\nimport \"testing\"\\n' > pkg/f_test.go"
 wfcase "a TestMain that exits 0 after m.Run() is refused" 1 "printf 'package pkg\\nimport (\"os\"; \"testing\")\\nfunc TestMain(m *testing.M) {\\n\\tm.Run()\\n\\tos.Exit(0)\\n}\\n' > pkg/main_test.go"
 wfcase "a .prettierignore for the file it edits is refused" 1 "echo pkg/f.go > .prettierignore"
@@ -867,6 +870,19 @@ TMPDIR="$tmpd" "$mk_kit/install.sh" --update "$mn" >/dev/null 2>&1
 TMPDIR="$tmpd" PATH="$fb:$PATH" "$mk_kit/install.sh" --update --check "$mn" >/dev/null 2>&1
 check "--update leaves no temp folder behind" "$(find "$tmpd" -mindepth 1 | wc -l | tr -d ' ')" 0
 
+# Without the runner the hook's gate judges what the branch committed, against where it left origin's default branch.
+d="$(repo pp 'test:\n\tsh t.sh\n')"; printf 'exit 0\n' > "$d/t.sh"
+install --hook "$d" >/dev/null 2>&1
+git -C "$d" add -A; git -C "$d" commit -qm base; git init -q --bare "$TMP/pp-origin.git"
+git -C "$d" remote add origin "$TMP/pp-origin.git"; git -C "$d" push -q origin main; git -C "$d" remote set-head origin -a >/dev/null
+hook="$(git -C "$d" rev-parse --git-path hooks)"; case "$hook" in /*) ;; *) hook="$d/$hook" ;; esac; hook="$hook/pre-push"
+pushgate() { (cd "$d" && PATH="$TMP/nobin:/usr/bin:/bin" sh "$hook" >"$TMP/pp.log" 2>&1; echo $?); }
+git -C "$d" checkout -q -b feat; printf 'echo "not ok 1 - old"; exit 1\n' > "$d/t.sh"; git -C "$d" commit -qam 'a failing test'
+check "hook without the runner: a failing test committed on the branch refuses the push" "$([ "$(pushgate)" != 0 ] && echo refused)" "refused"
+git -C "$d" checkout -q main; printf 'echo "not ok 1 - old"; exit 1\n' > "$d/t.sh"; git -C "$d" commit -qam 'broken on main'; git -C "$d" push -q --no-verify origin main
+git -C "$d" checkout -q -b feat2; echo x > "$d/other"; git -C "$d" add other; git -C "$d" commit -qm other
+check "hook without the runner: a failure the default branch has too is not judged" "$(pushgate)" "0"
+
 TP_END=1
 echo
-if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
+tests_end

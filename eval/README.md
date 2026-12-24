@@ -7,10 +7,14 @@ setup cost of an eval: budget for it per task. The same agent runs twice: once t
 factory (`local/run.sh --agent external`: kit, guard, gate, one retry, red on base) and once bare
 (a plain clone and the ticket). `compare.py` says whether the gap is real.
 
+[`fresh/`](fresh/README.md) holds 35 tasks from after Oct 2026, with their margin, verdict rule and first result. `hard/run.sh` runs
+them with `EVAL_SET=$PWD/eval/fresh`.
+
 ```bash
 export TP_HOME=~/.cache/ticket-to-pr            # plus TP_UPSTREAM_PROXY / TP_CA_DIR if your network needs them
 eval/mine.py ~/src/myrepo --max 40 > cand.jsonl  # commits changing code and tests together, 2-8 files, <=300 lines
 #   --hard: 3-20 files, 60-800 lines, source in >=2 dirs (or >=3 files); cross=yes ones first (see mine.py)
+#   --cutoff 2026-11-01: only work started on or after that day, so a model trained before it never saw the answer
 # Pick one line, add "id", "type" (feature|bug), "title" and "ticket" (the markdown body), then:
 eval/prepare.sh task.json tasks/<id>             # repo/ (base + kit), ticket.md; hidden tests in $EVAL_HIDDEN/<id>
 eval/validate.sh tasks/<id>                       # fail-to-pass x3, gold x3 (and its test counts), the stock gate on base

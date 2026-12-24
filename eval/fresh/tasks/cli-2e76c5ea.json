@@ -1,0 +1,20 @@
+{
+  "repo": "https://github.com/urfave/cli",
+  "commit": "2e76c5ea862e9d568539765f960ddb9be5800a39",
+  "base": "361aa48cde109746020e215ae364e973b763c05a",
+  "subject": "fix: read the Sources of the help and version flags before checking them",
+  "files": [
+    "command.go",
+    "command_run.go",
+    "command_test.go"
+  ],
+  "test_files": [
+    "command_test.go"
+  ],
+  "lines": 165,
+  "started": "2026-12-22",
+  "id": "cli-2e76c5ea",
+  "type": "bug",
+  "title": "Help and version flags ignore values that come from `Sources`",
+  "ticket": "## Problem\n`HelpFlag` and `VersionFlag` can be replaced with a flag that has `Sources`, such as an environment variable. The docs for the help flag show this, with `EnvVars(\"SHOW_HALP\")`. It does not work. With `SHOW_HALP=true` set, the program runs the command's `Action` instead of printing help. A version flag with `Sources` has the same problem.\n\n## What we want\n1. If the help flag gets a true value from one of its `Sources`, help is shown and the `Action` does not run.\n2. This also works when a subcommand is named. The help shown is that of the subcommand.\n3. If the root command's version flag gets a true value from one of its `Sources`, the version is printed and the `Action` does not run.\n4. A false value from a source asks for nothing. The `Action` runs as usual.\n5. The command line wins over sources. An explicit `--help` or `--version` does what it says, whatever the sources of either flag hold, even a value that cannot be parsed.\n6. If neither `--help` nor `--version` was given and the source of one of these flags holds an invalid value, `Run` returns the usual parse error, which names the environment variable. The `Action` does not run. An error from the flag's `Validator` is returned in the same way.\n7. A user's own flag that is named `help` keeps working when it has `Sources`. It need not be a bool flag. It still honours the command's `SliceFlagSeparator`, and its flag `Action` runs exactly once.\n\n## How we'll know it worked\nTake a root command `boom`, version `0.1.0`, with an action and a subcommand `sub` (usage `make a smaller entrance`). `HelpFlag` is a `BoolFlag` with `Sources: EnvVars(\"APP_HELP\")`, and `VersionFlag` is a `BoolFlag` with `Sources: EnvVars(\"APP_VERSION\")`.\n\n- `APP_HELP=true`, `boom`: the output contains `USAGE:` and the action does not run.\n- `APP_HELP=true`, `boom sub`: the output contains `boom sub - make a smaller entrance` and no action runs.\n- `APP_VERSION=true`, `boom`: the output is exactly `boom version 0.1.0` and a newline.\n- `APP_HELP=false` or `APP_VERSION=false`, `boom`: only the action runs.\n- `APP_VERSION=notabool` or `APP_VERSION=true`, `boom --help`: help is shown, with no error.\n- `APP_HELP=notabool` or `APP_HELP=true`, `boom --version`: only the version is printed, with no error.\n- `APP_HELP=notabool`, `boom`: the error contains `APP_HELP`. `APP_VERSION=notabool`, `boom`: the error contains `APP_VERSION`. The action does not run in either case.\n- `APP_HELP=false` and a help flag `Validator` that always fails with `rejected`: the error contains `rejected` and the action does not run.\n- `SliceFlagSeparator: \";\"`, a user `StringSliceFlag` named `help` with `EnvVars(\"APP_HELP\")`, and `APP_HELP=a;b`: `Run` succeeds, and the flag's `Action` is called once with `[\"a\", \"b\"]`.\n"
+}

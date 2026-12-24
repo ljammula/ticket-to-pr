@@ -1,0 +1,31 @@
+{
+  "repo": "https://github.com/alecthomas/kong",
+  "commit": "0150584b41d82716c246852aff0126fdb7f1e27b",
+  "base": "13320d9be4840140618a370dff6f9a0efe248256",
+  "subject": "feat: resolve environment values through resolvers",
+  "files": [
+    "README.md",
+    "context.go",
+    "defaults_test.go",
+    "kong.go",
+    "model.go",
+    "options.go",
+    "origin.go",
+    "resolver.go",
+    "resolver_test.go"
+  ],
+  "test_files": [
+    "defaults_test.go",
+    "resolver_test.go"
+  ],
+  "lines": 533,
+  "started": "2026-12-11",
+  "source_dirs": [
+    ""
+  ],
+  "cross": "yes",
+  "id": "kong-0150584b",
+  "type": "feature",
+  "title": "Make env lookup a resolver, and let resolvers fill positional arguments",
+  "ticket": "## Problem\nEnvironment variables from the `env` tag are read in a separate step, together with defaults, not by a resolver as the README says. This causes problems:\n\n- `kong.ClearResolvers()` does not turn off environment lookup.\n- Environment values are already in the grammar when `BeforeResolve` hooks run.\n- Resolvers only see flags. A JSON configuration file cannot supply an omitted positional argument, and neither can a custom resolver.\n\n## What we want\n1. A public `func EnvResolver() Resolver`. It resolves each value from the first variable in its `env` tag that is set, even if that variable is empty. It reports the origin `Origin{Source: \"env\", Location: \"<variable name>\"}`. It works for flags and positionals.\n2. This resolver is registered by default, before any resolver the user adds. The last resolver that returns a non-nil value still wins, so user resolvers override the environment.\n3. `ClearResolvers()` also removes the environment resolver. `kong.Resolvers(kong.EnvResolver())` puts it back.\n4. A new optional public interface:\n\n   ```go\n   type PositionalResolver interface {\n       Resolver\n       ResolvePositional(context *Context, parent *Path, positional *Positional) (any, Origin, error)\n   }\n   ```\n\n   It is asked for positionals that were omitted on the command line, required ones included. Returning nil leaves the positional unset. If the returned `Origin` has no `Source`, `\"resolver\"` is used. Resolvers without this interface keep working for flags only.\n5. The resolver from `kong.JSON` also supplies positionals. It uses the same key lookup and the same origin format as for flags.\n6. If a value cannot be decoded and its resolver reports an origin, the error contains `(from <origin>)`, for flags and positionals. For the environment this is `(from env: NAME)`, replacing the old `(from envar NAME=\"value\")`.\n\nThe command line always wins over resolvers. Resolvers win over `default` tags. `ApplyDefaults` keeps filling zero fields from the environment, for flags and positionals, and keeps fields that are already set.\n\n## How we'll know it worked\n- With `env:\"A,B\" default:\"default\"`, `A` set to an empty string and `B=fallback`, the flag is `\"\"`. After `ClearResolvers()` it is `\"default\"`.\n- After `ClearResolvers()`, a required flag whose variable is set fails with `missing flags: --flag=STRING`. A required positional fails with `expected \"<arg>\"`. An invalid `default` is reported even if the variable holds a valid value. `AfterApply` is not called on a field that only has a variable set.\n- A `BeforeResolve` hook sees the zero value of a flag set only through the environment. After parsing, the flag has the environment value.\n- A valid environment value is used even when the `default` tag is invalid, for example with `type:\"existingfile\"`.\n- With `Name string` as `arg:\"\" env:\"X\"` on command `run`, `X=environment` and JSON `{\"name\":\"configuration\"}`, parsing `run` gives `configuration` with origin `{json, \"1:2 at key name\"}`. Parsing `run command-line` gives `command-line`.\n- `Count int` with `env:\"KONG_BAD_COUNT\"` and the value `wrong` fails with an error containing `(from env: KONG_BAD_COUNT)`, both as a flag and as a positional.\n- A `PositionalResolver` that returns `\"12\"` and an empty `Origin` for an `int` positional gives `12` with origin `{Source: \"resolver\"}`. If it returns `\"invalid\"` with origin `{vault, secret/app#count}`, the error contains `(from vault: secret/app#count)`.\n"
+}

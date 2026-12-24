@@ -17,7 +17,7 @@ Needs a clean git checkout you can push a branch to, and a Mac with [Homebrew](h
 Node) or Actions (Go, Python; also do step 6).
 
 **Your own git.** On every Mac that runs tickets or checks out their branches, run
-`git config --global safe.bareRepository explicit` (git 2.38 or later; before 2.45, such as Apple's 2.39,
+`git config --global safe.bareRepository explicit` (the runner needs git 2.43 or later, which reads `.gitattributes` from the base commit and not from the agent's files, and stops without it; `ticket-to-pr doctor` says; before 2.45
 it also stops git commands you run inside a `.git` folder, which the runner never does): git then never takes
 a folder for a repository of its own unless you name it (`--git-dir`). A folder holding `HEAD` with `refs` and
 `objects`, or with a `commondir` file naming a folder that holds them, is one to git even with no `.git`, and
@@ -147,7 +147,7 @@ unchanged line because of the change is missed; ruff, ESLint and gofmt look only
 that repeats an error the base already has elsewhere (a new test in a repo whose typecheck lacks `@types/node`)
 counts as new.
 
-**What `--gate-only` proves.** On an untouched tree there is no change: build, tests, `go vet`, mypy and the
+**What `--gate-only` proves.** On a branch it compares with where the branch left the default branch, so its commits are the change. On the default branch's untouched tree there is no change: build, tests, `go vet`, mypy and the
 repo's own scripts and make targets run whole, and one red on the base is reported as an old failure, not judged.
 Lint and format have nothing to judge, so they count the whole repo's issues instead and report the count in a
 `TP-NOTE` (Go: golangci-lint and gofmt; Python: ruff and ruff format). A gate that passes here can still fail a

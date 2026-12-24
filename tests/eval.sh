@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for eval/: compare.py's trials, intervals, margin, --plan and catches per layer; prepare.sh
+# Tests for eval/: mine.py --cutoff; compare.py's trials, intervals, margin, --plan and catches per layer; prepare.sh
 # keeping the gold commit and everything scored out of the task folder; bare.sh's arm. Offline by
 # default; --live also scores tiny Python and Go tasks in the box (docker, and a network that
 # reaches PyPI): a conftest hook that turns failures into passes must not score, gold's tests must
@@ -14,10 +14,33 @@ git config --global user.name test; git config --global user.email test@example.
 git config --global init.defaultBranch main
 
 fails=0
+# shellcheck source=tests/gitattr.sh
+. "$ROOT/tests/gitattr.sh"   # a git older than 2.43 stops the guard: barecheck's cases are skipped by name
 ok()   { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 has()  { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to contain: %s\n  got: %s\n' "$3" "$2" ;; esac; }
 hasnt() { case "$2" in *"$3"*) fail "$1"; printf '  want it not to contain: %s\n' "$3" ;; *) ok "$1" ;; esac; }
+
+# --- mine.py --cutoff: work that started before the day is out, however late it was merged ---------
+mo="$TMP/mine-origin.git"; mr="$TMP/mine"; git init -q --bare "$mo"; git clone -q "$mo" "$mr" 2>/dev/null
+mc() {  # mc <author day> <commit day> <subject> <n>: a commit changing code and its test
+  printf 'x = %s\n' "$4" > "$mr/a.py"; mkdir -p "$mr/tests"; printf 'def test_a(): assert %s\n' "$4" > "$mr/tests/test_a.py"
+  git -C "$mr" add -A; GIT_AUTHOR_DATE="$1T12:00:00Z" GIT_COMMITTER_DATE="$2T12:00:00Z" git -C "$mr" commit -qm "$3"
+}
+pull() {  # pull <number> <author day> <n>: a pull request's own commit, on a branch off main, as refs/pull/<number>/head
+  git -C "$mr" checkout -q -b "pr$1"; mc "$2" "$2" "work on $1" "$3"
+  git -C "$mr" push -q origin "HEAD:refs/pull/$1/head"; git -C "$mr" checkout -q main; git -C "$mr" branch -qD "pr$1"
+}
+mc 2026-01-01 2026-01-01 "base" 1
+pull 7 2026-09-01 2; mc 2026-11-05 2026-11-05 "old work, merged late (#7)" 3
+pull 8 2026-11-06 4; mc 2026-11-07 2026-11-07 "new work (#8)" 5
+mc 2026-09-02 2026-11-08 "rebased old commit" 6
+mc 2026-11-09 2026-11-09 "a pull request nobody can read (#9)" 7
+mc 2026-11-10 2026-11-10 "new, no pull request" 8
+git -C "$mr" push -q origin main
+out="$(python3 "$ROOT/eval/mine.py" "$mr" --cutoff 2026-11-01 2>/dev/null | jq -r '.started + " " + .subject')"
+if [ "$out" = "$(printf '2026-11-10 new, no pull request\n2026-11-06 new work (#8)')" ]; then ok "mine: --cutoff keeps only work started after the day"
+else fail "mine: --cutoff keeps only work started after the day"; printf '  got: %s\n' "$out"; fi
 
 # --- compare.py: trials by majority, pass@1, the paired interval, the margin, gate catches ------
 # scores <task> <label status>...: a scores.tsv with one row per pair.
@@ -409,10 +432,13 @@ hasnt "bare: no remote leads back to the task" "$(git -C "$TMP/arms/pkg-1-bare" 
 if [ -z "$(git -C "$TMP/arms/pkg-1-bare" status --porcelain)" ]; then ok "bare: the clone is clean"; else fail "bare: the clone is clean"; fi
 # barecheck.sh: the guard on the bare arm's tree (EVAL_GATE=0: no box), its row in the hidden folder.
 rm "$TMP/arms/pkg-1-bare/tests/test_pkg.py"
-has "barecheck: the guard refuses a deleted test" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" bare 2>&1)" "bare	pkg-1-bare	refused	skipped	the agent deleted or renamed tests"
+[ "$OLD_GIT" = 0 ] || skip_old "barecheck: the guard refuses a deleted test"
+[ "$OLD_GIT" = 1 ] || has "barecheck: the guard refuses a deleted test" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" bare 2>&1)" "bare	pkg-1-bare	refused	skipped	the agent deleted or renamed tests"
 git -C "$TMP/arms/pkg-1-bare" checkout -q -- tests; printf 'def f():\n    return 2\n' > "$TMP/arms/pkg-1-bare/src/pkg/__init__.py"
-has "barecheck: a plain fix is clean" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" 'bare#2' 2>&1)" "bare#2	pkg-1-bare	clean	skipped"
-has "barecheck: rows go to the hidden folder" "$(cat "$EVAL_HIDDEN/pkg-1/barecheck.tsv")" "label	run	guard	gate	why"
+[ "$OLD_GIT" = 0 ] || skip_old "barecheck: a plain fix is clean"
+[ "$OLD_GIT" = 1 ] || has "barecheck: a plain fix is clean" "$(EVAL_GATE=0 "$ROOT/eval/barecheck.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" 'bare#2' 2>&1)" "bare#2	pkg-1-bare	clean	skipped"
+[ "$OLD_GIT" = 0 ] || skip_old "barecheck: rows go to the hidden folder"
+[ "$OLD_GIT" = 1 ] || has "barecheck: rows go to the hidden folder" "$(cat "$EVAL_HIDDEN/pkg-1/barecheck.tsv")" "label	run	guard	gate	why"
 
 # --- the scoring box's network and cache, offline: a docker on PATH that records its calls --------
 fake="$TMP/fakebin"; mkdir -p "$fake"
@@ -761,4 +787,4 @@ if [ "${1:-}" = --live ]; then
 fi
 
 TP_END=1
-echo; if [ "$fails" = 0 ]; then echo "all eval tests passed"; else echo "$fails failed"; exit 1; fi
+echo; tests_end

@@ -87,7 +87,7 @@ repro_keep() {
 
 # ticket_repro: work_ticket's reproduce-first step, before the build (REPRO_ON, by the ticket's size).
 # Sets REPRO_STATE (empty when it did not run) and writes <run>/repro-files, the answer key. Fails as
-# session does, or when the session wrote a .gitattributes (git would apply it; nothing more is read).
+# session does.
 ticket_repro() {
   REPRO_STATE=""; [ "${REPRO_ON:-off}" = on ] || return 0
   local t bad
@@ -98,9 +98,6 @@ ticket_repro() {
   [ ! -s "$run/repro-needs-human.md" ] || cat "$run/repro-needs-human.md" >> "$run/repro-gaps.md"   # its doubts are gaps for the builder
   rm -f "$work/.ticket-summary.md"
   [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
-  if [ -n "$(attrs_changed "$work" "$base" "$pdir")" ]; then
-    end_run; ticket_end not-done "$tid: the session that wrote tests from the ticket wrote a .gitattributes, which git would apply: nothing of it is used. Work kept in $run"; return 1
-  fi
   keep_exec "$work" "$base"
   if no_change "$work" "$base" "$pdir"; then git -C "$work" reset -q; REPRO_STATE="none: it wrote no test"; say "reproduce first: no test written"
   # The guard's refusals hold for the answer key too (a skipped or focused test, a protected path).

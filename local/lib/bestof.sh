@@ -57,8 +57,8 @@ best_of_ticket() {
 bo_attempt() {
   local a=(--agent "$3" --no-pr) st=0 tty=9
   [ "$PLAN_APPROVE" != 1 ] || a+=(--approve)
-  { : >&9; } 2>/dev/null || tty=2   # descriptor 7: where an attempt's wait for room is said (room_say); its record is this run's
-  TP_BEST_OF=1 TP_ATTEMPT_DIR="$1/attempt-$2" TP_BASE_GATE="$BASE_GATE" TP_WAIT_RECORD="$1/status.tsv" "$HERE/run.sh" "${a[@]}" "$4" "$5" \
+  { : >&9; } 2>/dev/null || tty=2   # TP_TTY_FD=7: where an attempt's wait for room is said (room_tty); its record is this run's
+  TP_BEST_OF=1 TP_ATTEMPT_DIR="$1/attempt-$2" TP_BASE_GATE="$BASE_GATE" TP_WAIT_RECORD="$1/status.tsv" TP_TTY_FD=7 "$HERE/run.sh" "${a[@]}" "$4" "$5" \
     7>&"$tty" > "$1/attempt-$2.log" 2>&1 || st=$?
   echo "$st" > "$1/attempt-$2.status"
 }

@@ -72,6 +72,8 @@ set -euo pipefail
 # The pre-push hook runs this with git's own variables set (GIT_DIR beats -C in a linked worktree): read, then off. --gate-only refuses a repository other than the one GIT_DIR named.
 tp_a=; [ -z "${GIT_DIR:-}" ] || tp_a="$(git rev-parse --absolute-git-dir)" || tp_a=
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
+# attr.tree (attr_base) is the only source of attributes: one from your shell would win over it.
+unset GIT_ATTR_SOURCE
 
 # shellcheck source=local/lib/box.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"
@@ -140,11 +142,9 @@ field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
 # keep_exec <work> <base>: an agent's editor can rewrite a file through a temp file and drop its
 # executable bit (seen in the box: run.sh came back 0600). Put back the bit on files that had it, only
 # on a plain file reached through no link (the box wrote the tree; chmod follows a link). The guard
-# still refuses a bit it could not put back, and the Actions gate refuses any. Nothing while the
-# agent's .gitattributes differ from the base's (attrs_changed): the guard refuses those first.
+# still refuses a bit it could not put back, and the Actions gate refuses any.
 keep_exec() {
   local f
-  [ -z "$(attrs_changed "$1" "$2")" ] || return 0
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     { box_path_ok "$1" "$(dirname "$f")" && [ -f "$1/$f" ] && [ ! -L "$1/$f" ]; } || continue
@@ -339,7 +339,6 @@ run_cleanup() {
 # on_signal: an interrupted run (Ctrl-C, a closed terminal, kill) leaves nothing running behind it.
 on_signal() {
   trap - INT TERM HUP
-  room_stop   # first: the box lock is let go at once
   exec 2>&9   # the terminal's stderr (main kept it): the signal may land inside a box's log redirect
   say "interrupted: taking down the run's containers, network and volumes"
   [ -z "${PUBLISH_WAITER:-}" ] || kill "$PUBLISH_WAITER" 2>/dev/null
@@ -465,7 +464,6 @@ secrets_add() {
 
 # no_change <work> <base> [plan dir]: the agent changed no file, the plan aside (it staged nothing).
 no_change() {
-  [ -z "$(attrs_changed "$1" "$2" "${3:-}")" ] || return 1   # a change, which the guard refuses before git reads it
   git -C "$1" add -A && [ -z "$(git -C "$1" diff --cached --name-only "$2" -- . ${3:+":(exclude)$3"})" ]
 }
 
@@ -638,10 +636,6 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     case $'\n'"${SPEND_RUNS:-}" in *$'\n'"$run"$'\n'*) ;; *) SPEND_RUNS="${SPEND_RUNS:-}$run"$'\n' ;; esac
     svc down || { git_stop; return 1; }
     rpi_out "$work"
-    # kit_out restores the kit with git checkout, which would apply a .gitattributes the agent wrote.
-    if [ -n "$kit" ] && [ -n "$(attrs_changed "$work" "$base")" ]; then
-      end_run; ticket_end not-done "$tid: the agent wrote a .gitattributes, and with a local kit the runner restores the kit's files with git, which would apply it: nothing of it is used. Work kept in $run"; return 1
-    fi
     if [ -n "$kit" ] && ! kit_out "$kit" "$work" "${built_on:-$base}"; then
       end_run; ticket_end not-done "$tid: the agent replaced a kit folder with a link (see above): nothing of it is used. Work kept in $run"; return 1
     fi
@@ -766,6 +760,7 @@ ticket_clone() {
     ticket_end not-done "$ticket: could not copy $default from $repo"; return 1
   fi
   git -C "$work" remote add origin "${origin:-$repo}"
+  attr_base "$work" "$base"
   git -C "$work" checkout -q --detach "$base"
   # Push where the checkout pushes: a repo may fetch over one URL (a read-only deploy key) and
   # push over another (git remote set-url --push origin <url>).
@@ -869,9 +864,12 @@ ticket_plan() {
 plan_from_pr() {
   pdir="$(plan_dir "$tid")"; reviewed=1
   { git -C "$work" fetch -q origin "+refs/heads/$pbranch:refs/tp/plan" &&
-    git -C "$work" checkout -q --detach refs/tp/plan &&
     base="$(git -C "$work" merge-base refs/tp/plan "origin/$default")"; } \
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
+  # The source is the base before the first command that writes the plan's files; the clone holds the
+  # default branch's, which may differ, so the checkout overwrites (-f).
+  attr_base "$work" "$base"
+  git -C "$work" checkout -qf --detach refs/tp/plan || { end_run; ticket_end not-done "$tid: could not check out $pbranch"; return 1; }
   plan_in "$work" "$tid" "$pdir" || { end_run; ticket_end not-done "$tid: the plan on $pbranch is behind a link (see above)"; return 1; }
   pr_comments "$work" "$ppr" \
     || { end_run; ticket_end not-done "$tid: could not read the comments on $purl"; return 1; }
@@ -1060,9 +1058,8 @@ attempt_check() {
     [ -z "$gl" ] || { refused=1; echo "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)" > "$run/guard-$attempt.log"; }
   fi
   if [ -z "$refused" ] && [ -s "$run/conflicts" ] && ! revise_markers "$work" "$tree" "$run/conflicts" "$run/marked" "$merge_tip" > "$run/guard-$attempt.log"; then refused=1; fi
-  # Staged nothing when the agent's .gitattributes differ (the guard refused first); reset would read them.
   # A revision that merged the default branch resets to the merged tree: HEAD is the PR's, and a tracked file of the default's that .gitignore covers would be left out of the next add -A.
-  if [ -z "$(attrs_changed "$work" "$base" "$pdir")" ]; then if [ -n "$merge_tip" ]; then git -C "$work" read-tree "$built_on"; else git -C "$work" reset -q; fi; fi
+  if [ -n "$merge_tip" ]; then git -C "$work" read-tree "$built_on"; else git -C "$work" reset -q; fi
   if [ -n "$refused" ]; then
     why="guard"; retry="$run/guard-$attempt.log"
     say "guard refused the change (attempt $attempt):"; term_text < "$retry" | sed 's/^/  /' >&2
@@ -1498,11 +1495,27 @@ gate_show() {
   grep '^TP-NOTE: ' "$1/gate.log" | term_text >&2 || true
 }
 
+# gate_base <repo>: "<sha>|<what it is>", the commit --gate-only compares with: on a branch other than
+# origin's default, where the branch left it (merge-base with origin/<default>, fetched first, a stale
+# copy if the fetch fails), so the pushed commits are judged too; else HEAD (the default branch, no
+# origin, no common history), where only uncommitted work is. A reason it fell back is said on stderr.
+gate_base() {
+  local repo="$1" head default cur mb
+  head="$(git -C "$repo" rev-parse -q --verify 'HEAD^{commit}')" || return 1
+  git -C "$repo" remote get-url origin >/dev/null 2>&1 || { echo "$head|HEAD, no origin: only uncommitted work is judged"; return; }
+  default="$(base_branch "$repo")"; cur="$(git -C "$repo" symbolic-ref -q --short HEAD 2>/dev/null)" || cur=""
+  [ "$cur" != "$default" ] || { echo "$head|HEAD, the default branch: only uncommitted work is judged"; return; }
+  git -C "$repo" fetch -q origin >/dev/null 2>&1 || say "note: could not fetch origin: comparing with the origin/$default already here"
+  mb="$(git -C "$repo" merge-base HEAD "origin/$default" 2>/dev/null)" \
+    || { say "note: no common history with origin/$default"; echo "$head|HEAD: only uncommitted work is judged"; return; }
+  echo "$mb|origin/$default ($(git -C "$repo" rev-parse --short "$mb"))"
+}
+
 # Run the gate on a repo's working tree exactly as a ticket's gate runs: in a box with no keys, on a
 # fresh checkout of what a commit of the working tree would hold (never what git ignores, such as a
 # .env or a .venv), with the services from .ticket-to-pr/compose.yml. Used when installing the kit.
 gate_only() {  # gate_only <repo>
-  local repo="$1" stamp run status=0 base tree pw l
+  local repo="$1" stamp run status=0 base tree pw l gb
   git_safe
   # A workflow a push to a ticket's branch runs (doctor.sh): warned here too, as installing runs this.
   pw="$(push_warnings "$repo" | term_text)"
@@ -1510,7 +1523,8 @@ gate_only() {  # gate_only <repo>
   stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"; run="$TP_HOME/runs/$stamp-gate-only"
   mkdir -p "$run/home"
   CUR_STAMP="$stamp" CUR_RUN="$run" CUR_HOME="" CUR_PROJ="" CUR_FINISH=0
-  base="$(git -C "$repo" rev-parse -q --verify 'HEAD^{commit}')" || { say "GATE NOT RUN: $repo has no commit yet"; return 1; }
+  gb="$(gate_base "$repo")" || { say "GATE NOT RUN: $repo has no commit yet"; return 1; }
+  base="${gb%%|*}"; gb="${gb#*|}"
   # The working tree's own new objects come with it: a gate that needs a tag, or that a stray branch
   # would satisfy, fails here as it would for a ticket.
   { tree="$(worktree_tree "$repo" "$run/index")" && gate_tree "$repo" "$run" "$base" HEAD "$tree"; } \
@@ -1519,8 +1533,8 @@ gate_only() {  # gate_only <repo>
   [ ! -f "$run/gate-not-run" ] || { say "GATE NOT RUN: $(cat "$run/gate-not-run")"; return 1; }
   gate_show "$run"
   local infra=""; [ "$status" = 0 ] || infra="$(gate_infra "$status" "$run" 0)"
-  if [ "$status" = 0 ]; then say "GATE PASSED in the box (log $run/gate.log)"; rm_tree "$run/work"
-  else say "GATE FAILED in the box (exit $status${infra:+; not for the code: $infra}). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
+  if [ "$status" = 0 ]; then say "GATE PASSED in the box, compared with $gb (log $run/gate.log)"; rm_tree "$run/work"
+  else say "GATE FAILED in the box, compared with $gb (exit $status${infra:+; not for the code: $infra}). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
   return "$status"
 }
 
@@ -1650,6 +1664,7 @@ sub_update() {
 # and, when it opens PRs, gh, signed in (else found missing only after the push).
 need_tools() {
   command -v jq >/dev/null 2>&1 || die "jq is not installed, and the run reads the network lock's log, compose files and sign-ins with it: $(install_hint jq)"
+  git_min_ok || die "$(git_min_why)"
   [ "$1" = 1 ] || return 0
   command -v gh >/dev/null 2>&1 \
     || die "gh is not installed, and the run opens its PRs with it: $(install_hint gh), then gh auth login (or run with --no-pr)"

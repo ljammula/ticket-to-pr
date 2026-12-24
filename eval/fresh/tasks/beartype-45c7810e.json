@@ -1,0 +1,28 @@
+{
+  "repo": "https://github.com/beartype/beartype",
+  "commit": "45c7810e9a7b2b49b8d6f45041ecd2e1b8875236",
+  "base": "ed2141976687e06a8956ab241d5b403d8a1f0ec9",
+  "subject": "`beartype.cave.BoolType` -> PEP 544.",
+  "files": [
+    "beartype/_util/module/utilmoddeprecate.py",
+    "beartype/cave/__init__.py",
+    "beartype/cave/_caveabc.py",
+    "beartype_test/a00_unit/a00_core/test_a00_package.py",
+    "beartype_test/a00_unit/a40_api/test_api_cave.py"
+  ],
+  "test_files": [
+    "beartype_test/a00_unit/a00_core/test_a00_package.py",
+    "beartype_test/a00_unit/a40_api/test_api_cave.py"
+  ],
+  "lines": 712,
+  "started": "2026-12-14",
+  "source_dirs": [
+    "beartype/_util/module",
+    "beartype/cave"
+  ],
+  "cross": "yes",
+  "id": "beartype-45c7810e",
+  "type": "feature",
+  "title": "Deprecate `BoolType`, `BoolOrNumberTypes` and `ScalarTypes` in `beartype.cave`",
+  "ticket": "## Problem\n`beartype.cave.BoolType` is a very old, hand-written abstract base class. It matches any object that defines `__bool__()`. It dates from before the standard library had `typing.Protocol`, which does the same job today. Nothing else in beartype needs it, apart from two tuples that are built from it: `beartype.cave.BoolOrNumberTypes` and `beartype.cave.ScalarTypes`.\n\nWe want to remove all three some day. Users who still import them get no sign of that. `beartype.cave` already has deprecated names, such as `HintPep585Type`, which warn when they are used. These three should do the same.\n\n## What we want\n1. Accessing `BoolType`, `BoolOrNumberTypes` or `ScalarTypes` on `beartype.cave` emits a `DeprecationWarning`. This applies to `from beartype.cave import BoolType` and to `beartype.cave.BoolType`.\n2. The warning has the same wording as for the existing deprecated names: `Deprecated attribute \"BoolType\" in submodule \"beartype.cave\" scheduled for removal under a future beartype release.` There is no replacement name to suggest.\n3. All three names keep working and still return a usable value: `BoolType` is a type, and the other two are tuples of types.\n4. `BoolType` becomes a PEP 544 protocol with the single method `__bool__()`. It still works with `isinstance()`, and still matches Python booleans and NumPy booleans.\n5. `import beartype.cave` alone emits no warning for these names. The other names in `beartype.cave` do not change.\n\n## How we'll know it worked\n- Each of the three names, when accessed, emits a `DeprecationWarning` and returns a value that is not `None`.\n- `cave.BoolType` is an instance of `type`. `isinstance(True, cave.BoolType)` and `isinstance(False, cave.BoolType)` are true. So is the check for an item of a NumPy boolean array.\n- `isinstance(x, cave.BoolOrNumberTypes)` is true for `True`, an `int` and a `float`. Every item of the tuple is a type.\n- `isinstance(x, cave.ScalarTypes)` is true for items of NumPy boolean, Unicode string, float and integer arrays. Every item of the tuple is a type.\n- The names that were already deprecated, such as `beartype.cave.HintPep585Type`, still warn and still return their replacement.\n"
+}

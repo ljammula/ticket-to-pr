@@ -1,0 +1,26 @@
+{
+  "repo": "https://github.com/stylelint/stylelint",
+  "commit": "bc78a053a20b187c8be80c0636e3b55e8c60b59f",
+  "base": "da6585119daf75f5577708f7d075e48cb15b0944",
+  "subject": "Fix `selector-no-unmatchable` false positives for `:only-child` on view transition pseudo-elements (#9707)",
+  "files": [
+    ".changeset/calm-owls-glide.md",
+    "lib/reference/selectors.mjs",
+    "lib/rules/selector-no-unmatchable/__tests__/index.mjs",
+    "lib/rules/selector-no-unmatchable/index.mjs"
+  ],
+  "test_files": [
+    "lib/rules/selector-no-unmatchable/__tests__/index.mjs"
+  ],
+  "lines": 79,
+  "started": "2026-12-10",
+  "source_dirs": [
+    "lib/reference",
+    "lib/rules/selector-no-unmatchable"
+  ],
+  "cross": "yes",
+  "id": "stylelint-bc78a053",
+  "type": "bug",
+  "title": "`selector-no-unmatchable` wrongly reports `:only-child` on view transition pseudo-elements",
+  "ticket": "## Problem\n`selector-no-unmatchable` says that tree-structural pseudo-classes never match pseudo-elements. For the named view transition pseudo-elements that is wrong in one case. They sit in a tree of their own, and `:only-child` is the documented way to style an element that is only entering or only leaving:\n\n```css\n::view-transition-new(foo):only-child {}\n```\n\nThis is valid and useful CSS, but it is reported.\n\n## What we want\n1. `:only-child` is accepted on `::view-transition-group()`, `::view-transition-image-pair()`, `::view-transition-new()` and `::view-transition-old()`.\n2. It is still reported on `::view-transition`, the root of that tree, which has no siblings to speak of.\n3. Every other tree-structural pseudo-class (`:first-child`, `:last-child`, `:nth-child()` and so on) is still reported on all of them.\n4. Names are matched without regard to case, as elsewhere in the rule. Messages and positions stay as they are.\n\n## How we'll know it worked\n- `::view-transition-new(foo):only-child {}` gives no report.\n- `::view-transition:only-child {}` is reported with the reason `\":only-child\" never matches pseudo-elements`.\n- `::view-transition-new(foo):first-child {}` is reported with the reason `\":first-child\" never matches pseudo-elements`.\n"
+}

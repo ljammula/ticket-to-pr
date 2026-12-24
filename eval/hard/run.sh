@@ -11,12 +11,13 @@
 #
 # TP_MODEL picks the model for both arms (e.g. TP_MODEL=sonnet); it is passed to claude --model and
 # recorded as EVAL_MODEL. Same model in both arms, or the comparison means nothing.
-# Work lives in EVAL_HARD (default ~/.cache/ticket-to-pr-hard): src/ (clones), tasks/, arms/, logs/.
+# EVAL_SET is another set's folder, with its tasks/ (e.g. EVAL_SET=$PWD/eval/fresh); default this one.
+# Work lives in EVAL_HARD (default ~/.cache/ticket-to-pr-<the set's folder name>): src/ (clones), tasks/, arms/, logs/.
 # Hidden tests go to EVAL_HIDDEN as eval/README.md says. Needs the kit's usual setup (TP_HOME, docker,
 # a Claude token for --agent claude: see local/agents/claude.sh); the bare arm's claude runs as you.
 set -euo pipefail
-KIT="$(cd "$(dirname "$0")/../.." && pwd)"; HARD="$KIT/eval/hard"
-W="${EVAL_HARD:-$HOME/.cache/ticket-to-pr-hard}"; mkdir -p "$W/src" "$W/tasks" "$W/arms" "$W/logs"
+KIT="$(cd "$(dirname "$0")/../.." && pwd)"; HARD="${EVAL_SET:-$KIT/eval/hard}"
+W="${EVAL_HARD:-$HOME/.cache/ticket-to-pr-$(basename "$HARD")}"; mkdir -p "$W/src" "$W/tasks" "$W/arms" "$W/logs"
 model="${TP_MODEL:-}"; export EVAL_MODEL="${model:-default}"
 ids() { for f in "$HARD"/tasks/*.json; do basename "$f" .json; done; }
 
@@ -39,7 +40,7 @@ factory|factory-mem|factory-noise|factory-best)
   arm="$1"; id="${2:?id}"; n="${3:?trial}"; mem=(TP_MEMORY=off)
   case "$arm" in
     factory-mem) m="$W/mem/$id-$n"; rm -rf "$m"; mem=(TP_MEMORY=on "TP_MEMORY_DIR=$m") ;;
-    factory-noise) mem=(TP_MEMORY=off "TP_MEMORY_NOISE=$HARD/noise.jsonl" "TP_MEMORY_DIR=$W/mem/noise-$id-$n") ;;
+    factory-noise) mem=(TP_MEMORY=off "TP_MEMORY_NOISE=$KIT/eval/hard/noise.jsonl" "TP_MEMORY_DIR=$W/mem/noise-$id-$n") ;;
     # factory-best: N attempts at once, the pick scored; the run folder holds them all (attempt-<k>/).
     factory-best) mem=(TP_MEMORY=off "TP_BEST_OF=${EVAL_BEST_OF:-3}") ;;
   esac

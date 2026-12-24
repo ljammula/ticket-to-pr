@@ -1,0 +1,19 @@
+{
+  "repo": "https://github.com/spf13/pflag",
+  "commit": "fa02ca0aaa7af91eb3c89a65ae17d601ab513b14",
+  "base": "44b0d4763618e33d0df000d727f3c8b05d1cb4a4",
+  "subject": "Implement SliceValue for ipNetSlice",
+  "files": [
+    "ipnet_slice.go",
+    "ipnet_slice_test.go"
+  ],
+  "test_files": [
+    "ipnet_slice_test.go"
+  ],
+  "lines": 106,
+  "started": "2026-11-17",
+  "id": "pflag-fa02ca0a",
+  "type": "feature",
+  "title": "IPNetSlice flags should implement SliceValue",
+  "ticket": "## Problem\nThe public `SliceValue` interface (`Append`, `Replace`, `GetSlice`) lets a program work with any list flag without knowing its element type. Most slice flags implement it. Flags made with `IPNetSlice`, `IPNetSliceVar` and their `P` variants do not, so `flag.Value.(SliceValue)` fails for them. Code that goes over all flags, for example to replace command-line values with values from a config file, silently skips CIDR lists.\n\n## What we want\nThe value behind an `IPNetSlice` flag implements `SliceValue`:\n\n1. `Append(string) error` parses one CIDR and adds it to the end of the list. It adds to what is there, including a default value.\n2. `Replace([]string) error` parses all entries and replaces the whole list.\n3. `GetSlice() []string` returns the entries as CIDR strings, in order.\n4. `Append` and `Replace` ignore spaces around an entry, as `Set` does.\n5. An entry that is not a valid CIDR gives the same error as `Set`: `invalid string being converted to CIDR: <entry>`.\n6. When an error is returned, the list is unchanged. For `Replace` this also holds when earlier entries were valid.\n\nParsing flags from the command line does not change.\n\n## How we'll know it worked\n- After parsing `--cidrs=192.168.1.1/24 --cidrs=fd00::/64`, the flag's `Value` can be used as a `SliceValue`. `Replace([]string{\"10.0.0.0/8\"})` leaves the bound variable with exactly one network, `10.0.0.0/8`.\n- Starting from an empty list, `Append(\" 192.0.2.0/24 \")` and `Append(\"10.0.0.0/8\")` succeed, and `GetSlice()` returns `[\"192.0.2.0/24\", \"10.0.0.0/8\"]`.\n- `Replace([]string{\" 2001:db8::/32 \"})` then makes `GetSlice()` return `[\"2001:db8::/32\"]`.\n- With the list holding `192.0.2.0/24`, both `Append(\"not-a-cidr\")` and `Replace([]string{\"2001:db8::/32\", \"not-a-cidr\"})` return an error, and the list still holds only `192.0.2.0/24`.\n"
+}

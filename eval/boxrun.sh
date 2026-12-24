@@ -36,7 +36,7 @@ else
   net="${EVAL_ARM_NET:-bridge}"; BOX_CACHE="${EVAL_ARM_CACHE:-tp-eval-arm-cache}"; ensure_cache "$BOX_CACHE" >/dev/null
   proxy="${EVAL_PROXY-${TP_UPSTREAM_PROXY:-${HTTPS_PROXY:-}}}"
   case "$proxy" in ''|*://*) ;; *) proxy="http://$proxy" ;; esac
-  [ -z "$proxy" ] || env_args=(-e "HTTPS_PROXY=$proxy" -e "https_proxy=$proxy" -e "HTTP_PROXY=$proxy" -e "http_proxy=$proxy" -e "NO_PROXY=localhost,127.0.0.1")
+  [ -z "$proxy" ] || env_args=(-e "HTTPS_PROXY=$proxy" -e "https_proxy=$proxy" -e "HTTP_PROXY=$proxy" -e "http_proxy=$proxy" -e "NO_PROXY=localhost,127.0.0.1" -e "no_proxy=localhost,127.0.0.1" -e NODE_USE_ENV_PROXY=1)
   echo "boxrun: an open network ($net)" >&2
 fi
 box "tp-arm-$$" "$dir" "$home" "$net" "${EVAL_TIMEOUT:-1800}" ${env_args[@]+"${env_args[@]}"} -- bash -c "$cmd"

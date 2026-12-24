@@ -16,6 +16,9 @@ git config --global init.defaultBranch main
 . "$ROOT/local/run.sh"
 set +e
 fails=0
+# shellcheck source=tests/gitattr.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gitattr.sh"   # from this file's folder: a copy of the kit has only local/
+old_git_pass   # a git older than 2.43 stops the runner at its version check; the rest runs as if git were new
 ok()   { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1"; printf '  want: %s\n  got:  %s\n' "$3" "$2"; fi; }
@@ -36,6 +39,7 @@ fresh() {
 # The external agent's box: write the change where it is mounted, and say it is done. All else succeeds.
 case "$*" in
   "info --format"*) echo 8589934592 ;;
+  "ps -q"*) echo id ;;   # the box is listed at once: the box lock is let go (room.py)
   "image inspect -f {{.Id}}"*) echo sha256:one ;;
   "image inspect"*) echo none ;;
   *.ticket-done*) w=""; p=""
@@ -209,9 +213,9 @@ fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$f"; r=$?; kill "$kid"; exit "$
 [ $# -gt 0 ] || set -- "${CASES[@]}"
 for c in "$@"; do
   case "$c" in
-    (bestof-*) "case_${c#bestof-}" "$c" TP_BEST_OF=2 ;;
+    (bestof-*) if [ "$OLD_GIT" = 1 ]; then skip_old "$c: its attempts are runs of run.sh of their own"; else "case_${c#bestof-}" "$c" TP_BEST_OF=2; fi ;;
     (normal-*) "case_${c#normal-}" "$c" ;;
   esac
 done
 TP_END=1
-if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
+tests_end

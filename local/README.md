@@ -171,7 +171,7 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `--rebuild` | Rebuild the container image, after a kit update. |
 | `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
 | `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
-| `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. Separate from the base gate below. |
+| `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. On a branch other than origin's default it compares with where the branch left it (the merge-base, after a fetch), so the pushed commits are judged, as the pre-push hook needs; on the default branch, or with no origin, with `HEAD`. Its last line says what it compared with. It judges the checked-out branch: a push of another one is not judged. Separate from the base gate below. |
 
 ### Revise a PR
 
@@ -186,8 +186,8 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
   reply that says what was done for each comment, or answers it (`ANSWERED`: an answer and no commit). The PR goes back to a draft unless `TP_PR_READY=1`.
 - **When the default branch has moved:** the revision merges it into the PR, as a merge commit on top (a plain push,
   never a rebase or force-push); the merge itself runs none of your git config's merge drivers, and your filters (Git LFS,
-  encryption) run on the files as everywhere else. A PR that changed a `.gitattributes` (any folder) is not revised: it ends
-  `NOT DONE`, and a person finishes it. Without
+  encryption) run on the files as everywhere else, by the attributes of the base (git 2.43 or later reads them from a
+  commit, `attr.tree`; the PR's own `.gitattributes` is a protected path, and refused). Without
   conflicts the runner merges; with them the agent gets the conflicted files, with their markers, and the
   prompt asks it to keep what both sides meant. A marker (`<<<<<<<`, `>>>>>>>`, of any length) left in a file that conflicted, or a `=======` line left alone in one that had
   markers, refuses the change, like a guard refusal (one retry). The guard, gate, red on base and review then judge the change against the new base, so
@@ -359,7 +359,7 @@ So does a folder git may take for a repository with no `.git` at all (`HEAD` wit
 it is the repo's own, unchanged; a plan folder holding one is not copied to `.ticket-to-pr/plans/`.
 Four checks compare names as a Mac's disk does (`.gitattributes`; `HEAD`, `refs`, `objects`, `commondir` and `gitdir` of a folder shaped like a repository; a plan's protected paths; `agents.md` in a plan folder): after U+017F (long s) is read as `s` and U+212A (the Kelvin sign) as `k`, so `.gitattributeſ` is refused as `.gitattributes` is. Any other name with those letters is allowed.
 
-**Names the guard compares.** A Mac's disk takes names that differ in letter case for one file, so the guard compares folded names (`fold_name` in `local/lib/guard.sh`): A-Z as a-z, U+017F (long s) as `s`, U+212A (Kelvin sign) as `k`, the ligatures U+FB00 as `ff`, U+FB01 as `fi`, U+FB02 as `fl`, U+FB03 as `ffi`, U+FB04 as `ffl`, U+FB05 and U+FB06 as `st`, and U+00DF and U+1E9E as `ss` (each looked up on the disk). Nothing else is folded. The protected paths, `.gitmodules` and a `.gitattributes` are read this way, so `claude.md`, `.Claude/x` and `Makeﬁle` are refused, `docs/Scripts.md` is not, and the refusal names the path as written. The folder of a `.gitattributes` counts as the base's when its folded name is a tracked folder's, or the plan folder, under it or above it (git reads attributes there for the plan's files), or when the disk says it is the same folder as a tracked one (`-ef`: a disk folds letters of every alphabet, no table holds them). The checks use no temp file: where a step cannot run, the guard refuses and says so, it never reads that as "nothing protected".
+**Names the guard compares.** A Mac's disk takes names that differ in letter case for one file, so the guard compares folded names (`fold_name` in `local/lib/guard.sh`): A-Z as a-z, U+017F (long s) as `s`, U+212A (Kelvin sign) as `k`, the ligatures U+FB00 as `ff`, U+FB01 as `fi`, U+FB02 as `fl`, U+FB03 as `ffi`, U+FB04 as `ffl`, U+FB05 and U+FB06 as `st`, and U+00DF and U+1E9E as `ss` (each looked up on the disk). Nothing else is folded. The protected paths, `.gitmodules` and a `.gitattributes` are read this way, so `claude.md`, `.Claude/x` and `Makeﬁle` are refused, `docs/Scripts.md` is not, and the refusal names the path as written. The checks use no temp file: where a step cannot run, the guard refuses and says so, it never reads that as "nothing protected".
 
 **Temp files and git glitches.** `/work`, the home and `/tp-git` are folders of the Mac, and under Colima git there now and then
 cannot read an object it has just written (`loose object ... is corrupt`, `... is not a valid object`). So every box gets
@@ -812,7 +812,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_AGENT_TIMEOUT` | file | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate; also the longest one command of the `claude` agent may run |
 | `TP_BOX_MEMORY` | file | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; replaces the old `.ticket-to-pr/memory` file, which still counts, with a note, when no layer sets this |
-| `TP_BOX_WAIT` | file | `on` | `on`: a new box waits, saying so once, until the VM has room for it beside the boxes that run now (each with 1 GB for its services); `off`: it starts at once. The wait is not part of the agent's or the gate's time limit; `ticket-to-pr status` shows it |
+| `TP_BOX_WAIT` | file | `on` | `on`: a new box waits, saying so once, until the VM has room for it beside the boxes that run now (each with 1 GB for its services); `off`: it starts at once. The wait is `local/lib/room.py` (python3); where it fails (no python3, docker silent) the box starts without it, saying so. The wait is not part of the agent's or the gate's time limit; `ticket-to-pr status` shows it |
 | `TP_BOX_CPUS` | file | every core of the VM | cores for one box (every kind: agent, gate, red on base, review, `--gate-only`): a whole number from 1 to the VM's cores, else the run stops before any box. The box gets `--cpus` and `GOMAXPROCS` and `OMP_NUM_THREADS` (so Go and `nproc` see it; a repo's own env for either wins). Python's `os.cpu_count()` (so `pytest -n auto`) still sees the VM's cores: pass the number to the tool, as in `-n 4` |
 | `TP_RED_ON_BASE` | file | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
 | `TP_MEMORY` | file | `off` | `on`: lessons from earlier runs on the same repo. After a guard refusal or a failed gate the runner records which checks failed (a test, a lint rule, the guard's reason) in plain fields under `TP_MEMORY_DIR`; before each ticket it retires those whose file or test is gone from the base commit and shows the best five to the agent in `.ticket-lessons.md`, and the second attempt also gets what the first changed and which checks stopped it. The agent writes none of it, and the guard and gate never read it (`local/lib/memory.sh`) |
