@@ -189,7 +189,8 @@ held() {
   now="$(field "$c" Claim-Of)"
   [ "$now" != "$1" ] && [ "$at_tip" = "$c" ] || return 0
   # A pointer. It lets go only with the claim it was made with: that one gone, or released or made anew with this very
-  # commit in its history. A rebase or an amend on either branch breaks that, and what is left counts as held.
+  # commit in its history. A rebase or an amend on either branch breaks that, and what is left counts as held. One case
+  # nobody can see: a new claim with no work yet, rebased and force-pushed, puts the branch back as it was before it.
   tip="$(tip_of "claim/$now")"; [ -n "$tip" ] || return 1
   if have "claim/$now" "$tip"; then
     new="$(claim_commit "$tip" "$now")"
