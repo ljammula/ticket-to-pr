@@ -7,7 +7,7 @@
 set -uo pipefail
 
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; [ $# = 0 ] || shift
-CASES=(normal-ready bestof-ready normal-other bestof-other normal-moved bestof-moved normal-edited bestof-edited normal-spelled normal-plain normal-lockdir normal-nopy normal-held)
+CASES=(normal-ready bestof-ready normal-other bestof-other normal-moved bestof-moved normal-edited bestof-edited normal-spelled normal-samename normal-unlink normal-plain normal-lockdir normal-nopy normal-held)
 TMP="$(mktemp -d)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT
 export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
@@ -50,11 +50,13 @@ EOS
 # No draft PRs here: a create with --draft is refused. A list of open PRs is empty until $PT_DIR/other exists.
 case "$1 $2" in
   "pr list") case "$*" in
-      *--jq*) [ ! -f "$PT_DIR/other" ] || printf '7\thttps://github.com/o/r/pull/7\tticket/t-2-claude-1\n' ;;
+      *--jq*) [ ! -f "$PT_DIR/other" ] || printf '7\thttps://github.com/o/r/pull/7\tticket/t-2-claude-1\n'
+        [ ! -f "$PT_DIR/heads" ] || awk '{ print NR "\thttps://github.com/o/r/pull/" NR "\t" $0 }' "$PT_DIR/heads" ;;
       *) echo '[]' ;; esac ;;
   "pr create") case "$*" in
       *--draft*) echo "draft pull requests are not supported in this repository" >&2; exit 1 ;;
-      *) echo "$*" >> "$PT_DIR/created"; echo "https://github.com/o/r/pull/$(wc -l < "$PT_DIR/created" | tr -d ' ')" ;; esac ;;
+      *) [ -z "$PT_SLOW" ] || sleep 2
+         echo "$*" >> "$PT_DIR/created"; echo "$*" | sed 's/.*--head \([^ ]*\).*/\1/' >> "$PT_DIR/heads"; echo "https://github.com/o/r/pull/$(wc -l < "$PT_DIR/created" | tr -d ' ')" ;; esac ;;
 esac
 exit 0
 EOS
@@ -110,16 +112,38 @@ case_edited() {
   check "$1: no PR, the claim kept" "$(pt_prs),$(pt_claims)" "0,1"
 }
 
-# The same remote written two ways (a path, file://): one claim, so the second clone recovers the first's push.
+ended() { cat "$TP_HOME"/runs/*/status.tsv 2>/dev/null; }
+# One remote written two ways (a path, file://), two clones built at the same time: their keys differ, the
+# publishing lock does not. One PR; the second run, held at the lock, sees it and stops.
 case_spelled() {
+  fresh "$1"; git clone -q "$pt/origin.git" "$pt/repo2" 2>/dev/null; git -C "$pt/repo2" remote set-url origin "file://$pt/origin.git"
+  cp -R "$pt/repo/backlog" "$pt/repo/scripts" "$pt/repo/.claude" "$pt/repo/AGENTS.md" "$pt/repo2/" 2>/dev/null
+  pt_main TP_PR_READY=1 PT_SLOW=1 "${@:2}" > "$pt/out1" & local p1=$!
+  ptrepo="$pt/repo2"; pt_main TP_PR_READY=1 PT_SLOW=1 "${@:2}" > "$pt/out2" & local p2=$!
+  wait "$p1" "$p2"
+  check "$1: one PR, one branch" "$(pt_prs),$(pt_branches)" "1,1"
+  has   "$1: the other run ends because the first one's PR is open" "$(cat "$pt/out1" "$pt/out2")" "another PR is open"
+  has   "$1: and says it waited" "$(cat "$pt/out1" "$pt/out2")" "another run is publishing a ticket of this name; waiting"
+}
+# The same ticket name in two repositories: each publishes its PR, one after the other.
+case_samename() {
+  fresh "$1-a"; local pa="$pt"; fresh "$1-b"; local pb="$pt"
+  ( pt="$pa"; pt_main TP_PR_READY=1 PT_SLOW=1 "${@:2}" > "$pa/out" ) & local p1=$!
+  ( pt="$pb"; pt_main TP_PR_READY=1 PT_SLOW=1 "${@:2}" > "$pb/out" ) & local p2=$!
+  wait "$p1" "$p2"
+  check "$1: both publish" "$(cat "$pa/created" "$pb/created" 2>/dev/null | wc -l | tr -d ' ')" 2
+  has   "$1: each ends DONE" "$(cat "$pa/out" "$pb/out")" "DONE T-2"
+}
+# The claim of a push that never landed cannot be removed (a folder that cannot be written): the ticket ends with its reason.
+case_unlink() {
+  [ "$(id -u)" != 0 ] || { ok "$1: skipped (root can write anywhere)"; return; }
   fresh "$1"; interrupted "$1" "${@:2}"
-  git clone -q "$pt/origin.git" "$pt/repo2" 2>/dev/null; git -C "$pt/repo2" remote set-url origin "file://$pt/origin.git"
-  ptrepo="$pt/repo2"; out="$(pt_main TP_PR_READY=1 "${@:2}")"
-  has   "$1: another spelling of the remote finds the claim" "$out" "ALREADY BUILT recovered the previous publication"
-  check "$1: one PR, one branch" "$(pt_prs),$(pt_branches),$(pt_claims)" "1,1,0"
+  git --git-dir="$pt/origin.git" for-each-ref --format='%(refname)' refs/heads/ticket | xargs -n1 git --git-dir="$pt/origin.git" update-ref -d
+  chmod a-w "$TP_HOME/publishing"; out="$(pt_main TP_PR_READY=1 "${@:2}")"; chmod u+w "$TP_HOME/publishing"
+  has   "$1: the claim cannot be removed: the result says so" "$out" "NOT DONE cannot remove the claim"
+  has   "$1: and the run's record has it" "$(ended)" "cannot remove the claim"
 }
 # A lock that cannot be set up ends the ticket with a state and a reason, in the run's record.
-ended() { cat "$TP_HOME"/runs/*/status.tsv 2>/dev/null; }
 case_plain() {
   fresh "$1"; rm -rf "$TP_HOME/publishing"; : > "$TP_HOME/publishing"; out="$(pt_main "${@:2}")"; rm -f "$TP_HOME/publishing"
   has "$1: a plain file where the folder goes: the result says so" "$out" "NOT DONE T-2: cannot create $TP_HOME/publishing"

@@ -1145,6 +1145,19 @@ check "gate_infra: a test failure is the change's" "$(gate_infra 1 "$gt" 3)" ""
 has   "gate_infra: a timeout is not" "$(gate_infra 124 "$gt" 3)" "past its time limit"
 has   "gate_infra: nor a kill for memory" "$(gate_infra 137 "$gt" 3)" "out of memory"
 oom_msg="$(docker() { echo 12; }; BOX_MEMORY=3g; gate_infra 137 "$gt" 3)"
+for lim in 4 16; do
+  out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g BOX_CPUS=$lim; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
+  case $lim in
+    4) has "doctor: a limit of 4 cores for 3g is fine" "$out" "fails=0"; check "doctor: and no cores warning" "$(printf '%s' "$out" | grep -c 'cores for a box')" 0 ;;
+    *) has "doctor: a limit above the VM's cores fails, naming the setting" "$out" "TP_BOX_CPUS is 16, but the VM has 12 cores"; has "doctor: counts as a failure" "$out" "fails=1" ;;
+  esac
+done
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=""; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1) 2>&1)"
+has "doctor: no limit, the warning offers TP_BOX_CPUS" "$out" "or set TP_BOX_CPUS"
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=8; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1) 2>&1)"
+has "doctor: a limit still too high for the memory says lower" "$out" "or lower TP_BOX_CPUS"
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=abc; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
+has "doctor: a limit that is no number fails with repo_cpus's sentence" "$out" "TP_BOX_CPUS must be a whole number above 0, not 'abc'"; has "doctor: counts as a failure (abc)" "$out" "fails=1"
 has   "gate_infra: a memory kill names the box's limit and the VM's cores" "$oom_msg" "had 3g and the VM gives it 12 cores"
 for sz in 3g 3072m; do
   out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=$sz; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
@@ -1527,6 +1540,22 @@ has   "box: HOME is still the mount" "$(cat "$dk/run-args")" "$bw/run/home:/home
 check "box: no volume for either path" "$(grep -c -e ':/tmp' "$dk/run-args")" 0
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e TMPDIR=/x -- true
 check "box: -e TMPDIR wins" "$(grep -c '^TMPDIR=' "$dk/run-args"):$(grep -c '^TMPDIR=/x$' "$dk/run-args")" "1:1"
+BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+check "box: TP_BOX_CPUS=4 adds --cpus 4, GOMAXPROCS and OMP_NUM_THREADS" "$(grep -c -x -e '--cpus' -e '4' -e 'GOMAXPROCS=4' -e 'OMP_NUM_THREADS=4' "$dk/run-args")" 4
+BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e GOMAXPROCS=2 -- true
+check "box: a GOMAXPROCS of the repo's wins" "$(grep -c '^GOMAXPROCS=' "$dk/run-args"):$(grep -c '^GOMAXPROCS=2$' "$dk/run-args")" "1:1"
+BOX_CPUS="" BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+check "box: no limit, no flag and no env" "$(grep -c -e '--cpus' -e GOMAXPROCS -e OMP_NUM "$dk/run-args")" 0
+for v in 0 abc 2.5 -1 00 12345; do
+  out="$( (docker() { echo 8; }; BOX_CPUS=$v; repo_cpus) 2>&1 )"; st=$?
+  has "repo_cpus: '$v' is refused by name" "$out" "TP_BOX_CPUS must be a whole number above 0"; check "repo_cpus: '$v' stops" "$st" 1
+done
+out="$( (docker() { echo 8; }; BOX_CPUS=9; repo_cpus) 2>&1 )"; st=$?
+has "repo_cpus: more than the VM has names both" "$out" "TP_BOX_CPUS is 9, but the docker VM has 8 cores"; check "repo_cpus: and stops" "$st" 1
+check "repo_cpus: 08 on an 8 core VM is 8" "$( (docker() { echo 8; }; BOX_CPUS=08; repo_cpus; echo "$BOX_CPUS") 2>&1 )" 8
+check "repo_cpus: VM's cores unreadable (docker info fails), a good value passes, under set -e" "$( (set -euo pipefail; docker() { return 1; }; BOX_CPUS=4; repo_cpus; echo ok) 2>&1 )" ok
+check "repo_cpus: unset passes" "$( (docker() { echo bad; }; BOX_CPUS=""; repo_cpus; echo ok) 2>&1 )" ok
+check "gate_infra: a limit is named" "$(docker() { echo 12; }; BOX_MEMORY=3g BOX_CPUS=4 gate_infra 137 "$gt" 3 | grep -o 'had 3g and 4 of the VM.s 12 cores (TP_BOX_CPUS)')" "had 3g and 4 of the VM's 12 cores (TP_BOX_CPUS)"
 printf 'XDG_CACHE_HOME=/mine\n' > "$bw/env"
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 --env-file "$bw/env" -- true
 check "box: an env-file's XDG_CACHE_HOME wins" "$(grep -c '^XDG_CACHE_HOME=' "$dk/run-args")" 0
@@ -2755,6 +2784,10 @@ check "TP_BOX_MEMORY from the repo's file; the old memory file is not read" "$(c
 check "  your shell over it" "$(cbm "TP_BOX_MEMORY=6g" TP_BOX_MEMORY=4g)" "4g (your shell) legacy="
 check "  no layer sets it: the old file still counts" "$(cbm "")" "3g (default) legacy=8g"
 rm -f "$cf/.ticket-to-pr/memory"
+# TP_BOX_CPUS from the repo's file reaches a box (stub docker).
+( unset TP_BOX_CPUS; printf 'TP_BOX_CPUS=3\n' > "$cf/.ticket-to-pr/config"; : > "$XDG_CONFIG_HOME/ticket-to-pr/config"
+  config_resolve "$cf" >/dev/null; BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true )
+check "TP_BOX_CPUS from the repo's file reaches the box" "$(grep -c -x -e '--cpus' -e '3' -e 'GOMAXPROCS=3' "$dk/run-args")" 3
 check "  no old file: nothing" "$(cbm "")" "3g (default) legacy="
 # Every setting the template shows, its # taken off, is a line the files take.
 bad=""; n=0
@@ -3556,17 +3589,6 @@ has   "  and the message says to delete the claim to build again" "$(cat "$TMP/p
 check "a PR closed since: the claim stays" "$(publication_case closed)" "1||held"
 has   "  and the message says to reopen it or delete the claim" "$(cat "$TMP/pc-msg-closed")" "was closed. To open it again, reopen it; to build the ticket again, delete $TMP/pending-closed"
 
-# The key names a remote once, however it is written; two repositories never share one.
-rk() { local u; for u in "$@"; do publish_remote_id "$u"; echo; done | sort -u | grep -c .; }
-check "publish_remote_id: https, ssh and scp forms, users, ports, .git and a slash: one name" \
-  "$(rk https://github.com/o/r https://github.com/o/r.git https://github.com/o/r/ https://u@github.com/o/r.git https://u:pw@GitHub.com:443/o/r ssh://git@github.com/o/r.git ssh://git@github.com:2222/o/r git@github.com:o/r.git github.com:o/r git@github.com:/o/r)" 1
-check "  it is host/owner/repo" "$(publish_remote_id https://u:pw@GitHub.com:443/o/r.git/)" "github.com/o/r"
-mkdir -p "$TMP/pk/a.git" "$TMP/pk/b.git"; git init -q --bare "$TMP/pk/a.git"; git init -q --bare "$TMP/pk/b.git"; ln -s a.git "$TMP/pk/link.git"
-check "  a path, file://, a trailing slash, a link and a relative path: one name" \
-  "$(rk "$TMP/pk/a.git" "file://$TMP/pk/a.git" "$TMP/pk/a.git/" "$TMP/pk/link.git" "file://localhost$TMP/pk/a.git")" 1
-check "  a relative path from its folder agrees" "$(cd "$TMP/pk" && rk a.git "$TMP/pk/a.git")" 1
-check "  another owner, repo, host or folder is another name" "$(rk https://github.com/o/r https://github.com/o/s https://github.com/p/r https://gitlab.com/o/r "$TMP/pk/a.git" "$TMP/pk/b.git" github.com:o/r.git/x)" 7
-
 # The publication through the real main: tests/publish.sh. Then, in a copy of the kit with one safeguard removed, the same
 # test must fail: a run that ends between push and PR, and its retry, end with one PR only because each is there.
 check "main: a run that ends between push and PR, then a retry (a build, best of 2, other spellings, locks)" "$(bash "$ROOT/tests/publish.sh" "$ROOT" 2>&1 | grep -v '^ok' | tail -20)" "all passed"
@@ -3586,10 +3608,10 @@ open(p, "w").write(s.replace(old, new, 1))' "$dir/local/$f" "$1" "$2"; then fail
 mutant "publish_claim in work_ticket" run.sh $'  publish_claim "$run" || return 1\n' "" normal-ready
 mutant "publish_claim in bo_ship" lib/bestof.sh $'  publish_claim "$bo" || return 1\n' "" bestof-ready
 mutant "the claim in locked_ticket" lib/publish.sh 'if [ -f "$claim" ]; then' 'if false; then' normal-ready bestof-ready
-mutant "publish_clear in publish_claim" lib/publish.sh $'  publish_clear "$repo" "$slug" || return 1\n' "" normal-other bestof-other
+mutant "publish_clear in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear "$repo" "$slug" || return 1' 'publish_slot "$slug" || return 1' normal-other bestof-other
 mutant "the check of the remote tip" lib/publish.sh 'if [ "$tip" != "$sha"$'"'"'\t'"'"'"refs/heads/$ref" ] || [ ! -f "$body" ] ||' 'if [ ! -f "$body" ] ||' normal-moved bestof-moved
 mutant "the check of the body's hash" lib/publish.sh '[ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]' 'false' normal-edited bestof-edited
-mutant "one key for the spellings of a remote" lib/publish.sh '"$(publish_remote_id "$remote")"' '"$remote"' normal-spelled
+mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear' 'publish_clear' normal-spelled
 
 TP_END=1
 echo

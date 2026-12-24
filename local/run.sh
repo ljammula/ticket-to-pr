@@ -296,7 +296,9 @@ gate_infra() {
   esac; fi
   if [ -n "$oom" ]; then
     local cores; cores="$(docker info --format '{{.NCPU}}' 2>/dev/null)"
-    case "$cores" in ''|*[!0-9]*) ;; *) why="$why; the box had $BOX_MEMORY and the VM gives it $cores cores: build tools start a job per core, so more cores need more memory" ;; esac
+    case "$cores" in ''|*[!0-9]*) ;; *)
+      if [ -n "$BOX_CPUS" ]; then why="$why; the box had $BOX_MEMORY and $BOX_CPUS of the VM's $cores cores (TP_BOX_CPUS): build tools start a job per core, so more cores need more memory"
+      else why="$why; the box had $BOX_MEMORY and the VM gives it $cores cores: build tools start a job per core, so more cores need more memory, or set TP_BOX_CPUS to give a box fewer"; fi ;; esac
   fi
   if grep -q 'no space left on device' "$2/gate.log" 2>/dev/null; then
     why="${why:+$why; }the docker VM's disk is full (no space left on device): free it (docker system prune, ticket-to-pr clean) or give the VM a bigger disk"
@@ -1147,7 +1149,7 @@ gate_attempt() {
   infra="$(gate_infra "$gs" "$run" "${lines0:-0}")"
   if [ -n "$infra" ]; then why="infra"; say "gate failed (attempt $attempt), not for the change: $infra; log $run/gate-$attempt.log"; return; fi
   why="gate"; retry="$run/gate-$attempt.log"; say "gate failed (attempt $attempt); log $run/gate-$attempt.log"
-  [ "${BOX_OOM:-0}" != 1 ] || say "TP-NOTE: a process in the gate's box was also killed for memory: raise TP_BOX_MEMORY (now $BOX_MEMORY) if it happens again"
+  [ "${BOX_OOM:-0}" != 1 ] || say "TP-NOTE: a process in the gate's box was also killed for memory: raise TP_BOX_MEMORY (now $BOX_MEMORY) or limit the cores with TP_BOX_CPUS (now ${BOX_CPUS:-all cores}) if it happens again"
   [ -z "$mem" ] || mem_failed "$mem" "$(mem_checks "$retry")" "$work" "$base" "$tid" "$attempt" gate "$run" || true
 }
 
@@ -1541,7 +1543,7 @@ base_gate() {
   id="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" || id=none
   # Everything a gate's verdict can hang on besides the commit and the image. find fails on the
   # settings a repo does not have: that is no error here (set -e, pipefail).
-  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-} $BOX_MEMORY $GATE_TIMEOUT $GATE_CACHE_MODE $(go_private)"; egress_list /dev/null gate
+  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-} $BOX_MEMORY ${BOX_CPUS:+cpus=$BOX_CPUS }$GATE_TIMEOUT $GATE_CACHE_MODE $(go_private)"; egress_list /dev/null gate
     cd "$run/work" && { find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts .ticket-to-pr/env -type f 2>/dev/null || true
       find . -maxdepth 1 -type f -name '.golangci.*' 2>/dev/null || true; } \
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
@@ -1735,7 +1737,7 @@ main_sub() {
 main_gate_only() {
   [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [<repo-dir>]"
   [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
-  need_tools 0; need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  need_tools 0; need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild"
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP; gate_only "$repo"
 }
 
@@ -1765,7 +1767,7 @@ run_one() {
   claim="$dir/$key"
   { exec 8>>"$claim.lock"; } 2>/dev/null || { ticket_end not-done "$(field id "$t"): cannot open $claim.lock for the publication lock. Check that you can write there"; return 1; }
   rc=0; locked_ticket || rc=$?
-  exec 8>&-
+  exec 7>&- 8>&-; PUBLISH_SLOT=""
   return "$rc"
 }
 
@@ -1844,7 +1846,7 @@ main() {
   agent_check
   review_check   # the reviewer's settings and sign-in (local/lib/review.sh), before any ticket
   preflight_step="Docker and image setup"
-  need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild"
   trap - EXIT
   config_say   # what each setting is and where it came from
   run_tickets "$@"

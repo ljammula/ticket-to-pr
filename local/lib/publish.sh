@@ -3,40 +3,42 @@
 # Publication: one publisher per ticket (locked_ticket), the claim made before the push, and its recovery
 # (publish_pending). Sourced by run.sh, never run.
 
-# publish_remote_id <url>: one name for a remote however it is written: https, ssh and scp forms, a user,
-# a port, ".git", a trailing slash all give "host/owner/repo" (the host in lower case; a port is dropped,
-# so two repos that differ only by port share a lock, which pauses one and never doubles one). A path and
-# file:// give "file:" and the physical path.
-publish_remote_id() {
-  local u="$1" auth host path
-  case "$u" in (file:///*) u="${u#file://}" ;; (file://localhost/*) u="${u#file://localhost}" ;; esac
-  case "$u" in
-    (*://*)
-      u="${u#*://}"; auth="${u%%/*}"; path="${u#"$auth"}"; host="${auth##*@}"
-      case "$host" in ("["*) host="${host%%]*}]" ;; (*) host="${host%%:*}" ;; esac ;;
-    (/*|./*|../*) host="" ;;
-    (*:*) case "${u%%/*}" in (*:*) host="${u%%:*}"; host="${host##*@}"; path="${u#*:}" ;; (*) host="" ;; esac ;;
-    (*) host="" ;;
-  esac
-  if [ -z "$host" ]; then
-    path="$u"; [ ! -d "$u" ] || path="$(cd -P "$u" && pwd)" || path="$u"
-    printf 'file:%s' "${path%/}"; return
-  fi
-  while [ "${path#/}" != "$path" ]; do path="${path#/}"; done
-  path="${path%/}"; path="${path%.git}"; path="${path%/}"
-  printf '%s/%s' "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" "$path"
-}
-
 # A hard link claims a ticket before push. Keep it on ambiguous failures,
 # even across cleanup. The key contains no remote URL or credentials.
 publish_key() {
   local remote
   remote="$(git -C "$1" remote get-url --push origin 2>/dev/null)" || remote="$1"
-  printf '%s\n%s\n' "$(publish_remote_id "$remote")" "$(ticket_slug "$2")" | git hash-object --stdin
+  printf '%s\n%s\n' "$remote" "$(ticket_slug "$2")" | git hash-object --stdin
+}
+
+# publish_slot <slug>: publishing is one at a time on this machine, for a ticket of this name in any repository
+# (a second, short lock on descriptor 7, held until run_one lets go). Two clones of one remote, however their
+# URLs are written, then publish one after the other, and the second one's publish_clear sees the first's PR.
+# It waits PUBLISH_WAIT seconds (said once), then ends the ticket.
+publish_slot() {
+  local f="$TP_HOME/publishing/publish-$1.lock" rc=0 try='import fcntl, sys, time
+end = time.time() + float(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(7, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except BlockingIOError:
+        if time.time() >= end:
+            sys.exit(75)
+        time.sleep(0.2)'
+  [ -z "${PUBLISH_SLOT:-}" ] || return 0
+  { mkdir -p "${f%/*}" && exec 7>>"$f"; } 2>/dev/null || { ticket_end not-done "$1: cannot open $f for the publishing lock. Check that you can write there"; return 1; }
+  PUBLISH_SLOT=1
+  python3 -c "$try" 0 || rc=$?
+  [ "$rc" = 0 ] && return 0
+  say "$1: another run is publishing a ticket of this name; waiting up to ${PUBLISH_WAIT:-300} s"
+  rc=0; python3 -c "$try" "${PUBLISH_WAIT:-300}" || rc=$?
+  [ "$rc" = 0 ] || ticket_end not-done "$1: still waiting for another run's publication after ${PUBLISH_WAIT:-300} s ($f is held). Retry when it ends"
+  [ "$rc" = 0 ]
 }
 
 # publish_pr <log dir> <dir> <base> <branch> <title> <body file>: open the PR (a draft unless TP_PR_READY=1)
-# and print its URL. The one place a ticket's PR is opened, for a build and for recovery. On a refusal it
+# and print its URL. The one way a ticket's PR is opened, for a build and for recovery (a plan's PR: open_plan_pr). On a refusal it
 # ends the ticket and fails.
 publish_pr() {
   local draft=(--draft) url
@@ -60,11 +62,14 @@ claim_fields() {
 # publish_row <row> <sha> <target>: the PR a claim's branch already has: its URL in $link when it is the
 # one the claim made and is open; else the ticket ends, saying what to do.
 publish_row() {
-  local head base url state
-  if [[ "$1" == *$'\n'* ]]; then
-    ticket_end not-done "several PRs have the head $ref. Close the extra ones, then retry"; return 1
+  local head base url state row="$1" open
+  if [[ "$row" == *$'\n'* ]]; then   # closed and merged PRs are listed too: with one open, only it counts
+    open="$(printf '%s\n' "$row" | awk -F'\t' '$4 == "OPEN"')"
+    if [ -n "$open" ] && [[ "$open" != *$'\n'* ]]; then row="$open"
+    elif [ -n "$open" ]; then ticket_end not-done "several open PRs have the head $ref. Close the extra ones, then retry"; return 1
+    else ticket_end not-done "several PRs, none open, have the head $ref. Inspect them, then delete $claim to build again"; return 1; fi
   fi
-  IFS=$'\t' read -r head base url state <<< "$1"
+  IFS=$'\t' read -r head base url state <<< "$row"
   case "$state" in
     (MERGED) ticket_end not-done "$url was merged. If its change is not wanted again, close the ticket; to build it again, delete $claim"; return 1 ;;
     (CLOSED) ticket_end not-done "$url was closed. To open it again, reopen it; to build the ticket again, delete $claim"; return 1 ;;
@@ -92,12 +97,15 @@ publish_pending() {
        ! tip="$(git -C "$repo" ls-remote -- "$remote" "refs/heads/$ref" 2>/dev/null)"; then
       ticket_end not-done "cannot verify the push of $ref. Retry when origin is reachable"; return 1
     fi
-    if [ -z "$tip" ]; then rm -f "$claim" || return 1; return 2; fi
+    if [ -z "$tip" ]; then
+      rm -f "$claim" || { ticket_end not-done "cannot remove the claim $claim (the push of $ref never landed). Check that you can write there, then retry"; return 1; }
+      return 2
+    fi
     if [ "$tip" != "$sha"$'\t'"refs/heads/$ref" ] || [ ! -f "$body" ] ||
        [ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]; then
       ticket_end not-done "check $ref against $sha and the saved PR body at $body. Publication paused at $claim"; return 1
     fi
-    publish_clear "$repo" "$(record_get "$claim" slug)" || return 1
+    publish_slot "$(record_get "$claim" slug)" && publish_clear "$repo" "$(record_get "$claim" slug)" || return 1
     link="$(publish_pr "${RUN_RECORD%/*}" "$repo" "$target" "$ref" "$(record_get "$claim" subject)" "$body")" || return 1
   fi
   [[ "$link" == https://* && "$link" != *[[:space:]]* ]] || { ticket_end not-done "check GitHub for $ref and retry"; return 1; }
@@ -121,11 +129,14 @@ publish_clear() {
 publish_claim() {
   local sha digest slug plan=no
   slug="$(ticket_slug "$ticket")"
-  publish_clear "$repo" "$slug" || return 1
+  publish_slot "$slug" && publish_clear "$repo" "$slug" || return 1
   if [ -n "${pdir:-}" ] || [ "${PLAN_APPROVE:-0}" = 1 ]; then plan=yes; fi
-  sha="$(git -C "$work" rev-parse HEAD)" && digest="$(git hash-object --no-filters "$1/body.md")" || return 1
+  if ! sha="$(git -C "$work" rev-parse HEAD)" || ! digest="$(git hash-object --no-filters "$1/body.md")"; then
+    ticket_end not-done "$tid: cannot read the commit or the PR body for the publication claim"; return 1
+  fi
   { record_row slug "$slug"; record_row plan "$plan"; record_row branch "$branch"; record_row commit "$sha"; record_row target "$default"
-    record_row body "$1/body.md"; record_row body_hash "$digest"; record_row subject "$tid: $title"; } >> "$RUN_RECORD" || return 1
+    record_row body "$1/body.md"; record_row body_hash "$digest"; record_row subject "$tid: $title"; } >> "$RUN_RECORD" || {
+    ticket_end not-done "$tid: cannot write the publication claim to $RUN_RECORD"; return 1; }
   ln "$RUN_RECORD" "$claim" || { ticket_end not-done "cannot reserve publication at $claim"; return 1; }
 }
 
