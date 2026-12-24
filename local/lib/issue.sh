@@ -22,10 +22,11 @@ issue_text() {
     + "\n\nCloses #\(.number)"')
 }
 
-# issue_ticket <repo> <N>: the issue's ticket file, made when backlog/ has none. Fails, saying why, when the issue
+# issue_ticket <repo> <N>: the issue's ticket file, made when backlog/ has none (no <N>: nothing to do). Fails, saying why, when the issue
 # cannot be read, is closed or a PR, or when a person has to read its ticket first.
 issue_ticket() {
   local repo="$1" n="$2" f state url login name text tmp writer status=ready
+  [ -n "$n" ] || return 0
   for f in "$1/backlog/T-GH$2"-*.md "$1/backlog/T-GH$2.md"; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     [ "$(field status "$f")" != draft ] || { say "issue #$n: its ticket is a draft: read $f, and set status: ready if the agent may work it"; return 1; }

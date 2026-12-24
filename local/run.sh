@@ -1775,7 +1775,7 @@ main() {
   TP_MODEL="${TP_MODEL:-}"
   case "$TP_MODEL" in *[!A-Za-z0-9._:/-]*) die "--model takes a model name such as sonnet or gpt-5.6-luna" ;; esac
   export TP_MODEL
-  [ -z "$ISSUE" ] || issue_ticket "$repo" "$ISSUE" || exit 1
+  issue_ticket "$repo" "$ISSUE" || exit 1
   [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
   local tickets=() t
   for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
