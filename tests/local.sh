@@ -754,10 +754,15 @@ check "inline type comments cannot bypass bug proof" "$(RED_ON_BASE=block; red_v
 printf 'type: Bug\n' > "$TMP/type.md"
 check "a ticket's type is read in any case" "$(ticket_type "$TMP/type.md")" bug
 check "Bug gets the bug rule: red (new API) blocks" "$(RED_ON_BASE=block; red_verdict 'red (new API)' "$(ticket_type "$TMP/type.md")")" block
+for t in 'type: "Bug"' "type: 'bug'" 'type: bug# c'; do
+  printf '%s\n' "$t" > "$TMP/type.md"; check "ticket_type reads [$t] as bug" "$(ticket_type "$TMP/type.md")" bug
+done
 printf 'type: DOCS\n' > "$TMP/type.md"
 check "DOCS is read as docs" "$(ticket_type "$TMP/type.md")" docs
 # red_verdict: what a red-on-base result means for the ticket, by mode and type.
 RED_ON_BASE=warn
+check "red_needed: a bug yes, a chore no" "$(red_needed bug && echo y; red_needed chore || echo n)" "y
+n"
 check "red_verdict: red is what we want"            "$(red_verdict red feature)" ok
 check "red_verdict: green warns on a feature"       "$(red_verdict green feature)" warn
 check "red_verdict: no test changed warns on a bug" "$(red_verdict none bug)" warn

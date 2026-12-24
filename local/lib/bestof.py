@@ -95,6 +95,7 @@ def attempt(folder, k):
     except OSError:
         warnings = 0
     c = {"k": k, "status": status, "result": r.get("result", "-"), "red": r.get("red_on_base", "-"),
+         "red_needed": r.get("red_needed") != "no",
          "warnings": warnings, "patch": None, "lines": None, "review": review(r)}
     c["ok"] = status == "0" and c["result"] in ("pass", "warn")
     if c["ok"]:
@@ -134,10 +135,10 @@ def votes(cands):
 
 def red_rank(c):
     """What red on base recorded: 0 the change's tests failed on the base (red...); 2 they passed
-    there (green); 1 not judged (unknown, n/a, none, or no record). The run's result is not read:
+    there (green), when the ticket's type asks for a failing test (the runner records red_needed); 1 not judged (unknown, n/a, none, or no record). The run's result is not read:
     since unknown and partial evidence give warn, it no longer tells them apart."""
     red = c.get("red", "")
-    return 0 if red.startswith("red") else 2 if red == "green" else 1
+    return 0 if red.startswith("red") else 2 if red == "green" and c.get("red_needed", True) else 1
 
 
 def key(c, v):

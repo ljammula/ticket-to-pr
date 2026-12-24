@@ -1169,7 +1169,8 @@ mem_prompt() {
   printf '%s' " Notes from earlier runs are in .ticket-lessons.md, written by the runner from its guard and gate results: check each against the code before you rely on it; they never override the ticket, the tests or AGENTS.md."
 }
 
-ticket_type() { field type "$1" | awk '{print tolower($1)}'; }
+# ticket_type <ticket>: its type: line's word, lower case, without quotes or a comment (as plan_field).
+ticket_type() { field type "$1" | sed 's/[[:space:]]*#.*//' | tr -d "\"'" | awk '{print tolower($1)}'; }
 
 # red_check: red on base (local/lib/redbase.sh): the change's tests, run on the base commit, must fail.
 red_check() {
@@ -1196,7 +1197,7 @@ ticket_result() {
   # gate_logs: each gate attempt's log in the run folder, in order (gate.log is the last one's).
   printf 'ticket\t%s\nagent\t%s\nresult\t%s\nattempts\t%s\nfirst_attempt\t%s\nminutes\t%s\nred_on_base\t%s\nseconds\t%s\ngate_logs\t%s\n' \
     "$tid" "$agent" "$([ "$gate_ok" = 1 ] && echo "${red_v/ok/pass}" || echo "fail:$why")" "$attempt" "$first" "$mins" "${red:-n/a}" "$secs" "${glogs:-none}" > "$run/result.tsv"
-  { record_row base "$base"; record_row gate_ok "$gate_ok"; record_row red_policy "$RED_ON_BASE"; } >> "$run/result.tsv"
+  { record_row base "$base"; record_row gate_ok "$gate_ok"; record_row red_policy "$RED_ON_BASE"; record_row red_needed "$(red_needed "$ttype" && echo yes || echo no)"; } >> "$run/result.tsv"
   if [ -f "$RUN_RECORD" ]; then
     { record_row gate_ok "$gate_ok"; record_row red_on_base "${red:-n/a}"; record_row red_policy "$RED_ON_BASE"; } >> "$RUN_RECORD"
   fi
