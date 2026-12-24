@@ -257,7 +257,18 @@ def gone(pid):
         return False
     except ProcessLookupError:
         return True
-check("parent changed while waiting: room.py ends though the run lives", until(lambda: gone(rpid) or "Z" in open(f"/proc/{rpid}/stat").read().split(")")[-1][:3] if os.path.exists(f"/proc/{rpid}/stat") else True, 5), True)
+
+
+def ended(pid):
+    """Gone, or a zombie nobody reaps (a container without an init); without /proc only `gone` can say."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rpartition(")")[2].split()[0] == "Z"
+    except OSError:
+        return False
+
+
+check("parent changed while waiting: room.py ends though the run lives", until(lambda: gone(rpid) or ended(rpid), 5), True)
 c.close()
 
 # --- a docker ps that takes long is stopped after its limit, not waited for ------------------------------

@@ -1564,6 +1564,14 @@ check "room_release: removes its box's file and no other" "$(find "$rh" -type f 
 TP_HOME="$rh" room_release tp-none; check "room_release: no file is no failure" "$?" 0
 check "room_release: box_run lets go once the box ends" "$(room_wait() { ROOM_HELD=1; }; room_release() { echo "released $1"; }; box_run x 1 true)" "released x"
 check "room_release: not when the wait did not hold the lock" "$(room_wait() { :; }; room_release() { echo released; }; box_run x 1 true)" ""
+# A signal while room_wait waits (BOX_WAIT=0): 130, and the lock's file is let go.
+rs="$TMP/room-sig"; mkdir -p "$rs"
+sig_wait() { python3() { : > "$rs/started"; exec sleep 30; }; room_release() { echo "$1" > "$rs/released"; }; room_clear() { :; }; room_wait tp-sig 1073741824 2>/dev/null; echo $? > "$rs/status"; }
+ROOM_WAIT=on TP_HOME="$rs" BOX_WAIT=0 sig_wait &
+rsp=$!
+until [ -e "$rs/started" ]; do sleep 0.1; done
+kill -TERM "$rsp"; wait "$rsp" 2>/dev/null || true
+check "room_release: a signal while waiting ends with 130 and lets go" "$(cat "$rs/status" 2>/dev/null)|$(cat "$rs/released" 2>/dev/null)" "130|tp-sig"
 room_reset 8; : > "$rm/state/end-tp-trap"
 check "room_wait: no trap is left behind" "$( (BOX_WAIT=0; rbox trap 3g; trap -p INT TERM HUP) )" ""
 check "room_tty: a descriptor with other than digits makes no file" "$( (TP_TTY_FD=foo; cd "$TMP" && room_tty >/dev/null; [ -e foo ] && echo made) )" ""
@@ -1883,15 +1891,86 @@ check "gate-only: no such workflow, no warning" "$(grep -c -e '^warning: ' -e 'f
 # On a branch the base is where it left origin's default branch, so a committed change is judged; on the default branch, HEAD.
 # shellcheck disable=SC2329  # called by gate_only
 box() { echo "$1|$([ -f "$2/committed.py" ] && echo file)|$(git -C "$2" log --format=%s -1)" >> "$dk/box"; }
-gmain="$(git -C "$lr" rev-parse HEAD)"; check "gate_base: on the default branch, HEAD" "$(gate_base "$lr" 2>&1)" "$gmain|HEAD, the default branch: only uncommitted work is judged"
+gmain="$(git -C "$lr" rev-parse HEAD)"; check "gate_base: on the default branch in sync, HEAD is where it left origin" "$(gate_base "$lr" 2>&1)" "$gmain|where it left origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
 git -C "$lr" checkout -q -b feat; echo 'y = 3' > "$lr/committed.py"; git -C "$lr" add committed.py; git -C "$lr" commit -qm branchwork
-check "gate_base: on a branch, the merge-base with origin's default" "$(gate_base "$lr" 2>&1)" "$gmain|origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
+check "gate_base: on a branch, the merge-base with origin's default" "$(gate_base "$lr" 2>&1)" "$gmain|where it left origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
 : > "$dk/box"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
 check "gate-only: a committed file on a branch is judged against the merge-base (the box sees base as HEAD)" "$st|$(grep '^tp-gate' "$dk/box" | cut -d'|' -f2-)" "0|file|init"
-has   "gate-only: the last line says what it compared with" "$out" "GATE PASSED in the box, compared with origin/main ("
+has   "gate-only: the last line says what it compared with" "$out" "GATE PASSED in the box, compared with where it left origin/main ("
 git -C "$lr" remote set-url origin "$TMP/nowhere.git"
 has   "gate_base: a failed fetch is said, the fetched origin used" "$(gate_base "$lr" 2>&1)" "note: could not fetch origin"
-git -C "$lr" remote set-url origin "$lo"; git -C "$lr" checkout -q main; git -C "$lr" branch -qD feat; rm -f "$lr/committed.py"
+git -C "$lr" remote set-url origin "$TMP/lk-origin.git"
+# Commits on the default branch itself are judged too; no origin, no common history: everything counts as new; no remote at all: HEAD.
+git -C "$lr" checkout -q main; echo z > "$lr/onmain.py"; git -C "$lr" add onmain.py; git -C "$lr" commit -qm onmain
+check "gate_base: commits on the default branch: where it left origin" "$(gate_base "$lr" 2>&1)" "$gmain|where it left origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
+git -C "$lr" reset -q --hard "$gmain"
+git -C "$lr" remote rename origin upstream
+has "gate_base: a remote not called origin: everything counts as new" "$(gate_base "$lr" 2>&1)" "|!nothing, no remote called origin"
+git -C "$lr" remote rename upstream origin
+git init -q --bare "$TMP/emptyo.git"; git -C "$lr" remote set-url origin "$TMP/emptyo.git"; git -C "$lr" update-ref -d refs/remotes/origin/main
+has "gate_base: an empty origin: everything counts as new" "$(gate_base "$lr" 2>&1)" "|!nothing, no common history with origin/main"
+git -C "$lr" remote set-url origin "$TMP/lk-origin.git"; git -C "$lr" fetch -q origin
+git -C "$lr" remote remove origin
+check "gate_base: no remote at all: HEAD" "$(gate_base "$lr" 2>&1)" "$gmain|HEAD, no remote at all: only uncommitted work is judged"
+git -C "$lr" remote add origin "$TMP/lk-origin.git"; git -C "$lr" fetch -q origin
+# gate_base: fetch by name (a single-branch refspec), a dangling origin/HEAD, a push with no remote, the way out in the last line.
+git -C "$lr" config remote.origin.fetch '+refs/heads/feat:refs/remotes/origin/feat'; git -C "$lr" update-ref -d refs/remotes/origin/main
+git -C "$lr" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
+check "gate_base: a single-branch refspec and a dangling origin/HEAD: the default branch is fetched by name" "$(gate_base "$lr" 2>&1)" "$gmain|where it left origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
+check "base_branch: a dangling origin/HEAD is not believed" "$(base_branch "$lr" 2>&1)" "main"
+git -C "$lr" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; git -C "$lr" fetch -q origin; git -C "$lr" remote set-head origin -a >/dev/null
+git -C "$lr" remote rename origin upstream
+out="$( (EGRESS=off; gate_only "$lr") 2>&1)"
+has "gate-only: all new: the last line names the way out" "$(tail -1 <<<"$out")" "compared with nothing, no remote called origin: everything counts as new; to compare with something: git remote rename <remote> origin, git fetch --unshallow, or push with --no-verify after a look"
+git -C "$lr" remote rename upstream origin
+git -C "$lr" remote remove origin
+check "gate_base: no remote, a push (TP_PUSH): all counts as new" "$(TP_PUSH=1 gate_base "$lr" 2>&1)" "$(git -C "$lr" rev-parse HEAD)|!nothing, no remote at all: everything counts as new"
+git -C "$lr" remote add origin "$TMP/lk-origin.git"; git -C "$lr" fetch -q origin
+# git_net and the ssh command: batch mode and no prompt; the person's GIT_SSH_COMMAND, GIT_SSH and core.sshCommand stay.
+fs="$TMP/fakessh"; mkdir -p "$fs"; printf '#!/bin/sh\necho "$GIT_TERMINAL_PROMPT|$GIT_SSH_COMMAND|$*" >> "$FSLOG"\nexit 255\n' > "$fs/ssh"; chmod +x "$fs/ssh"
+export FSLOG="$TMP/fs"; : > "$FSLOG"; PATH="$fs:$PATH" git_net "$lr" ls-remote ssh://nohost/x.git >/dev/null 2>&1
+has "git_net: ssh in batch mode, no prompt" "$(cat "$FSLOG")" "0|ssh -o BatchMode=yes -o ConnectTimeout=10"
+: > "$FSLOG"; (GIT_SSH_COMMAND="$fs/ssh -v"; export GIT_SSH_COMMAND; git_net "$lr" ls-remote ssh://nohost/x.git >/dev/null 2>&1); has "git_net: GIT_SSH_COMMAND stays" "$(cat "$FSLOG")" "|$fs/ssh -v|"
+: > "$FSLOG"; (GIT_SSH="$fs/ssh"; export GIT_SSH; git_net "$lr" ls-remote ssh://nohost/x.git >/dev/null 2>&1); has "git_net: GIT_SSH stays" "$(cat "$FSLOG")" "0||"
+git -C "$lr" config core.sshCommand "$fs/ssh -c"; : > "$FSLOG"; git_net "$lr" ls-remote ssh://nohost/x.git >/dev/null 2>&1; has "git_net: core.sshCommand stays" "$(cat "$FSLOG")" "0||"; git -C "$lr" config --unset core.sshCommand
+# origin/HEAD unset and a silent origin: asked once, not again for the fetch.
+git -C "$lr" symbolic-ref -d refs/remotes/origin/HEAD
+# A server that accepts and never answers ends the call in git's own time, and a lock held around it is free after.
+python3 - "$TMP/silent.port" <<'PY' &
+import socket, sys
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(5)
+with open(sys.argv[1], "w") as f: f.write(str(s.getsockname()[1]))
+conns = []
+while True:
+    conns.append(s.accept()[0])
+PY
+silent=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 20 30; do [ -s "$TMP/silent.port" ] && break; sleep 0.2; done
+sp="$(cat "$TMP/silent.port" 2>/dev/null)"
+git -C "$lr" remote set-url origin "http://127.0.0.1:$sp/x.git"; git -C "$lr" symbolic-ref -d refs/remotes/origin/HEAD 2>/dev/null
+# Count the asks of the remote with a logging git on PATH, not seconds.
+gl="$TMP/gitlog"; mkdir -p "$gl"; realgit="$(command -v git)"
+printf '#!/bin/sh\necho "$*" >> "%s/log"\nexec "%s" "$@"\n' "$gl" "$realgit" > "$gl/git"; chmod +x "$gl/git"
+: > "$gl/log"; PATH="$gl:$PATH" GIT_NET_LIMIT=3 gate_base "$lr" >/dev/null 2>&1
+check "gate_base: a silent origin with no origin/HEAD is asked once (one ls-remote, not two)" "$(grep -c ls-remote "$gl/log")" 1
+: > "$gl/log"; (PATH="$gl:$PATH" EGRESS=off GIT_NET_LIMIT=3 gate_only "$lr") >/dev/null 2>&1
+check "gate-only: a silent origin with no origin/HEAD is asked once for the whole run (push_warnings too)" "$(grep -c ls-remote "$gl/log")" 1
+git -C "$lr" remote set-url origin "$TMP/lk-origin.git"; git -C "$lr" fetch -q origin
+t0=$SECONDS
+( exec 8>"$TMP/net.lock"; GIT_NET_LIMIT=2 git_net "$lr" ls-remote "http://127.0.0.1:$sp/x.git" >/dev/null 2>&1; echo $? > "$TMP/net.st" )
+check "git_net: a server that never answers ends the call in git's time" "$([ "$(cat "$TMP/net.st")" != 0 ] && [ $((SECONDS - t0)) -lt 20 ] && echo ended)" "ended"
+check "git_net: leaves no process holding the caller's descriptors" "$(python3 -c 'import fcntl,sys; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); print("free")' "$TMP/net.lock" 2>&1)" "free"
+kill "$silent" 2>/dev/null; wait "$silent" 2>/dev/null
+git -C "$lr" checkout -q main; git -C "$lr" branch -qD feat; rm -f "$lr/committed.py"
+# The failed gate says what it compared with; the glitch rerun judges the same base.
+git -C "$lr" checkout -q -b gl; echo 'y = 4' > "$lr/glitch.py"; git -C "$lr" add glitch.py; git -C "$lr" commit -qm glitchwork
+glbase="$(git -C "$lr" rev-parse main)"
+# shellcheck disable=SC2329  # called by gate_only
+box() { case "$1" in tp-gate-*) git -C "$2" rev-parse HEAD >> "$dk/bases"; if [ -s "$dk/glitch" ]; then : > "$dk/glitch"; echo "fatal: loose object 0123456789abcdef0123456789abcdef01234567 (stored in .git/objects/01/2345) is corrupt"; else echo "FAILED t.py"; fi; return 1 ;; esac; }
+: > "$dk/bases"; echo x > "$dk/glitch"; out="$( (EGRESS=off; gate_only "$lr") 2>&1)"; st=$?
+has "gate-only: a failed gate says what it compared with" "$out" "GATE FAILED in the box, compared with where it left origin/main ("
+check "gate-only: the glitch rerun judges the same base" "$(sort -u "$dk/bases" | tr '\n' ' ')|$(wc -l < "$dk/bases" | tr -d ' ')" "$glbase |2"
+git -C "$lr" checkout -q main; git -C "$lr" branch -qD gl
 rm -f "$lr/.env"; unset -f compose_up; eval "$real_svc"
 unset -f docker box agent_check agent_prepare agent_finish agent_command
 
@@ -3891,8 +3970,8 @@ s = open(p).read()
 if old not in s: sys.exit(1)
 open(p, "w").write(s.replace(old, new, 1))' "$dir/local/$f" "$1" "$2"; then fail "mutant: $what: the text to remove is not in $f"; return; fi
   shift 2
-  if [ "$OLD_GIT" = 1 ]; then   # the attempts of a best of N and an interrupted run are runs of run.sh of their own: they stop at the version check
-    local c keep=(); for c in "$@"; do case "$c" in (bestof-*|normal-term) ;; (*) keep+=("$c") ;; esac; done
+  if [ "$OLD_GIT" = 1 ]; then   # runs of run.sh of their own (the attempts of a best of N, normal-term, normal-preflight) stop at the version check: publish.sh skips them
+    local c keep=(); for c in "$@"; do case "$c" in (bestof-*|normal-term|normal-preflight) ;; (*) keep+=("$c") ;; esac; done
     [ "${#keep[@]}" -gt 0 ] || { skip_old "without $what: the test fails"; rm -rf "$dir"; return; }
     set -- "${keep[@]}"
   fi

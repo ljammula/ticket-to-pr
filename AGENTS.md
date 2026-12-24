@@ -11,6 +11,16 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 
 ## Job 2: change the kit itself
 
+### Claim it first
+
+Sessions on several machines work here at once. Before you start on something run `scripts/claim/claim.sh 218` (an issue, `T-132`, or a
+title in quotes); before the runner too: `scripts/claim/claim.sh T-132 && ticket-to-pr T-132`. Any exit but 0: do not start it.
+Work on the branch it names and push after every commit; bring `main` in with a merge, and never amend, rebase or force-push
+what is pushed. A push is refused: `scripts/claim/claim.sh --list`; if the claim id you were given is gone, the claim was
+released: stop, do not pull. When the work is merged or given up, release it: `scripts/claim/claim.sh --release 218`. Release a claim that
+is not yours only when it says MERGED or the repo's owner tells you to. All of it is public: no machine names, home paths or personal details.
+An agent that the runner started, or that was asked on a PR, works on something already claimed: it skips this.
+
 ### Layout
 
 | Path | What it is | Used by |
@@ -42,6 +52,7 @@ repo and do not merge it. Never handle tokens: signing in (`claude setup-token`,
 | `local/lib/revise.sh` | `--revise`: a person's comments and the failed Actions jobs on a ticket's open PR to the agent, in `ticket_plan`'s place; the build, checks and publishing are the first build's, over the whole PR; the reply marks when the comments were read. `--revise-all` (cron): the same for each open ticket PR with something new, at most `REVISE_MAX` rounds each, kept in `$TP_HOME/revise/` | `run.sh` |
 | `local/lib/status.sh` | How a ticket ends and `ticket-to-pr status`: every end goes through `ticket_end <state> <message> [<PR url>]`, which prints the result line and writes the run's record (`status.tsv`); `status` reads those records, never the printed text | `run.sh` |
 | `local/lib/spend.sh` | Model spend per run: each agent session's tokens and dollars where the CLI reports them, in `cost.tsv`, `result.tsv` and the PR's details (a reviewed plan's sessions included, marked `saved:`); why a session has none; tracked, never limited | `run.sh`, `eval/score.sh` |
+| `scripts/claim/claim.sh`, `scripts/claim/test.sh` | Claims a piece of work on this repo (above), and its offline test; not part of the kit: `install.sh` copies nothing from `scripts/`. swiftwren has the same two files: change both | people and agents who change the kit |
 | `eval/` | Factory against a bare agent on tasks mined from a repo's history, scored on the commit's hidden tests; `eval/facts_replay.py` replays a repo's history to see whether remembered repo facts would name the files a ticket changes (no agent) | you |
 | `examples/<name>/`, `tests/examples.sh` | Tiny example repos, one per shape the kit must handle, each with an `expect` file; the test installs the kit into a copy of each, checks `expect`, runs the gate (`--box`: in the runner's container) | `lint.yml`, you |
 

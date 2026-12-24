@@ -641,8 +641,29 @@ tp_b="$(git rev-parse --absolute-git-dir)" || tp_b=
 if [ -z "$tp_b" ] || ! [ "$tp_a" -ef "$tp_b" ]; then
   echo "REFUSED: GIT_DIR names $tp_a, which is not the repository of the folder judged (${tp_b:-git found none there, see its message above}). Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
 fi
-git fetch -q origin 2>/dev/null || true
-if command -v ticket-to-pr >/dev/null 2>&1; then exec ticket-to-pr --gate-only; fi
+# The gate judges the commit checked out. A push of another branch is not judged: say which, do not refuse.
+# Nothing to read when run by hand in a terminal; a tag is compared by the commit it points to.
+tp_h="$(git rev-parse HEAD 2>/dev/null)"
+if [ ! -t 0 ]; then
+  while read -r tp_ref tp_sha tp_rr tp_rs; do
+    case "$tp_sha" in ''|*[!0]*) ;; *) continue ;; esac
+    tp_c="$(git rev-parse -q --verify "$tp_sha^{commit}" 2>/dev/null)" || tp_c="$tp_sha"
+    [ "$tp_c" = "$tp_h" ] || echo "NOT JUDGED: $tp_ref ($tp_sha) is pushed, but the gate judges the checked-out commit ($tp_h)." >&2
+  done
+fi
+# With the runner, its gate fetches the default branch itself; a push has no remote to compare with: all is new.
+if command -v ticket-to-pr >/dev/null 2>&1; then TP_PUSH=1; export TP_PUSH; exec ticket-to-pr --gate-only; fi
+# No prompt nobody sees (a 401, an ssh password) and a time limit, by git's own settings; a person's own ssh command stays.
+GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
+if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] && [ -z "$(git config --get core.sshCommand)" ]; then GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3"; export GIT_SSH_COMMAND; fi
+# The default branch, fetched by name (a single-branch clone or a refspec of the person's own would not bring it); origin is asked once.
+tp_d="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)"; tp_d="${tp_d#origin/}"
+if [ -z "$tp_d" ] || ! git rev-parse -q --verify "refs/remotes/origin/$tp_d" >/dev/null 2>&1; then
+  tp_d="$(git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p' | head -1)"
+fi
+[ -z "$tp_d" ] || git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch -q origin "+refs/heads/$tp_d:refs/remotes/origin/$tp_d" 2>/dev/null || true
+# The gate looks for origin/main unless told: name the branch the hook knows, unless the person has chosen.
+if [ -z "${LINT_BASE:-}" ] && [ -n "$tp_d" ] && git rev-parse -q --verify "refs/remotes/origin/$tp_d" >/dev/null 2>&1; then LINT_BASE="origin/$tp_d"; export LINT_BASE; fi
 exec ./scripts/check.sh
 HOOK
     chmod +x "$hooks/pre-push"; echo "added     pre-push hook (runs the gate in the box with ticket-to-pr, else scripts/check.sh)"
