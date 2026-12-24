@@ -279,6 +279,20 @@ check "the checksum step: the packaged change passes" "$(same "$want")" 0
 check "the checksum step: with no checksum it stops"  "$(same '')" 1
 echo other >> "$TMP/same/change/change.patch"
 check "the checksum step: another change stops"       "$(same "$want")" 1
+# Before the agent starts, no folder on the PATH, nor one above it, is open to it.
+WF_PATH="$(wfstep "$WF" "Close the PATH's folders to the agent")"
+pa="$TMP/pathdirs"; mkdir -p "$pa/stub" "$pa/top/real" "$pa/links"; ln -s "$pa/top/real" "$pa/links/bin"
+: > "$pa/top/real/tool"; chmod 777 "$pa/top" "$pa/top/real" "$pa/top/real/tool" "$pa/links"
+# sudo: only below $pa, so that this machine's own folders stay as they are.
+# shellcheck disable=SC2016  # the stub's own text
+printf '#!/bin/sh\ncase "$1 $2 $3" in *"%s"*) exec "$@" ;; esac\n' "$pa" > "$pa/stub/sudo"
+# shellcheck disable=SC2016  # the stub's own text
+printf '#!/bin/sh\nprintf "%%s" "$STUB_OPEN"\n' > "$pa/stub/tp-as-agent"; chmod +x "$pa/stub/sudo" "$pa/stub/tp-as-agent"
+path_step() { (STUB_OPEN="$1" PATH="$pa/links/bin:$pa/stub:$PATH" bash -eo pipefail -c "$WF_PATH") >/dev/null 2>&1; echo $?; }
+check "the PATH's folders: closed, the job goes on" "$(path_step '')" 0
+check "  the folder, its files and the folders above it, also behind a link" \
+  "$(find "$pa/top" "$pa/links" ! -type l \( -perm -020 -o -perm -002 \) | wc -l | tr -d ' ')" 0
+check "the PATH's folders: one the agent can still write to stops the job" "$(path_step "$pa/top")" 1
 # claude.yml's ready job asks GitHub about the PR: its jq filter, on what GitHub answers.
 READY="$(sed -n "s/.*--jq '\(.*\)')\" >> .*/\1/p" "$ROOT/template/.github/workflows/claude.yml")"
 ready() { jq -r "$READY" <<<"{\"draft\":$1,\"head\":{\"repo\":$2},\"base\":{\"repo\":{\"full_name\":\"o/r\"}}}"; }

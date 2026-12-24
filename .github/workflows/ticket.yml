@@ -198,7 +198,7 @@ jobs:
           EOF
           sudo install -m 755 "$eg/tp-as-agent" /usr/local/bin/tp-as-agent
           mkdir -p "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
-          sudo chown -R tp-agent: "$HOME/go" "$HOME/.cache/go-build"
+          sudo chown -R tp-agent: "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
           sudo chmod o+x "$HOME" "$HOME/.cache" "$(dirname "$GITHUB_WORKSPACE")" "$(dirname "$(dirname "$GITHUB_WORKSPACE")")"
           sudo find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 ! -name .git -exec chown -R tp-agent: {} +
           sudo chgrp tp-agent "$GITHUB_WORKSPACE"; sudo chmod 1775 "$GITHUB_WORKSPACE"
@@ -206,6 +206,24 @@ jobs:
           # The lock holds: the proxy refuses an unlisted host, and nothing gets past it.
           if tp-as-agent curl -sSf -o /dev/null --max-time 10 https://example.com/; then echo "::error::the lock let an unlisted host through"; exit 1; fi
           if tp-as-agent curl -sSf -o /dev/null --max-time 10 --noproxy '*' https://1.1.1.1/; then echo "::error::the lock let a direct connection through"; exit 1; fi
+
+      - name: Close the PATH's folders to the agent
+        # The steps after the agent run as the runner's user and find their commands there. GitHub's
+        # images leave some of these folders open to every user.
+        shell: bash
+        run: |
+          IFS=: read -ra path <<<"$PATH"
+          dirs=()   # each folder of the PATH, by its name and by where a link leads, and all above it
+          for p in "${path[@]}"; do
+            for d in "$p" "$(cd -P "$p" 2>/dev/null && pwd -P || echo "$p")"; do
+              while [ "$d" != / ] && [ "$d" != . ]; do dirs+=("$d"); d="$(dirname "$d")"; done
+            done
+            [ ! -d "$p" ] || sudo find "$p/" -maxdepth 1 -type f \( -perm -020 -o -perm -002 \) -exec chmod go-w {} +
+          done
+          for d in "${dirs[@]}"; do [ ! -d "$d" ] || [ -k "$d" ] || sudo chmod go-w "$d"; done
+          # shellcheck disable=SC2016  # tp-agent's shell expands it
+          open="$(tp-as-agent sh -c 'for d; do [ ! -w "$d" ] || echo "$d"; done' sh "${dirs[@]}" | sort -u)"
+          [ -z "$open" ] || { echo "::error::the agent could write to a folder on the PATH: $open"; exit 1; }
 
       - name: Install Claude Code
         if: env.AGENT == 'claude'
