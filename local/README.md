@@ -167,6 +167,7 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `--approve` | Build a plan you reviewed. |
 | `--plan-pr` | Put the plan in a draft PR for a coworker. |
 | `--revise` | Give the agent the review comments on the ticket's open PR ([Revise a PR](#revise-a-pr)). |
+| `--revise-all` | The same for each of your open ticket PRs in the repo with a new comment or failed check, for cron ([Revise every waiting PR](#revise-every-waiting-pr)). |
 | `--rebuild` | Rebuild the container image, after a kit update. |
 | `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
 | `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
@@ -177,7 +178,8 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to-pr --revise T-001`.
 
 - **What the agent gets:** the PR's code and the comments since the last revision, only from people who can write to
-  the repo. A bot's review does not reach it: quote what you want done.
+  the repo. A bot's review does not reach it: quote what you want done. Also each failed GitHub Actions job of the PR,
+  with the end of its failing step's log and the failures named further up in it (5 jobs at most, the rest by name), once no job is still running. A failed check alone is enough to run.
 - **What is checked:** the whole PR again, as a first build is: the guard, the gate with its retry, red on base, the
   cross-model review when it is on. Commits you pushed to the branch stay, and are judged too.
 - **What it changes:** one commit on the PR's branch (never a force-push), the PR's body with this run's facts, and a
@@ -204,6 +206,31 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
   A PR where a person changed a protected file stops at the guard: finish that one by hand.
 - It takes the ticket's one open PR, a built plan PR included, and does not go with `--approve`, `--plan-pr`,
   `--no-pr` or `TP_BEST_OF`. The ticket file still has to say `status: ready` on the default branch.
+
+### Revise every waiting PR
+
+`ticket-to-pr --revise-all` looks once at your open ticket PRs in the repo and runs `--revise` on each that has a new
+comment (from people who can write to the repo) or a new failed check. When nothing waits it starts no box and no agent, so cron can call it:
+
+```text
+PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+*/15 * * * * cd ~/src/my-repo && ~/.local/bin/ticket-to-pr --revise-all >> ~/.cache/ticket-to-pr/revise-all.log 2>&1
+```
+
+- **At most 3 rounds a PR.** A round counts when it starts, so one that fails or is killed counts too. After 3 it says so
+  and leaves the PR to you; `--revise` by hand still works and is not counted. The count is on this machine, in
+  `~/.cache/ticket-to-pr/revise/` (`clean` and `prune` leave it): run it from one machine only.
+- **Nothing is tried twice.** A comment, or a job that fails the same way (the same lines name a failure; numbers, times and ids aside), gets one
+  round. If that round fails, `ticket-to-pr status` shows it. Put comments that belong together in one review, so that they are one round.
+  Any comment starts one, a "looks good" or an `@claude` one too.
+  The match is by the log's text: now and then a new failure looks like an old one and waits for you, or a random id in
+  the log makes an old one look new. The 3 rounds bound that.
+- **A red default branch** is said and left: its gate is not run again until the branch changes or an hour has passed (`--revise` by hand runs it).
+- **Two calls at once:** a call does nothing while a ticket of the repo is being worked on, and the ticket's lock
+  ([Retry after an interruption](#retry-after-an-interruption)) keeps it to one run a PR, `--revise` by hand included.
+- **Not a failure to fix:** a job GitHub did not start (billing), another app's check, a job that a later run passed.
+- **Left to you:** a PR whose ticket is not in `backlog/` with `status: ready`, a ticket with several open PRs, a conflict alone.
+- If cron cannot read your keychain (`gh` or the agent then says that it is not signed in), run the same line from a LaunchAgent.
 
 ### Status
 
