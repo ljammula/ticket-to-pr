@@ -289,6 +289,7 @@ cache_drop() {
 # BOX_CACHE names the volume at /cache; empty, the box gets none. Sets BOX_OOM to 1 when the kernel
 # killed a process in the box for memory: a test killed so exits with its runner's code, not 137.
 BOX_OOM=0
+BOX_SECS=0   # how long the last box ran, without its wait for room (box_run)
 BOX_WAIT=0   # 1 where a signal trap takes the box down (run.sh): see box
 # Run in the box after the command: the box's count of such kills (cgroup v2, else v1) into $HOME.
 # shellcheck disable=SC2016  # expanded in the box, not here
@@ -327,10 +328,12 @@ repo_cpus() {
 # foreground, but under run.sh's signal trap (BOX_WAIT=1) in the background, where the shell waits and a
 # signal acts at once.
 box_run() {
-  local name="$1" bytes="$2" pid st=0; shift 2
+  local name="$1" bytes="$2" pid st=0 t0; shift 2
   room_wait "$name" "$bytes"
+  t0="$(date +%s)"
   if [ "${BOX_WAIT:-0}" = 1 ]; then "$@" & pid=$!; wait "$pid" || st=$?
   else "$@" || st=$?; fi
+  BOX_SECS=$(( $(date +%s) - t0 ))
   return "$st"
 }
 
