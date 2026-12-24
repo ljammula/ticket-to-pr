@@ -27,7 +27,8 @@ that work yourself skips those checks.
    `curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local`;
    offer it, do not run it.
 2. The ticket: a markdown file with `id`, `title` and `status: ready`, or an id that finds
-   `backlog/<id>-*.md`. When the user describes the work instead, write the ticket from
+   `backlog/<id>-*.md`, or a GitHub issue the user names: `ticket-to-pr --issue <number>`. When that stops because its
+   author cannot write to the repo, show the user the file; only they decide to set `status: ready`. When the user describes the work instead, write the ticket from
    `backlog/TEMPLATE.md` (or `.ticket-to-pr/kit/backlog/TEMPLATE.md`), show it, and run it only
    after they agree.
 3. Start it: `ticket-to-pr [--agent claude|codex|copilot|opencode|pi] [--model <name>] <ticket>...`.

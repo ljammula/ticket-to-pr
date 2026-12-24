@@ -3,6 +3,7 @@
 # get.sh --local installs it as the command ticket-to-pr. From inside the repo:
 #
 #   ticket-to-pr T-001 [T-002...]          work these tickets (an id finds backlog/<id>-*.md)
+#   ticket-to-pr --issue 42                make GitHub issue #42 a ticket (backlog/T-GH42.md), then work it
 #   ticket-to-pr --approve T-001           build a plan you have reviewed
 #   ticket-to-pr --revise T-001            give the agent your review comments on the ticket's PR; it updates that PR
 #   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
@@ -72,6 +73,8 @@ set -euo pipefail
 . "$HERE/lib/guard.sh"
 # shellcheck source=local/lib/plan.sh
 . "$HERE/lib/plan.sh"
+# shellcheck source=local/lib/issue.sh
+. "$HERE/lib/issue.sh"
 # shellcheck source=local/lib/prbody.sh
 . "$HERE/lib/prbody.sh"
 # shellcheck source=local/lib/kit.sh
@@ -1649,6 +1652,7 @@ main_opts() {
       --days) [ $# -ge 2 ] || die "--days takes a number"; PRUNE_DAYS="$2"; shift 2 ;;
       --agent) [ $# -ge 2 ] || die "--agent takes a name"; FLAG_TP_AGENT="$2"; shift 2 ;;
       --model) [ $# -ge 2 ] || die "--model takes a model name"; FLAG_TP_MODEL="$2"; shift 2 ;;
+      --issue) case "${2:-}" in ''|0*|*[!0-9]*) die "--issue takes one issue's number, such as 42" ;; esac; ISSUE="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
       --no-base-gate) BASE_GATE=off; shift ;;
       --rebuild) rebuild=1; shift ;;
@@ -1756,6 +1760,7 @@ main() {
   # default (local/lib/config.sh).
   config_resolve "$repo"
   agent="$TP_AGENT"
+  if [ -n "$ISSUE" ]; then local it; it="$(issue_ticket "$repo" "$ISSUE")" || exit 1; set -- "$@" "$it"; fi
   if [ "$gate" = 1 ]; then main_gate_only "$@"; return; fi
   [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr|--revise] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"

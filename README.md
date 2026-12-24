@@ -62,7 +62,8 @@ Steps and options: [INSTALL.md](INSTALL.md). Or hand it to your coding agent:
 ## Run a ticket
 
 1. Copy `.ticket-to-pr/kit/backlog/TEMPLATE.md` (committed kit: `backlog/TEMPLATE.md`) to
-   `backlog/T-001-short-name.md`. Fill it in and set `status: ready`.
+   `backlog/T-001-short-name.md`. Fill it in and set `status: ready`. Or start from a GitHub issue, on the Mac:
+   `ticket-to-pr --issue 42` ([how](local/README.md#run-tickets)).
 2. Run it:
    - **Mac:** `ticket-to-pr T-001`
    - **Actions:** **Actions > Ticket to PR > Run workflow**, or

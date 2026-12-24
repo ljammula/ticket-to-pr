@@ -135,6 +135,7 @@ remove it: `security delete-generic-password -s ticket-to-pr -a COPILOT_GITHUB_T
 ```bash
 ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, default model
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
+ticket-to-pr --issue 42                  # GitHub issue #42 as a ticket, backlog/T-GH42.md, then run
 ticket-to-pr --gate-only                 # just the gate
 ticket-to-pr status                      # what is running and what waits for you, over all repos
 ticket-to-pr clean --older-than 14d      # remove run folders not changed for 14 days (the default; 0d: all), and Docker leftovers of ended runs
@@ -142,7 +143,13 @@ ticket-to-pr prune --days 30 [--check]   # run folders only, older than 30 days,
 ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App, not a token (above)
 ```
 
-A ticket is its id or its file: markdown with `status: ready`. A run needs `jq`, and `gh` (signed in) unless
+A ticket is its id or its file: markdown with `status: ready`. `--issue 42` writes one from the open issue #42 of the repo:
+its title and text (not its comments, labels or images), `status: ready` and `Closes #42`. From there it is a ticket like any other: `ticket-to-pr --approve T-GH42`,
+`--revise T-GH42`. Its plan and size are the repo's defaults, whatever the issue says; add a `plan:` or `size:` line to change them.
+A ticket already there is used as it is, never written again. Anyone can open an issue on a public repo, so one by a person who cannot
+write to the repo becomes `status: draft` and the command stops: read it, and set `status: ready` to run it. The file is not committed; commit it if your repo keeps its tickets.
+
+A run needs `jq`, and `gh` (signed in) unless
 `--no-pr`: it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo,
 and the agent and reviewer a run there would use (from the same flags, shell and [settings files](#settings-files)),
 and changes nothing, except renewing a Copilot app sign-in that has expired. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
