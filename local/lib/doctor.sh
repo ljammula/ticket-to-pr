@@ -770,7 +770,7 @@ doctor_leftovers() {
   l="$(leftovers)"
   if [ -z "$l" ]; then good "no leftovers of earlier runs in Docker"; return 0; fi
   warn "left in Docker by runs that ended without cleaning up: $(printf '%s\n' "$l" | grep -c '^container tp-egress-') egress proxies, $(printf '%s\n' "$l" | grep -c '^container ') containers in all, $(printf '%s\n' "$l" | grep -c '^network ') networks (each a /16 of Docker's address pools: new runs fail when they run out), $(printf '%s\n' "$l" | grep -c '^volume ') volumes"
-  hint "ticket-to-pr clean (or by hand: docker rm -f \$(docker ps -aq -f name=tp-egress-); docker network prune)"
+  hint "ticket-to-pr clean (or by hand: docker rm -f \$(docker ps -aq -f name=tp-egress- -f name=tp-relay-); docker network prune)"
 }
 
 # doctor_services <repo> <local kit or empty>: the box's services and environment, and where runs

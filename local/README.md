@@ -660,11 +660,14 @@ With `claude`, the token never enters the box. For each agent session the runner
 session and the relay's address (`ANTHROPIC_BASE_URL`). The relay puts the real token on `POST /v1/messages` and
 `/v1/messages/count_tokens`, sends them to `api.anthropic.com` alone (certificate checked, through
 `TP_UPSTREAM_PROXY` when set) and refuses everything else; it is gone before the gate runs. The box can no longer
-reach `api.anthropic.com` itself, so code in it cannot use that host with a key of its own either. A reviewer
+reach `api.anthropic.com` itself (unless an allow-hosts file lists it), so code in it cannot use that host with a key of its own either. A reviewer
 (`TP_REVIEW_AGENT=claude`) gets a relay of its own. The run's network log and the PR count its calls.
 
 - **What is left:** while the session runs, code in the box can call the model through the relay, on your subscription,
-  and what it sends there leaves the box, as anything the agent reads does. It cannot take the token with it.
+  and what it sends there leaves the box, as anything the agent reads does. The relay does not read the calls: one may ask
+  for the API's own web tools, which reach hosts the lock and its log do not see (so could a call with the token). It cannot take the token with it.
+- **What changes for Claude Code:** with an API address of its own it does not fetch an organization's managed settings and
+  limits, and it leaves out some beta features and part of its prompt caching. WebFetch leaves the choice of hosts to the network lock.
 - **Not yet:** `codex` and `copilot` still get their sign-in in the box, and so does the agent on Actions.
 - **Off:** `TP_LOGIN_RELAY=off` in your shell puts the token in the box as before; so does `TP_EGRESS=off`.
 - **Prove it:** `bash tests/egress-live.sh` calls the real API through it with a made-up token.

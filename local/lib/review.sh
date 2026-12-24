@@ -181,6 +181,7 @@ review_hunks_ok() {
 # Uses work_ticket's net, stamp and EGRESS_ENV. Its sign-in is out of its home when it returns.
 review_box() {
   local run="$1" tree="$2" prompt="$3"
+  rm -f "$run/review.json" "$run/review.status"   # an earlier round's: never read as this one's
   ( set +e
     local rh="$run/review/home" rs="$run/review/state" ast=0 env_args=() AGENT_RELAY=() RELAY_ENV=() n
     review_agent_load && agent_check || exit 1

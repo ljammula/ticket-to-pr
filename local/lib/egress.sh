@@ -56,7 +56,7 @@ egress_up() {
   if ! err="$(docker network create --internal -o com.docker.network.bridge.inhibit_ipv4=true "$int" 2>&1 >/dev/null)"; then
     # Each run's network takes a /16: runs that ended without cleaning up use up Docker's pools.
     if printf '%s' "$err" | grep -qiE 'address pool|fully subnetted'; then
-      say "Docker has no free network address pools (left over from earlier runs): run \`ticket-to-pr clean\` (or \`docker rm -f \$(docker ps -aq -f name=tp-egress-); docker network prune\`)"
+      say "Docker has no free network address pools (left over from earlier runs): run \`ticket-to-pr clean\` (or \`docker rm -f \$(docker ps -aq -f name=tp-egress- -f name=tp-relay-); docker network prune\`)"
     else
       say "could not create the internal network $int: $err (Docker 26 or later is needed)"
     fi
@@ -194,7 +194,7 @@ COMPOSE_REFUSE='
     ($v | keys[] | select(startswith("x-") | not) | select(. as $k | $ok | index($k) | not)
       | if . == "build" then "build: not allowed, Docker on this machine would build it outside the box (use a published image)"
         else "\(.): not allowed (it reaches past the container; see README.md, Services)" end),
-    (if $s == "egress" or $s == "tp-relay" then "a name the runner uses on the box network (pick another)" else empty end),
+    ($s, ($v.hostname // "") | select(test("^(egress|tp-relay)\\.?$"; "i")) | "\(.) is a name the runner uses on the box network (pick another)"),
     (if ($v.image // "") == "" then "no image (services must run a published image)" else empty end),
     (if ($v.pull_policy // "") == "build" then "pull_policy build" else empty end),
     (if ($v.network_mode // "none") != "none" then "network_mode \($v.network_mode)" else empty end),

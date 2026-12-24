@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests of the login relay (local/egress/relay.py, local/lib/relay.sh): python3 tests/relay.py"""
-import http.client, http.server, importlib.util, json, os, socket, subprocess, tempfile, threading
+import http.client, http.server, importlib.util, json, os, socket, subprocess, tempfile, threading, time
 
 d = tempfile.mkdtemp()
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -31,13 +31,17 @@ class Api(http.server.BaseHTTPRequestHandler):
         if body == b"cut":
             self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
             self.wfile.write(b"5\r\nfirst\r\n"); self.close_connection = True; return
+        if body == b"short":
+            self.send_response(200); self.send_header("Content-Length", "50"); self.end_headers()
+            self.wfile.write(b"7 bytes"); self.close_connection = True; return
         self.send_response(302 if body == b"redirect" else 429 if body == b"busy" else 200)
         self.send_header("Location", "https://evil.example.com/"); self.send_header("Set-Cookie", "a=b"); self.send_header("Retry-After", "7")
         self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
 
 def serve(handler):
-    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler); s.daemon_threads = True
+    s = (r.Server if handler is r.Relay else http.server.ThreadingHTTPServer)(("127.0.0.1", 0), handler); s.daemon_threads = True
     threading.Thread(target=s.serve_forever, daemon=True).start()
+    if handler is r.Relay: globals()["srv_relay"] = s
     return s.server_address[1]
 api, relay = serve(Api), serve(r.Relay)
 real_connect = r.connect
@@ -87,10 +91,24 @@ c.request("POST", "/v1/messages", b"stream", {"Authorization": f"Bearer {KEY}"})
 first = a.read1(100); gate.set()   # the API sends the rest only now
 check("a streamed answer comes as it is sent", (first, a.read()), (b"first", b"last"))
 c.request("POST", "/v1/messages", b"{}", {"Authorization": f"Bearer {KEY}"})
-check("the connection takes the next call", c.getresponse().read(), b"ok")
+check("the connection takes the next call", c.getresponse().read(), b"ok"); c.close()
 try: cut = ask(body=b"cut")[1]
 except http.client.IncompleteRead: cut = "incomplete"
 check("an answer cut short is not made to look whole", cut, "incomplete")
+t0 = time.time()
+try: cut = ask(body=b"short")[1]
+except http.client.IncompleteRead: cut = "incomplete"
+check("nor one with a length, and the box is told at once", (cut, time.time() - t0 < 5), ("incomplete", True))
+# Connections that never show the placeholder: few at once from one place, and not for long.
+idle = [socket.create_connection(("127.0.0.1", relay), 10) for _ in range(r.PER_PEER + 5)]
+time.sleep(0.5); idle[-1].settimeout(5)
+check("one container's idle connections stop at the cap", idle[-1].recv(1), b"")
+for s in idle: s.close()
+for _ in range(50):
+    time.sleep(0.1)
+    if not sum(srv_relay.peers.values()): break
+check("and are let go", (sum(srv_relay.peers.values()), ask()[0]), (0, 200))
+check("a stranger's connection ends sooner than the agent's", (r.Relay.timeout, r.Relay.timeout < r.IDLE), (30, True))
 
 r.connect = lambda: http.client.HTTPConnection("127.0.0.1", 1, timeout=5)
 check("the API out of reach: 502", ask()[0], 502)
@@ -104,7 +122,8 @@ check("the log names the API reached and the relay's refusals", ({l["host"] for 
       ({"api.example.com"}, True))
 check("the log holds no credential and no placeholder", SECRET in text or KEY in text, False)
 c = real_connect()
-check("through a corporate proxy: a tunnel to the API's host", (c.host, c.port, c._tunnel_host, c._tunnel_port), ("proxy.corp", 3128, "api.example.com", 443))
+check("through a corporate proxy: a tunnel to the API's host", (c.host, c.port, c._tunnel_host, c._tunnel_port, c._tunnel_headers["Host"], c._context.verify_mode.name),
+      ("proxy.corp", 3128, "api.example.com", 443, "api.example.com:443", "CERT_REQUIRED"))
 r.UPSTREAM = ""; c = real_connect()
 check("the API's certificate is checked", (c.host, c.port, c._context.check_hostname, c._context.verify_mode.name), ("api.example.com", 443, True, "CERT_REQUIRED"))
 
@@ -125,6 +144,13 @@ check("claude: the box gets a placeholder and the relay's address", ("CLAUDE_COD
 check("claude: the box may reach no model host itself", "\nhosts \n" in out, True)
 check("claude: the rest of its settings stay", "BASH_DEFAULT_TIMEOUT_MS=60000" in out, True)
 check("the relay gets the credential, on no command line", (open(f"{d}/given").read(), SECRET in did, "-e RELAY_SECRET -e" in did), (SECRET, False, True))
+run = " ".join(did.split("docker run ")[1].split("docker network")[0].split())
+check("the relay's container: its host, calls and placeholder, no privileges, an end of its own",
+      [w for w in ("--rm --name tp-relay-S --network bridge", "--cap-drop ALL", "--security-opt no-new-privileges", "--memory 256m", "-e RELAY_HOST=api.anthropic.com ",
+                   "-e RELAY_ALLOW=POST /v1/messages POST /v1/messages/count_tokens ", "-e RELAY_KEY=" + out.split("CLAUDE_CODE_OAUTH_TOKEN=")[1].split()[0] + " ",
+                   "-e UPSTREAM_PROXY= ", "timeout 12h python3 /opt/relay.py") if w not in run], [])
+check("it goes through the corporate proxy", "-e UPSTREAM_PROXY=proxy.corp:3128 " in " ".join(sh("use claude; " + show, TP_UPSTREAM_PROXY="proxy.corp:3128")[2].split()), True)
+check("the boxes reach it past the egress proxy", sh('egress_env; printf "%s\n" "${EGRESS_ENV[@]}" | grep -ci "^no_proxy=.*,tp-relay"')[1].strip(), "2")
 check("the relay joins the box's network once it runs", "docker network connect --alias tp-relay net tp-relay-S" in did, True)
 keys = {sh("use claude; " + show)[1].split("tp-placeholder-")[1].split()[0] for _ in range(2)}
 check("a new placeholder each session", (len(keys), {len(k) for k in keys}), (2, {32}))

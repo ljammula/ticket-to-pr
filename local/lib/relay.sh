@@ -32,6 +32,7 @@ relay_up() {
   key="tp-placeholder-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
   allow="$(printf '%s\n' "${AGENT_RELAY[@]:3}")"
   relay_down "$2"
+  # timeout: a runner killed outright takes nothing down; the relay then ends by itself (ticket-to-pr clean: at once).
   # -e RELAY_SECRET with no value: docker reads it from its environment, so it is on no command line.
   if ! { RELAY_SECRET="${!secret}" docker run -d --rm --name "$c" --network bridge \
            --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges --memory 256m --pids-limit 512 \
@@ -39,7 +40,7 @@ relay_up() {
            -v "$HERE/egress/relay.py:/opt/relay.py:ro" -v "$1/egress:/egress" \
            -e RELAY_SECRET -e "RELAY_KEY=$key" -e "RELAY_HOST=${AGENT_RELAY[0]}" -e "RELAY_ALLOW=$allow" \
            -e "UPSTREAM_PROXY=${TP_UPSTREAM_PROXY:-}" \
-           "$IMAGE" python3 /opt/relay.py >/dev/null &&
+           "$IMAGE" timeout 12h python3 /opt/relay.py >/dev/null &&
          docker network connect --alias tp-relay "$3" "$c"; }; then
     relay_down "$2"; say "the login relay did not start"; return 1
   fi

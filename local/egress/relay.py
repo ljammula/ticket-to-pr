@@ -17,7 +17,7 @@ change ever meets it.
 What it does not stop: code in the box can use the placeholder to call the listed paths while the
 session runs. It cannot take the credential away, nor use one of its own.
 """
-import hmac, http.client, http.server, json, os, re, sys, time
+import collections, hmac, http.client, http.server, json, os, re, sys, threading, time
 
 HOST = os.environ.get("RELAY_HOST", "")
 ALLOW = {tuple(l.split(" ", 1)) for l in os.environ.get("RELAY_ALLOW", "").splitlines() if " " in l}
@@ -27,6 +27,8 @@ UPSTREAM = os.environ.get("UPSTREAM_PROXY", "")
 LOG_FILE = os.environ.get("LOG_FILE", "/egress/log.jsonl")
 PORT = int(os.environ.get("PORT", "3129"))
 IDLE = 900  # seconds without a byte, either way: a long answer pings well within it
+STRANGER = 30  # the same, until a connection has shown the placeholder
+PER_PEER = 64  # connections at once from one container: a service on the network cannot use up the threads
 # Never passed on: the box's credentials, and what belongs to one connection (RFC 9110, 7.6.1).
 DROP = {"host", "authorization", "x-api-key", "cookie", "content-length", "connection", "keep-alive", "te",
         "trailer", "transfer-encoding", "upgrade", "expect", "forwarded", "via"}
@@ -45,13 +47,13 @@ def connect():
         return http.client.HTTPSConnection(HOST, 443, timeout=IDLE)
     uh, _, up = UPSTREAM.rpartition(":")
     c = http.client.HTTPSConnection(uh, int(up), timeout=IDLE)
-    c.set_tunnel(HOST, 443)
+    c.set_tunnel(HOST, 443, {"Host": f"{HOST}:443"})
     return c
 
 
 class Relay(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    timeout = IDLE
+    timeout = STRANGER
 
     def log_message(self, *a):
         pass
@@ -73,6 +75,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
         given = self.headers.get_all("Authorization") or []
         if len(given) != 1 or not hmac.compare_digest(given[0].encode("utf-8", "replace"), f"Bearer {KEY}".encode()):
             return self.refuse(401, "not this session's placeholder")
+        self.connection.settimeout(IDLE)
         if (self.command, path) not in ALLOW or not re.fullmatch(r"[A-Za-z0-9_.=&-]*", query):
             return self.refuse(403, "not a call it passes on: " + re.sub(r"[^!-~]", "?", f"{self.command}:{path}")[:200])
         # One plain length, so that both ends agree on where a request stops.
@@ -123,6 +126,8 @@ class Relay(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
             if length is None:
                 self.wfile.write(b"0\r\n\r\n")
+            elif str(back) != length:  # cut short: the box sees the end now, and tries again
+                self.close_connection = True
         finally:
             log(decision="allow", host=HOST, port=443, ip="login relay", status=r.status, up=sent, down=back)
 
@@ -145,11 +150,33 @@ class Relay(http.server.BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = handle_call
 
 
+class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 64
+
+    def __init__(self, *a):
+        self.peers, self.lock = collections.Counter(), threading.Lock()
+        super().__init__(*a)
+
+    def process_request(self, request, client_address):
+        with self.lock:
+            full = self.peers[client_address[0]] >= PER_PEER
+            self.peers[client_address[0]] += not full
+        if full:
+            return self.shutdown_request(request)
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self.lock:
+                self.peers[client_address[0]] -= 1
+
+
 def main():
     if not (HOST and ALLOW and KEY and SECRET):
         sys.exit("relay: RELAY_HOST, RELAY_ALLOW, RELAY_KEY and RELAY_SECRET must be set")
-    http.server.ThreadingHTTPServer.request_queue_size = 64
-    srv = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Relay)
+    srv = Server(("0.0.0.0", PORT), Relay)
     print(f"relay: listening on {PORT} for {HOST}", flush=True)
     srv.serve_forever()
 
