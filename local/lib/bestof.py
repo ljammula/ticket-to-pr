@@ -12,7 +12,7 @@ of the attempt to ship, or 0 when none passed.
 The pick uses what the runner itself checked first, never a hidden test. In order:
   1. it ran to DONE: exit 0, so the gate passed, red on base did not block it, and it committed
   2. red on base: the change's tests failed on the base (red), before red on base not judged
-     (unknown, n/a), before a warning (green, result warn)
+     (unknown, n/a, none), before the tests passing on the base (green)
   3. votes: more attempts made the same change (git patch-id --stable: whitespace and line numbers
      ignored), as Agentless votes on normalized patches
   4. the cross-model review, only when it ran (TP_REVIEW_AGENT; off by default, and then this step
@@ -95,6 +95,7 @@ def attempt(folder, k):
     except OSError:
         warnings = 0
     c = {"k": k, "status": status, "result": r.get("result", "-"), "red": r.get("red_on_base", "-"),
+         "red_needed": r.get("red_needed") != "no",
          "warnings": warnings, "patch": None, "lines": None, "review": review(r)}
     c["ok"] = status == "0" and c["result"] in ("pass", "warn")
     if c["ok"]:
@@ -133,10 +134,11 @@ def votes(cands):
 
 
 def red_rank(c):
-    """0: red on base saw the change's tests fail on the base; 1: not judged; 2: it warned."""
-    if c["result"] != "pass":
-        return 2
-    return 0 if c.get("red", "").startswith("red") else 1
+    """What red on base recorded: 0 the change's tests failed on the base (red...); 2 they passed
+    there (green), when the ticket's type asks for a failing test (the runner records red_needed); 1 not judged (unknown, n/a, none, or no record). The run's result is not read:
+    since unknown and partial evidence give warn, it no longer tells them apart."""
+    red = c.get("red", "")
+    return 0 if red.startswith("red") else 2 if red == "green" and c.get("red_needed", True) else 1
 
 
 def key(c, v):
