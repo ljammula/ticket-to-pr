@@ -24,8 +24,8 @@ REVISE=0          # 1: --revise, and --revise-all
 REVISE_ALL=0      # 1: --revise-all
 REVISE_MAX=3      # --revise-all's rounds per PR; --revise by hand is not counted
 REVISE_WAITING="" # revise_scan's: ticket file, PR number, PR url, one PR a line
-# A line of a CI log that names a failure.
-REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror: '
+# A line of a CI log that names a failure: a test's, a tool's error, or a compiler's file:line: message.
+REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror( TS[0-9]+|[[][A-Z0-9]+[]])?: |[A-Za-z0-9_]+[.][A-Za-z]+:[0-9]+(:[0-9]+)?: '
 REVISE_BASE=""    # revise_scan's: the default branch and its commit
 REVISE_WHY="" REVISE_TRIES="" REVISE_CHECKS=""   # revise_new's, of the PR it read last
 
@@ -341,11 +341,12 @@ log_failures() {
 pr_failed_checks() {
   local repo jobs id name log n=0 more=""
   repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)" || return 1
-  # shellcheck disable=SC2016  # $wait is jq's
+  # shellcheck disable=SC2016  # $wait and $r are jq's; of a job's name, all in its latest run count (a matrix)
   jobs="$(cd "$1" && gh pr view "$2" --json statusCheckRollup --jq '[.statusCheckRollup[]?
     | select(.detailsUrl // "" | test("/actions/runs/[0-9]+/job/[0-9]+"))
     | select(.conclusion // "" | IN("SKIPPED", "CANCELLED") | not)]
-    | group_by([.workflowName, .name]) | map(max_by(.startedAt)) | any(.status | IN("QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED")) as $wait
+    | group_by([.workflowName, .name]) | map((max_by(.startedAt).detailsUrl | capture("(?<r>/runs/[0-9]+/)").r) as $r
+      | .[] | select(.detailsUrl | contains($r))) | any(.status | IN("QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED")) as $wait
     | map(select(.conclusion | IN("FAILURE", "TIMED_OUT"))) | if $wait then .[:1][] | ["wait", ""]
       else .[] | [(.detailsUrl | capture("/job/(?<id>[0-9]+)").id), .name] end | @tsv' 2>/dev/null)" || return 1
   while IFS=$'\t' read -r id name; do
@@ -385,8 +386,8 @@ revise_dir() { printf '%s/revise/%s' "$TP_HOME" "$(printf '%s' "${1#https://}" |
 # comments could not be read.
 revise_new() {
   local since new l
-  # A line of a CI log that names a failure.
-REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror: '
+  # A line of a CI log that names a failure: a test's, a tool's error, or a compiler's file:line: message.
+REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror( TS[0-9]+|[[][A-Z0-9]+[]])?: |[A-Za-z0-9_]+[.][A-Za-z]+:[0-9]+(:[0-9]+)?: '
 REVISE_WHY="" REVISE_TRIES=""
   since="$(plan_seen "$1" "$2")" && new="$(pr_comments_since "$1" "$2" "$since")" || return 1
   REVISE_CHECKS="$(pr_failed_checks "$1" "$2")" || REVISE_CHECKS=""

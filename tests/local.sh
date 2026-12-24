@@ -3255,8 +3255,8 @@ check "  main's ignored but tracked file is not deleted by the PR" "$(git -C "$v
 RV_GATE_ONCE=""
 
 # --- failed checks, and --revise-all: your open ticket PRs with something new, for cron ---------------------
-# rv_check <job id> <conclusion> [<status>] [<name>]: a job of the PR's head, as gh lists it.
-rv_check() { printf '{"name":"%s","workflowName":"CI","status":"%s","conclusion":"%s","startedAt":"2026-01-03T00:00:%sZ","detailsUrl":"https://github.com/o/r/actions/runs/1/job/%s"}' "${4:-test}" "${3:-COMPLETED}" "$2" "$1" "$1"; }
+# rv_check <job id> <conclusion> [<status>] [<name>] [<run id>]: a job of the PR's head, as gh lists it.
+rv_check() { printf '{"name":"%s","workflowName":"CI","status":"%s","conclusion":"%s","startedAt":"2026-01-03T00:00:%sZ","detailsUrl":"https://github.com/o/r/actions/runs/%s/job/%s"}' "${4:-test}" "${3:-COMPLETED}" "$2" "$1" "${5:-$1}" "$1"; }
 rv_log() { printf '2026-01-03T00:00:01.1234567Z running %s\n2026-01-03T00:00:02.1Z \033[31mpanic: %s\033[0m in %s.5s\n2026-01-03T00:00:03Z ##[error]Process completed with exit code 1.\n2026-01-03T00:00:04Z Post job cleanup\n' "$1" "$2" "$1" > "$TMP/rv-log-$1"; }
 rounds() { find "$TP_HOME/revise" -type f -name '[0-9]' 2>/dev/null | wc -l | tr -d ' '; }
 rv_log 11 'no TZ'; rv_log 12 'no TZ'; rv_log 13 'no HOME'
@@ -3279,6 +3279,7 @@ has   "a failure a later run of the job passed: nothing" "$(RV_CHECKS="[$(rv_che
 fc() { ( gh() { rv_gh "$@"; }; RV_CHECKS="$1"; pr_failed_checks "$vr" 7 ) | grep '^### ' | paste -sd, -; }   # fc <jobs>: the headings of what the agent gets
 check "  one that was skipped or cancelled later still counts" "$(fc "[$(rv_check 11 FAILURE),$(rv_check 12 SKIPPED),$(rv_check 13 CANCELLED)]")" "### Failed check: test"
 check "  a job of the same name in another workflow is another job" "$(fc "[$(rv_check 11 TIMED_OUT),$(rv_check 12 SUCCESS | sed 's/"CI"/"Lint"/')]")" "### Failed check: test"
+check "  two of a name in one run (a matrix): the later pass hides nothing" "$(fc "[$(rv_check 11 FAILURE '' '' 5),$(rv_check 12 SUCCESS '' '' 5)]")" "### Failed check: test"
 check "  5 jobs with their logs, the rest by name" "$(fc "$(for i in 1 2 3 4 5 6 7; do rv_check 11 FAILURE COMPLETED "j$i"; done | jq -cs .)" | cut -d, -f5-)" "### Failed check: j5,### Failed too, with no log here: j6, j7"
 has   "a job with no log (billing): nothing, and it says so" "$(RV_CHECKS="[$(rv_check 99 FAILURE)]" revise_run)" "failed check test has no log gh can read"
 # Two steps fail, the second with if: always() and a long log: both are given.
@@ -3314,6 +3315,13 @@ printf '##[group]Run t\n%s\n##[error]x\n' 'ok Tue, c' 'FAIL b in /tmp/tmp.Zz9q/y
 check "revise_keys: the same tests fail, in another order, times and temp names: one key" "$(rv_keys 20 21)" 1
 printf '##[group]Run t\nbad x 850ms abcdef1\nbad y Tue, 3\n##[error]x\n' > "$TMP/rv-log-22"; printf '##[group]Run t\nbad y Wed, 4\nbad x 1.1s 0123ABCDEF\n##[error]x\n' > "$TMP/rv-log-23"
 check "  no line names a failure: all of them count, the same way" "$(rv_keys 22 23)" 1
+# Two build failures of one package differ only in the compiler's lines (Go, Rust, TypeScript).
+rv_build() { printf '##[group]Run t\n%s\n##[error]x\n' "$2" "$3" > "$TMP/rv-log-$1"; }
+rv_build 24 'pkg/a.go:12:3: undefined: Foo' 'FAIL pkg [build failed]'; rv_build 25 'pkg/a.go:40:7: undefined: Bar' 'FAIL pkg [build failed]'
+rv_build 26 'error[E0425]: cannot find value `foo`' 'error: could not compile `x`'; rv_build 27 'error[E0425]: cannot find value `bar`' 'error: could not compile `x`'
+rv_build 28 'src/a.ts(3,5): error TS2304: Cannot find name Foo' 'ERROR build'; rv_build 29 'src/a.ts(3,5): error TS2304: Cannot find name Bar' 'ERROR build'
+check "revise_keys: another build failure in the same package is new" "$(rv_keys 24 25),$(rv_keys 26 27),$(rv_keys 28 29)" "2,2,2"
+rv_build 30 'pkg/a.go:41:3: undefined: Foo' 'FAIL pkg [build failed]'; check "  the same one, some lines down, is not" "$(rv_keys 24 30)" 1
 check "revise_keys: the same failure, other ids and times: one key" "$(rv_keys 17 18)" 1
 check "  another failure: another key" "$(rv_keys 15 16)" 2
 RV_COMMENTS='[]'; A="$(rv_check 15 FAILURE COMPLETED a)"; B="$(rv_check 16 FAILURE COMPLETED b)"
