@@ -241,11 +241,11 @@ PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 | Under `RUNNING`: the minutes so far and the log being written | the run ends |
 | A plan to read, with the command that builds it | it is built |
 | A PR (draft or ready, `CI failed` when a check did, `CI did not start (GitHub billing)` when every failed check's annotation says GitHub kept the job from starting for billing, `conflicts with the default branch` with the files the run recorded when GitHub says so), read with `gh` | it is merged or closed |
-| Any other end (`not done`, `needs human`, `no change`, `stopped`), with the reason | the ticket runs again, or is no longer `status: ready` |
+| Any other end (`not done`, `needs human`, `no change`, `interrupted`, `stopped`), with the reason | the ticket runs again, or is no longer `status: ready` |
 
 A successful `--no-pr` run leaves the inbox. Use `ticket-to-pr history` to read all recorded runs
 as JSON Lines, including failed starts. After the command resolves the ticket files, it records each one
-before sign-in checks, Docker and the base gate. A record without a final state may be running or interrupted.
+before sign-in checks, Docker and the base gate. An interrupted run (Ctrl-C, a closed terminal, `kill`) records `interrupted`; a record without a final state may be running or killed.
 Use `status` to check liveness. A waiting plan is a successful handoff and can exit zero.
 
 ```bash

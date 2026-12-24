@@ -11,7 +11,7 @@
 #   waiting                                 from box: what the run's next box waits for (room_note); empty once it starts (an attempt of best of N writes its run's)
 #   conflict                                the files its PR conflicted with the default branch in when the run ended
 #   settled                                 from status, once that PR is merged or closed: not asked about again
-# A record with no state is a run in progress, or one that was killed. A new state needs a line in
+# A record with no state is a run in progress, or one that was killed (Ctrl-C and TERM leave "interrupted"). A new state needs a line in
 # status_wait only when a person has something to do about it.
 
 RUN_RECORD=""   # the current run's record
@@ -121,7 +121,7 @@ status_wait() {
       grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$ticket" 2>/dev/null || return 0
       if [ "$2" = stopped ] && [ "$(record_get "$rec" phase)" = preflight ]; then echo "stopped during preflight or waiting for a turn. Check doctor and retry."
       elif [ "$2" = stopped ] && [ "${1%/*}" = "$TP_HOME/history" ]; then echo "stopped with no result"
-      elif [ "$2" = stopped ]; then echo "stopped with no result (interrupted, killed or restarted). Work kept in $1"
+      elif [ "$2" = stopped ]; then echo "stopped with no result (killed or restarted). Work kept in $1"
       else echo "$(printf '%s' "$2" | tr - ' '): $(record_get "$rec" message)"; fi
       if [ "${1%/*}" = "$TP_HOME/history" ]; then echo "Archived record only. Run files removed."; fi
       [ ! -s "$1/needs-human.md" ] || head -3 "$1/needs-human.md" ;;
@@ -217,6 +217,18 @@ preflight_failed() {
   local dir
   for dir in "${queued[@]+"${queued[@]}"}"; do
     RUN_RECORD="$dir/status.tsv" ticket_end not-done "preflight stopped at $preflight_step. Run ticket-to-pr doctor in $repo"
+  done
+}
+
+# records_interrupted: an interrupted run's tickets that had not ended say so in their records: the one it was
+# on, and those whose turn never came (queued, main's; none in an attempt of best of N or --gate-only).
+records_interrupted() {
+  local dir
+  for dir in "${queued[@]+"${queued[@]}"}"; do
+    [ -f "$dir/status.tsv" ] && [ -z "$(record_get "$dir/status.tsv" state)" ] || continue
+    if [ "$(record_get "$dir/status.tsv" phase)" = build ]; then
+      RUN_RECORD="$dir/status.tsv" ticket_end interrupted "$(record_get "$dir/status.tsv" id): the run was interrupted (Ctrl-C, a closed terminal or kill). Work kept in $dir"
+    else RUN_RECORD="$dir/status.tsv" ticket_end interrupted "$(record_get "$dir/status.tsv" id): the run was interrupted before this ticket's turn"; fi
   done
 }
 

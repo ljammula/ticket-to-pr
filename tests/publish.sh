@@ -7,7 +7,7 @@
 set -uo pipefail
 
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; [ $# = 0 ] || shift
-CASES=(normal-ready bestof-ready normal-other bestof-other normal-moved bestof-moved normal-edited bestof-edited normal-spelled normal-samename normal-unlink normal-plain normal-lockdir normal-nopy normal-held normal-branch normal-slot normal-unlock bestof-spelled)
+CASES=(normal-ready bestof-ready normal-other bestof-other normal-moved bestof-moved normal-edited bestof-edited normal-spelled normal-samename normal-unlink normal-plain normal-lockdir normal-nopy normal-held normal-branch normal-slot normal-unlock normal-two normal-cut normal-term bestof-spelled)
 TMP="$(mktemp -d)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT
 export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
@@ -45,6 +45,7 @@ case "$*" in
   *.ticket-done*) w=""; p=""
     for a in "$@"; do case "$p" in -v) case "$a" in *:/work) w="${a%:/work}" ;; esac ;; esac; p="$a"; done
     echo feature > "$w/feature.txt"; echo "did it" > "$w/.ticket-summary.md"; touch "$w/.ticket-done"
+    [ ! -f "$TP_HOME/publishing/publish-t-2.lock" ] || held "$TP_HOME/publishing/publish-t-2.lock" > "$PT_DIR/t-2-lock"
     [ -z "${PT_OTHER:-}" ] || touch "$PT_DIR/other" ;;   # someone else opens a PR while the agent works
 esac
 exit 0
@@ -55,23 +56,36 @@ EOS
 case "$1 $2" in
   "pr list") case "$*" in
       *--jq*) [ ! -f "$PT_DIR/other" ] || printf '7\thttps://github.com/o/r/pull/7\tticket/t-2-claude-1\n'
-        [ ! -f "$PT_DIR/heads" ] || awk '{ print NR "\thttps://github.com/o/r/pull/" NR "\t" $0 }' "$PT_DIR/heads" ;;
+        case "$*" in *"ticket/t-2-("*) k=t-2 ;; *"ticket/t-3-("*) k=t-3 ;; *) k=none ;; esac   # code_prs's ticket, by its branches
+        [ ! -f "$PT_DIR/heads" ] || awk -v k="ticket/$k-" 'index($0, k) == 1 { print NR "\thttps://github.com/o/r/pull/" NR "\t" $0 }' "$PT_DIR/heads" ;;
       *) echo '[]' ;; esac ;;
   "pr create") case "$*" in
       *--draft*) echo "draft pull requests are not supported in this repository" >&2; exit 1 ;;
       *) [ -z "$PT_SLOW" ] || sleep 2
+         case "$*" in *"--title T-3:"*) held "$TP_HOME/publishing/publish-t-3.lock" > "$PT_DIR/t-3-lock" ;; esac
          echo "$*" >> "$PT_DIR/created"; echo "$*" | sed 's/.*--head \([^ ]*\).*/\1/' >> "$PT_DIR/heads"; echo "https://github.com/o/r/pull/$(wc -l < "$PT_DIR/created" | tr -d ' ')" ;; esac ;;
 esac
 exit 0
 EOS
-  chmod +x "$pt/bin/docker" "$pt/bin/gh"
+  cat > "$pt/bin/held" <<'EOS'
+#!/bin/sh
+# held <lock file>: whether some process holds it
+exec python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(open(sys.argv[1], "a"), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print("free")
+except BlockingIOError:
+    print("held")' "$1"
+EOS
+  chmod +x "$pt/bin/docker" "$pt/bin/gh" "$pt/bin/held"
 }
 # pt_main [VAR=value]... : the real main on the ticket, the fake docker and gh first on PATH.
 pt_main() {
   ( PATH="$pt/bin:$PATH"; export PT_DIR="$pt" TP_CA_DIR="$pt/ca" TP_EXTERNAL_WAIT=60 TP_EGRESS=off EGRESS=off
     local kv; for kv in "$@"; do declare -x "$kv"; done
+    [ -z "${pt_pid:-}" ] || sh -c 'echo $PPID' > "$pt_pid"   # this subshell's, to signal
     BEST_OF="${TP_BEST_OF:-1}"   # bestof.sh read it when it was sourced
-    main --agent external --no-base-gate "${ptrepo:-$pt/repo}" backlog/T-2.md 2>&1 )
+    main --agent external --no-base-gate "${ptrepo:-$pt/repo}" backlog/T-2.md ${pt_more:+"$pt_more"} 2>&1 )
 }
 pt_branches() { git --git-dir="$pt/origin.git" for-each-ref --format='%(refname)' refs/heads/ticket | wc -l | tr -d ' '; }
 pt_claim() { printf '%s/publishing/%s' "$TP_HOME" "$(publish_key "$pt/repo" "$pt/repo/backlog/T-2.md")"; }   # this case's claim file
@@ -208,6 +222,40 @@ case_unlock() {
 fd = open(sys.argv[1], "a")
 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$f"; r=$?; kill "$kid"; exit "$r" ) || rc=$?
   check "$1: the lock is free while a child still holds the descriptor" "$rc" 0
+}
+# Two tickets in one run: run_one lets go of the first one's locks before the second is built, and the second
+# publishes under the lock of its own name.
+case_two() {
+  fresh "$1"; sed 's/T-2/T-3/; s/two/three/' "$pt/repo/backlog/T-2.md" > "$pt/repo/backlog/T-3.md"
+  git -C "$pt/repo" add -A && git -C "$pt/repo" commit -qm more && git -C "$pt/repo" push -q origin main
+  pt_more=backlog/T-3.md; out="$(pt_main TP_PR_READY=1 "${@:2}")"; pt_more=""
+  check "$1: each has its PR" "$(pt_prs),$(pt_branches)" "2,2"
+  check "$1: the first ticket's publishing lock is free while the second is built" "$(cat "$pt/t-2-lock" 2>/dev/null)" free
+  check "$1: the second publishes under its own" "$(cat "$pt/t-3-lock" 2>/dev/null)" held
+}
+# A claim whose branch lost digits of its last number is not a push that never landed: no second build.
+case_cut() {
+  local whole cut
+  fresh "$1"; interrupted "$1" "${@:2}"; whole="$(pt_claim_get branch)"
+  for cut in "${whole%?}" "${whole%-*}-$(printf '%s' "${whole##*-}" | cut -c1)"; do
+    printf 'branch\t%s\n' "$cut" >> "$(pt_claim)"
+    out="$(pt_main TP_PR_READY=1 "${@:2}")"
+    has   "$1: cut to ${cut##*-} of ${whole##*-}: refused" "$out" "has a branch \"$cut\" that is not"
+    check "$1: cut to ${cut##*-}: nothing more is pushed, the claim kept" "$(pt_branches),$(pt_prs),$(pt_claims)" "1,0,1"
+  done
+}
+# TERM while the run waits for another one's publication: its record says so, and bash prints no "Terminated" line.
+case_term() {
+  local holder i st=0
+  fresh "$1"; mkdir -p "$TP_HOME/publishing"
+  ( exec 7>>"$TP_HOME/publishing/publish-t-2.lock"; python3 -c 'import fcntl; fcntl.flock(7, fcntl.LOCK_EX)'; exec sleep 60 ) & holder=$!
+  sleep 1; pt_pid="$pt/pid"; pt_main TP_PR_READY=1 "${@:2}" > "$pt/out" & local run=$!; pt_pid=""
+  for ((i = 0; i < 300; i++)); do ! grep -q 'waiting up to' "$pt/out" 2>/dev/null || break; sleep 0.1; done
+  kill -TERM "$(cat "$pt/pid")"; wait "$run" || st=$?; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  check "$1: the run ends with 130" "$st" 130
+  has   "$1: it says so" "$(cat "$pt/out")" "INTERRUPTED T-2: the run was interrupted (Ctrl-C, a closed terminal or kill). Work kept in $TP_HOME/runs/"
+  has   "$1: and the run's record has it" "$(ended)" "state	interrupted"
+  check "$1: no line of bash's about the python3 that waited" "$(grep -c Terminated "$pt/out")" 0
 }
 
 [ $# -gt 0 ] || set -- "${CASES[@]}"

@@ -342,7 +342,9 @@ on_signal() {
   trap - INT TERM HUP
   exec 2>&9   # the terminal's stderr (main kept it): the signal may land inside a box's log redirect
   say "interrupted: taking down the run's containers, network and volumes"
-  [ -z "${PUBLISH_WAITER:-}" ] || kill "$PUBLISH_WAITER" 2>/dev/null
+  records_interrupted   # first: a second Ctrl-C ends the cleanup below
+  # Waited for here, silently: bash would print a "Terminated" line for it later.
+  [ -z "${PUBLISH_WAITER:-}" ] || { kill "$PUBLISH_WAITER"; wait "$PUBLISH_WAITER"; } 2>/dev/null
   bo_stop
   run_cleanup
   # A ticket's work folder, as the box left it: no nested .git stays for your git to meet there.
