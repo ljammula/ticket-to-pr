@@ -3281,10 +3281,20 @@ check "  one that was skipped or cancelled later still counts" "$(fc "[$(rv_chec
 check "  a job of the same name in another workflow is another job" "$(fc "[$(rv_check 11 TIMED_OUT),$(rv_check 12 SUCCESS | sed 's/"CI"/"Lint"/')]")" "### Failed check: test"
 check "  two of a name in one run (a matrix): the later pass hides nothing" "$(fc "[$(rv_check 11 FAILURE '' '' 5),$(rv_check 12 SUCCESS '' '' 5)]")" "### Failed check: test"
 check "  5 jobs with their logs, the rest by name" "$(fc "$(for i in 1 2 3 4 5 6 7; do rv_check 11 FAILURE COMPLETED "j$i"; done | jq -cs .)" | cut -d, -f5-)" "### Failed check: j5,### Failed too, with no log here: j6, j7"
+check "  the newest run is the one with the highest id, not the job that started last" "$(fc "[$(rv_check 12 FAILURE '' '' 9),$(rv_check 11 SUCCESS '' '' 10)]"),$(fc "[$(rv_check 12 SUCCESS '' '' 9),$(rv_check 11 FAILURE '' '' 10)]")" ",### Failed check: test"
+check "  a newer run still queued: its PR waits" "$(fc "[$(rv_check 12 FAILURE '' '' 9),$(rv_check 11 '' QUEUED '' 10 | sed 's/"2026[^"]*"/null/')]")" ""
 has   "a job with no log (billing): nothing, and it says so" "$(RV_CHECKS="[$(rv_check 99 FAILURE)]" revise_run)" "failed check test has no log gh can read"
 # Two steps fail, the second with if: always() and a long log: both are given.
 { printf '##[group]Run setup\nERROR: a step that passed\n##[group]Run make test\nTestA broke\n##[error]Process completed with exit code 2.\n##[group]Run always\n--- FAIL: TestB\n'; seq 150; echo '##[error]Process completed with exit code 1.'; } > "$TMP/rv-log-19"
 check "a second failing step does not hide the first" "$(log_failures < "$TMP/rv-log-19" | sed -n '1,7p' | sed 's/^    //' | paste -sd, -)" "##[group]Run make test,TestA broke,##[error]Process completed with exit code 2.,[...],--- FAIL: TestB,1,2"
+# go test -v: passing tests log places, and the failure is far from the end.
+rv_verbose() { { echo '##[group]Run t'; for i in $(seq 25); do printf '=== RUN Test%s\n    a_test.go:12: step\n--- PASS: Test%s\n' "$i" "$i"; done; seq 50; echo "--- FAIL: $2"; seq 150; echo '##[error]x'; } > "$TMP/rv-log-$1"; }
+rv_verbose 31 TestReal; rv_verbose 32 TestOther
+out="$(log_failures < "$TMP/rv-log-31")"
+has   "what passing tests logged does not hide the failure" "$out" "--- FAIL: TestReal"
+hasnt "  and is left out" "$out" "a_test.go"
+{ echo '##[group]Run t'; for i in $(seq 70); do printf 'a.go:1: x\nFAIL t%s\nmore\n' "$i"; done; seq 120; echo '##[error]x'; } > "$TMP/rv-log-33"
+check "  more than 60 lines: those that name a failure go first" "$(log_failures < "$TMP/rv-log-33" | grep -c FAIL),$(log_failures < "$TMP/rv-log-33" | grep -c 'a.go')" "60,0"
 has   "another app's check: nothing" "$(RV_CHECKS='[{"context":"ci/x","state":"FAILURE","targetUrl":"https://x.example"}]' revise_run)" "$none"
 
 check "--revise by hand counts no round" "$(rounds)" 0
@@ -3322,6 +3332,9 @@ rv_build 26 'error[E0425]: cannot find value `foo`' 'error: could not compile `x
 rv_build 28 'src/a.ts(3,5): error TS2304: Cannot find name Foo' 'ERROR build'; rv_build 29 'src/a.ts(3,5): error TS2304: Cannot find name Bar' 'ERROR build'
 check "revise_keys: another build failure in the same package is new" "$(rv_keys 24 25),$(rv_keys 26 27),$(rv_keys 28 29)" "2,2,2"
 rv_build 30 'pkg/a.go:41:3: undefined: Foo' 'FAIL pkg [build failed]'; check "  the same one, some lines down, is not" "$(rv_keys 24 30)" 1
+check "  another failing test far up a verbose log is new" "$(rv_keys 31 32)" 2
+rv_build 34 'a.go:3:1: undefined: Foo' 'exit 2'; rv_build 35 'a.go:3:1: undefined: Bar' 'exit 2'; rv_build 36 'a.go:3:1: undefined: Foo' 'exit 2, slowly'
+check "  a compiler's lines alone: they count, the lines around them do not" "$(rv_keys 34 35),$(rv_keys 34 36)" "2,1"
 check "revise_keys: the same failure, other ids and times: one key" "$(rv_keys 17 18)" 1
 check "  another failure: another key" "$(rv_keys 15 16)" 2
 RV_COMMENTS='[]'; A="$(rv_check 15 FAILURE COMPLETED a)"; B="$(rv_check 16 FAILURE COMPLETED b)"

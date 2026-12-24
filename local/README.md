@@ -214,6 +214,8 @@ PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 - **Nothing is tried twice.** A comment, or a job that fails the same way (the same lines name a failure; numbers, times and ids aside), gets one
   round. If that round fails, `ticket-to-pr status` shows it. Put comments that belong together in one review, so that they are one round.
   Any comment starts one, a "looks good" or an `@claude` one too.
+  The match is by the log's text: now and then a new failure looks like an old one and waits for you, or a random id in
+  the log makes an old one look new. The 3 rounds bound that.
 - **A red default branch** is said and left: its gate is not run again until the branch changes or an hour has passed (`--revise` by hand runs it).
 - **Two calls at once:** a call does nothing while a ticket of the repo is being worked on, and the ticket's lock
   ([Retry after an interruption](#retry-after-an-interruption)) keeps it to one run a PR, `--revise` by hand included.

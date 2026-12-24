@@ -24,8 +24,15 @@ REVISE=0          # 1: --revise, and --revise-all
 REVISE_ALL=0      # 1: --revise-all
 REVISE_MAX=3      # --revise-all's rounds per PR; --revise by hand is not counted
 REVISE_WAITING="" # revise_scan's: ticket file, PR number, PR url, one PR a line
-# A line of a CI log that names a failure: a test's, a tool's error, or a compiler's file:line: message.
-REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror( TS[0-9]+|[[][A-Z0-9]+[]])?: |[A-Za-z0-9_]+[.][A-Za-z]+:[0-9]+(:[0-9]+)?: '
+# A line of a CI log that names a failure: a test's or a tool's error. One that starts with a place (file:line: ) is a
+# compiler's, or only what a passing test logged: fail_pick decides.
+REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror( TS[0-9]+|[[][A-Z0-9]+[]])?: '
+REVISE_AT='[A-Za-z0-9_]+[.][A-Za-z]+:[0-9]+(:[0-9]+)?: '
+# awk, for log_failures and revise_keys: of l[1..n], w[i] is 2 for a line that names a failure and 1 for a place in the
+# 10 lines before one, or any place when no line names a failure. A line in skip[] is neither.
+REVISE_PICK='function fail_pick(n,  i, last) {
+  for (i = n; i > 0; i--) if (!(i in skip)) { if (l[i] ~ fail) { w[i] = 2; last = i } else if (l[i] ~ at && last && last - i <= 10) w[i] = 1 }
+  if (!last) for (i = n; i > 0; i--) if (!(i in skip) && l[i] ~ at) w[i] = 1 }'
 REVISE_BASE=""    # revise_scan's: the default branch and its commit
 REVISE_WHY="" REVISE_TRIES="" REVISE_CHECKS=""   # revise_new's, of the PR it read last
 
@@ -322,16 +329,19 @@ job_log() {
 }
 
 # log_failures: of a job's log on stdin, each failing step's part (one with an error): the 100 lines up to each error
-# and the failures named further up (60 lines in all), 300 lines at most; the last 100 lines when no step says error.
+# and up to 60 from further up: those that name a failure first, then places and the 2 lines after each. 300 lines at
+# most; the last 100 lines when no step says error.
 log_failures() {
-  LC_ALL=C awk -v fail="$REVISE_FAIL" '
+  LC_ALL=C awk -v fail="$REVISE_FAIL" -v at="$REVISE_AT" "$REVISE_PICK"'
     /^##\[group\]Run / { g = NR }
     { l[NR] = substr($0, 1, 400); step[NR] = g }
     /^##\[error\]/ { bad[g] = 1; e = NR; for (i = NR; i > NR - 100 && i >= g && i > 0; i--) m[i] = 1 }
     END { if (!e) for (i = NR; i > NR - 100 && i > 0; i--) m[i] = 1
-      for (i = 1; i <= e; i++) if (!(i in m) && (step[i] in bad)) {
-        if (l[i] ~ fail) k = 3
-        if (k-- > 0 && n++ < 60) m[i] = 1 }
+      for (i = 1; i <= e; i++) if (!(step[i] in bad)) skip[i] = 1
+      fail_pick(e)
+      for (i = 1; i <= e; i++) if (w[i] == 2 && !(i in m) && n++ < 60) m[i] = 1
+      for (i = 1; i <= e; i++) { k = w[i] == 2 ? 3 : k - 1
+        if ((k > 0 || w[i]) && !(i in m) && !(i in skip) && n++ < 60) m[i] = 1 }
       for (i = 1; i <= NR && c < 300; i++) if (i in m) { if (p && p < i - 1) print "    [...]"; print "    " l[i]; p = i; c++ } }'
 }
 
@@ -341,12 +351,11 @@ log_failures() {
 pr_failed_checks() {
   local repo jobs id name log n=0 more=""
   repo="$(cd "$1" && gh repo view --json nameWithOwner --jq .nameWithOwner)" || return 1
-  # shellcheck disable=SC2016  # $wait and $r are jq's; of a job's name, all in its latest run count (a matrix)
+  # shellcheck disable=SC2016  # $wait and $r are jq's; of a job's name, all in its newest run count (a matrix)
   jobs="$(cd "$1" && gh pr view "$2" --json statusCheckRollup --jq '[.statusCheckRollup[]?
     | select(.detailsUrl // "" | test("/actions/runs/[0-9]+/job/[0-9]+"))
-    | select(.conclusion // "" | IN("SKIPPED", "CANCELLED") | not)]
-    | group_by([.workflowName, .name]) | map((max_by(.startedAt).detailsUrl | capture("(?<r>/runs/[0-9]+/)").r) as $r
-      | .[] | select(.detailsUrl | contains($r))) | any(.status | IN("QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED")) as $wait
+    | select(.conclusion // "" | IN("SKIPPED", "CANCELLED") | not) | .run = (.detailsUrl | capture("/runs/(?<r>[0-9]+)/").r | tonumber)]
+    | group_by([.workflowName, .name]) | map((map(.run) | max) as $r | .[] | select(.run == $r)) | any(.status | IN("QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED")) as $wait
     | map(select(.conclusion | IN("FAILURE", "TIMED_OUT"))) | if $wait then .[:1][] | ["wait", ""]
       else .[] | [(.detailsUrl | capture("/job/(?<id>[0-9]+)").id), .name] end | @tsv' 2>/dev/null)" || return 1
   while IFS=$'\t' read -r id name; do
@@ -362,14 +371,15 @@ pr_failed_checks() {
 }
 
 # revise_keys <text>: pr_failed_checks' text as "checks <key>" lines, one a job. The key is the same for the same
-# failure in another run: the lines that name a failure, or all when none does, in any order; numbers, times, ids and
+# failure in another run: the lines that name a failure or its place (fail_pick), or all when none does, in any order; numbers, times, ids and
 # temp names do not count.
 revise_keys() {
   local i=1 n t f   # no seq: a Mac's counts down from 1 to 0
   n="$(printf '%s\n' "$1" | grep -c '^### Failed check: ')" || n=0
   while [ "$i" -le "$n" ]; do
     t="$(printf '%s\n' "$1" | awk -v i="$i" '/^### / { n++ } n == i')"
-    f="$(printf '%s\n' "$t" | tail -n +2 | LC_ALL=C grep -E "$REVISE_FAIL")" || f="$t"
+    f="$(printf '%s\n' "$t" | tail -n +2 | LC_ALL=C awk -v fail="$REVISE_FAIL" -v at="$REVISE_AT" "$REVISE_PICK"'
+      { l[NR] = $0 } END { fail_pick(NR); for (i = 1; i <= NR; i++) if (w[i]) print l[i] }')"; f="${f:-$t}"
     printf 'checks '; printf '%s\n%s\n' "$(printf '%s\n' "$t" | head -1)" "$f" | LC_ALL=C sed -E 's/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/N/g
         s/[0-9A-Fa-f]{7,}/N/g; s/[0-9]+/N/g; s#(/tmp/|/T/|tmp\.)[A-Za-z0-9._-]+#TMP#g; s/\(cached\)/T/g; s/ \(N(:N)+\)//g; s/(N(\.N)?(ms|s|m|h))+/T/g
         s/(Mon|Tue|Wed|Thu|Fri|Sat|Sun),? /D /g' \
@@ -386,9 +396,7 @@ revise_dir() { printf '%s/revise/%s' "$TP_HOME" "$(printf '%s' "${1#https://}" |
 # comments could not be read.
 revise_new() {
   local since new l
-  # A line of a CI log that names a failure: a test's, a tool's error, or a compiler's file:line: message.
-REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror( TS[0-9]+|[[][A-Z0-9]+[]])?: |[A-Za-z0-9_]+[.][A-Za-z]+:[0-9]+(:[0-9]+)?: '
-REVISE_WHY="" REVISE_TRIES=""
+  REVISE_WHY="" REVISE_TRIES=""
   since="$(plan_seen "$1" "$2")" && new="$(pr_comments_since "$1" "$2" "$since")" || return 1
   REVISE_CHECKS="$(pr_failed_checks "$1" "$2")" || REVISE_CHECKS=""
   REVISE_TRIES="$([ -z "$new" ] || printf 'comments %s\n' "$(printf '%s\n' "$new" | jq -rs 'map(.at) | max')"; revise_keys "$REVISE_CHECKS")"
