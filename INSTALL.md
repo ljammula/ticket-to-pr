@@ -41,7 +41,7 @@ Leave out `--local` for Actions. Options: `--stack go|python|node` (if detected 
 `--make "<targets>"|none` (the gate runs these make targets, then the stack's audit; `none` keeps the kit's own gate);
 `--review ...` (step 5; a terminal asks, an agent gets the default); `--docs <dir>` (where the standards go;
 default: where they are, else `doc/` if the repo has it and no `docs/`, else `docs/`); `--hook` (a pre-push hook
-running the gate, in the box when the runner is installed; `git push --no-verify` skips it); `--commit` (with `--local`: put the kit in the repo).
+running the gate, in the box when the runner is installed; `git push --no-verify` skips it; the gate and the runner ignore git's own variables such as `GIT_DIR`, so a push from a linked worktree leaves it as it was); `--commit` (with `--local`: put the kit in the repo).
 
 It never overwrites a file that exists. It:
 

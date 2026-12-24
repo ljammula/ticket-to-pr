@@ -26,6 +26,7 @@ REVISE_MAX=3      # --revise-all's rounds per PR; --revise by hand is not counte
 REVISE_WAITING="" # revise_scan's: ticket file, PR number, PR url, one PR a line
 # A line of a CI log that names a failure.
 REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror: '
+REVISE_BASE=""    # revise_scan's: the default branch and its commit
 REVISE_WHY="" REVISE_TRIES="" REVISE_CHECKS=""   # revise_new's, of the PR it read last
 
 # code_prs <work> <slug> [<gh pr list option>...]: the ticket's open PRs that carry code, one a line: number, url, branch. By the
@@ -33,7 +34,7 @@ REVISE_WHY="" REVISE_TRIES="" REVISE_CHECKS=""   # revise_new's, of the PR it re
 code_prs() {
   (cd "$1" && gh pr list --state open --limit 500 "${@:3}" --json number,url,headRefName,title,isCrossRepository --jq ".[]
     | select((.isCrossRepository | not) and (.title | startswith(\"Plan: \") | not))
-    | select(.headRefName | test(\"^ticket/$2-(plan|[a-z0-9]+-[0-9]{8}-[0-9]{6}-[0-9]+)\$\"))
+    | select(.headRefName | test(\"^ticket/$2-(plan|[a-z0-9]+-([0-9]{8}-[0-9]{6}-)?[0-9]+)\$\"))
     | [.number, .url, .headRefName] | @tsv")
 }
 
@@ -212,7 +213,6 @@ ticket_revise() {
   fi
   IFS=$'\t' read -r ppr purl pbranch <<< "$prs"
   record_pr "$purl"
-  revise_lock "$(revise_dir "$purl").running" || { end_run; ticket_end not-done "$tid: another run is revising $purl"; return 1; }
   REPRO_ON=off   # its tests are written before a first build
   { git -C "$work" fetch -q origin "+refs/heads/$pbranch:refs/tp/pr" &&
     base="$(git -C "$work" merge-base refs/tp/pr "origin/$default")"; } \
@@ -397,20 +397,7 @@ REVISE_WHY="" REVISE_TRIES=""
   done <<< "$REVISE_TRIES"
 }
 
-# revise_lock <file>: this process has <file> (a repo's scan or a PR), for as long as it lives; fails while another has it.
-# <file>.d is held for the moment of the look: of two calls at once, one gets to look, and the other fails.
-revise_lock() {
-  local rc=0; mkdir -p "$(dirname "$1")"
-  if ! mkdir "$1.d" 2>/dev/null; then
-    [ -z "$(find "$1.d" -prune -mmin +1 2>/dev/null)" ] || rmdir "$1.d"   # left by a killed call: free for the next one
-    return 1
-  fi
-  if [ -f "$1" ] && [ "$(record_get "$1" pid)" != "$$" ] && status_alive "$1"; then rc=1
-  else { record_row pid "$$"; record_row process "$(process_start "$$")"; } > "$1" || rc=1; fi
-  rmdir "$1.d"; return "$rc"
-}
-
-# revise_busy <repo>: a ticket of that repo is being worked on this machine.
+# revise_busy <repo>: a ticket of that repo is being worked on this machine, or waits for its turn (queue_tickets).
 revise_busy() {
   local rec
   while IFS= read -r rec; do
@@ -432,10 +419,10 @@ revise_ticket() {
 # Reads GitHub only: no box, no agent. A PR past its rounds, or with no ticket here, is said and left.
 revise_scan() {
   local prs slugs n url head slug t d
-  if revise_busy "$1" || ! revise_lock "$(revise_dir "$1").running"; then
+  if revise_busy "$1"; then
     say "a ticket of this repo is being worked on: --revise-all looks again on its next run"; return 0; fi
-  prs="$(code_prs "$1" '[a-z0-9-]+' --author @me)" || die "could not list the repo's open PRs"
-  slugs="$(printf '%s\n' "$prs" | cut -f3 | sed -E 's#^ticket/##; s/-(plan|[a-z0-9]+-[0-9]{8}-[0-9]{6}-[0-9]+)$//')"
+  prs="$(code_prs "$1" '[a-z0-9-]+' --author @me)" || die "could not list the repo's open PRs (gh auth status)"
+  slugs="$(printf '%s\n' "$prs" | cut -f3 | sed -E 's#^ticket/##; s/-(plan|[a-z0-9]+-([0-9]{8}-[0-9]{6}-)?[0-9]+)$//')"
   while IFS=$'\t' read -r n url head <&3 && IFS= read -r slug <&4; do
     [ -n "$n" ] || continue
     if [ "$(printf '%s\n' "$slugs" | grep -cxF -- "$slug")" -gt 1 ]; then say "$url: its ticket has several open PRs (close all but one)"; continue; fi
@@ -443,29 +430,30 @@ revise_scan() {
     d="$(revise_dir "$url")"
     revise_new "$1" "$n" "$d" || { say "$url: could not read its comments"; continue; }
     [ -n "$REVISE_WHY" ] || continue
-    if [ -e "$d/$REVISE_MAX" ]; then say "$url: $REVISE_WHY, but its $REVISE_MAX automatic rounds are used: read it, then $(runner_cmd) --revise $(basename "$t" .md)"; continue; fi
+    if [ -s "$d/$REVISE_MAX" ]; then say "$url: $REVISE_WHY, but its $REVISE_MAX automatic rounds are used: read it, then $(runner_cmd) --revise $(basename "$t" .md)"; continue; fi
     say "$url: $REVISE_WHY"
     REVISE_WAITING="$REVISE_WAITING${REVISE_WAITING:+$'\n'}$t"$'\t'"$n"$'\t'"$url"
   done 3<<< "$prs" 4<<< "$slugs"
   [ -n "$REVISE_WAITING" ] || { say "no open ticket PR of yours has a new comment or failed check to work on"; return 0; }
-  # A round counts once it is taken: not for a remote that cannot be reached.
-  prs="$(resolve_base "$1")" || die "$prs"
+  REVISE_BASE="$(resolve_base "$1")" || die "$REVISE_BASE"
+  # A default branch that failed its own gate is judged again when it moves, or after an hour (a flaky one).
+  if [ -n "$(find "$(revise_dir "$1").red" -mmin -60 2>/dev/null)" ] && [ "$(cat "$(revise_dir "$1").red")" = "$REVISE_BASE" ]; then
+    say "the default branch failed its own gate in the last hour: --revise-all runs it again when the branch moves or the hour is over"; REVISE_WAITING=""
+  fi
 }
 
 # revise_claim <ticket>: take the ticket's next round before its run starts, so a round that fails or is killed
 # counts, and is not tried again for the same reason. The PR is read again: it may have changed since the scan.
-# Fails when nothing is new any more, or another call has it.
+# Fails when nothing is new any more. Under the ticket's lock (locked_ticket): one call at a time gets here.
 revise_claim() {
-  local n url d r=1 new
+  local n url d r=1
   IFS=$'\t' read -r n url < <(printf '%s\n' "$REVISE_WAITING" | grep -F -- "$1"$'\t' | head -1 | cut -f2-)
   d="$(revise_dir "$url")"; mkdir -p "$d"
-  while [ -e "$d/$r" ]; do r=$((r + 1)); done   # before the PR is read: a round taken from here on makes ln fail
   revise_new "$repo" "$n" "$d" || REVISE_WHY=""
-  new="$(mktemp "$d/.round.XXXXXX")" || return 1
+  while [ -s "$d/$r" ]; do r=$((r + 1)); done
   if [ -z "$REVISE_WHY" ] || [ "$r" -gt "$REVISE_MAX" ] || ! code_prs "$repo" '[a-z0-9-]+' | cut -f2 | grep -xF -- "$url" >/dev/null \
-    || ! revise_lock "$d.running" || ! printf '%s\n' "$REVISE_TRIES" > "$new" || ! ln "$new" "$d/$r" 2>/dev/null; then
-    rm -f "$new"; say "$url: nothing to do any more, or another run has it"; return 1
+    || ! printf '%s\n' "$REVISE_TRIES" > "$d/$r"; then
+    ticket_end no-comments "$url: nothing to do any more"; return 1
   fi
-  rm -f "$new"
   say "$url: automatic round $r of $REVISE_MAX"
 }
