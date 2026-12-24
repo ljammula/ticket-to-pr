@@ -474,11 +474,20 @@ no_change() {
 base_branch() {
   local b=""
   if git -C "$1" remote get-url origin >/dev/null 2>&1; then
-    b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')" || b=""
-    [ -n "$b" ] || b="$(git_net "$1" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p' | head -1)" || b=""
-    [ -n "$b" ] || { b=main; say "origin/HEAD is not set and origin did not name its default branch: using main (git remote set-head origin <branch> sets it)"; }
+    b="$(origin_default "$1")" || { b=main; say "origin/HEAD is not set and origin did not name its default branch: using main (git remote set-head origin <branch> sets it)"; }
   fi
   printf '%s' "${b:-$(git -C "$1" symbolic-ref --short HEAD)}"
+}
+
+# origin_default <repo>: origin's default branch from origin/HEAD when that names a branch that is here,
+# else from origin itself (once); fails when neither says.
+origin_default() {
+  local b
+  b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')" || b=""
+  if [ -z "$b" ] || ! git -C "$1" rev-parse -q --verify "refs/remotes/origin/$b" >/dev/null 2>&1; then
+    b="$(git_net "$1" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p' | head -1)" || b=""
+  fi
+  [ -n "$b" ] && printf '%s' "$b"
 }
 
 # repo_kit <repo>: the local kit a run uses: <repo>'s, else, in a git worktree, the main checkout's
@@ -1498,12 +1507,12 @@ gate_show() {
 
 # git_net <repo> <git args...>: a git call that reaches a remote: never a prompt nobody sees (a 401, an ssh
 # password), and ended by git's own limits (a server that goes quiet for 30 seconds, GIT_NET_LIMIT in a test; ssh batch mode with a
-# connect timeout), with no process in the background. A person's own GIT_SSH_COMMAND or core.sshCommand stays.
+# connect timeout), with no process in the background. A person's own GIT_SSH_COMMAND, GIT_SSH or core.sshCommand stays.
 git_net() {
   local repo="$1"; shift
   (
     export GIT_TERMINAL_PROMPT=0
-    [ -n "${GIT_SSH_COMMAND:-}" ] || [ -n "$(git -C "$repo" config --get core.sshCommand 2>/dev/null)" ] \
+    [ -n "${GIT_SSH_COMMAND:-}" ] || [ -n "${GIT_SSH:-}" ] || [ -n "$(git -C "$repo" config --get core.sshCommand 2>/dev/null)" ] \
       || export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3"
     git -C "$repo" -c http.lowSpeedLimit=1 -c "http.lowSpeedTime=${GIT_NET_LIMIT:-30}" "$@"
   )
@@ -1513,14 +1522,20 @@ git_net() {
 # default branch (the merge-base, the default branch itself included: in sync it is HEAD), after fetching
 # that branch by name; a stale copy if the fetch fails. With a remote but no base (no origin, an empty
 # origin, no common history) the text starts with "!": everything counts as new, as scripts/check.sh
-# judges it. Only a repository with no remote at all compares with HEAD (a kit being installed by hand).
+# judges it. Only a repository with no remote at all compares with HEAD (a kit being installed by hand),
+# unless TP_PUSH is set (the pre-push hook): a push has nothing to compare with, so all is new.
 gate_base() {
-  local repo="$1" head default mb
+  local repo="$1" head default mb fetched=1
   head="$(git -C "$repo" rev-parse -q --verify 'HEAD^{commit}')" || return 1
-  [ -n "$(git -C "$repo" remote)" ] || { echo "$head|HEAD, no remote at all: only uncommitted work is judged"; return; }
+  if [ -z "$(git -C "$repo" remote)" ]; then
+    # A push (the hook says so) is not an install by hand: nothing to compare with means everything is new.
+    [ -z "${TP_PUSH:-}" ] || { echo "$head|!nothing, no remote at all: everything counts as new"; return; }
+    echo "$head|HEAD, no remote at all: only uncommitted work is judged"; return
+  fi
   git -C "$repo" remote get-url origin >/dev/null 2>&1 || { echo "$head|!nothing, no remote called origin: everything counts as new"; return; }
-  default="$(base_branch "$repo")"
-  git_net "$repo" fetch -q origin "+refs/heads/$default:refs/remotes/origin/$default" >/dev/null 2>&1 \
+  # origin is asked once: when it does not answer, no second wait for the fetch.
+  default="$(origin_default "$repo")" || { default=main; fetched=0; say "note: origin did not name its default branch: trying origin/main"; }
+  [ "$fetched" = 0 ] || git_net "$repo" fetch -q origin "+refs/heads/$default:refs/remotes/origin/$default" >/dev/null 2>&1 \
     || say "note: could not fetch origin/$default: comparing with the copy already here"
   mb="$(git -C "$repo" merge-base HEAD "refs/remotes/origin/$default" 2>/dev/null)" \
     || { echo "$head|!nothing, no common history with origin/$default: everything counts as new"; return; }
@@ -1542,7 +1557,7 @@ gate_only() {  # gate_only <repo>
   gb="$(gate_base "$repo")" || { say "GATE NOT RUN: $repo has no commit yet"; return 1; }
   base="${gb%%|*}"; gb="${gb#*|}"
   # No base: the gate finds none (a name no ref has) and judges everything, as it does without the runner.
-  case "$gb" in "!"*) gb="${gb#!}"; GATE_LINT_BASE=tp-no-base ;; esac
+  case "$gb" in "!"*) gb="${gb#!}; to compare with something: git remote rename <remote> origin, git fetch --unshallow, or push with --no-verify after a look"; GATE_LINT_BASE=tp-no-base ;; esac
   # The working tree's own new objects come with it: a gate that needs a tag, or that a stray branch
   # would satisfy, fails here as it would for a ticket.
   { tree="$(worktree_tree "$repo" "$run/index")" && gate_tree "$repo" "$run" "$base" HEAD "$tree"; } \

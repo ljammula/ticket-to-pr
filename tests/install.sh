@@ -910,10 +910,14 @@ pp_default()  { fail_t "$1"; git -C "$1" commit -qam 'on the default branch itse
 pp_detached() { fail_t "$1"; git -C "$1" commit -qam 'failing'; git -C "$1" checkout -q --detach; }
 pp_other()    { git -C "$1" remote rename origin upstream; fail_t "$1"; git -C "$1" commit -qam 'failing'; }
 pp_empty()    { git init -q --bare "$1.empty"; git -C "$1" remote set-url origin "$1.empty"; git -C "$1" update-ref -d refs/remotes/origin/main; fail_t "$1"; git -C "$1" commit -qam 'failing'; }
-pp_shallow() {
+pp_shallow() {  # a shallow clone of a pushed branch: no common history with the default branch
   local n="${1##*/}" c="$1-clone"; fail_t "$1"; git -C "$1" commit -qam 'failing'; git -C "$1" push -q --no-verify origin HEAD:refs/heads/feat
-  git clone -q --depth 1 --single-branch --branch feat "file://$TMP/$n-origin.git" "$c" 2>/dev/null; cp -R "$1/." "$c/" 2>/dev/null
-  git -C "$c" reset -q --hard HEAD; git -C "$c" branch -q -m feat main 2>/dev/null; rm -rf "$1"; mv "$c" "$1"
+  git clone -q --depth 1 --branch feat "file://$TMP/$n-origin.git" "$c" 2>/dev/null; rm -rf "$1"; mv "$c" "$1"; install --hook "$1" >/dev/null 2>&1
+}
+pp_noremote() { git -C "$1" remote remove origin; fail_t "$1"; git -C "$1" commit -qam 'failing'; }
+pp_single() {  # an old failure on the default branch; the clone fetches one branch only and origin/HEAD dangles
+  pp_oldfail "$1"; git -C "$1" config remote.origin.fetch '+refs/heads/feat2:refs/remotes/origin/feat2'
+  git -C "$1" update-ref -d refs/remotes/origin/main; git -C "$1" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
 }
 pp_oldfail() {  # the default branch has the failure too; the branch adds an unrelated file
   fail_t "$1"; git -C "$1" commit -qam 'broken on main'; git -C "$1" push -q --no-verify origin main
@@ -925,10 +929,51 @@ pp_case "a detached HEAD"                              refused pp_detached
 pp_case "a remote that is not called origin"           refused pp_other
 pp_case "the first push to an empty origin"            refused pp_empty
 pp_case "a failure the default branch has too"         0       pp_oldfail
+pp_case "a shallow clone: all counts as new"           refused pp_shallow
+pp_case "no remote at all: all counts as new"          refused pp_noremote
+pp_case "a single-branch clone, an old failure"        0       pp_single
 d="$(pp_repo pp-note)"; pp_branch "$d" >/dev/null 2>&1; git -C "$d" checkout -q main
 hook="$(git -C "$d" rev-parse --git-path hooks)"; case "$hook" in /*) ;; *) hook="$d/$hook" ;; esac
 note="$(cd "$d" && PATH="$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" 2>&1 <<<"refs/heads/feat $(git rev-parse feat) refs/heads/feat 0000000000000000000000000000000000000000")"
 has "hook: a pushed commit that is not HEAD is named, not refused" "$note" "NOT JUDGED: refs/heads/feat"
+hk() { (cd "$d" && PATH="$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" 2>&1 <<<"$1"); }
+git -C "$d" tag -a -m t vtag HEAD
+check "hook: an annotated tag on HEAD is the commit it points to, not named" "$(hk "refs/tags/vtag $(git -C "$d" rev-parse vtag) refs/tags/vtag 0000000000000000000000000000000000000000" | grep -c NOT.JUDGED)" 0
+check "hook: a delete is not named" "$(hk "(delete) 0000000000000000000000000000000000000000 refs/heads/feat $(git -C "$d" rev-parse HEAD)" | grep -c NOT.JUDGED)" 0
+has "hook: not HEAD, several refs: each named" "$(hk "refs/heads/a $(git -C "$d" rev-parse feat) x 0
+refs/heads/b $(git -C "$d" rev-parse feat) x 0")" "NOT JUDGED: refs/heads/b"
+# The hook run by hand in a terminal does not wait at read (a pty from python, 10 s at most).
+check "hook: run in a terminal it does not wait for a push on stdin" "$(cd "$d" && PATH="$TMP/nobin:/usr/bin:/bin" python3 - "$hook/pre-push" <<'PY'
+import os, pty, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv("/bin/sh", ["sh", sys.argv[1]])
+t = time.time()
+while time.time() - t < 10:
+    r, st = os.waitpid(pid, os.WNOHANG)
+    if r: print("done"); break
+    time.sleep(0.1)
+else:
+    os.kill(pid, 9); print("waits")
+PY
+)" "done"
+# The hook's fetch: the default branch by name, no prompt, ssh in batch mode; a person's own ssh command stays.
+fs="$TMP/fakessh"; mkdir -p "$fs"
+# shellcheck disable=SC2016  # $ expands in the fake script
+printf '#!/bin/sh\necho "$GIT_TERMINAL_PROMPT|$GIT_SSH_COMMAND|$*" >> "$FSLOG"\nexit 255\n' > "$fs/ssh"; chmod +x "$fs/ssh"
+git -C "$d" remote set-url origin ssh://nohost/x.git; git -C "$d" symbolic-ref -d refs/remotes/origin/HEAD 2>/dev/null
+FSLOG="$TMP/fs1"; : > "$FSLOG"; (cd "$d" && FSLOG="$FSLOG" PATH="$fs:$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" </dev/null >/dev/null 2>&1)
+has "hook: ssh in batch mode, no prompt" "$(cat "$FSLOG")" "0|ssh -o BatchMode=yes -o ConnectTimeout=10"
+check "hook: origin is asked once when it does not answer (no fetch after)" "$(wc -l < "$FSLOG" | tr -d ' ')" 1
+: > "$FSLOG"; (cd "$d" && GIT_SSH_COMMAND="$fs/ssh -v" FSLOG="$FSLOG" PATH="$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" </dev/null >/dev/null 2>&1)
+has "hook: a person's GIT_SSH_COMMAND stays" "$(cat "$FSLOG")" "|$fs/ssh -v|"
+: > "$FSLOG"; (cd "$d" && GIT_SSH="$fs/ssh" FSLOG="$FSLOG" PATH="$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" </dev/null >/dev/null 2>&1)
+has "hook: a person's GIT_SSH stays (no GIT_SSH_COMMAND set over it)" "$(cat "$FSLOG")" "0||"
+git -C "$d" config core.sshCommand "$fs/ssh -c"; : > "$FSLOG"; (cd "$d" && FSLOG="$FSLOG" PATH="$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" </dev/null >/dev/null 2>&1)
+has "hook: a person's core.sshCommand stays" "$(cat "$FSLOG")" "0||"
+git -C "$d" config --unset core.sshCommand
+# A fetch that fails does not stop the gate.
+check "hook: a failed fetch still runs the gate" "$(cd "$d" && FSLOG="$FSLOG" PATH="$fs:$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" </dev/null >/dev/null 2>&1; echo $?)" 0
 
 TP_END=1
 echo

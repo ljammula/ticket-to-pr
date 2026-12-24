@@ -1734,10 +1734,32 @@ has "gate_base: a remote not called origin: everything counts as new" "$(gate_ba
 git -C "$lr" remote rename upstream origin
 git init -q --bare "$TMP/emptyo.git"; git -C "$lr" remote set-url origin "$TMP/emptyo.git"; git -C "$lr" update-ref -d refs/remotes/origin/main
 has "gate_base: an empty origin: everything counts as new" "$(gate_base "$lr" 2>&1)" "|!nothing, no common history with origin/main"
-git -C "$lr" remote set-url origin "$lo"; git -C "$lr" fetch -q origin
+git -C "$lr" remote set-url origin "$TMP/lk-origin.git"; git -C "$lr" fetch -q origin
 git -C "$lr" remote remove origin
 check "gate_base: no remote at all: HEAD" "$(gate_base "$lr" 2>&1)" "$gmain|HEAD, no remote at all: only uncommitted work is judged"
-git -C "$lr" remote add origin "$lo"; git -C "$lr" fetch -q origin
+git -C "$lr" remote add origin "$TMP/lk-origin.git"; git -C "$lr" fetch -q origin
+# gate_base: fetch by name (a single-branch refspec), a dangling origin/HEAD, a push with no remote, the way out in the last line.
+git -C "$lr" config remote.origin.fetch '+refs/heads/feat:refs/remotes/origin/feat'; git -C "$lr" update-ref -d refs/remotes/origin/main
+git -C "$lr" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
+check "gate_base: a single-branch refspec and a dangling origin/HEAD: the default branch is fetched by name" "$(gate_base "$lr" 2>&1)" "$gmain|where it left origin/main ($(git -C "$lr" rev-parse --short "$gmain"))"
+check "base_branch: a dangling origin/HEAD is not believed" "$(base_branch "$lr" 2>&1)" "main"
+git -C "$lr" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; git -C "$lr" fetch -q origin; git -C "$lr" remote set-head origin -a >/dev/null
+git -C "$lr" remote rename origin upstream
+out="$( (EGRESS=off; gate_only "$lr") 2>&1)"
+has "gate-only: all new: the last line names the way out" "$(tail -1 <<<"$out")" "compared with nothing, no remote called origin: everything counts as new; to compare with something: git remote rename <remote> origin, git fetch --unshallow, or push with --no-verify after a look"
+git -C "$lr" remote rename upstream origin
+git -C "$lr" remote remove origin
+check "gate_base: no remote, a push (TP_PUSH): all counts as new" "$(TP_PUSH=1 gate_base "$lr" 2>&1)" "$(git -C "$lr" rev-parse HEAD)|!nothing, no remote at all: everything counts as new"
+git -C "$lr" remote add origin "$TMP/lk-origin.git"; git -C "$lr" fetch -q origin
+# git_net and the ssh command: batch mode and no prompt; the person's GIT_SSH_COMMAND, GIT_SSH and core.sshCommand stay.
+fs="$TMP/fakessh"; mkdir -p "$fs"; printf '#!/bin/sh\necho "$GIT_TERMINAL_PROMPT|$GIT_SSH_COMMAND|$*" >> "$FSLOG"\nexit 255\n' > "$fs/ssh"; chmod +x "$fs/ssh"
+export FSLOG="$TMP/fs"; : > "$FSLOG"; PATH="$fs:$PATH" git_net "$lr" ls-remote ssh://nohost/x.git >/dev/null 2>&1
+has "git_net: ssh in batch mode, no prompt" "$(cat "$FSLOG")" "0|ssh -o BatchMode=yes -o ConnectTimeout=10"
+: > "$FSLOG"; (GIT_SSH_COMMAND="$fs/ssh -v"; export GIT_SSH_COMMAND; git_net "$lr" ls-remote ssh://nohost/x.git >/dev/null 2>&1); has "git_net: GIT_SSH_COMMAND stays" "$(cat "$FSLOG")" "|$fs/ssh -v|"
+: > "$FSLOG"; (GIT_SSH="$fs/ssh"; export GIT_SSH; git_net "$lr" ls-remote ssh://nohost/x.git >/dev/null 2>&1); has "git_net: GIT_SSH stays" "$(cat "$FSLOG")" "0||"
+git -C "$lr" config core.sshCommand "$fs/ssh -c"; : > "$FSLOG"; git_net "$lr" ls-remote ssh://nohost/x.git >/dev/null 2>&1; has "git_net: core.sshCommand stays" "$(cat "$FSLOG")" "0||"; git -C "$lr" config --unset core.sshCommand
+# origin/HEAD unset and a silent origin: asked once, not again for the fetch.
+git -C "$lr" symbolic-ref -d refs/remotes/origin/HEAD
 # A server that accepts and never answers ends the call in git's own time, and a lock held around it is free after.
 python3 - "$TMP/silent.port" <<'PY' &
 import socket, sys
@@ -1750,6 +1772,10 @@ PY
 silent=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 20 30; do [ -s "$TMP/silent.port" ] && break; sleep 0.2; done
 sp="$(cat "$TMP/silent.port" 2>/dev/null)"
+git -C "$lr" remote set-url origin "http://127.0.0.1:$sp/x.git"; git -C "$lr" symbolic-ref -d refs/remotes/origin/HEAD 2>/dev/null
+t1=$SECONDS; GIT_NET_LIMIT=3 gate_base "$lr" >/dev/null 2>&1; t2=$SECONDS
+check "gate_base: a silent origin with no origin/HEAD is asked once (one wait, not two)" "$([ $((t2 - t1)) -lt 5 ] && echo once)" "once"
+git -C "$lr" remote set-url origin "$TMP/lk-origin.git"; git -C "$lr" fetch -q origin
 t0=$SECONDS
 ( exec 8>"$TMP/net.lock"; GIT_NET_LIMIT=2 git_net "$lr" ls-remote "http://127.0.0.1:$sp/x.git" >/dev/null 2>&1; echo $? > "$TMP/net.st" )
 check "git_net: a server that never answers ends the call in git's time" "$([ "$(cat "$TMP/net.st")" != 0 ] && [ $((SECONDS - t0)) -lt 20 ] && echo ended)" "ended"
