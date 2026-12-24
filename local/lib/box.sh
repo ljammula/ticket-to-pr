@@ -12,6 +12,8 @@ AGENT_TIMEOUT="${TP_AGENT_TIMEOUT:-3600}"   # seconds per agent attempt
 GATE_TIMEOUT="${TP_GATE_TIMEOUT:-1800}"
 BOX_CPUS="${TP_BOX_CPUS:-}"                # cores per box; empty: every core of the VM (config_apply)
 BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; also a setting of .ticket-to-pr/config (config_apply)
+ROOM_WAIT="${TP_BOX_WAIT:-on}"              # on: a box waits until the VM has room for it (room_take); off: starts at once
+ROOM_POLL="${TP_BOX_POLL:-1}"               # seconds between looks (tests shorten it)
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
 
 say() { printf '%s\n' "$*" >&2; }
@@ -83,10 +85,10 @@ repo_memory() {
     say "TP-NOTE: box memory $want from .ticket-to-pr/memory: move it to .ticket-to-pr/config as TP_BOX_MEMORY=$want"
   fi
   local bytes need have
+  room_setting
   bytes="$(mem_bytes "$BOX_MEMORY")" || die "TP_BOX_MEMORY must be a size such as 3g or 512m (k, m or g, or plain bytes), not '$BOX_MEMORY'"
-  need=$(( (bytes + 1073741823) / 1073741824 + 1 ))   # GB, rounded up, plus 1 for the services
-  have="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
-  have=$(( (have + 536870912) / 1073741824 ))   # bytes to GB, rounded
+  need=$(( $(gb_up "$bytes") + 1 ))   # GB, rounded up, plus 1 for the services
+  have="$(vm_gb)"
   [ "$have" -lt "$need" ] || return 0
   case "${DOCKER_HOST:-}" in *"/.colima/ticket-to-pr/"*) ;;
     *) die "this repo needs $need GB in the docker VM; it has $have GB (raise it, or set TP_BOX_MEMORY lower)" ;; esac
@@ -98,6 +100,67 @@ repo_memory() {
   say "this repo needs $need GB; the runner's VM has $have GB: restarting it bigger (about a minute)"
   colima stop ticket-to-pr >/dev/null 2>&1 || true
   colima start ticket-to-pr --memory "$need" >/dev/null 2>&1 || die "colima start ticket-to-pr --memory $need failed: run it yourself to see why"
+}
+
+# gb_up <bytes>: GB, rounded up. vm_gb: the docker VM's memory in GB, rounded; 0 when docker does not say.
+gb_up() { echo $(( ($1 + 1073741823) / 1073741824 )); }
+vm_gb() {
+  local have; have="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
+  case "$have" in ''|*[!0-9]*) have=0 ;; esac
+  echo $(( (have + 536870912) / 1073741824 ))
+}
+
+# --- a new box waits until the VM has room (TP_BOX_WAIT) ---------------------------------------------
+# What runs is read from Docker alone: each box of the runner carries its memory (bytes) in the label
+# ticket-to-pr.box. A box is next when it holds the lock $TP_HOME/box.lock (fd 6), which the kernel
+# frees when its run dies; it waits with it until its memory, 1 GB for the services and every running
+# box's fit in the VM, starts, and lets go once Docker lists its container (room_release). The wait is
+# before the box's own time limit starts. Containers without the label are not the runner's: not counted.
+ROOM_TEXT=""; ROOM_SAID=""
+
+room_setting() { case "$ROOM_WAIT" in on|off) ;; *) die "TP_BOX_WAIT must be on or off, not '$ROOM_WAIT'" ;; esac; }
+
+# room_used: GB the running boxes take, each with its services.
+room_used() {
+  local b n=0
+  while IFS= read -r b; do
+    case "$b" in ''|*[!0-9]*) continue ;; esac
+    n=$(( n + $(gb_up "$b") + 1 ))
+  done < <(docker ps --filter label=ticket-to-pr.box --format '{{.Label "ticket-to-pr.box"}}' 2>/dev/null)
+  echo "$n"
+}
+
+# room_note <text>: what the run waits for ("" once it does not): said once, and in the run's record for status.
+room_note() {
+  [ -z "$1" ] || [ -n "$ROOM_SAID" ] || { say "waiting for room in the VM: $1 (TP_BOX_WAIT=off to start at once)"; ROOM_SAID=1; }
+  [ "$1" != "$ROOM_TEXT" ] || return 0
+  ROOM_TEXT="$1"
+  if declare -F record_row >/dev/null && [ -f "${RUN_RECORD:-}" ]; then record_row waiting "$1" >> "$RUN_RECORD"; fi
+}
+
+# room_take <name> <bytes>: succeeds holding the lock and room for the box; fails, holding nothing, where
+# there is nothing to wait for (off, no python3, a box the VM can never hold, docker silent on the VM).
+room_take() {
+  room_setting
+  [ "$ROOM_WAIT" = on ] && [ "${2:-0}" -gt 0 ] && command -v python3 >/dev/null 2>&1 || return 1
+  local vm need; vm="$(vm_gb)"; need=$(( $(gb_up "$2") + 1 ))
+  [ "$need" -le "$vm" ] || return 1
+  mkdir -p "$TP_HOME"; exec 6>>"$TP_HOME/box.lock" || return 1
+  ROOM_SAID=""; ROOM_TEXT=""
+  until python3 -c 'import fcntl; fcntl.flock(6, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; do
+    room_note "another run's box starts first"; sleep "$ROOM_POLL"
+  done
+  local used
+  while used="$(room_used)"; [ $(( used + need )) -gt "$vm" ]; do
+    room_note "$used of the VM's $vm GB are in use by running boxes, this one needs $need"; sleep "$ROOM_POLL"
+  done
+  room_note ""
+}
+
+# room_release <name> <pid>: let go of the lock once Docker lists the container <name> or its client <pid> is gone.
+room_release() {
+  until [ -n "$(docker ps -q --filter "name=^/$1\$" 2>/dev/null)" ] || ! kill -0 "$2" 2>/dev/null; do sleep "$ROOM_POLL"; done
+  exec 6>&-
 }
 
 # mem_bytes <size>: a memory size as docker takes it (plain bytes, or a whole number with k, m or g,
@@ -254,6 +317,16 @@ repo_cpus() {
   [ "$BOX_CPUS" -le "$vm" ] || die "TP_BOX_CPUS is $BOX_CPUS, but the docker VM has $vm cores: set it to $vm or fewer"
 }
 
+# box_run <name> <bytes> <docker run command...>: the command, once the VM has room (room_take), with no
+# descriptor of the lock for docker's client; in the background under run.sh's trap (BOX_WAIT=1).
+box_run() {
+  local name="$1" bytes="$2" pid; shift 2
+  if room_take "$name" "$bytes"; then
+    "$@" 6>&- & pid=$!; room_release "$name" "$pid"; wait "$pid"
+  elif [ "${BOX_WAIT:-0}" = 1 ]; then "$@" & wait "$!"
+  else "$@"; fi
+}
+
 box() {
   local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
   local scratch="$home.git" ids="$home.ids" gd="${BOX_GIT:-$work/.git}" gitm
@@ -278,7 +351,9 @@ box() {
   # git object just written. The repo's own env wins.
   box_env_set TMPDIR ${extra[@]+"${extra[@]}"} || extra+=(-e TMPDIR=/tmp)
   [ -n "$BOX_CACHE" ] || box_env_set XDG_CACHE_HOME ${extra[@]+"${extra[@]}"} || extra+=(-e XDG_CACHE_HOME=/tmp/xdg)
-  local status=0 drun=(docker run --rm --name "$name" --init)
+  local status=0 drun=(docker run --rm --name "$name" --init) bytes
+  bytes="$(mem_bytes "$BOX_MEMORY" 2>/dev/null)" || bytes=0
+  [ "$bytes" -le 0 ] || drun+=(--label "ticket-to-pr.box=$bytes" --label "ticket-to-pr.run=$name")
   # Under run.sh's signal trap (BOX_WAIT=1) docker runs in the background and the shell waits: a
   # Ctrl-C reaches the trap at once, which removes the box (docker's own client would take three).
   [ "${BOX_WAIT:-0}" != 1 ] || drun+=(--sig-proxy=false)
@@ -295,8 +370,7 @@ box() {
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
     ${extra[@]+"${extra[@]}"} \
     "$IMAGE" sh -c "$OOM_PROBE" sh timeout --kill-after=30 "$limit" "$@")
-  if [ "${BOX_WAIT:-0}" = 1 ]; then "${drun[@]}" & wait "$!" || status=$?
-  else "${drun[@]}" || status=$?; fi
+  box_run "$name" "$bytes" "${drun[@]}" || status=$?
   rm -rf "$scratch" "$ids" "$home.gitfile"
   BOX_OOM=0
   if [ -f "$home/.tp-oom" ] && [ ! -L "$home/.tp-oom" ]; then

@@ -8,6 +8,7 @@
 #                                           pid's process started, since a pid is used again once its run is gone)
 #   state, message                          from ticket_end, when it ends
 #   url                                     from record_pr: its PR, once it has one
+#   waiting                                 from box: what the run's next box waits for (room_note); empty once it starts
 #   conflict                                the files its PR conflicted with the default branch in when the run ended
 #   settled                                 from status, once that PR is merged or closed: not asked about again
 # A record with no state is a run in progress, or one that was killed. A new state needs a line in
@@ -56,7 +57,8 @@ status_running() {
   local log
   # shellcheck disable=SC2012  # the runner's own file names
   log="$(ls -t "$1"/*.log "$1"/attempt-*/*.log 2>/dev/null | head -1)"
-  printf '%s min so far%s\n' "$(( ($(date +%s) - $(record_get "$1/status.tsv" started)) / 60 ))" "${log:+, now: tail -f $log}"
+  local wait; wait="$(record_get "$1/status.tsv" waiting)"
+  printf '%s min so far%s%s\n' "$(( ($(date +%s) - $(record_get "$1/status.tsv" started)) / 60 ))" "${wait:+, waiting for room in the VM: $wait}" "${log:+, now: tail -f $log}"
 }
 
 # ci_billing <pr url>: succeeds when every failed check of the PR is a job GitHub did not start for billing

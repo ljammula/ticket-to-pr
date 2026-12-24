@@ -1571,6 +1571,89 @@ BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 --env-f
 check "box: an env-file's XDG_CACHE_HOME wins" "$(grep -c '^XDG_CACHE_HOME=' "$dk/run-args")" 0
 BOX_CACHE=vol BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
 check "box: with a cache volume XDG_CACHE_HOME is the image's" "$(grep -c '^XDG_CACHE_HOME=' "$dk/run-args")" 0
+# --- a new box waits until the VM has room (TP_BOX_WAIT) --------------------------------------------
+# Every wait here has a limit: await fails a step still going after it. The stub docker keeps what runs in
+# $rm/boxes (the label's bytes, one a line), as docker ps would list it; a box "runs" until $rm/end-<name>.
+rm="$TMP/room"; mkdir -p "$rm"; ROOM_POLL=0.2
+await() {   # await <seconds> <pid>: the pid's status, or 124 when it is still going after that
+  local i
+  for ((i = 0; i < $1 * 10; i++)); do kill -0 "$2" 2>/dev/null || { wait "$2"; return; }; sleep 0.1; done
+  kill -9 "$2" 2>/dev/null; wait "$2" 2>/dev/null; return 124
+}
+# shellcheck disable=SC2329  # called by real_box
+room_docker() {
+  echo "$*" >> "$rm/calls"
+  case "$1" in
+    info) echo $(( $(cat "$rm/vm") * 1073741824 )) ;;
+    ps) if [ "$2" = -q ]; then n="${4#name=^/}"; [ ! -f "$rm/up-${n%\$}" ] || echo id; else cat "$rm/boxes"; fi ;;
+    run) local n="" b="" a p=""
+      for a in "$@"; do case "$p" in --name) n="$a" ;; --label) case "$a" in ticket-to-pr.box=*) b="${a#*=}" ;; esac ;; esac; p="$a"; done
+      printf '%s\n' "$*" > "$rm/args-$n"; echo "$n" >> "$rm/starts"; echo "$b" >> "$rm/boxes"; : > "$rm/up-$n"
+      until [ -f "$rm/end-$n" ]; do sleep 0.1; done
+      grep -vxF "$b" "$rm/boxes" > "$rm/boxes.n"; mv "$rm/boxes.n" "$rm/boxes" ;;
+  esac; return 0
+}
+room_reset() { rm -rf "$rm"; mkdir -p "$rm"; echo "$1" > "$rm/vm"; : > "$rm/boxes"; : > "$rm/starts"; : > "$rm/calls"; }
+# rbox <name> <memory>: box tp-<name>, run in the background only (it defines docker for its own shell); output in $rm/out-<name>
+rbox() {
+  { docker() { room_docker "$@"; }; BOX_MEMORY="$2" BOX_GIT="$bw/run/git" TP_HOME="$rm/home" real_box "tp-$1" "$bw/run/work" "$rm/h-$1" none 10 -- true; } > "$rm/out-$1" 2>&1
+}
+nstarts() { wc -l < "$rm/starts" | tr -d ' '; }
+G6=6442450944; G3=3221225472
+room_reset 7; echo "$G6" > "$rm/boxes"; : > "$rm/end-tp-a"
+rbox a 6g & pa=$!
+sleep 1; check "room: 6 GB beside a running 6 GB box in a 7 GB VM does not start" "$(nstarts)" 0
+: > "$rm/boxes"
+await 5 "$pa"; check "room: it starts once there is room" "$(cat "$rm/starts")" "tp-a"
+has "room: it said what it waited for" "$(cat "$rm/out-a")" "waiting for room in the VM: 7 of the VM's 7 GB are in use by running boxes, this one needs 7"
+check "room: and said it once" "$(grep -c 'waiting for room' "$rm/out-a")" 1
+has "room: the box carries its memory and run as labels" "$(cat "$rm/args-tp-a")" "--label ticket-to-pr.box=$G6 --label ticket-to-pr.run=tp-a"
+has "room: the wait is not in the box's time limit" "$(cat "$rm/args-tp-a")" "timeout --kill-after=30 10 true"
+room_reset 8; echo "$G3" > "$rm/boxes"; : > "$rm/end-tp-b"
+rbox b 3g & await 3 $!; check "room: two 3 GB runs in 8 GB run together, with no wait" "$(cat "$rm/starts")|$(grep -c waiting "$rm/out-b")" "tp-b|0"
+room_reset 7; printf '\n<no value>\n' > "$rm/boxes"; : > "$rm/end-tp-c"
+rbox c 6g & await 3 $!; check "room: a container that is not the runner's is not counted" "$(cat "$rm/starts")" "tp-c"
+check "room: and none is stopped or removed" "$(grep -cE '^(rm|stop|kill) ' "$rm/calls")" 0
+room_reset 7; echo "$G6" > "$rm/boxes"; : > "$rm/end-tp-d"
+ROOM_WAIT=off rbox d 6g & await 3 $!
+check "room: TP_BOX_WAIT=off starts at once, never asking docker what runs" "$(cat "$rm/starts")|$(grep -c '^ps' "$rm/calls")" "tp-d|0"
+out="$(ROOM_WAIT=maybe room_setting 2>&1)"; has "room: another value names the setting" "$out" "TP_BOX_WAIT must be on or off, not 'maybe'"
+rc="$TMP/room-repo"; mkdir -p "$rc/.ticket-to-pr"; echo 'TP_BOX_WAIT=off' > "$rc/.ticket-to-pr/config"
+check "room: TP_BOX_WAIT=off in the repo's config" "$( (unset TP_BOX_WAIT; config_resolve "$rc" >/dev/null 2>&1; echo "$ROOM_WAIT") )" off
+room_reset 7; echo "$G6" > "$rm/boxes"; : > "$rm/end-tp-e"
+rbox e 9g & await 3 $!; check "room: a box the VM can never hold does not wait" "$(cat "$rm/starts")" "tp-e"
+# Two at once on one VM that holds one, 6 GB each in 7.
+room_reset 7
+rbox f1 6g & p1=$!; rbox f2 6g & p2=$!
+sleep 1.5; check "room: two runs that wait together do not both start" "$(nstarts)" 1
+first="$(head -1 "$rm/starts")"; : > "$rm/end-$first"
+sleep 1; check "room: the other starts when the first box ends" "$(nstarts)" 2
+: > "$rm/end-tp-f1"; : > "$rm/end-tp-f2"
+await 5 "$p1"; r1=$?; await 5 "$p2"; check "room: both finish" "$r1$?" 00
+# The lock is let go once docker lists the box, and not held by its client.
+room_reset 16; rbox g1 6g & pg=$!
+sleep 0.8
+check "room: the running box's lock is let go" "$(python3 -c "
+import fcntl
+f = open('$rm/home/box.lock', 'a')
+fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+print('free')" 2>&1)" free
+rbox g2 3g & pg2=$!; sleep 0.8
+check "room: a run that fits starts beside the running one" "$(nstarts)" 2
+: > "$rm/end-tp-g1"; : > "$rm/end-tp-g2"; await 5 "$pg"; await 5 "$pg2"
+# A holder killed while it waits leaves the lock to the next.
+room_reset 7; echo "$G6" > "$rm/boxes"; : > "$rm/end-tp-h2"
+rbox h1 6g & ph1=$!; sleep 0.8; rbox h2 6g & ph2=$!; sleep 0.8
+has "room: a second box waits for the one before it" "$(cat "$rm/out-h2")" "another run's box starts first"
+kill -9 "$ph1"; wait "$ph1" 2>/dev/null; : > "$rm/boxes"
+await 5 "$ph2"; check "room: the killed holder's lock frees by itself" "$(cat "$rm/starts")" "tp-h2"
+# status shows the wait; an interrupt ends it.
+room_reset 7; echo "$G6" > "$rm/boxes"; st_run 10-w T-8; rec="$sh/runs/10-w/status.tsv"
+( RUN_RECORD="$rec"; trap 'exit 130' INT; rbox i1 6g ) & pi=$!; sleep 0.8
+has "room: status shows a run that waits" "$(st_out)" "waiting for room in the VM: 7 of the VM's 7 GB are in use"
+kill -INT "$pi"; await 3 "$pi"; check "room: Ctrl-C ends a waiting run" "$?" 130
+check "room: nothing was started, stopped or removed" "$(nstarts)$(grep -cE '^(rm|stop|kill) ' "$rm/calls")" 00
+rm -rf "$sh/runs/10-w"
 ln -s "$bw/run/git" "$bw/l"; rm -f "$bw/run/work/.git"; ln -s "$bw/l" "$bw/run/work/.git"
 has   "box: a .git that is a link gets no box" "$(realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true 2>&1; echo "rc=$?")" "no box
 rc=1"
