@@ -7,8 +7,8 @@
 # the runner's reply on the PR names the newest it has read (plan_seen).
 # When the default branch has moved since the PR was branched, the revision brings it in, as a merge
 # commit on the PR's branch (never a rebase, never a force-push): git merge-tree makes the merged tree,
-# with no host git config (so no merge driver runs; a PR that changed a .gitattributes is not revised, see
-# revise_attrs, so the host's own filters, such as LFS, can run everywhere else); a clean one goes to the agent as it is, a conflicting
+# with no host git config (so no merge driver runs; the host's own filters, such as LFS, run by the base's
+# attributes, attr_base); a clean one goes to the agent as it is, a conflicting
 # one with its markers and the files named in the prompt. The default's tip is then the base, so the guard,
 # the gate, red on base and the review judge the change against it, and nothing from the default branch is
 # the agent's. A conflict marker left in a file that conflicted refuses the change (revise_markers). With
@@ -91,14 +91,6 @@ revise_markers() {
     [ "$(revise_eqs "$1" "$2" "$f")" -le "$allowed" ] || bad="$bad $f"
   done < "$4"
   [ -z "$bad" ] || { echo "a conflict marker (<<<<<<<, ======= or >>>>>>>) is left in:$bad. Resolve the conflict with the default branch: keep what both sides meant, and leave no marker."; return 1; }
-}
-
-# revise_attrs <work> <rev>: the .gitattributes files (any depth, any letter case) of <rev>, from its objects alone:
-# mode, blob and name, one a line.
-# Fails when git or the sort does.
-revise_attrs() {
-  local out; out="$(attrs_in_tree "$1" "$2")" || return 1
-  [ -z "$out" ] || printf '%s\n' "$out" | LC_ALL=C sort
 }
 
 # revise_git <args>: git with none of the host's config (no merge driver of it runs): for merge-tree only.
@@ -191,6 +183,7 @@ revise_bring_in() {
   tip="$(git -C "$work" rev-parse "refs/remotes/origin/$default")" || return 1
   out="$(revise_merge "$work" refs/tp/pr "$tip")" || rc=$?
   [ "$rc" -le 1 ] || return 1
+  attr_base "$work" "$tip"   # before read-tree writes the files: the merged tree is the tip's
   git -C "$work" read-tree -u --reset "$(printf '%s\n' "$out" | head -1)" || return 1
   # A file git made up for a clash is dropped, and its conflict named by the file it came from.
   printf '%s\n' "$out" | tail -n +2 > "$run/conflicts.raw"
@@ -212,7 +205,7 @@ revise_bring_in() {
 # ticket_revise: ticket_plan's place in work_ticket: the ticket's PR checked out, its new comments in
 # .ticket-plan-feedback.md for the build, and ppr, purl and pbranch set, so ticket_publish updates that PR.
 ticket_revise() {
-  local prs n rc pattrs battrs
+  local prs n rc
   prs="$(code_prs "$work" "$slug")" || { end_run; ticket_end not-done "$tid: could not list the repo's open PRs"; return 1; }
   n="$(printf '%s\n' "$prs" | grep -c . || true)"
   if [ "$n" != 1 ]; then
@@ -224,14 +217,8 @@ ticket_revise() {
   { git -C "$work" fetch -q origin "+refs/heads/$pbranch:refs/tp/pr" &&
     base="$(git -C "$work" merge-base refs/tp/pr "origin/$default")"; } \
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
-  # Before its files are checked out, with your git config (a filter of yours, LFS, runs on them): a PR that
-  # changed a .gitattributes could name a filter of that config, so a person finishes it (the guard refuses it too).
-  if pattrs="$(revise_attrs "$work" refs/tp/pr)"; then battrs="$(revise_attrs "$work" "$base")" || pattrs=FAILED; else pattrs=FAILED; fi
-  [ "$pattrs" != FAILED ] || { end_run; ticket_end not-done "$tid: could not read the .gitattributes files of $pbranch and its base"; return 1; }
-  if [ "$pattrs" != "$battrs" ]; then
-    end_run; ticket_end not-done "$tid: $purl changed a .gitattributes, which the runner will not check out with your git config: a person has to finish this PR"; return 1
-  fi
-  git -C "$work" checkout -q --detach refs/tp/pr || { end_run; ticket_end not-done "$tid: could not check out $pbranch"; return 1; }
+  attr_base "$work" "$base"
+  git -C "$work" checkout -qf --detach refs/tp/pr || { end_run; ticket_end not-done "$tid: could not check out $pbranch"; return 1; }
   : > "$run/conflicts"; : > "$run/unmarked"
   if [ "$base" != "$(git -C "$work" rev-parse "refs/remotes/origin/$default")" ]; then
     revise_bring_in || { rc=$?; end_run

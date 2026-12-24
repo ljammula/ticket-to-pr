@@ -14,6 +14,9 @@ git config --global init.defaultBranch main
 . "$ROOT/local/run.sh"
 set +e   # run.sh sets -e; a test checks failures itself
 eval "real_$(declare -f box)"   # box as box.sh has it: later tests stub box
+# shellcheck source=tests/gitattr.sh
+. "$ROOT/tests/gitattr.sh"   # a git older than 2.43 ignores attr.tree: its cases are skipped by name; the rest runs as if git were new
+old_git_pass                 # (the doctor section puts the real check back: real_git_min_ok)
 
 fails=0
 ok()   { printf 'ok   %s\n' "$1"; }
@@ -21,6 +24,14 @@ fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1"; printf '  want: %s\n  got:  %s\n' "$3" "$2"; fi; }
 has()   { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to contain: %s\n  got: %s\n' "$3" "$2" ;; esac; }
 
+# attr_watch: in a subshell, git logs the source of attributes (attr.tree) at each checkout and read-tree of a work
+# folder into $TMP/attr-log, whatever the git's version: where the source is set before the files are written.
+# shellcheck disable=SC2032  # git is wrapped for the subshell it runs in
+attr_watch() { git() { case "${3:-}" in checkout|read-tree) [ "$1" != -C ] || printf '%s %s\n' "$3" "$(command git -C "$2" config attr.tree 2>/dev/null)" >> "$TMP/attr-log" ;; esac; command git "$@"; }; }
+# attr_names <tip> <merge base>: the log with the commits named.
+attr_names() { sed -e "s/$1/tip/" -e "s/$2/mb/" "$TMP/attr-log" | paste -sd, -; }
+crypt_config() { printf '[user]\n\tname = t\n\temail = t@example.com\n[filter "crypt"]\n\tclean = sed s/^/ENC:/\n\tsmudge = sed s/^ENC://\n' > "$TMP/rv-crypt-config"; }
+crypt_commit() { git -C "$1" -c 'filter.crypt.clean=sed s/^/ENC:/' -c 'filter.crypt.smudge=sed s/^ENC://' add -A; git -C "$1" commit -qm "$2"; }
 # A repo with an origin; the kit's files are written, not committed.
 kit_files() {
   mkdir -p "$1/scripts" "$1/.claude/skills/tdd" "$1/.claude/skills/before-done" "$1/backlog"
@@ -870,63 +881,15 @@ mkdir -p "$nc/.agents/artifacts/t-1"; echo p > "$nc/.agents/artifacts/t-1/plan.m
 no_change "$nc" "$ncb" .agents/artifacts/t-1; check "no_change: a plan alone is no change" "$?" 0
 echo b > "$nc/a"; no_change "$nc" "$ncb" .agents/artifacts/t-1; check "no_change: an edit is a change" "$?" 1
 
-# --- sec16: a .gitattributes the agent wrote runs no filter of your git config ----------------------
-# attrs_changed answers from names and --no-filters hashes; keep_exec, no_change and plan_only ask it
-# before git reads the tree. The filter logs to fr whenever git runs it.
+# --- sec16: git reads .gitattributes from the base, so a filter of your git config that the agent's file names never runs.
+# The filter logs to fr whenever git runs it.
 fr="$TMP/filter-ran"; git config --global filter.tpdemo.clean "sh -c 'echo ran >> $fr; cat'"
 git config --global filter.tpdemo.smudge "sh -c 'echo ran >> $fr; cat'"
-fa="$TMP/fa"; git init -q "$fa"; printf 'node_modules/\nbuild/\n' > "$fa/.gitignore"; echo '*.bin -diff' > "$fa/.gitattributes"
-printf '#!/bin/sh\n' > "$fa/run.sh"; chmod 755 "$fa/run.sh"; mkdir -p "$fa/build"; echo keep > "$fa/build/keep.txt"
-git -C "$fa" add -A; git -C "$fa" add -f build/keep.txt; git -C "$fa" commit -qm a; fab="$(git -C "$fa" rev-parse HEAD)"
-check "attrs_changed: the base's own is no change" "$(attrs_changed "$fa" "$fab")" ""
-mkdir -p "$fa/node_modules/p"; echo '* filter=tpdemo' > "$fa/node_modules/p/.gitattributes"
-check "attrs_changed: one in an ignored folder with nothing tracked is never read" "$(attrs_changed "$fa" "$fab")" ""
-echo '* filter=tpdemo' > "$fa/build/.gitattributes"
-check "attrs_changed: one in an ignored folder that holds a tracked file counts" "$(attrs_changed "$fa" "$fab")" "build/.gitattributes"
-rm "$fa/build/.gitattributes" "$fa/.gitattributes"; echo '* filter=tpdemo' > "$fa/.GitAttributes"
-# On a Mac's case-insensitive disk .GitAttributes is the base's .gitattributes, changed.
-if [ -e "$fa/.gitattributes" ]; then want_fa=".GitAttributes"; else want_fa=".GitAttributes,.gitattributes"; fi
-check "attrs_changed: any letter case, and the base's gone" "$(attrs_changed "$fa" "$fab" | paste -sd, -)" "$want_fa"
-check "attrs_changed: under the plan dir even where ignored" "$(rm "$fa/.GitAttributes"; git -C "$fa" checkout -q -- .gitattributes; attrs_changed "$fa" "$fab" node_modules/p)" "node_modules/p/.gitattributes"
+nofilter() { if [ "$OLD_GIT" = 1 ]; then skip_old "$1"; else check "$1" "$(cat "$fr" 2>/dev/null)" ""; fi; }
 # --- names a Mac folds: U+017F is s and U+212A is k (fold_name), so .gitattribute(long s) is .gitattributes ----
 LS="$(printf '\305\277')"; KS="$(printf '\342\204\252')"
 check "fold_name: long s, the Kelvin sign and A-Z, in any locale" "$(printf '.GitAttribute%s\nMaKefile\nMa%sefile\n' "$LS" "$KS" | fold_name | paste -sd, -)" ".gitattributes,makefile,makefile"
 check "fold_name: other letters stay" "$(printf 'caf\303\251 \320\260\n' | fold_name)" "$(printf 'caf\303\251 \320\260')"
-fs="$TMP/fs"; git init -q "$fs"; echo a > "$fs/a"; git -C "$fs" add -A; git -C "$fs" commit -qm a; fsb="$(git -C "$fs" rev-parse HEAD)"
-: > "$fr"
-for fsp in ".gitattribute$LS" "d/.GITATTRIBUTE$LS"; do
-  mkdir -p "$fs/$(dirname "$fsp")"; echo '* filter=tpdemo' > "$fs/$fsp"
-  check "attrs_changed: new $fsp is listed" "$(attrs_changed "$fs" "$fsb")" "$fsp"
-  check "  and guard refuses it before the filter runs" "$( (cd "$fs" && guard "$fs" "$fsb" 2>&1) | grep -c gitattributes | sed 's/^0$/0/;s/[1-9].*/1/')" 1
-  rm -f "$fs/$fsp"
-done
-mkdir -p "$fs/d"; echo '* filter=tpdemo' > "$fs/d/.gitattribute$LS"
-printf 'x\n' > "$fs/s${LS}tuff.txt"; printf 'x\n' > "$fs/Kel${KS}.txt"; printf 'x\n' > "$fs/.gitattribute$LS.txt"
-check "attrs_changed: names with (long s) or K that are not .gitattributes are no change" "$(rm "$fs/d/.gitattribute$LS"; attrs_changed "$fs" "$fsb")" ""
-check "  and the filter never ran" "$(cat "$fr")" ""
-rm -f "$fs"/s*tuff.txt "$fs"/Kel*.txt "$fs/.gitattribute$LS.txt"
-# tracked in the base: changed, then gone
-ft="$TMP/ft"; git init -q "$ft"; echo '*.bin -diff' > "$ft/.gitattribute$LS"; git -C "$ft" add -A; git -C "$ft" commit -qm a; ftb="$(git -C "$ft" rev-parse HEAD)"
-check "attrs_changed: a tracked .gitattribute(long s) unchanged is no change" "$(attrs_changed "$ft" "$ftb")" ""
-echo '* filter=tpdemo' > "$ft/.gitattribute$LS"
-check "attrs_changed: a tracked .gitattribute(long s) changed is listed" "$(attrs_changed "$ft" "$ftb")" ".gitattribute$LS"
-check "revise_attrs: lists the tracked .gitattribute(long s)" "$(revise_attrs "$ft" "$ftb" | cut -f2)" ".gitattribute$LS"
-check "revise_attrs: names with (long s) that are not it stay out" "$(git -C "$fs" ls-tree -r -z "$fsb" >/dev/null; revise_attrs "$fs" "$fsb")" ""
-# A name that ends in a cut-off character (x and byte C5) must not swallow the NUL after it where bash reads it as UTF-8.
-U8="$(locale -a 2>/dev/null | grep -ixE 'C\.utf-?8' | head -1)"
-CUT="x$(printf '\305')"
-if [ -z "$U8" ]; then ok "attrs_changed: cut-off names, skipped: no UTF-8 locale here"
-elif ! mkdir "$TMP/cut-probe-$CUT" 2>/dev/null; then ok "attrs_changed: cut-off names, skipped: this disk refuses such names (a Mac's)"
-else
-  fc="$TMP/fc"; git init -q "$fc"; echo a > "$fc/a"; git -C "$fc" add -A; git -C "$fc" commit -qm a; fcb="$(git -C "$fc" rev-parse HEAD)"
-  mkdir "$fc/$CUT"; echo '* filter=tpdemo' > "$fc/$CUT/.gitattributes"; echo '* filter=tpdemo' > "$fc/$CUT.txt"
-  mkdir "$fc/zz"; echo '* filter=tpdemo' > "$fc/zz/.gitattributes"
-  check "attrs_changed: a folder named x and byte C5 hides no later .gitattributes (UTF-8 locale)" "$(LC_ALL=$U8 attrs_changed "$fc" "$fcb" | LC_ALL=C sort | paste -sd, -)" "x$(printf '\305')/.gitattributes,zz/.gitattributes"
-fi
-# revise_attrs on a tree that holds such a name, made from objects (any disk).
-fcr="$TMP/fcr"; git init -q "$fcr"; fcblob="$(echo '* -diff' | git -C "$fcr" hash-object -w --stdin)"
-printf '100644 blob %s\t%s\n100644 blob %s\t.gitattributes\n' "$fcblob" "x$(printf '\305')" "$fcblob" | git -C "$fcr" mktree > "$TMP/fcr.tree"
-check "revise_attrs: a name ending in byte C5 hides no .gitattributes (UTF-8 locale)" "$(LC_ALL="${U8:-C}" revise_attrs "$fcr" "$(cat "$TMP/fcr.tree")" | cut -f2)" ".gitattributes"
 check "repo_shaped: HEAD with object(long s) is one, with obje((long s))ts that is not objects is not" "$(printf 'a/HEAD\na/object%s\nb/HEAD\nb/obje%sts\n' "$LS" "$LS" | repo_shaped | paste -sd, -)" "a"
 check "repo_shaped: re(long s)s and Head hold a repository ((long s) is s)" "$(printf 'a/HEAD\na/ref%s\nb/head\n' "$LS" | repo_shaped | paste -sd, -)" "a"
 check "repo_shaped: names that fold to no guarded one are not" "$(printf 'a/HEAD\na/rex%s\n' "$LS" | repo_shaped)" ""
@@ -934,25 +897,11 @@ check "repo_shaped: names that fold to no guarded one are not" "$(printf 'a/HEAD
 TABN="$(printf 't\tb')"; NLN="$(printf 't\nb')"
 check "repo_shaped: a tab in a folder name still shows the repository" "$(printf 'ig/%s/HEAD\nig/%s/refs\nig/%s/objects\n' "$TABN" "$TABN" "$TABN" | repo_shaped)" "ig/$TABN"
 check "repo_shaped: a newline in a folder name still shows a repository" "$(printf 'ig/%s/HEAD\nig/%s/refs\nig/%s/objects\n' "$NLN" "$NLN" "$NLN" | repo_shaped | grep -c .)" 1
-for fz in "$TABN" "$NLN"; do
-  ftn="$TMP/ftn"; rm -rf "$ftn"; git init -q "$ftn"; mkdir -p "$ftn/$fz"; echo '*.bin -diff' > "$ftn/$fz/.gitattributes"
-  git -C "$ftn" add -A; git -C "$ftn" commit -qm a; ftnb="$(git -C "$ftn" rev-parse HEAD)"
-  check "revise_attrs: lists a .gitattributes under a folder with a tab or newline" "$(revise_attrs "$ftn" "$ftnb" | grep -c gitattributes)" 1
-  rm -f "$ftn/$fz/.gitattributes"
-  check "attrs_changed: the base's one under that folder, gone, is listed" "$(attrs_changed "$ftn" "$ftnb" | grep -c .)" 1
-done
 # The work does not grow with a process per name: the processes started are the same for 3 and 60 odd names.
 shim="$TMP/shim"; mkdir -p "$shim"; calls="$TMP/shim-calls"
 for sc in sed awk dirname tr git grep find; do
   printf '#!/bin/sh\necho %s >> "%s"\nPATH="$TP_REAL_PATH" exec %s "$@"\n' "$sc" "$calls" "$sc" > "$shim/$sc"; chmod +x "$shim/$sc"
 done
-count_odd() {
-  local d="$TMP/odd$1" i; rm -rf "$d"; git init -q "$d"; echo a > "$d/a"; git -C "$d" add -A; git -C "$d" commit -qm a
-  for ((i = 0; i < $1; i++)); do : > "$d/Za${LS}$i.txt"; : > "$d/Pol${KS}$i.md"; done
-  : > "$calls"; real="$PATH"; PATH="$shim:$real" TP_REAL_PATH="$real" attrs_changed "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null
-  wc -l < "$calls" | tr -d ' '
-}
-check "attrs_changed: processes started do not grow with names holding (long s) or K" "$(count_odd 3)" "$(count_odd 60)"
 # --- T-128: protected names and folders compared as a Mac's disk does ---------------------------------
 FI="$(printf '\357\254\201')"; FL="$(printf '\357\254\202')"; SZ="$(printf '\303\237')"; CSZ="$(printf '\341\272\236')"
 check "fold_name: the ligatures fi and fl, and both sharp s, are two letters" "$(printf 'a%sb\nc%sd\ne%sf\ng%sh\n' "$FI" "$FL" "$SZ" "$CSZ" | fold_name | paste -sd, -)" "afib,cfld,essf,gssh"
@@ -967,115 +916,26 @@ for gpn in claude.md .Claude/settings.json Scripts/check.sh .GitModules "Make${F
   check "guard refuses $gpn, with the reason and the name" "$(printf '%s' "$gpo" | grep -c "protected paths: .*$(printf '%s' "$gpn" | sed 's/[.[\*^$/]/\\&/g')")" 1
   rm -f "$gp/$gpn"; git -C "$gp" reset -q; git -C "$gp" clean -qfd
 done
-check "  and no filter ran" "$(cat "$fr")" ""
+nofilter "  and no filter ran"
 mkdir -p "$gp/docs" "$gp/src"; echo x > "$gp/docs/Scripts.md"; echo x > "$gp/src/claude.md.go"; echo y >> "$gp/Scripts/x"
 check "guard: a protected folder's name in another place, and a tracked Scripts/x changed in a repo that tracks it, are judged by the fold" "$( (cd "$gp" && guard "$gp" "$gpb" 2>&1) | grep -c 'protected paths: Scripts/x')" 1
 git -C "$gp" reset -q; git -C "$gp" checkout -q -- Scripts/x
 check "guard: docs/Scripts.md and src/claude.md.go pass" "$( (cd "$gp" && guard "$gp" "$gpb" 2>&1); echo $?)" 0
-# A folder named in another case, a .gitattributes in it: the base ignores build/ and tracks a file in it.
-fi2="$TMP/fi2"; git init -q "$fi2"; git -C "$fi2" config core.ignorecase true; printf 'build/\nnode_modules/\n' > "$fi2/.gitignore"
-mkdir -p "$fi2/build"; echo k > "$fi2/build/keep.txt"; git -C "$fi2" add -A; git -C "$fi2" add -f build/keep.txt; git -C "$fi2" commit -qm a; fi2b="$(git -C "$fi2" rev-parse HEAD)"
-for fi2n in BUILD Build; do
-  rm -rf "$fi2/BUILD" "$fi2/Build"; mkdir -p "$fi2/$fi2n"; echo '* filter=tpdemo' > "$fi2/$fi2n/.gitattributes"
-  check "attrs_changed: a .gitattributes in $fi2n, the base's ignored build/ with a tracked file" "$(attrs_changed "$fi2" "$fi2b" | grep -c gitattributes)" 1
-done
-rm -rf "$fi2/BUILD" "$fi2/Build"; mkdir -p "$fi2/BUILD" "$fi2/node_modules/z"; echo '* filter=tpdemo' > "$fi2/BUILD/.gitattributes"; echo '* filter=tpdemo' > "$fi2/node_modules/z/.gitattributes"
-check "attrs_changed: an untracked ignored folder is still skipped" "$(attrs_changed "$fi2" "$fi2b" | grep -c node_modules)" 0
-check "attrs_changed: the plan folder in another case, ignored, is listed" "$(attrs_changed "$fi2" "$fi2b" NODE_modules/z | grep -c node_modules)" 1
-check "guard refuses it before the filter runs" "$( (cd "$fi2" && guard "$fi2" "$fi2b" 2>&1) | grep -c gitattributes | sed 's/[1-9].*/1/')" 1
-check "  and the filter never ran" "$(cat "$fr")" ""
-# revise_attrs and attrs_changed with folders named with a newline, a tab, invalid bytes: the exact answers.
-fo="$TMP/fo"; rm -rf "$fo"; git init -q "$fo"; echo a > "$fo/a"
-NLF="$(printf 'n\nl')"; BADB="$(printf 'b\377d')"
-# A Mac's disk refuses a name with byte FF: there the folder is called b-d (the name stays skipped, as C5's above).
-if mkdir "$TMP/ff-probe-$BADB" 2>/dev/null; then rmdir "$TMP/ff-probe-$BADB"; else BADB="b-d"; ok "attrs_changed: the folder named b and byte FF, skipped: this disk refuses such names (a Mac's); b-d stands in"; fi
-for fod in "$NLF" "$TABN" "$BADB" zz; do mkdir -p "$fo/$fod"; echo '*.bin -diff' > "$fo/$fod/.gitattributes"; done
-git -C "$fo" add -A; git -C "$fo" commit -qm a; fob="$(git -C "$fo" rev-parse HEAD)"
-check "revise_attrs: every one is found, one a line, whatever the folder holds" "$(revise_attrs "$fo" "$fob" | wc -l | tr -d ' ')" 4
-check "revise_attrs: the line after a newline folder is whole" "$(revise_attrs "$fo" "$fob" | grep -c "$(printf '\tzz/.gitattributes$')")" 1
-# A name with a newline or tab is always reported (guard refuses control characters); the others exactly.
-check "attrs_changed: unchanged ones under invalid bytes and plain folders are no change" "$(attrs_changed "$fo" "$fob" | LC_ALL=C grep -ac "b.d/\|zz/")" 0
-for fod in "$NLF" "$TABN" "$BADB"; do echo '* filter=tpdemo' > "$fo/$fod/.gitattributes"; done
-check "attrs_changed: a changed one under invalid bytes is found" "$(attrs_changed "$fo" "$fob" | LC_ALL=C grep -ac "$BADB/.gitattributes")" 1
-check "attrs_changed: a changed one under a newline or tab folder is found" "$(attrs_changed "$fo" "$fob" | grep -c 'n?l/\|t?b/')" 2
-git -C "$fo" checkout -q -- .; rm -f "$fo/$BADB/.gitattributes" "$fo/zz/.gitattributes"
-check "attrs_changed: removed ones under invalid bytes and a plain folder are found" "$(attrs_changed "$fo" "$fob" | LC_ALL=C grep -ac "b.d/\|zz/")" 2
-git -C "$fo" checkout -q -- .; mkdir -p "$fo/new${NLF}" "$fo/new${BADB}"; echo '* filter=tpdemo' > "$fo/new${NLF}/.gitattributes"; echo '* filter=tpdemo' > "$fo/new${BADB}/.gitattributes"
-check "attrs_changed: new ones under a newline folder and invalid bytes are found" "$(attrs_changed "$fo" "$fob" | grep -c 'new')" 2
-check "  and the filter never ran" "$(cat "$fr")" ""
-# A folder named with a quote or a backslash, its .gitattributes unchanged: no change; changed or gone: listed.
-fq="$TMP/fq"; rm -rf "$fq"; git init -q "$fq"; echo a > "$fq/a"
-for fod in 'q"t' 'b\s' 'a"b\c/in'; do mkdir -p "$fq/$fod"; echo '*.bin -diff' > "$fq/$fod/.gitattributes"; done
-git -C "$fq" add -A; git -C "$fq" commit -qm a; fqb="$(git -C "$fq" rev-parse HEAD)"
-check "attrs_changed: an unchanged one under a quote or backslash folder is no change" "$(attrs_changed "$fq" "$fqb")" ""
-check "revise_attrs: names with a quote or backslash are as they are" "$(revise_attrs "$fq" "$fqb" | cut -f2 | paste -sd, -)" 'a"b\c/in/.gitattributes,b\s/.gitattributes,q"t/.gitattributes'
-echo '* filter=tpdemo' > "$fq/q\"t/.gitattributes"; echo '* filter=tpdemo' > "$fq/b\\s/.gitattributes"
-check "attrs_changed: a changed one under a quote or backslash folder is listed" "$(attrs_changed "$fq" "$fqb" | wc -l | tr -d ' ')" 2
-git -C "$fq" checkout -q -- .; rm -f "$fq/a\"b\\c/in/.gitattributes"
-check "attrs_changed: a gone one under a quote and backslash folder is listed" "$(attrs_changed "$fq" "$fqb")" 'a"b\c/in/.gitattributes'
 # A temp file that cannot be written must not make the answer smaller: both work without one, with TMPDIR unwritable.
 check "fold_match: with TMPDIR unwritable, the protected names are still named" "$(printf 'claude.md\ndocs/x\n' | TMPDIR=/nonexistent/tp fold_match "$PROTECTED|$GIT_META")" "claude.md"
 check "fold_match: a part that fails fails the whole" "$(printf 'claude.md\n' | PATH=/nonexistent fold_match x >/dev/null 2>&1; echo $?)" 1
-echo '* filter=tpdemo' > "$fo/zz/.gitattributes"
-check "attrs_changed: with TMPDIR unwritable, a changed one is still listed" "$(TMPDIR=/nonexistent/tp attrs_changed "$fo" "$fob" | grep -c 'zz/')" 1
-check "attrs_changed: a base it cannot list is named, not passed" "$(attrs_changed "$fo" 0000000000000000000000000000000000000000 | grep -c 'could not list')" 1
 check "plan_protected: when mktemp fails, it names a failure" "$(printf '.github/x\n' > "$TMP/pp.in"; mktemp() { return 1; }; plan_protected "$TMP/pp.in" 2>/dev/null | grep -c 'could not')" 1
-# A tool that fails on its Nth call (1 = the first, 2 = a later one): the check names it, and the filter never runs.
-fails_nth() { # <tool> <n> <command...>
-  local t="$1" n="$2" sd; shift 2; sd="$(mktemp -d)"; : > "$sd/n"
-  printf '#!/bin/sh\necho x >> "%s/n"\n[ "$(wc -l < "%s/n" | tr -d " ")" = %s ] && exit 1\nPATH="$TP_REAL_PATH" exec %s "$@"\n' "$sd" "$sd" "$n" "$t" > "$sd/$t"; chmod +x "$sd/$t"
-  local real="$PATH"; TP_REAL_PATH="$real" PATH="$sd:$real" "$@"
-}
-echo '* filter=tpdemo' > "$fo/zz/.gitattributes"; rm -f "$fr"
-for n in 1 2 3; do
-  check "attrs_changed: awk failing on call $n is named, not 'no change'" "$(fails_nth awk "$n" attrs_changed "$fo" "$fob" 2>/dev/null | grep -c 'could not')" 1
-done
-for t in grep sed; do for n in 1 2 3 4 5 6; do
-  check "attrs_changed: $t failing on call $n is named, not 'no change'" "$(fails_nth "$t" "$n" attrs_changed "$fo" "$fob" 2>/dev/null | grep -c 'could not\|zz/')" 1
-done; done
-check "attrs_changed: those failures ran no filter" "$(test -e "$fr" && echo ran || echo none)" none
-check "revise_attrs: git failing is a failure" "$(fails_nth git 1 revise_attrs "$fo" "$fob" >/dev/null 2>&1; echo $?)" 1
-check "revise_attrs: the tree of the base reads" "$(revise_attrs "$fo" "$fob" >/dev/null 2>&1; echo $?)" 0
-git -C "$fo" checkout -q -- .
-# The disk decides which folder is the base's: the same folder (here a link, as -ef follows it) is one.
-fe="$TMP/fe"; rm -rf "$fe"; mkdir -p "$fe/lib/deep" "$fe/other/deep"; ln -s lib "$fe/LINK"
-dirs_e="$(attrs_dirs "$(printf 'lib/deep/f\nlib/g')")"
-check "attrs_same_folder: a folder that is a tracked one on the disk is it" "$(attrs_same_folder "$fe" LINK "$dirs_e" && echo same)" same
-check "attrs_same_folder: a deeper one too, and another folder is not" "$(attrs_same_folder "$fe" LINK/deep "$dirs_e" && echo same; attrs_same_folder "$fe" other/deep "$dirs_e" && echo same)" same
-# The folders above the plan folder count: git reads their .gitattributes for the plan's files, ignored or not.
-fp="$TMP/fp"; rm -rf "$fp"; git init -q "$fp"; printf 'top/\n' > "$fp/.gitignore"; echo a > "$fp/a"; git -C "$fp" add -A; git -C "$fp" commit -qm a; fpb="$(git -C "$fp" rev-parse HEAD)"
-mkdir -p "$fp/top/mid/plan"; echo '* filter=tpdemo' > "$fp/top/.gitattributes"; echo '* filter=tpdemo' > "$fp/top/mid/plan/.gitattributes"; echo '* filter=tpdemo' > "$fp/top/other.gitattributes"
-check "attrs_changed: an ignored folder above the plan folder is read" "$(attrs_changed "$fp" "$fpb" TOP/mid/plan | grep -c '^top/.gitattributes$')" 1
-check "attrs_changed: the same without a plan folder is skipped" "$(attrs_changed "$fp" "$fpb" | grep -c .)" 0
-check "guard refuses it, and the filter never ran" "$( (cd "$fp" && guard "$fp" "$fpb" TOP/mid/plan 2>&1) | grep -c 'gitattributes'; cat "$fr")" 1
-rm -rf "$fp/top"
 count_fold() {
-  local d="$TMP/fold$1" i; rm -rf "$d"; git init -q "$d"; echo a > "$d/a"; git -C "$d" add -A; git -C "$d" commit -qm a
-  for ((i = 0; i < $1; i++)); do : > "$d/Fi${FI}$i.txt"; : > "$d/${SZ}${i}.md"; mkdir -p "$d/f$i${NLF}"; echo '*.bin -diff' > "$d/f$i${NLF}/.gitattributes"; done
-  git -C "$d" add -A; git -C "$d" commit -qm b
-  : > "$calls"; real="$PATH"; PATH="$shim:$real" TP_REAL_PATH="$real" attrs_changed "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null
+  local d="$TMP/fold$1" i; rm -rf "$d"; mkdir -p "$d"; : > "$calls"; real="$PATH"
   printf '%s\n' "claude.md" > "$d/names"; for ((i = 0; i < $1; i++)); do echo "Scripts/${FI}$i" >> "$d/names"; done
   PATH="$shim:$real" TP_REAL_PATH="$real" fold_match "$PROTECTED|$GIT_META" < "$d/names" > /dev/null
   wc -l < "$calls" | tr -d ' '
 }
-check "attrs_changed, fold_match: processes started do not grow with ligatures, sharp s or newline folders" "$(count_fold 3)" "$(count_fold 60)"
+check "fold_match: processes started do not grow with ligatures or sharp s" "$(count_fold 3)" "$(count_fold 60)"
 pl="$TMP/pl"; printf '.claude/x\nCLAUDE.md\nMa%sefile\n.clau%se/x\nsrc/ok.go\nsrc/Ma%sefile\n' "$KS" "$KS" "$KS" > "$pl.in"
 check "plan_protected: names with the Kelvin sign are as their folds, near names are not" "$(plan_protected "$pl.in" | paste -sd, -)" "$(printf '.claude/x,CLAUDE.md')"
 pa="$TMP/pa"; mkdir -p "$pa/p"; echo x > "$pa/p/agent$LS.md"; echo x > "$pa/p/AGENT$LS.MD"; echo x > "$pa/p/keep$LS.md"; echo x > "$pa/p/ok.md"
 plan_md_only "$pa/p" p >/dev/null 2>&1; check "plan_md_only: agent(long s).md goes, other (long s) names stay" "$(cd "$pa/p" && printf "%s\n" * | paste -sd, -)" "keep$LS.md,ok.md"
-
-# The reviewer's repro: run.sh made 0644 and rewritten at the same size and an old time, so git must
-# hash it again; with the agent's .gitattributes, neither keep_exec nor no_change lets git do that.
-echo '* filter=tpdemo' > "$fa/.gitattributes"; chmod 644 "$fa/run.sh"; printf '#!/bin/X\n' > "$fa/run.sh"; touch -t 202001010000 "$fa/run.sh"; : > "$fr"
-out="$(keep_exec "$fa" "$fab" 2>&1)"
-check "keep_exec: nothing while the agent's .gitattributes differ (the guard refuses them)" "$out|$([ -x "$fa/run.sh" ] && echo x)" "|"
-no_change "$fa" "$fab"; check "no_change: a changed .gitattributes is a change, staged by nobody" "$?|$(git -C "$fa" diff --cached --name-only)" "1|"
-check "  and the filter never ran" "$(cat "$fr")" ""
-mkdir -p "$fa/.agents/artifacts/t-1"; echo '# o' > "$fa/.agents/artifacts/t-1/05-structure-outline.md"
-out="$(plan_only "$fa" "$fab" .agents/artifacts/t-1 2>&1)"; st=$?
-check "plan_only: a planning session's .gitattributes is refused" "$st" 1
-has   "  named" "$out" ".gitattributes"
-check "  before git ran the filter" "$(cat "$fr")" ""
 
 # --- sec16: setup-python's pip-install runs the change's build: not inert after a checkout ------------
 jw() { printf 'on: pull_request\npermissions:\n  contents: write\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n%b' "$1" | job_holds; }
@@ -1280,8 +1140,8 @@ fa_run() (
 )
 : > "$fr"; out="$(fa_run)"; st=$?
 check "agent's .gitattributes: not done" "$st" 1
-has   "  the guard said why" "$out" "the agent added, changed or removed a .gitattributes"
-check "  and the filter never ran (keep_exec, no_change, guard, reset)" "$(cat "$fr")" ""
+has   "  the guard said why" "$out" "the agent changed protected paths: .gitattributes"
+nofilter "  and the filter never ran (in no git call of the run)"
 # sec16: on the plan-PR path a plan that changes a protected path is never built either: the PR's
 # list (PLAN_LIST) before the label's build, the revised list before its push; ./scripts/check.sh too.
 p16="$TMP/p16"; git init -q --bare "$p16/o.git"; git init -q "$p16/c"; kit_files "$p16/c"
@@ -1309,6 +1169,35 @@ git -C "$p16/c" checkout -q plan; printf 'greet.go\n' > "$p16/c/$PLANS/T-3/$PLAN
 git -C "$p16/c" push -q -f origin plan:refs/heads/ticket/t-3-plan; git -C "$p16/c" checkout -q main
 : > "$dk/box"; out="$(p16run 1)"
 check "plan PR, approved: a plan with no protected path is built" "$(grep -c '^tp-agent' "$dk/box")|$(grep -c 'protected paths' <<<"$out")" "1|0"
+# The plan PR's checkout reads attributes from the merge base, set before the files are written: main moves on after the
+# plan forked (so its tip and the merge base differ), and the second case drops the filter main had.
+p17="$TMP/p17"; git init -q --bare "$p17/o.git"; git init -q "$p17/c"; kit_files "$p17/c"
+printf 'id: T-3\ntitle: three\ntype: feature\nstatus: ready\n' > "$p17/c/backlog/T-3.md"; printf '*.enc filter=crypt\n' > "$p17/c/.gitattributes"; echo hello > "$p17/c/s.enc"
+crypt_commit "$p17/c" init; git -C "$p17/c" remote add origin "$p17/o.git"
+git -C "$p17/c" push -q origin HEAD:refs/heads/main; git -C "$p17/c" fetch -q origin; git -C "$p17/c" remote set-head origin main
+git -C "$p17/c" checkout -q -b plan; mkdir -p "$p17/c/$PLANS/T-3"; echo '# o' > "$p17/c/$PLANS/T-3/05-structure-outline.md"; printf 'greet.go\n' > "$p17/c/$PLANS/T-3/$PLAN_LIST"
+git -C "$p17/c" add -f "$PLANS"; git -C "$p17/c" commit -qm plan; git -C "$p17/c" push -q origin plan:refs/heads/ticket/t-3-plan; git -C "$p17/c" checkout -q main
+git -C "$p17/c" rm -q .gitattributes; git -C "$p17/c" commit -qm 'main drops the filter'; git -C "$p17/c" push -q origin main; git -C "$p17/c" fetch -q origin
+p17tip="$(git -C "$p17/o.git" rev-parse main)"; p17mb="$(git -C "$p17/o.git" merge-base main ticket/t-3-plan)"
+p17run() (
+  plan_pr() { printf '7\thttps://example.com/pull/7\t1\t0\n'; }; pr_comments() { :; }; attr_watch
+  box() { case "$1" in tp-agent-*) cp "$2/s.enc" "$TMP/plan-enc" 2>/dev/null; echo 'X' > "$2/greet.go" ;; esac; }
+  EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$p17/c" "$p17/c/backlog/T-3.md" 1 2>&1
+)
+rm -f "$TMP/attr-log" "$TMP/plan-enc"; crypt_config; out="$(GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" p17run)"
+has   "plan PR: the checkout of the plan reads attributes from the merge base, set before it" "$(attr_names "$p17tip" "$p17mb" | cut -d, -f1-2)" "checkout tip,checkout mb"
+if [ "$OLD_GIT" = 1 ]; then skip_old "plan PR: a filter main dropped after the plan forked still decodes the plan's files"
+else check "plan PR: a filter main dropped after the plan forked still decodes the plan's files" "$(cat "$TMP/plan-enc" 2>/dev/null)" "hello"; fi
+
+# The guard reads attributes from the base in every git call it makes (GIT_ATTR_SOURCE), guard_warnings too.
+ga="$TMP/ga"; git init -q "$ga"; echo a > "$ga/a.txt"; git -C "$ga" add -A; git -C "$ga" commit -qm base; gab="$(git -C "$ga" rev-parse HEAD)"
+echo b >> "$ga/a.txt"; rm -f "$TMP/gas-log"
+( git() { case " $* " in *" diff "*|*" ls-tree "*) printf '%s\n' "${GIT_ATTR_SOURCE:-unset}" >> "$TMP/gas-log" ;; esac; command git "$@"; }; guard "$ga" "$gab" >/dev/null 2>&1 )
+check "guard: every diff reads attributes from the base" "$(sort -u "$TMP/gas-log" 2>/dev/null)" "$gab"
+rm -f "$TMP/gas-log"; ( git() { case " $* " in *" diff "*) printf '%s\n' "${GIT_ATTR_SOURCE:-unset}" >> "$TMP/gas-log" ;; esac; command git "$@"; }; guard_warnings "$ga" "$gab" >/dev/null 2>&1 )
+check "guard_warnings: every diff reads attributes from the base" "$(sort -u "$TMP/gas-log" 2>/dev/null)" "$gab"
+# GIT_ATTR_SOURCE from your shell does not win over attr.tree: run.sh drops it.
+check "run.sh unsets GIT_ATTR_SOURCE from the shell" "$(GIT_ATTR_SOURCE=HEAD bash -c '. "$1"; echo "${GIT_ATTR_SOURCE-unset}"' _ "$ROOT/local/run.sh")" "unset"
 GATE_RC="137"; : > "$dk/box"
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "out-of-memory gate: not done" "$st" 1
@@ -1412,7 +1301,7 @@ has   "needs human: says so, with the agent's reason" "$out" "NEEDS HUMAN T-2"
 has   "  the reason under it" "$out" "The ticket asks for both 200 and 404 on the same input."
 check "needs human: the reason kept in the run folder" "$(cat "$(lastrun)/needs-human.md")" "The ticket asks for both 200 and 404 on the same input."
 has   "the prompt offers the needs-human stop" "$(agent_prompt t.md)" "write why in .ticket-needs-human.md"
-unset -f guard; . "$ROOT/local/lib/guard.sh"
+unset -f guard; . "$ROOT/local/lib/guard.sh"; old_git_pass
 # A .git the box left that git_home cannot remove (it says so and fails): the ticket stops, nothing is
 # committed or pushed, and the work folder goes (git run there would meet that repo's config).
 eval "real_$(declare -f git_home)"
@@ -1890,12 +1779,20 @@ mkdir -p "$nh/gd"; cp -R "$nh/src/.git/." "$nh/gd/"; rm -rf "$nh/src/.git"
 x="$nh/src/x"$'\n'; mkdir -p "$x/refs" "$x/objects"; echo 'ref: refs/heads/main' > "$x/HEAD"
 git_home "$nh/src" "$nh/gd" 2>/dev/null; st=$?
 check "git_home: a repository-shaped folder whose name ends in a newline fails" "$st" 1
-# doctor: git 2.38 is the least, 2.45 recommended.
-gv() { ( eval "git() { if [ \"\$1\" = --version ]; then echo 'git version $1'; else command git \"\$@\"; fi; }"; DOC_FAIL=0; doctor_git; echo "fails=$DOC_FAIL" ) 2>&1; }
-has   "doctor: git 2.37 is a blocker" "$(gv 2.37.1)" "older than 2.38"
-has   "  with the fix" "$(gv 2.37.1)" "→ "
-has   "doctor: Apple's git 2.39 works, 2.45 recommended" "$(gv '2.39.5 (Apple Git-154)')" "git 2.39.5 works; 2.45 or later is recommended"
+# doctor: git 2.43 is the least (attr.tree), 2.45 recommended. Test 5: with the real check, a git older than
+# 2.43 (a stub) stops doctor, the run (need_tools) and the guard, each saying why.
+gv() { ( git_min_ok() { real_git_min_ok; }; eval "git() { if [ \"\$1\" = --version ]; then echo 'git version $1'; else command git \"\$@\"; fi; }"; DOC_FAIL=0; doctor_git; echo "fails=$DOC_FAIL" ) 2>&1; }
+has   "doctor: git 2.42 is a blocker" "$(gv 2.42.0)" "older than 2.43: it ignores attr.tree"
+has   "  with the fix" "$(gv 2.42.0)" "→ "
+check "doctor: git 2.42 counts as a failure" "$(gv 2.42.0 | tail -1)" "fails=1"
+gold() { ( git_min_ok() { real_git_min_ok; }; eval "git() { if [ \"\$1\" = --version ]; then echo 'git version 2.42.1'; else command git \"\$@\"; fi; }"; "$@" ) 2>&1; }
+has   "need_tools: git 2.42 stops the run and says why" "$(gold need_tools 0; echo "rc=$?")" "git is older than 2.43"
+has   "guard: git 2.42 refuses and says why" "$(gold guard "$TMP/repo" HEAD)" "git is older than 2.43"
+has   "doctor: Apple's git 2.43 works, 2.45 recommended" "$(gv '2.43.0 (Apple Git-154)')" "git 2.43.0 works; 2.45 or later is recommended"
 check "doctor: git 2.47 is fine" "$(gv 2.47.0 | tail -1)" "fails=0"
+check "doctor: git 2.43-rc0 counts as 2.43" "$(gv 2.43-rc0 | tail -1)" "fails=0"
+has   "doctor: a version it cannot read is a failure, as the run's stop is" "$(gv unreadable)" "git version unknown"
+check "  counted" "$(gv unreadable | tail -1)" "fails=1"
 has   "  and says so" "$(gv 2.47.0)" "git 2.47.0"
 
 # --- model spend: each agent's own figures, per session, into cost.tsv, result.tsv, the PR and the terminal ---
@@ -2301,7 +2198,7 @@ bg_wtgit="$(git -C "$TMP/bg-wt" rev-parse --absolute-git-dir)"
 # shellcheck disable=SC2031  # the earlier PATH change was in a subshell on purpose
 ( cd "$TMP/bg-wt" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
     GIT_DIR="$bg_wtgit" GIT_WORK_TREE="$TMP/bg-wt" "$ROOT/local/run.sh" --gate-only "$TMP/bg-wt" >"$bg/wt.out" 2>&1 )
-check "a push from a linked worktree: the runner ran the gate" "$(bg_gates)" 1
+if [ "$OLD_GIT" = 1 ]; then skip_old "a push from a linked worktree: the runner ran the gate"; else check "a push from a linked worktree: the runner ran the gate" "$(bg_gates)" 1; fi
 check "a push from a linked worktree: the repository is as it was" "$(bg_state)" "$bg_before"
 git -C "$bg/repo" worktree remove --force "$TMP/bg-wt"; git -C "$bg/repo" branch -qD wtb
 
@@ -2322,7 +2219,7 @@ check "a GIT_DIR naming another repository: no gate ran, nothing changed" "$(bg_
 # shellcheck disable=SC2031
 ( cd "$TMP" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
     GIT_DIR="$bg/repo/.git" "$ROOT/local/run.sh" --gate-only "$bg/repo" >"$bg/same.out" 2>&1 )
-check "a GIT_DIR naming the repository given: the runner ran the gate" "$(bg_gates)" 1
+if [ "$OLD_GIT" = 1 ]; then skip_old "a GIT_DIR naming the repository given: the runner ran the gate"; else check "a GIT_DIR naming the repository given: the runner ran the gate" "$(bg_gates)" 1; fi
 
 # A red base with the override: the gate is not run, a TP-NOTE says so, the ticket starts.
 rm -rf "$TP_HOME/base-gate"; : > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr --no-base-gate "$bg/repo" backlog/T-1.md)"
@@ -3074,9 +2971,15 @@ rv_gh() {  # gh as the runner calls it
 # revise_run [<ticket>]: --revise T-5, or that ticket, where the agent runs RV_DO in its folder and the gate exits RV_GATE. What it was
 # given, the PR's edit and the reply are kept in $TMP/revise-*.
 # shellcheck disable=SC2329  # the stubs are called by work_ticket
+# revise_rundir: the run folder the last revise_run made (the folders of T-5 it did not find before it started).
+# Names sort by second, pid and $RANDOM: two runs in one second sort at random, so the newest is never "the last".
+rv_runs() { find "$TP_HOME/runs" -maxdepth 1 -name '*-t-5' 2>/dev/null | sort; }
+revise_rundir() { comm -13 "$TMP/revise-before" <(rv_runs) | tail -1; }
 revise_run() {
+  rv_runs > "$TMP/revise-before"
   rm -f "$TMP"/revise-prompt "$TMP"/revise-note "$TMP"/revise-edit "$TMP"/revise-reply
   ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }
+    attr_watch
     agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" > "$TMP/revise-prompt"; }
     docker() { return 0; }; red_on_base() { echo red; }; gh() { rv_gh "$@"; }
     box() {
@@ -3117,7 +3020,7 @@ RV_DO='echo "X = 3" > x.py'
 out="$(RV_GATE=1 revise_run)"
 has   "revise, a failed gate: not done" "$out" "gate failed"
 check "  the PR is as it was, with no reply, so the comments are read again" "$(vhead),$([ -e "$TMP/revise-reply" ] && echo replied)" "$v1,"
-check "  its record still names the PR" "$(record_get "$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-5' | sort | tail -1)/status.tsv" url)" "https://github.com/o/r/pull/7"
+check "  its record still names the PR" "$(record_get "$(revise_rundir)/status.tsv" url)" "https://github.com/o/r/pull/7"
 has   "revise, no new comment: says so" "$(RV_COMMENTS='[]' revise_run)" "NO COMMENTS T-5: https://github.com/o/r/pull/7 has no new comment"
 check "  and runs no agent" "$([ -e "$TMP/revise-prompt" ] && echo ran)" ""
 # After the runner's reply: read comments stay read; one on a line counts from when its review was sent.
@@ -3219,12 +3122,36 @@ RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'
 out="$(GIT_CONFIG_GLOBAL="$TMP/rv-gitconfig" revise_run)"
 check "revise, a filter of the person's own git config runs on the files" "$([ -e "$TMP/smudge-ran" ] && echo ran)" "ran"
 has   "  and the revision goes" "$out" "min: https://github.com/o/r/pull/7"
-# A PR that changed a .gitattributes (any depth, any case) is not checked out: a person finishes it.
-rv_fixture 1; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q "$vb"; mkdir -p "$vm/sub"; echo '*.py filter=evil' > "$vm/sub/.GitAttributes"
-git -C "$vm" add -A; git -C "$vm" commit -qm 'attrs'; git -C "$vm" push -q origin "$vb"; v0="$(vhead)"; rm -f "$TMP/smudge-ran"
+# A PR that added a .gitattributes (any depth, any case): git reads the base's, so the filter never runs
+# in the checkout, the merge or the build, and the guard refuses the PR's file as a protected path.
+rv_fixture 1; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q "$vb"; mkdir -p "$vm/sub"; echo '*.py filter=evil' > "$vm/sub/.GitAttributes"; echo '*.py filter=evil' >> "$vm/.gitattributes"   # one that matches x.py
+git -C "$vm" add -A; git -C "$vm" commit -qm 'attrs'; git -C "$vm" push -q origin "$vb"; rv_main y.py 'Y = 1'; v0="$(vhead)"; rm -f "$TMP/smudge-ran"
 out="$(GIT_CONFIG_GLOBAL="$TMP/rv-gitconfig" revise_run)"
-has   "revise, a PR that changed a .gitattributes: a person has to finish it" "$out" "changed a .gitattributes, which the runner will not check out with your git config: a person has to finish this PR"
-check "  nothing ran, nothing pushed" "$([ -e "$TMP/smudge-ran" ] && echo ran),$(vhead)" ",$v0"
+if [ "$OLD_GIT" = 1 ]; then skip_old "revise, a PR's .gitattributes names the person's filter: it never runs"
+else check "revise, a PR's .gitattributes names the person's filter: it never runs, the PR is not pushed" "$([ -e "$TMP/smudge-ran" ] && echo ran),$(vhead)" ",$v0"; fi
+
+# The source of attributes is set before the first command that writes or reads the files of a commit, and follows the
+# base: the clone at the default's tip, the PR's checkout at the merge base, the merged tree at the tip. (Whatever the
+# git's version: the setting is read back, not its effect.)
+rv_fixture 0; rv_main y.py 'Y = 1'; mtip="$(git -C "$vo" rev-parse main)"; mb="$(git -C "$vo" merge-base main "$vb")"; rm -f "$TMP/attr-log"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+has   "revise: the work folder's git reads attributes from the base before every checkout and read-tree" "$(attr_names "$mtip" "$mb" | cut -d, -f1-3)" "checkout tip,checkout mb,read-tree tip"
+check "  and from main's tip once it is the base" "$(git -C "$(revise_rundir)/work" config attr.tree)" "$mtip"
+
+# The same with the real thing (git 2.43 or later): a filter of the person's git config and main's attributes.
+# 1: a file main added after the PR was opened, under a filter: the agent sees it as it is, and the pushed blob is main's.
+rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+printf '*.enc filter=crypt\n' > "$vm/.gitattributes"; echo hello > "$vm/s.enc"; crypt_commit "$vm" 'main: s.enc'; git -C "$vm" push -q origin main
+crypt_config; rm -f "$TMP/enc-seen"
+RV_DO='cp s.enc "$TMP/enc-seen"; echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" revise_run)"
+if [ "$OLD_GIT" = 1 ]; then skip_old "revise, a file main added under a filter: the agent sees it decoded, the pushed blob is main's"
+else check "revise, a file main added under a filter: the agent sees it decoded, the pushed blob is main's" "$(cat "$TMP/enc-seen" 2>/dev/null),$(git -C "$vo" show "$(vhead):s.enc")" "hello,ENC:hello"; fi
+# 2: a file main added under text eol=crlf: the checkout of the PR (whose base lacks it) is not stopped by it.
+rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+printf '*.bat text eol=crlf\n' > "$vm/.gitattributes"; printf 'a\nb\n' > "$vm/s.bat"; git -C "$vm" add -A; git -C "$vm" commit -qm 'main: s.bat'; git -C "$vm" push -q origin main
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+if [ "$OLD_GIT" = 1 ]; then skip_old "revise, a file main added under eol=crlf: the PR is checked out all the same"
+else has "revise, a file main added under eol=crlf: the PR is checked out all the same" "$out" "min: https://github.com/o/r/pull/7"; fi
 
 # One side deletes a file the other changes: no marker, so the agent and the PR are told.
 rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" rm -q x.py; git -C "$vm" commit -qm 'main: rm x'; git -C "$vm" push -q origin main
@@ -3637,7 +3564,7 @@ has   "  and the message says to reopen it or delete the claim" "$(cat "$TMP/pc-
 
 # The publication through the real main: tests/publish.sh. Then, in a copy of the kit with one safeguard removed, the same
 # test must fail: a run that ends between push and PR, and its retry, end with one PR only because each is there.
-check "main: a run that ends between push and PR, then a retry (a build, best of 2, other spellings, locks)" "$(bash "$ROOT/tests/publish.sh" "$ROOT" 2>&1 | grep -v '^ok' | tail -20)" "all passed"
+check "main: a run that ends between push and PR, then a retry (a build, best of 2, other spellings, locks)" "$(bash "$ROOT/tests/publish.sh" "$ROOT" 2>&1 | grep -v '^ok\|^skip' | tail -20 | sed 's/, [0-9]* skipped.*//')" "all passed"
 mut_n=0
 mutant() {  # mutant <what> <file in local/> <old text> <new text> <case>...
   local what="$1" f="$2" dir="$TMP/mut-$((mut_n += 1))"; shift 2
@@ -3648,6 +3575,11 @@ s = open(p).read()
 if old not in s: sys.exit(1)
 open(p, "w").write(s.replace(old, new, 1))' "$dir/local/$f" "$1" "$2"; then fail "mutant: $what: the text to remove is not in $f"; return; fi
   shift 2
+  if [ "$OLD_GIT" = 1 ]; then   # the attempts of a best of N are runs of run.sh of their own: they stop at the version check
+    local c keep=(); for c in "$@"; do case "$c" in (bestof-*) ;; (*) keep+=("$c") ;; esac; done
+    [ "${#keep[@]}" -gt 0 ] || { skip_old "without $what: the test fails"; rm -rf "$dir"; return; }
+    set -- "${keep[@]}"
+  fi
   if bash "$ROOT/tests/publish.sh" "$dir" "$@" >/dev/null 2>&1; then fail "without $what: the test still passes"; else ok "without $what: the test fails"; fi
   rm -rf "$dir"
 }
@@ -3661,4 +3593,4 @@ mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slu
 
 TP_END=1
 echo
-if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
+tests_end

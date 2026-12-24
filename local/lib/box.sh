@@ -16,6 +16,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
+
+# attr_base <work> <rev>: the work repository's git reads .gitattributes from <rev> (its git folder is
+# outside the work folder), not from the files there. Set before the first command that writes or reads
+# the files of a commit (checkout, read-tree), and again wherever the base moves; stops the run when it
+# cannot (the agent's file would be read).
+attr_base() { git -C "$1" config attr.tree "$2" || die "could not tell git to read .gitattributes from $2"; }
 # term_text: stdin as text for the terminal: an agent's summary or a gate's log loses colour and
 # cursor codes (no_ansi's pattern, redbase.sh) and every control character but newline and tab, so it
 # cannot rewrite or hide what you read there; nor UTF-8's C1 controls (U+0080-009F, a terminal may

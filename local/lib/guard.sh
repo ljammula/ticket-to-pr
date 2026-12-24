@@ -74,6 +74,21 @@ LINT_SECTIONS='^\[(tool\.(ruff|mypy|black|isort|codespell|pylint|flake8|pyright|
 LINT_SECTION_FILES='(^|/)(pyproject\.toml|setup\.cfg|tox\.ini)$'
 LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 
+# git_version: git's major and minor, "2 43" (2.43-rc0 is 2.43); fails when it cannot be read.
+git_version() {
+  local v maj min; v="$(git --version 2>/dev/null | awk '{ print $3 }')"
+  maj="${v%%.*}"; min="${v#*.}"; min="${min%%.*}"; min="${min%%-*}"
+  case "$maj$min" in ''|*[!0-9]*) return 1 ;; esac
+  echo "$maj $min"
+}
+# git_min_ok: whether git is 2.43 or later, the least that reads attributes from a commit (attr.tree,
+# GIT_ATTR_SOURCE); an older git ignores both without a word. git_min_why says why that is needed.
+git_min_ok() {
+  local mm maj min; mm="$(git_version)" || return 1; read -r maj min <<< "$mm"
+  [ "$maj" -gt 2 ] || { [ "$maj" = 2 ] && [ "$min" -ge 43 ]; }
+}
+git_min_why() { echo "git is older than 2.43 ($(git --version 2>/dev/null || echo 'no git')): it cannot read .gitattributes from the base (attr.tree), so a file of the agent's could make it run a filter from your git config"; }
+
 # guard <work> <base> [plan dir]: stage the change and refuse protected paths, tests deleted or
 # taken out of a kept file (a move to another test file, or a rename, is fine), skipped tests (also
 # by importorskip, a JS test option (test("t", { skip: x }, fn)), a return or goto added to a test
@@ -88,9 +103,10 @@ LINT_JSON_KEYS='prettier|eslintConfig|eslintIgnore|stylelint|markdownlint'
 # to it alone is not a change: the build must change code.
 guard() {
   local work="$1" base="$2" pdir="${3:-}" changed bad TP_AVA ns gone moves
-  # Before git reads a file of the change: an attribute could run a filter from your git config.
-  bad="$(attrs_changed "$work" "$base" "$pdir")"
-  [ -z "$bad" ] || { say "the agent added, changed or removed a .gitattributes, which can make git run a program when it reads the change: $(printf '%s\n' "$bad" | head -3 | paste -sd, -)"; return 1; }
+  # git reads .gitattributes from the base, never from the work folder, which the agent writes: a
+  # filter it names from your git config would not run, nor a -diff hide a test's diff.
+  local -x GIT_ATTR_SOURCE="$base"
+  git_min_ok || { say "$(git_min_why)"; return 1; }
   TP_AVA="$(ava_repo "$work" "$base")"
   git -C "$work" add -A
   [ -z "$pdir" ] || [ ! -d "$work/$pdir" ] || git -C "$work" add -f -- "$pdir"
@@ -610,103 +626,12 @@ fold_match() {
   [ "${p[0]}" = 0 ] && [ "${p[1]}" = 0 ]
 }
 
-# is_attrs_name <name>: whether <name> folds to .gitattributes. In bash alone, so a loop over many
-# names starts no process (bytes are replaced as they are; the A-Z are matched in both cases).
-is_attrs_name() {
-  local n="${1//"$LONG_S"/s}"
-  case "${n//"$KELVIN"/k}" in .[gG][iI][tT][aA][tT][tT][rR][iI][bB][uU][tT][eE][sS]) return 0 ;; esac
-  return 1
-}
-
 # fold_find <dir> <start> [find tests]: what find prints (-print0) below <start> in <dir> for the
 # tests, which are -iname ones, and also every name that holds a byte of U+017F or U+212A: the
 # caller keeps those whose fold_name is the name it wants.
 fold_find() {
   local d="$1" s="$2"; shift 2
   (cd "$d" && LC_ALL=C find "$s" -mindepth 1 \( "$@" -o -name "*$(printf '\305')*" -o -name "*$(printf '\342')*" \) -print0)
-}
-
-# attrs_in_tree <work> <rev>: the .gitattributes files of <rev> (any depth, any letter case), from its
-# objects alone: "mode type blob<TAB>name", one entry a line. Read with -z, so git quotes nothing (a
-# quote or a backslash stays what it is); a newline in a name becomes byte 01 to keep an entry one
-# line (names with a control character are reported as changed anyway, never compared). Fails when
-# git does.
-attrs_in_tree() {
-  local p
-  gitn -C "$1" ls-tree -r -z "$2" | LC_ALL=C tr '\n\0' '\001\n' | fold_pairs \
-    | LC_ALL=C awk -F'\t' 'NR % 2 { n = $0; sub(/^[^\t]*\t/, "", n); sub(/.*\//, "", n); hit = (n == ".gitattributes"); next } hit'
-  p=("${PIPESTATUS[@]}")
-  [ "${p[0]}${p[1]}${p[2]}${p[3]}" = 0000 ]
-}
-
-# attrs_dirs <tracked names>: "depth<TAB>folder" for every folder above a tracked file, once.
-attrs_dirs() {
-  printf '%s\n' "$1" | LC_ALL=C awk '{ n = split($0, c, "/"); p = ""; for (i = 1; i < n; i++) { p = p c[i]; if (!(p in s)) { s[p] = 1; print i "\t" p } p = p "/" } }'
-}
-
-# attrs_classify <candidates> <tracked names> <plan dir>: for each candidate path (a file's name, one
-# a line), "k <name>" where its folder is the top, above or under the plan dir, or holds a tracked file
-# of the base (all compared folded, as a Mac's disk does), else "a <name>": the caller asks the disk and git.
-attrs_classify() {
-  local pd; pd="$(printf '%s\n' "${3:-.}" | fold_name)" || return 1
-  { printf '%s\n' "$2" | fold_name && printf '%s\n' "$1" | fold_pairs; } | LC_ALL=C awk -v pd="$pd" -v nt="$(printf '%s\n' "$2" | wc -l | tr -d ' ')" '
-    NR <= nt { n = split($0, c, "/"); p = ""; for (i = 1; i < n; i++) { p = p c[i]; tr[p] = 1; p = p "/" } next }
-    (NR - nt) % 2 { d = $0; if (sub(/\/[^\/]*$/, "", d) == 0) d = "."; next }
-    { print ((d == "." || d == pd || index(d "/", pd "/") == 1 || index(pd "/", d "/") == 1 || (d in tr)) ? "k " : "a ") $0 }'
-}
-
-# attrs_same_folder <work> <folder> <attrs_dirs output>: whether <folder> is on the disk one of the
-# base's folders (the same device and inode, `-ef`: a disk folds letters of every alphabet, no table
-# holds them all). Only folders at its depth are asked, and no process starts.
-attrs_same_folder() {
-  local depth n t
-  depth="$(printf '%s' "$2" | LC_ALL=C tr -cd / | wc -c)"; depth=$((depth + 1))
-  while IFS=$'\t' read -r n t; do
-    [ "$n" = "$depth" ] || continue
-    [ "$1/$2" -ef "$1/$t" ] && return 0
-  done < <(printf '%s\n' "$3")
-  return 1
-}
-
-# attrs_unread <work> <class> <file> <dirs>: 0 for an ignored folder that is not the base's (class
-# other than k) and that git reads no attributes of for the plan: such a file is never read.
-attrs_unread() {
-  [ "$2" != k ] && git -C "$1" check-ignore -q -- "${3%/*}/" 2>/dev/null && ! attrs_same_folder "$1" "${3%/*}" "$4"
-}
-
-# attrs_changed <work> <base> [plan dir]: the .gitattributes files (any letter case, any depth) in the
-# work tree that are not <base>'s as plain files, and <base>'s that are gone, one a line. Asked before
-# any git call that reads the tree's files (add -A, diff against the work tree): an attribute the
-# agent wrote can name a filter or textconv your git config defines, which git would run on this
-# Mac. Names, file types and --no-filters hashes only. One in a folder git ignores with nothing of
-# <base>'s in it is never read (node_modules), unless under the plan dir (add -f stages that).
-attrs_changed() {
-  local f c want found cand="" tracked dirs classes=""
-  # A folder find cannot read could still hide one that git opens by name.
-  found="$(fold_find "$1" . -iname .gitattributes 2>/dev/null | LC_ALL=C tr '\n\0' '\001\n'; [ "${PIPESTATUS[0]}" = 0 ])" || echo "(a folder the runner cannot read)"
-  if tracked="$(gitn -C "$1" ls-tree -r -z --name-only "$2" | LC_ALL=C tr '\n\0' '\001\n'; [ "${PIPESTATUS[0]}" = 0 ])" && want="$(attrs_in_tree "$1" "$2")" \
-    && want="$(printf '%s\n' "$want" | LC_ALL=C awk -F'\t' '{ split($1, a, " "); p = $0; sub(/^[^\t]*\t/, "", p); print a[3] " " p }')"; then :
-  else echo "(the runner could not list the base's files)"; return 0; fi
-  while IFS= LC_ALL=C read -r f; do
-    is_attrs_name "${f##*/}" || continue
-    f="${f#./}"
-    # A control character in a name (a newline is byte 01 here) would split the lists: shown with ?, and changed.
-    case "$f" in *[[:cntrl:]]*) echo "${f//[[:cntrl:]]/?}" ;; *) cand="${cand:+$cand$'\n'}$f" ;; esac
-  done < <(printf '%s\n' "$found")
-  if [ -n "$cand" ]; then
-    dirs="$(attrs_dirs "$tracked")" || dirs=FAILED
-    [ "$dirs" = FAILED ] || classes="$(attrs_classify "$cand" "$tracked" "${3:-}")" || dirs=FAILED
-    [ "$dirs" != FAILED ] || { echo "(the runner could not sort the .gitattributes files it found)"; return 0; }
-  fi
-  while IFS= read -r c; do
-    [ -n "$c" ] || continue
-    f="${c#? }"
-    attrs_unread "$1" "${c%% *}" "$f" "$dirs" && continue
-    { [ ! -L "$1/$f" ] && [ -f "$1/$f" ] && grep -qxF "$(git -C "$1" hash-object --no-filters -- "$f") $f" < <(printf '%s\n' "$want"); } || echo "$f"
-  done < <(printf '%s\n' "$classes")
-  printf '%s\n' "$want" | sed 's/^[^ ]* //' | while IFS= read -r f; do
-    [ -z "$f" ] || { [ -f "$1/$f" ] && [ ! -L "$1/$f" ]; } || echo "$f"
-  done
 }
 
 # blob <work> <tree or ""> <path>: the file as the change has it (in <tree>, else staged).
@@ -1348,6 +1273,8 @@ fq() { awk "$AWK_CS"' { printf "%s", cs($0) }' <<<"$1"; }   # fq <path>: cs in t
 # Never fails.
 guard_warnings() {
   local work="$1" base="$2" tree="${3:-}" names TP_AVA
+  local -x GIT_ATTR_SOURCE="$base"
+  git_min_ok || { say "$(git_min_why)"; return 0; }
   TP_AVA="$(ava_repo "$work" "$base")"
   local range=(--cached "$base"); [ -z "$tree" ] || range=("$base" "$tree")
   names="$(gitn -C "$work" diff --no-renames --name-status "${range[@]}" 2>/dev/null)" || return 0
