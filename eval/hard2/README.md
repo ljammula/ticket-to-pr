@@ -49,3 +49,26 @@ Kanna's focus is Go and Python backend repositories. The pool is therefore Go an
 is one whose code runs on a server or as a service: web frameworks and API servers, database drivers and ORMs, queues and
 workers, auth and config libraries, HTTP and RPC clients. Terminal UIs, linters and formatters, parsers for markup, and
 documentation tools are out. Everything else in the rule stands: cutoff, caps, the screen of at most 25, the stop rule.
+
+## Amendment 2 (2026-12-24, before any candidate was mined)
+The rule names no repositories, so the list and its order are fixed here first.
+- **Pool 1, repos that built in the box** (from the fresh set) and are backend by Amendment 1. Go: danielgtaylor/huma,
+  wneessen/go-mail, go-playground/validator, oapi-codegen/oapi-codegen, spf13/viper, golang-jwt/jwt. Python: encode/uvicorn,
+  encode/starlette, fastapi/fastapi, pydantic/pydantic-settings, simonw/sqlite-utils, strawberry-graphql/strawberry,
+  pallets/werkzeug, urllib3/urllib3, pallets/quart, vitalik/django-ninja, jpadilla/pyjwt, agronholm/anyio.
+- **Pool 2, only if pool 1 gives fewer than 25.** Go: gin-gonic/gin, labstack/echo, gofiber/fiber, go-chi/chi, grpc/grpc-go,
+  connectrpc/connect-go, jackc/pgx, go-sql-driver/mysql, uptrace/bun, pressly/goose, sqlc-dev/sqlc, ent/ent, redis/go-redis,
+  hibiken/asynq, riverqueue/river, nats-io/nats.go, twmb/franz-go, segmentio/kafka-go, ThreeDotsLabs/watermill, casbin/casbin,
+  coreos/go-oidc, valyala/fasthttp, go-resty/resty, imroc/req, knadh/koanf, caarlos0/env, prometheus/client_golang,
+  open-telemetry/opentelemetry-go, coder/websocket, gorilla/websocket, quic-go/quic-go, caddyserver/caddy, etcd-io/bbolt,
+  dgraph-io/badger, temporalio/sdk-go. Python: encode/httpx, aio-libs/aiohttp, psf/requests, pallets/flask, falconry/falcon,
+  sanic-org/sanic, benoitc/gunicorn, pgjones/hypercorn, emmett-framework/granian, encode/django-rest-framework,
+  sqlalchemy/sqlalchemy, sqlalchemy/alembic, fastapi/sqlmodel, coleifer/peewee, tortoise/tortoise-orm, psycopg/psycopg,
+  redis/redis-py, celery/celery, celery/kombu, rq/rq, Bogdanp/dramatiq, taskiq-python/taskiq, procrastinate-org/procrastinate,
+  agronholm/apscheduler, authlib/authlib, oauthlib/oauthlib, dynaconf/dynaconf, python-websockets/websockets,
+  spec-first/connexion, alisaifee/limits, temporalio/sdk-python, litestar-org/advanced-alchemy, Kludex/python-multipart.
+- **Order:** within a pool, Go and Python take turns, one commit a repo a round (Amendment 1 of the fresh set), three rounds at most.
+- **Fresh rules 2 to 5 hold** (40-400 changed lines outside the tests; behaviour, not refactors; public names; offline and under
+  5 minutes). Commits listed under its Skips are out too. There is no second tier here.
+- **One check more than the rule:** the hidden tests of each candidate also run 20 times on the real commit with the machine
+  loaded, because three repeats let a flaky test into the fresh set. One failure drops the task.
