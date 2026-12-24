@@ -154,7 +154,7 @@ def sh(script, **env):
                        env={"PATH": os.environ["PATH"], "HOME": d, "TP_HOME": d, "CLAUDE_CODE_OAUTH_TOKEN": SECRET, **env})
     return p.returncode, p.stdout + p.stderr, open(f"{d}/docker").read()
 
-show = 'relay_up "%s" S net; echo "st=$?"; printf "%%s\\n" "env ${AGENT_ENV[*]}" "hosts ${AGENT_HOSTS[*]-}" "box ${RELAY_ENV[*]-}"' % d
+show = 'relay_up "%s" S net; echo "st=$?"; printf "%%s\\n" "env ${AGENT_ENV[*]-}" "hosts ${AGENT_HOSTS[*]-}" "box ${RELAY_ENV[*]-}"' % d
 st, out, did = sh("use claude; " + show)
 check("claude: the token is not among what the box gets, by name or value", ("CLAUDE_CODE_OAUTH_TOKEN" in out.split("\nbox ")[0], SECRET in out), (False, False))
 check("claude: the box gets a placeholder and the relay's address", ("CLAUDE_CODE_OAUTH_TOKEN=tp-placeholder-" in out, "ANTHROPIC_BASE_URL=http://tp-relay:3129" in out), (True, True))
