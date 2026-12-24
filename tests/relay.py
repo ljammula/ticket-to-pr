@@ -109,6 +109,23 @@ for _ in range(50):
     if not sum(srv_relay.peers.values()): break
 check("and are let go", (sum(srv_relay.peers.values()), ask()[0]), (0, 200))
 check("a stranger's connection ends sooner than the agent's", (r.Relay.timeout, r.Relay.timeout < r.IDLE), (30, True))
+r.Relay.timeout = 1
+c = http.client.HTTPConnection("127.0.0.1", relay, timeout=5); c.auto_open = 0; c.connect(); again = []
+for wait in (1.5, 0):   # the agent thinks for longer than a stranger may
+    c.request("POST", "/v1/messages", b"{}", {"Authorization": f"Bearer {KEY}"}); again.append(c.getresponse().read()); time.sleep(wait)
+c.close(); r.Relay.timeout = r.STRANGER
+check("the agent's connection stays open between its calls", again, [b"ok", b"ok"])
+start, threading.Thread.start = threading.Thread.start, lambda self: (_ for _ in ()).throw(RuntimeError("can't start new thread"))
+srv_relay.handle_error = lambda *a: None
+time.sleep(0.2); before = sum(srv_relay.peers.values())
+socket.create_connection(("127.0.0.1", relay), 5).recv(1)
+threading.Thread.start = start
+check("a connection that got no thread is not counted for ever", (sum(srv_relay.peers.values()) - before, ask()[0]), (0, 200))
+free = socket.socket(); free.bind(("127.0.0.1", 0)); port = free.getsockname()[1]; free.close()
+main = subprocess.Popen(["python3", f"{ROOT}/local/egress/relay.py"], stdout=subprocess.PIPE, env={**os.environ, "PORT": str(port)}); main.stdout.readline()
+idle = [socket.create_connection(("127.0.0.1", port), 5) for _ in range(r.PER_PEER + 1)]
+check("run as the runner runs it, the cap holds", idle[-1].recv(1), b"")
+main.kill(); main.wait(); [s.close() for s in idle]
 
 r.connect = lambda: http.client.HTTPConnection("127.0.0.1", 1, timeout=5)
 check("the API out of reach: 502", ask()[0], 502)
@@ -148,7 +165,7 @@ run = " ".join(did.split("docker run ")[1].split("docker network")[0].split())
 check("the relay's container: its host, calls and placeholder, no privileges, an end of its own",
       [w for w in ("--rm --name tp-relay-S --network bridge", "--cap-drop ALL", "--security-opt no-new-privileges", "--memory 256m", "-e RELAY_HOST=api.anthropic.com ",
                    "-e RELAY_ALLOW=POST /v1/messages POST /v1/messages/count_tokens ", "-e RELAY_KEY=" + out.split("CLAUDE_CODE_OAUTH_TOKEN=")[1].split()[0] + " ",
-                   "-e UPSTREAM_PROXY= ", "timeout 12h python3 /opt/relay.py") if w not in run], [])
+                   "-e UPSTREAM_PROXY= ", "timeout 72h python3 /opt/relay.py") if w not in run], [])
 check("it goes through the corporate proxy", "-e UPSTREAM_PROXY=proxy.corp:3128 " in " ".join(sh("use claude; " + show, TP_UPSTREAM_PROXY="proxy.corp:3128")[2].split()), True)
 check("the boxes reach it past the egress proxy", sh('egress_env; printf "%s\n" "${EGRESS_ENV[@]}" | grep -ci "^no_proxy=.*,tp-relay"')[1].strip(), "2")
 check("the relay joins the box's network once it runs", "docker network connect --alias tp-relay net tp-relay-S" in did, True)
@@ -156,6 +173,9 @@ keys = {sh("use claude; " + show)[1].split("tp-placeholder-")[1].split()[0] for 
 check("a new placeholder each session", (len(keys), {len(k) for k in keys}), (2, {32}))
 cmd = 'use claude; agent_command hi; printf "%s\n" "${AGENT_CMD[@]}" | grep -c skipWebFetchPreflight'
 check("claude: WebFetch leaves the hosts to the network lock, with the relay only", (sh(cmd)[1].strip(), sh(cmd, TP_LOGIN_RELAY="off")[1].strip()), ("1", "0"))
+os.makedirs(f"{d}/rev", exist_ok=True); [open(f"{d}/rev/review.{x}", "w").write("0") for x in ("json", "status")]
+sh(f'. local/lib/review.sh; review_agent_load() {{ false; }}; rm_tree() {{ :; }}; review_box "{d}/rev" t p')
+check("a review that could not start leaves no earlier one to read", os.listdir(f"{d}/rev"), [])
 for name, env in [("TP_LOGIN_RELAY=off", {"TP_LOGIN_RELAY": "off"}), ("TP_EGRESS=off", {"TP_EGRESS": "off"})]:
     st, out, did = sh("use claude; " + show, **env)
     check(f"{name}: the sign-in goes in the box as before, no relay starts",

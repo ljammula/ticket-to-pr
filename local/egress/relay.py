@@ -163,14 +163,21 @@ class Server(http.server.ThreadingHTTPServer):
             self.peers[client_address[0]] += not full
         if full:
             return self.shutdown_request(request)
-        super().process_request(request, client_address)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:  # no thread to be had: the caller closes the connection
+            self.gone(client_address)
+            raise
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            with self.lock:
-                self.peers[client_address[0]] -= 1
+            self.gone(client_address)
+
+    def gone(self, client_address):
+        with self.lock:
+            self.peers[client_address[0]] -= 1
 
 
 def main():
