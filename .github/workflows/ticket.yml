@@ -207,20 +207,19 @@ jobs:
           if tp-as-agent curl -sSf -o /dev/null --max-time 10 https://example.com/; then echo "::error::the lock let an unlisted host through"; exit 1; fi
           if tp-as-agent curl -sSf -o /dev/null --max-time 10 --noproxy '*' https://1.1.1.1/; then echo "::error::the lock let a direct connection through"; exit 1; fi
 
-      - name: Close the PATH's folders to the agent
-        # The steps after the agent run as the runner's user and find their commands there. GitHub's
-        # images leave some of these folders open to every user.
+      - name: Close the machine's folders to the agent
+        # The steps after the agent run as the runner's user, with the commands on its PATH. GitHub's
+        # images leave folders such as /opt and /usr/share open to every user.
         shell: bash
         run: |
+          sudo find /opt /usr /home -xdev \( -type d -o -type f \) -perm -002 ! -perm -1000 -exec chmod o-w {} +
           IFS=: read -ra path <<<"$PATH"
           dirs=()   # each folder of the PATH, by its name and by where a link leads, and all above it
           for p in "${path[@]}"; do
             for d in "$p" "$(cd -P "$p" 2>/dev/null && pwd -P || echo "$p")"; do
               while [ "$d" != / ] && [ "$d" != . ]; do dirs+=("$d"); d="$(dirname "$d")"; done
             done
-            [ ! -d "$p" ] || sudo find "$p/" -maxdepth 1 -type f \( -perm -020 -o -perm -002 \) -exec chmod go-w {} +
           done
-          for d in "${dirs[@]}"; do [ ! -d "$d" ] || [ -k "$d" ] || sudo chmod go-w "$d"; done
           # shellcheck disable=SC2016  # tp-agent's shell expands it
           open="$(tp-as-agent sh -c 'for d; do [ ! -w "$d" ] || echo "$d"; done' sh "${dirs[@]}" | sort -u)"
           [ -z "$open" ] || { echo "::error::the agent could write to a folder on the PATH: $open"; exit 1; }
@@ -295,15 +294,26 @@ jobs:
           tail -40 "$RUNNER_TEMP/agent.log"
           exit $status
 
+      - name: The agent is done
+        # Also after a step that failed: the steps below, and checkout's own at the end of the job, run
+        # beside none of its processes and find no git repository of its making.
+        if: always()
+        shell: bash
+        run: |
+          id tp-agent >/dev/null 2>&1 || exit 0
+          for _ in 1 2 3 4 5; do sudo pkill -KILL -u tp-agent || break; sleep 1; done
+          if pgrep -u tp-agent >/dev/null; then echo "::error::tp-agent's processes did not stop"; exit 1; fi
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"; sudo chmod 755 "$GITHUB_WORKSPACE"
+          nested="$(find "$GITHUB_WORKSPACE" -mindepth 2 -name .git -prune -print)"
+          [ -n "$nested" ] || exit 0
+          find "$GITHUB_WORKSPACE" -mindepth 2 -name .git -prune -exec rm -rf {} +
+          echo "::error::the agent left a git repository inside the checkout: ${nested@Q}"; exit 1
+
       - name: Package the change
         id: package
         env:
           BASE_SHA: ${{ steps.ticket.outputs.base_sha }}
         run: |
-          # tp-agent is done: none of its processes runs on, and the tree is the runner's again.
-          for _ in 1 2 3 4 5; do sudo pkill -KILL -u tp-agent || break; sleep 1; done
-          if pgrep -u tp-agent >/dev/null; then echo "::error::tp-agent's processes did not stop"; exit 1; fi
-          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"; sudo chmod 755 "$GITHUB_WORKSPACE"
           # A link would upload what it points to (one of the runner's files): dropped, not followed.
           if [ -L .ticket-summary.md ]; then rm -f .ticket-summary.md
           elif [ -f .ticket-summary.md ]; then mv .ticket-summary.md "$RUNNER_TEMP/summary.md"; fi

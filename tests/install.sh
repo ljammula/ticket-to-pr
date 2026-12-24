@@ -279,20 +279,28 @@ check "the checksum step: the packaged change passes" "$(same "$want")" 0
 check "the checksum step: with no checksum it stops"  "$(same '')" 1
 echo other >> "$TMP/same/change/change.patch"
 check "the checksum step: another change stops"       "$(same "$want")" 1
-# Before the agent starts, no folder on the PATH, nor one above it, is open to it.
-WF_PATH="$(wfstep "$WF" "Close the PATH's folders to the agent")"
+# Before the agent starts, no folder on the PATH, nor one above it, is open to it. sudo does nothing
+# here (this machine's folders stay as they are), and tp-as-agent can write to STUB_OPEN alone.
+WF_CLOSE="$(wfstep "$WF" "Close the machine's folders to the agent")"
 pa="$TMP/pathdirs"; mkdir -p "$pa/stub" "$pa/top/real" "$pa/links"; ln -s "$pa/top/real" "$pa/links/bin"
-: > "$pa/top/real/tool"; chmod 777 "$pa/top" "$pa/top/real" "$pa/top/real/tool" "$pa/links"
-# sudo: only below $pa, so that this machine's own folders stay as they are.
+printf '#!/bin/sh\nexit 0\n' > "$pa/stub/sudo"
 # shellcheck disable=SC2016  # the stub's own text
-printf '#!/bin/sh\ncase "$1 $2 $3" in *"%s"*) exec "$@" ;; esac\n' "$pa" > "$pa/stub/sudo"
-# shellcheck disable=SC2016  # the stub's own text
-printf '#!/bin/sh\nprintf "%%s" "$STUB_OPEN"\n' > "$pa/stub/tp-as-agent"; chmod +x "$pa/stub/sudo" "$pa/stub/tp-as-agent"
-path_step() { (STUB_OPEN="$1" PATH="$pa/links/bin:$pa/stub:$PATH" bash -eo pipefail -c "$WF_PATH") >/dev/null 2>&1; echo $?; }
-check "the PATH's folders: closed, the job goes on" "$(path_step '')" 0
-check "  the folder, its files and the folders above it, also behind a link" \
-  "$(find "$pa/top" "$pa/links" ! -type l \( -perm -020 -o -perm -002 \) | wc -l | tr -d ' ')" 0
-check "the PATH's folders: one the agent can still write to stops the job" "$(path_step "$pa/top")" 1
+printf '#!/bin/sh\nfor d; do [ "$d" != "$STUB_OPEN" ] || echo "$d"; done\n' > "$pa/stub/tp-as-agent"; chmod +x "$pa/stub/sudo" "$pa/stub/tp-as-agent"
+real="$(cd -P "$pa" && pwd -P)"
+close_step() { (STUB_OPEN="$1" PATH="$pa/links/bin:$pa/stub:$PATH" bash -eo pipefail -c "$WF_CLOSE") >/dev/null 2>&1; echo $?; }
+check "the PATH's folders: none open, the job goes on"   "$(close_step /elsewhere)" 0
+check "the PATH's folders: an open one stops it"         "$(close_step "$pa/links/bin")" 1
+check "  so does the one above it"                       "$(close_step "$pa/links")" 1
+check "  and the one above where its link leads"         "$(close_step "$real/top")" 1
+# After the agent: a git repository it left below the checkout is gone, and stops the job.
+WF_DONE="$(wfstep "$WF" "The agent is done")"
+dn="$TMP/agentdone"; mkdir -p "$dn/stub" "$dn/ws/.git" "$dn/ws/src"
+for c in id sudo; do printf '#!/bin/sh\nexit 0\n' > "$dn/stub/$c"; done; printf '#!/bin/sh\nexit 1\n' > "$dn/stub/pgrep"; chmod +x "$dn/stub/"*
+done_step() { (GITHUB_WORKSPACE="$dn/ws" PATH="$dn/stub:$PATH" bash -eo pipefail -c "$WF_DONE") >/dev/null 2>&1; echo $?; }
+check "after the agent: a plain checkout goes on" "$(done_step)" 0
+mkdir -p "$dn/ws/src/sub/.git" "$dn/ws/a b"; : > "$dn/ws/a b/.git"
+check "after the agent: a repository or gitfile inside it stops the job" "$(done_step)" 1
+check "  and is gone, the checkout's own is not" "$(cd "$dn/ws" && find . -name .git)" "./.git"
 # claude.yml's ready job asks GitHub about the PR: its jq filter, on what GitHub answers.
 READY="$(sed -n "s/.*--jq '\(.*\)')\" >> .*/\1/p" "$ROOT/template/.github/workflows/claude.yml")"
 ready() { jq -r "$READY" <<<"{\"draft\":$1,\"head\":{\"repo\":$2},\"base\":{\"repo\":{\"full_name\":\"o/r\"}}}"; }
