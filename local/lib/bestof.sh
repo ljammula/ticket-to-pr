@@ -55,10 +55,11 @@ best_of_ticket() {
 # output in attempt-<k>.log and its exit status in attempt-<k>.status. Your settings (TP_MODEL and the
 # rest) reach it through the environment; the base gate passed here first (a pass is remembered).
 bo_attempt() {
-  local a=(--agent "$3" --no-pr) st=0
+  local a=(--agent "$3" --no-pr) st=0 tty=9
   [ "$PLAN_APPROVE" != 1 ] || a+=(--approve)
-  TP_BEST_OF=1 TP_ATTEMPT_DIR="$1/attempt-$2" TP_BASE_GATE="$BASE_GATE" "$HERE/run.sh" "${a[@]}" "$4" "$5" \
-    > "$1/attempt-$2.log" 2>&1 || st=$?
+  { : >&9; } 2>/dev/null || tty=2   # TP_TTY_FD=7: where an attempt's wait for room is said (room_tty); its record is this run's
+  TP_BEST_OF=1 TP_ATTEMPT_DIR="$1/attempt-$2" TP_BASE_GATE="$BASE_GATE" TP_WAIT_RECORD="$1/status.tsv" TP_TTY_FD=7 "$HERE/run.sh" "${a[@]}" "$4" "$5" \
+    7>&"$tty" > "$1/attempt-$2.log" 2>&1 || st=$?
   echo "$st" > "$1/attempt-$2.status"
 }
 

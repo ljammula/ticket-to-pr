@@ -122,6 +122,7 @@ main_live() {
     net="$(compose_up "$run/compose.yml" "$proj" "$work")" \
       || { services_down "$run/compose.yml" "$proj"; die "the services in .ticket-to-pr/compose.yml were refused or did not start (see above)"; }
   fi
+  exec 9>&2   # the terminal, where the wait for room in the VM is said (room_tty)
   box "tp-live-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${env_args[@]}" -- \
     ./scripts/check-live.sh > "$run/live.log" 2>&1 || status=$?
   [ -z "$proj" ] || services_down "$run/compose.yml" "$proj"
