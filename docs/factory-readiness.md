@@ -1,5 +1,7 @@
 # Can ticket-to-pr run unattended?
 
+See the [rollout plan](factory-rollout.md) for proposed changes, owners and the decision to expand beyond supervision.
+
 **Verdict — use it for supervised draft PRs. Hold unattended queue operation.** A maintainer who knows the repo can get real work merged and ask for revisions without leaving the PR. The weak point is knowing when to walk away. An operator can see a successful result with inconclusive tests, lose sight of work after a failed start, or spend another build figuring out whether to retry. Fix those before adding more autonomy.
 
 This review treats “lights-on” as accepting a ready ticket, running within limits, and leaving either a verified draft or a durable, actionable exception, even after a restart. A person still owns approval and merge. Deployment and production recovery are outside the kit's remit.
@@ -74,11 +76,3 @@ Two concrete failures matter most.
 None of the 99 linked successes had a review field. This gives no evidence of cross-model review effectiveness on those PRs. The [planted cases](../eval/review/results-2026-12-19.txt) show both reviewers stopped 5/5 plants, with one false stop and one error for Codex and neither for Sonnet. Five clean cases per reviewer are too few to set a universal default. The [six-task comparison](../eval/README.md#what-the-first-run-6-tasks-dec-16-2026-did-and-did-not-measure) also documents reruns and flaky tests.
 
 **Close when** a prospective pilot records every submission, first-draft acceptance, revision reason, active reviewer minutes, elapsed time, spend coverage and linked reverts or fixes within 14 days. Compare similar tickets by repo and size with and without extra review. Keep failed starts in the denominator. Enable extra review where the reduction in escaped defects or reviewer work warrants the time.
-
-## Decision for the next rollout
-
-1. **Today** keep human review and draft CI isolation. Check doctor warnings before onboarding. Avoid relying on the affected linked-worktree hook until T-129 passes. Inspect unknown and none results manually.
-2. **After P0** run a supervised pilot of 50 consecutive real submissions across at least two repos. Include a new maintainer doing setup from the README. Track time to first verified draft and every step requiring outside help.
-3. **Before unattended intake** require all 50 submissions accounted for, zero altered checkouts or duplicate PRs, every inconclusive bug explicitly routed, and every injected interruption recovered or surfaced within 15 minutes. Require working limits and pause controls. Compare reviewer time and follow-up defects with the team's existing workflow before expanding.
-
-These are proposed pilot thresholds. A clean pilot earns a limited rollout with monitoring. It cannot establish a rare-defect rate or justify automatic merge.
