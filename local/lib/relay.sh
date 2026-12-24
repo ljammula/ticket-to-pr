@@ -17,9 +17,9 @@ relay_on() { [ "$EGRESS" = on ] && [ "${TP_LOGIN_RELAY:-on}" != off ] && [ "${#A
 # model API and its sign-in's hosts off what it may reach (AGENT_HOSTS). Nothing without a relay.
 relay_take() {
   relay_on || return 0
-  local n keep=()
-  for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do [ "${n%%=*}" = "${AGENT_RELAY[1]}" ] || keep+=("$n"); done
-  AGENT_ENV=(${keep[@]+"${keep[@]}"}); AGENT_HOSTS=()
+  local n pass_on=()
+  for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do [ "${n%%=*}" = "${AGENT_RELAY[1]}" ] || pass_on+=("$n"); done
+  AGENT_ENV=(${pass_on[@]+"${pass_on[@]}"}); AGENT_HOSTS=()
 }
 
 # relay_up <run> <stamp> <network>: start the relay for one session of the agent, with a new
