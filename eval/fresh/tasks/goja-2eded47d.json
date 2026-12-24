@@ -1,0 +1,27 @@
+{
+  "repo": "https://github.com/dop251/goja",
+  "commit": "2eded47d7035d01a3371a192cd051338f8cd4807",
+  "base": "f493a2b600d62d18dc5ee168cd1178ae635b0470",
+  "subject": "Fix #860 issues 2-4 (#879)",
+  "files": [
+    "compiler_expr.go",
+    "compiler_test.go",
+    "parser/expression.go",
+    "parser/statement.go",
+    "vm.go"
+  ],
+  "test_files": [
+    "compiler_test.go"
+  ],
+  "lines": 184,
+  "started": "2026-11-13",
+  "source_dirs": [
+    "",
+    "parser"
+  ],
+  "cross": "yes",
+  "id": "goja-2eded47d",
+  "type": "bug",
+  "title": "Computed object keys call setters, nested array pattern defaults are rejected, and await fails in async arrows inside parameters",
+  "ticket": "## Problem\nThree things do not follow the ECMAScript specification:\n\n- A data property with a computed key in an object literal (`{[k]: v}`) is assigned instead of defined. An earlier getter or setter of the same name in the literal, a setter on `Object.prototype`, or the key `__proto__` changes the result.\n- Defaults inside an array pattern that itself has a default are rejected in declarations and parameters: `let { b: [v1 = 1] = [] } = {}` is a syntax error.\n- An arrow function with an expression body (no braces) keeps the context of the function around it. `async function f(p = async (q) => await q) {}` is wrongly a syntax error.\n\n## What we want\n1. `{[k]: v}` always creates an own property that is writable, enumerable and configurable. It replaces an earlier accessor of that name, never calls a setter, and never changes the prototype. An anonymous function as the value still gets its name from the key.\n2. Array binding patterns nested in a pattern with a default accept defaults, rest elements and further nested patterns.\n3. Such patterns still accept only valid binding targets. Anything else is a `SyntaxError`.\n4. The expression body of an async arrow may use `await` wherever the arrow stands, also in the parameters or class fields of another function.\n5. The expression body of a non-async arrow inherits neither `await` nor `yield` from the function around it.\n6. `await` directly in the parameters of an async function stays a `SyntaxError`, also after a parameter whose default is an async arrow.\n\n## How we'll know it worked\n- `({ get a() { return 1; }, [\"a\"]: 2 }).a` is `2`, and the property is a plain data property.\n- With `k = \"__proto__\"`, `{[k]: []}` has an own `__proto__` property and its prototype is still `Object.prototype`.\n- With a throwing setter `zz` on `Object.prototype`, `{[\"zz\"]: 1}.zz` is `1` and nothing is thrown.\n- `{[\"a\" + \"b\"]: function() {}}.ab.name` is `\"ab\"`.\n- `var { p: [q = 5, ...r] = [] } = {}` gives `q` 5 and an empty `r`.\n- `(([a = 1, [b = 2] = [], { c = 3 } = {}] = []) => [a, b, c].join())()` is `\"1,2,3\"`.\n- `SyntaxError`: `let { b: [x.y = 1] = [] } = {}`, `([a.b = 1] = []) => 1`, `let { b: [v += 1] = [] } = {}`.\n- Accepted: `async function f(p = async () => await 1) {}`, `function f(p = async (q) => await q) {}`, `async function f(p = class { x = async () => await 1 }) {}`, `function* g(p = { *m(q) { yield q; } }) {}`.\n- `SyntaxError`: `async function f(p = () => await 1) {}`, `async function f(p = async () => await 1, z = await 2) {}`, `function* g(a = () => yield 1) {}`, `function* g() { var h = () => yield 1; }`, `function* g(p = class { x = () => yield 1 }) {}`.\n"
+}

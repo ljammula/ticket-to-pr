@@ -1,0 +1,33 @@
+{
+  "repo": "https://github.com/encode/uvicorn",
+  "commit": "f2f65902f0b8780bb9e404fb1998a47bc47c64c8",
+  "base": "5ee2ea612b424e7cf9867807ff1b8b8144612c0d",
+  "subject": "Add `--limit-connection-max-age` with an inline deadline per connection (#3275)",
+  "files": [
+    "docs/server-behavior.md",
+    "docs/settings.md",
+    "tests/protocols/test_http.py",
+    "tests/protocols/test_http2.py",
+    "uvicorn/config.py",
+    "uvicorn/main.py",
+    "uvicorn/protocols/http/h11_impl.py",
+    "uvicorn/protocols/http/httptools_impl.py",
+    "uvicorn/protocols/http/zttp_h2_impl.py",
+    "uvicorn/protocols/http/zttp_impl.py"
+  ],
+  "test_files": [
+    "tests/protocols/test_http.py",
+    "tests/protocols/test_http2.py"
+  ],
+  "lines": 152,
+  "started": "2026-12-01",
+  "source_dirs": [
+    "uvicorn",
+    "uvicorn/protocols/http"
+  ],
+  "cross": "yes",
+  "id": "uvicorn-f2f65902",
+  "type": "feature",
+  "title": "Add `--limit-connection-max-age` to close long-lived connections",
+  "ticket": "## Problem\nWith keep-alive a client can hold one connection for days. Behind a load balancer that means new servers get little traffic and old ones keep theirs. We need a way to make clients reconnect now and then, without cutting off a response.\n\n## What we want\n1. A new setting: `limit_connection_max_age` (whole seconds, `None` by default) for `uvicorn.Config` and `uvicorn.run()`, and `--limit-connection-max-age` on the command line (0 or more). `None` means no limit and nothing changes.\n2. Each connection gets its deadline when it is made: the configured age minus a random part of up to 10%, so that connections opened together do not all end together.\n3. HTTP/1.1, for all HTTP implementations: the first request that arrives at or after the deadline is answered in full, with a `Connection: close` header, and then the connection is closed. If the app sets that header itself, it appears only once. No timer closes a connection that is idle: the existing keep-alive timeout does that.\n4. HTTP/2: when the first request arrives at or after the deadline, the server sends a GOAWAY with error code 0 and the highest possible last stream id (2^31 - 1), once. That tells the client to use a new connection but refuses nothing. Streams that are open, and streams the client opens before it has read that message, are served normally. When all of them are done, the connection is closed as in a graceful shutdown, with a final GOAWAY that names the last stream served.\n5. Before the deadline nothing is different: no header, no GOAWAY, the connection stays open.\n6. The option is in the documentation, next to the other limits, with the same text as `--help`.\n\n## How we'll know it worked\n- With `limit_connection_max_age=0` a plain GET gets `200 OK` with exactly one `connection: close` header, and the connection is closed after it.\n- With `limit_connection_max_age=3600` the response has no such header and the connection stays open.\n- HTTP/2 with age 0: open one stream, then a second one without reading. There is one GOAWAY (last stream id 2147483647, code 0) and the connection is open. After both responses with status 200 there is one more GOAWAY with the second stream's id, and the connection is closed.\n"
+}

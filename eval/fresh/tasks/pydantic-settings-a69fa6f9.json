@@ -1,0 +1,19 @@
+{
+  "repo": "https://github.com/pydantic/pydantic-settings",
+  "commit": "a69fa6f9b6bae7ec03b67cf6f1bccab27c6f2ede",
+  "base": "db97b64e0bdf09b659e037a53e77210d301b38c9",
+  "subject": "Honor GCP SecretVersion on nested fields, unions and type aliases (#1195)",
+  "files": [
+    "pydantic_settings/sources/providers/gcp.py",
+    "tests/test_source_gcp_secret_manager.py"
+  ],
+  "test_files": [
+    "tests/test_source_gcp_secret_manager.py"
+  ],
+  "lines": 216,
+  "started": "2026-12-04",
+  "id": "pydantic-settings-a69fa6f9",
+  "type": "bug",
+  "title": "`SecretVersion` is ignored on nested fields, union members and type aliases (GCP Secret Manager)",
+  "ticket": "## Problem\n`Annotated[str, SecretVersion(\"1\")]` pins a settings field to one version of a Google Cloud secret. That works only when the annotation sits directly on a top-level field. In every other place the pin is silently ignored and `GoogleSecretManagerSettingsSource` reads the latest version:\n\n- `password: Annotated[str, SecretVersion(\"1\")] | None`\n- a type alias, such as `PinnedSecret = TypeAliasType(\"PinnedSecret\", Annotated[str, SecretVersion(\"1\")])`\n- a field of a nested model that is filled through `env_nested_delimiter` (secret `database__password` for `database.password`)\n\nGetting the wrong version of a secret with no error is worse than getting none.\n\n## What we want\n1. On a top-level field, a pin is found when it is directly on the field, on a member of a union or an optional (`pinned | None`, `int | pinned`), behind a type alias, behind an alias of an alias, or behind an optional alias.\n2. The same forms work on a field of a nested model, and on the value type of a nested dict: with `tokens: dict[str, Annotated[str, SecretVersion(\"1\")]]`, the secret `database__tokens__api` is read at version 1.\n3. A pinned secret is read only at its pinned version. If that version is missing or cannot be read, the secret counts as not set: the field keeps its default, and a dict gets no such entry. It never falls back to the latest version and it raises nothing.\n4. A nested pinned secret that has version 1 but no latest version still loads.\n5. Fields without a pin, including ones next to a pinned field in the same nested model, still read the latest version.\n6. All of this holds with `case_sensitive=True` and with `case_sensitive=False`. Without case sensitivity a secret whose name matches exactly is still preferred over one that differs in case.\n\n## How we'll know it worked\nWith `database__password` and `database__user` each holding `latest-…` as the latest and `pinned-…` as version 1, and only `password` pinned to version 1:\n- `settings.database.password` is the pinned value and `settings.database.user` is the latest value.\n- Pinned to a version that does not exist, `password` has its default and the settings still load.\n- Two top-level fields that read the same secret, one pinned and one not, get different values.\n"
+}

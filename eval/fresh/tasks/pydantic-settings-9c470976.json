@@ -1,0 +1,19 @@
+{
+  "repo": "https://github.com/pydantic/pydantic-settings",
+  "commit": "9c4709761d0db5fd868ea623d08d4a8f3dd27e77",
+  "base": "ee063cebc99d8614baf1e72853e7f17ea50233ab",
+  "subject": "Preserve enum name conversion in JSON union containers (#1178)",
+  "files": [
+    "pydantic_settings/sources/providers/env.py",
+    "tests/test_settings.py"
+  ],
+  "test_files": [
+    "tests/test_settings.py"
+  ],
+  "lines": 107,
+  "started": "2026-11-30",
+  "id": "pydantic-settings-9c470976",
+  "type": "bug",
+  "title": "`env_parse_enums` loses enum members inside optional and union containers when name and value are equal",
+  "ticket": "## Problem\nWith `env_parse_enums=True`, names in a JSON list or dict are turned into enum members. This goes wrong for a string enum whose member has the same name and value, when the container is part of a union or optional:\n\n```python\nclass Mode(StrEnum):\n    MATCH = \"MATCH\"\n\nclass Settings(BaseSettings, strict=True, env_parse_enums=True):\n    modes: list[Mode] | None\n```\n\n`MODES=[\"MATCH\"]` fails in strict mode, because the text was never replaced by the member. With `list[Mode] | list[str]` it loads, but as plain strings.\n\n## What we want\n1. In a union or optional, a branch whose names were turned into enum members is chosen even when the members compare equal to the text they replaced. This holds for lists, for dict values and for dict keys.\n2. The order of the union does not matter: `list[Mode] | list[str]` and `list[str] | list[Mode]` both give enum members for `[\"MATCH\"]`. It works in strict mode and in the default mode.\n3. A branch is chosen only when every item fits. `[\"MATCH\", \"free\"]` for `list[Mode] | list[str]` stays a list of two plain strings.\n4. The strict-mode conversion of strings in JSON values, which is separate from enum names, keeps choosing branches as it does now. A branch that only turns a string into an equal string subclass is not a conversion: with `strict=True`, `[\"007\"]` for `tuple[Annotated[str, AfterValidator(CoercedText)], ...] | list[int]` (`CoercedText` a subclass of `str`) still gives `[7]`.\n\n## How we'll know it worked\nWith the environment holding `[\"MATCH\"]`, `{\"one\": \"MATCH\"}` and `{\"MATCH\": 1}`:\n- `list[Mode] | None`, `dict[str, Mode] | None` and `dict[Mode, int] | None` load in strict mode, and the item, the value and the key are `Mode.MATCH` itself, not a string.\n"
+}

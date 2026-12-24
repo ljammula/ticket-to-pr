@@ -1,0 +1,20 @@
+{
+  "repo": "https://github.com/itchyny/gojq",
+  "commit": "64f27baaa5acaf451696bfb826c1a990b0403dc1",
+  "base": "9520d92deaec178fc82fdaaab487b3392341a566",
+  "subject": "fix comparison of large integers and floats to compare exactly (fix #342)",
+  "files": [
+    "cli/test.yaml",
+    "compare.go",
+    "compare_test.go"
+  ],
+  "test_files": [
+    "compare_test.go"
+  ],
+  "lines": 124,
+  "started": "2026-11-23",
+  "id": "gojq-64f27baa",
+  "type": "bug",
+  "title": "Large integers and floats are compared inexactly",
+  "ticket": "## Problem\ngojq keeps integers at full precision, but comparing a large integer with a float loses it. The integer is first turned into a float, so nearby values look equal:\n\n```\n$ gojq -n '9007199254740993 == 9007199254740992.0'\ntrue\n```\n\nThe integer is larger by one, so this should be `false`. The same happens with integers too big for 64 bits, such as `100000000000000000001 == 1e20`. It also affects everything built on comparison, such as `unique`, `min`, `max` and sorting. An integer beyond the float range is even treated as equal to infinity.\n\nThe public Go function `gojq.Compare` has the same fault.\n\n## What we want\n1. Comparing an integer with a float compares their exact mathematical values, for any integer size and in either order. This covers `int` and `*big.Int` against `float64` in `gojq.Compare`.\n2. `gojq.Compare` keeps its contract: `-1`, `0` or `1`.\n3. Every finite integer is less than positive infinity and greater than negative infinity, however large it is.\n4. NaN keeps sorting below every number, including large integers. So `Compare(n, NaN)` is `1` and `Compare(NaN, n)` is `-1` for any integer `n`.\n5. The jq operators (`==`, `!=`, `<`, `<=`, `>`, `>=`) and the functions that rely on comparison follow the same rules.\n\nOther comparisons do not change.\n\n## How we'll know it worked\nWith `gojq.Compare` on a 64-bit platform:\n- `int` 2^53 and `float64` 2^53: `0`\n- `int` 2^53+1 and `float64` 2^53: `1`, and `-1` when swapped\n- `int` -2^53-1 and `float64` -2^53: `-1`, and `1` when swapped\n- `math.MaxInt` and `float64` 2^63: `-1`, and `1` when swapped\n- `math.MinInt` and `float64` -2^63: `0`\n- `math.MaxInt` and `+Inf`: `-1`. `math.MinInt` and `-Inf`: `1`\n- `*big.Int` 2^100 and `float64` 2^100: `0`. `*big.Int` 2^100+1 and `float64` 2^100: `1`\n- `*big.Int` 2^1100 and `+Inf`: `-1`, and `1` when swapped\n- `*big.Int` -2^1100 and `-Inf`: `1`, and `-1` when swapped\n- `*big.Int` 1 or `int` 2^53+1, and NaN: `1`, and `-1` when swapped\n\nOn the command line:\n- `9007199254740993 > 9007199254740992.0` and `-9007199254740993 < -9007199254740992.0` are `true`.\n- `100000000000000000001 == 1e20` is `false`, and `100000000000000000000 == 1e20` is `true`.\n- `[9007199254740993, 9007199254740992.0, 9007199254740992] | unique` gives `[9007199254740992,9007199254740993]`. `min` of the same array is `9007199254740992`, and `max` is `9007199254740993`.\n"
+}

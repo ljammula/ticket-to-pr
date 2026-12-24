@@ -1,0 +1,25 @@
+{
+  "repo": "https://github.com/unjs/h3",
+  "commit": "ba0c72ae74ba9012d76a5dd6aca39fc4ba602609",
+  "base": "fdab6944bdeedcf5a4dfd0d74a82d70f209be3f1",
+  "subject": "fix(static): evaluate `If-Match` and `If-Unmodified-Since` (#1703)",
+  "files": [
+    "src/utils/internal/cache.ts",
+    "src/utils/static.ts",
+    "test/static.test.ts"
+  ],
+  "test_files": [
+    "test/static.test.ts"
+  ],
+  "lines": 137,
+  "started": "2026-12-08",
+  "source_dirs": [
+    "src/utils",
+    "src/utils/internal"
+  ],
+  "cross": "yes",
+  "id": "h3-ba0c72ae",
+  "type": "feature",
+  "title": "serveStatic should honour If-Match and If-Unmodified-Since",
+  "ticket": "## Problem\n`serveStatic` handles `If-None-Match` and `If-Modified-Since`, but it ignores `If-Match` and `If-Unmodified-Since`. A client that asks for a file only if it is still the same version gets the new version with status 200. RFC 9110 asks for `412 Precondition Failed`.\n\n## What we want\n1. When one of these preconditions fails, `serveStatic` answers with an HTTP error with status 412 and status text `Precondition Failed`.\n2. `If-Match` holds `*` or a comma-separated list of etags. `*` always passes for an asset that exists. Otherwise one etag in the list must be identical to the asset's etag. If the asset has no etag, the check fails.\n3. `If-Match` uses strong comparison. If the asset's etag is weak, meaning it starts with uppercase `W/`, only `*` passes. Any other etag from `getMeta`, quoted or not, is compared as plain text. For example, `w/123` with a lowercase `w` is not weak and matches itself.\n4. `If-Unmodified-Since` fails when the asset was modified after the given date. Times are compared in whole seconds, and the same second passes. It is ignored when the asset has no `mtime`.\n5. `If-Unmodified-Since` is ignored when `If-Match` is present.\n6. Only valid HTTP dates count: `Sun, 06 Nov 1994 08:49:37 GMT` and the two old forms `Sunday, 06-Nov-94 08:49:37 GMT` and `Sun Nov  6 08:49:37 1994` (UTC). Anything else is ignored, including ISO dates and days that do not exist, such as 31 February.\n7. Both checks come before `If-None-Match` and `If-Modified-Since`, whose behaviour does not change.\n\n## How we'll know it worked\nFor an asset with etag `w/123` and mtime `1700000000000`:\n- `If-Match: w/123`, `If-Match: \"stale\", w/123` and `If-Match: *` give 200. `If-Match: \"stale\"` gives 412, also together with `If-None-Match: w/123`.\n- `If-Unmodified-Since` with the asset's own date gives 200. One second earlier gives 412, but 200 if `If-Match: w/123` is sent too.\n- `If-Unmodified-Since` with `not a date`, `2020-01-01` or `Mon, 31 Feb 2020 00:00:00 GMT` gives 200.\n- `If-Unmodified-Since` with either old form from item 6 gives 412.\n\nFor an asset with etag `W/\"123\"`: `If-Match: W/\"123\"` gives 412, `If-Match: *` gives 200, and `If-None-Match: \"123\"` still gives 304.\n"
+}

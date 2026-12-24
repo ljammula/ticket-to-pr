@@ -1,0 +1,21 @@
+{
+  "repo": "https://github.com/encode/uvicorn",
+  "commit": "1796bd9940d9e4e44e6ac622c77a91e898abbee6",
+  "base": "955712b487e8cd31ee48d189f9bd09aee9417ad6",
+  "subject": "Keep HTTP/2 connections open until queued response bytes are sent (#3269)",
+  "files": [
+    "docs/concepts/http2.md",
+    "pyproject.toml",
+    "tests/protocols/test_http2.py",
+    "uvicorn/protocols/http/zttp_h2_impl.py"
+  ],
+  "test_files": [
+    "tests/protocols/test_http2.py"
+  ],
+  "lines": 270,
+  "started": "2026-11-29",
+  "id": "uvicorn-1796bd99",
+  "type": "bug",
+  "title": "HTTP/2: shutdown cuts off responses that wait for the client's flow-control window",
+  "ticket": "## Problem\nWith HTTP/2, an app can finish its response while part of the body is still queued. The rest is sent when the client grants more window (`WINDOW_UPDATE`). Today the connection counts as idle as soon as the app's response is complete. If the server shuts down then, or the client sends `GOAWAY`, the connection closes at once and the client gets a truncated body.\n\nThere are two related faults:\n- One read can hold several frames. If a stream ends and a new request arrives in the same read, the keep-alive timer can stay armed while the new request is running. It can then close a busy connection.\n- `server_state.total_requests`, which `--limit-max-requests` uses, goes up when the response completes, even though the app may still be running.\n\n## What we want\n1. On shutdown, or after a `GOAWAY` from the client, the connection stays open until all queued response bytes are sent. Then it closes.\n2. The keep-alive timer also runs while bytes wait for window, including during shutdown. Any data from the client restarts it. If the client stays silent for `timeout_keep_alive` seconds, the connection closes even though bytes are still queued.\n3. If the app raises after completing its response, the queued bytes of that stream are dropped. A connection that is shutting down must then close and not wait for them.\n4. The keep-alive timer is never armed while a request is in flight. This includes a reset plus a new request in one read, and an app that finishes during the read (as with `asyncio.eager_task_factory`) while a later request in that read is still running.\n5. `total_requests` goes up once per request, when its app returns. This also applies to requests that the client reset.\n\nA stream still stops counting as in flight when its response is complete, as today. Only closing the connection has to wait.\n\n## How we'll know it worked\nThe app returns a 100,000-byte body and the client has the default window:\n- Shut down after the app finishes: the transport stays open. After the client grants enough window, all 100,000 bytes and the end of the stream are sent, and the transport closes. The same holds when the client sends `GOAWAY`.\n- With `timeout_keep_alive=5`, a small window grant that leaves bytes queued restarts the timer and does not close the connection. Five silent seconds close it, both in normal running and during shutdown.\n- A request is reset by the client while its app is still running: `total_requests` stays 0 until the app returns, then it is 1.\n- An idle connection with nothing queued still closes at once on shutdown.\n"
+}
