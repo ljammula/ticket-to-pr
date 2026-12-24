@@ -11,7 +11,7 @@
 #   waiting                                 from box: what the run's next box waits for (room_note); empty once it starts (an attempt of best of N writes its run's)
 #   conflict                                the files its PR conflicted with the default branch in when the run ended
 #   settled                                 from status, once that PR is merged or closed: not asked about again
-# A record with no state is a run in progress, or one that was killed. A new state needs a line in
+# A record with no state is a run in progress, or one that was killed (Ctrl-C and TERM leave "interrupted"). A new state needs a line in
 # status_wait only when a person has something to do about it.
 
 RUN_RECORD=""   # the current run's record
@@ -121,7 +121,7 @@ status_wait() {
       grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$ticket" 2>/dev/null || return 0
       if [ "$2" = stopped ] && [ "$(record_get "$rec" phase)" = preflight ]; then echo "stopped during preflight or waiting for a turn. Check doctor and retry."
       elif [ "$2" = stopped ] && [ "${1%/*}" = "$TP_HOME/history" ]; then echo "stopped with no result"
-      elif [ "$2" = stopped ]; then echo "stopped with no result (interrupted, killed or restarted). Work kept in $1"
+      elif [ "$2" = stopped ]; then echo "stopped with no result (killed or restarted). Work kept in $1"
       else echo "$(printf '%s' "$2" | tr - ' '): $(record_get "$rec" message)"; fi
       if [ "${1%/*}" = "$TP_HOME/history" ]; then echo "Archived record only. Run files removed."; fi
       [ ! -s "$1/needs-human.md" ] || head -3 "$1/needs-human.md" ;;
@@ -214,11 +214,30 @@ PY
 
 # A failed preflight can exit from inside a plug-in. Never persist its raw output.
 preflight_failed() {
-  local dir
+  local dir msg="preflight stopped at $preflight_step. Run ticket-to-pr doctor in $repo"
+  # Every record first, then the words: the terminal may be gone (records_interrupted).
+  set +e; trap '' PIPE HUP
+  for dir in "${queued[@]+"${queued[@]}"}"; do RUN_RECORD="$dir/status.tsv" ticket_end not-done "$msg" 2>/dev/null; done
+  for dir in "${queued[@]+"${queued[@]}"}"; do say "NOT DONE $msg"; done
+}
+
+# records_interrupted: an interrupted run's tickets that had not ended say so in their records: the one it was
+# on, and those whose turn never came (queued, main's; none in an attempt of best of N or --gate-only). Before
+# anything is said: where the terminal is gone, bash 3.2 writes nothing more after the first line that fails.
+# interrupted_say then says them.
+INTERRUPTED=()
+records_interrupted() {
+  local dir msg
   for dir in "${queued[@]+"${queued[@]}"}"; do
-    RUN_RECORD="$dir/status.tsv" ticket_end not-done "preflight stopped at $preflight_step. Run ticket-to-pr doctor in $repo"
+    [ -f "$dir/status.tsv" ] && [ -z "$(record_get "$dir/status.tsv" state)" ] || continue
+    msg="$(record_get "$dir/status.tsv" id): the run was interrupted"
+    if [ "$dir" = "${queued_run:-}" ]; then msg="$msg (Ctrl-C, a closed terminal or kill). Its folder: $dir"   # run_tickets's current one
+    else msg="$msg before this ticket's turn"; fi
+    RUN_RECORD="$dir/status.tsv" ticket_end interrupted "$msg" 2>/dev/null
+    INTERRUPTED+=("$msg")
   done
 }
+interrupted_say() { local m; for m in "${INTERRUPTED[@]+"${INTERRUPTED[@]}"}"; do say "INTERRUPTED $m"; done; }
 
 run_stamp() {
   if [ -n "${queued_run:-}" ]; then

@@ -183,7 +183,7 @@ revise_bring_in() {
   tip="$(git -C "$work" rev-parse "refs/remotes/origin/$default")" || return 1
   out="$(revise_merge "$work" refs/tp/pr "$tip")" || rc=$?
   [ "$rc" -le 1 ] || return 1
-  attr_base "$work" "$tip"   # before read-tree writes the files: the merged tree is the tip's
+  attr_fresh "$work" "$tip"   # before read-tree writes the files: the merged tree is the tip's
   git -C "$work" read-tree -u --reset "$(printf '%s\n' "$out" | head -1)" || return 1
   # A file git made up for a clash is dropped, and its conflict named by the file it came from.
   printf '%s\n' "$out" | tail -n +2 > "$run/conflicts.raw"
@@ -217,7 +217,10 @@ ticket_revise() {
   { git -C "$work" fetch -q origin "+refs/heads/$pbranch:refs/tp/pr" &&
     base="$(git -C "$work" merge-base refs/tp/pr "origin/$default")"; } \
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
-  attr_base "$work" "$base"
+  if pr_tracks_ticket "$work" refs/tp/pr; then
+    end_run; ticket_end not-done "$tid: $pbranch tracks .ticket.md, the runner's copy of a ticket: a person has to take it out"; return 1
+  fi
+  attr_fresh "$work" "$base"
   git -C "$work" checkout -qf --detach refs/tp/pr || { end_run; ticket_end not-done "$tid: could not check out $pbranch"; return 1; }
   : > "$run/conflicts"; : > "$run/unmarked"
   if [ "$base" != "$(git -C "$work" rev-parse "refs/remotes/origin/$default")" ]; then
