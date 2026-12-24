@@ -214,23 +214,30 @@ PY
 
 # A failed preflight can exit from inside a plug-in. Never persist its raw output.
 preflight_failed() {
-  local dir
-  for dir in "${queued[@]+"${queued[@]}"}"; do
-    RUN_RECORD="$dir/status.tsv" ticket_end not-done "preflight stopped at $preflight_step. Run ticket-to-pr doctor in $repo"
-  done
+  local dir msg="preflight stopped at $preflight_step. Run ticket-to-pr doctor in $repo"
+  # Every record first, then the words: the terminal may be gone (records_interrupted).
+  set +e; trap '' PIPE HUP
+  for dir in "${queued[@]+"${queued[@]}"}"; do RUN_RECORD="$dir/status.tsv" ticket_end not-done "$msg" 2>/dev/null; done
+  for dir in "${queued[@]+"${queued[@]}"}"; do say "NOT DONE $msg"; done
 }
 
 # records_interrupted: an interrupted run's tickets that had not ended say so in their records: the one it was
-# on, and those whose turn never came (queued, main's; none in an attempt of best of N or --gate-only).
+# on, and those whose turn never came (queued, main's; none in an attempt of best of N or --gate-only). Before
+# anything is said: where the terminal is gone, bash 3.2 writes nothing more after the first line that fails.
+# interrupted_say then says them.
+INTERRUPTED=()
 records_interrupted() {
-  local dir
+  local dir msg
   for dir in "${queued[@]+"${queued[@]}"}"; do
     [ -f "$dir/status.tsv" ] && [ -z "$(record_get "$dir/status.tsv" state)" ] || continue
-    if [ "$dir" = "${queued_run:-}" ]; then   # run_tickets's current one
-      RUN_RECORD="$dir/status.tsv" ticket_end interrupted "$(record_get "$dir/status.tsv" id): the run was interrupted (Ctrl-C, a closed terminal or kill). Its folder: $dir"
-    else RUN_RECORD="$dir/status.tsv" ticket_end interrupted "$(record_get "$dir/status.tsv" id): the run was interrupted before this ticket's turn"; fi
+    msg="$(record_get "$dir/status.tsv" id): the run was interrupted"
+    if [ "$dir" = "${queued_run:-}" ]; then msg="$msg (Ctrl-C, a closed terminal or kill). Its folder: $dir"   # run_tickets's current one
+    else msg="$msg before this ticket's turn"; fi
+    RUN_RECORD="$dir/status.tsv" ticket_end interrupted "$msg" 2>/dev/null
+    INTERRUPTED+=("$msg")
   done
 }
+interrupted_say() { local m; for m in "${INTERRUPTED[@]+"${INTERRUPTED[@]}"}"; do say "INTERRUPTED $m"; done; }
 
 run_stamp() {
   if [ -n "${queued_run:-}" ]; then

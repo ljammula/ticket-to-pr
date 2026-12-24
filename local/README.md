@@ -245,7 +245,7 @@ PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 
 A successful `--no-pr` run leaves the inbox. Use `ticket-to-pr history` to read all recorded runs
 as JSON Lines, including failed starts. After the command resolves the ticket files, it records each one
-before sign-in checks, Docker and the base gate. A run interrupted (Ctrl-C, a closed terminal, `kill`) during those checks records `not-done` and the step it stopped at; after them, `interrupted`. A record without a final state may be running or killed.
+before sign-in checks, Docker and the base gate. A run interrupted by Ctrl-C, a closed terminal or `kill` records `interrupted`, or, during the sign-in and Docker checks, `not-done` with the step it stopped at. A record without a final state may be running or killed.
 Use `status` to check liveness. A waiting plan is a successful handoff and can exit zero.
 
 ```bash
@@ -331,6 +331,7 @@ DONE T-001 in 12 min: https://github.com/<owner>/<repo>/pull/42 (a draft: read i
 NOT DONE T-001 after 19 min: gate failed. Work kept in ~/.cache/ticket-to-pr/runs/<run>
 NOT DONE T-001 after 9 min: the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory ...
 NO CHANGE T-001 after 2 min: the agent changed no file, so there is no PR. Its summary (perhaps the answer to a question):
+INTERRUPTED T-001: the run was interrupted (Ctrl-C, a closed terminal or kill). Its folder: ~/.cache/ticket-to-pr/runs/<run>
 NEEDS HUMAN T-001 after 3 min: the agent stopped without a change and asks a person to decide, so there is no PR. Its reason:
 ```
 

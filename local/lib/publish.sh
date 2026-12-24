@@ -76,7 +76,7 @@ claim_fields() {
   # path names the run's folder, <stamp>-<slug>, so a stamp cut inside its last number is seen too.
   slug="$(ticket_slug "$t")"; branch="$(record_get "$claim" branch)"
   stamp="$(record_get "$claim" body)"; stamp="${stamp%/*}"; stamp="${stamp##*/}"; stamp="${stamp%-"$slug"}"
-  [[ "$branch" =~ ^ticket/"$slug"-.+-"$stamp"$ && "$stamp" =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ ]] && return 0
+  [[ "$branch" =~ ^ticket/"$slug"-.+-"$stamp"$ ]] && return 0
   ticket_end not-done "the publication claim $claim has a branch \"$branch\" that is not ticket/$slug-<agent>-<stamp>, with the stamp of its run's folder ($(record_get "$claim" body)). Check origin and for a PR, then delete the claim to build again"; return 1
 }
 

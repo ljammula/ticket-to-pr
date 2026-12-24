@@ -7,7 +7,7 @@
 set -uo pipefail
 
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; [ $# = 0 ] || shift
-CASES=(normal-ready bestof-ready normal-other bestof-other normal-moved bestof-moved normal-edited bestof-edited normal-spelled normal-samename normal-unlink normal-plain normal-lockdir normal-nopy normal-held normal-branch normal-slot normal-unlock normal-two normal-cut normal-term bestof-spelled)
+CASES=(normal-ready bestof-ready normal-other bestof-other normal-moved bestof-moved normal-edited bestof-edited normal-spelled normal-samename normal-unlink normal-plain normal-lockdir normal-nopy normal-held normal-branch normal-slot normal-unlock normal-two normal-cut normal-term normal-preflight bestof-spelled)
 TMP="$(mktemp -d)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT
 export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
@@ -38,6 +38,7 @@ fresh() {
 #!/bin/sh
 # The external agent's box: write the change where it is mounted, and say it is done. All else succeeds.
 echo "$*" >> "$PT_DIR/calls"
+case "$*" in "ps -a"*) [ ! -f "$PT_DIR/hup" ] || kill -HUP "$(cat "$PT_DIR/hup")" ;; esac   # a second HUP, in the cleanup
 case "$*" in
   "info --format"*) echo 8589934592 ;;
   "ps -q"*) echo id ;;   # the box is listed at once: the box lock is let go (room.py)
@@ -233,6 +234,23 @@ case_two() {
   check "$1: the first ticket's publishing lock is free while the second is built" "$(cat "$pt/t-2-lock" 2>/dev/null)" free
   check "$1: the second publishes under its own" "$(cat "$pt/t-3-lock" 2>/dev/null)" held
 }
+# TERM during the preflight, whose output nobody reads: the record names the step.
+case_preflight() {
+  local run i reader st=0
+  if [ "$OLD_GIT" = 1 ]; then skip_old "$1: the real run.sh stops on this git"; return; fi
+  fresh "$1"; mkfifo "$pt/pipe"; rm -f "$TP_HOME"/runs/*/status.tsv
+  cat > "$pt/bin/docker" <<'EOS'
+#!/bin/sh
+case "$*" in "info --format"*) touch "$PT_DIR/there"; exec sleep 2 ;; esac
+EOS
+  cat "$pt/pipe" > "$pt/out" & reader=$!
+  ( export PATH="$pt/bin:$PATH" PT_DIR="$pt" TP_CA_DIR="$pt/ca" TP_EGRESS=off
+    exec "$ROOT/local/run.sh" --agent external --no-base-gate "$pt/repo" backlog/T-2.md > "$pt/pipe" 2>&1 ) & run=$!
+  for ((i = 0; i < 300; i++)); do [ ! -f "$pt/there" ] || break; sleep 0.1; done
+  { kill "$reader"; wait "$reader"; } 2>/dev/null; kill -TERM "$run"; wait "$run" || st=$?
+  if [ "$st" != 0 ]; then ok "$1: the run fails"; else fail "$1: the run fails"; fi
+  has "$1: the run's record has the step" "$(ended)" "message	preflight stopped at Docker and image setup"
+}
 # A claim whose branch lost digits of its last number is not a push that never landed: no second build.
 case_cut() {
   local whole cut
@@ -244,8 +262,8 @@ case_cut() {
     check "$1: cut to ${cut##*-}: nothing more is pushed, the claim kept" "$(pt_branches),$(pt_prs),$(pt_claims)" "1,0,1"
   done
 }
-# TERM while the real run.sh (set -e and all) waits for another one's publication: its record says so, its cleanup
-# runs, and bash prints no "Terminated" line; the same when nobody reads its output any more (a closed terminal, a gone tee).
+# TERM, and a closed terminal's two HUPs, while the real run.sh (set -e and all) waits for another one's publication: its record says so, its cleanup
+# runs, and bash prints no "Terminated" line (bash 3.2 may); the same when nobody reads its output any more (a closed terminal, a gone tee).
 case_term() {
   local holder run i st reader="" how
   if [ "$OLD_GIT" = 1 ]; then skip_old "$1: the real run.sh stops on this git"; return; fi
@@ -259,13 +277,16 @@ case_term() {
       exec "$ROOT/local/run.sh" --agent external --no-base-gate "$pt/repo" backlog/T-2.md > "$pt/pipe" 2>&1 ) & run=$!
     for ((i = 0; i < 300; i++)); do ! grep -q 'waiting up to' "$pt/out" || break; sleep 0.1; done
     [ "$how" = read ] || { kill "$reader"; wait "$reader"; } 2>/dev/null
-    : > "$pt/calls"; kill -TERM "$run"; wait "$run" || st=$?
+    : > "$pt/calls"
+    if [ "$how" = read ]; then kill -TERM "$run"; else echo "$run" > "$pt/hup"; kill -HUP "$run"; fi
+    wait "$run" || st=$?
     check "$1 (output $how): the run ends with 130" "$st" 130
     has   "$1 (output $how): the run's record says it was interrupted" "$(ended)" "T-2: the run was interrupted (Ctrl-C, a closed terminal or kill). Its folder: $TP_HOME/runs/"
     check "$1 (output $how): with the state" "$(ended | grep -c "^state	interrupted$")" 1
     has   "$1 (output $how): the run's containers and volumes are looked for" "$(cat "$pt/calls")" "volume ls"
-    [ "$how" != read ] || { wait "$reader"; has "$1: the terminal has it too" "$(cat "$pt/out")" "INTERRUPTED T-2: the run was interrupted"; }
-    check "$1 (output $how): no line of bash's about the python3 that waited" "$(grep -c Terminated "$pt/out")" 0
+    [ "$how" = read ] || continue
+    wait "$reader"; has "$1: the terminal has it too" "$(cat "$pt/out")" "INTERRUPTED T-2: the run was interrupted"
+    check "$1: no line of bash's about the python3 that waited" "$(grep -c Terminated "$pt/out")" 0
   done
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 }

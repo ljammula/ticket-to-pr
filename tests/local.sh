@@ -3786,9 +3786,10 @@ mutant "publish_clear in publish_claim" lib/publish.sh 'publish_slot "$slug" && 
 mutant "the check of the remote tip" lib/publish.sh 'if [ "$tip" != "$sha"$'"'"'\t'"'"'"refs/heads/$ref" ] || [ ! -f "$body" ] ||' 'if [ ! -f "$body" ] ||' normal-moved bestof-moved
 mutant "the check of the body's hash" lib/publish.sh '[ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]' 'false' normal-edited bestof-edited
 mutant "publish_unlock in run_one" run.sh $'  publish_unlock\n' "" normal-two
-mutant "the stamp in claim_fields" lib/publish.sh '-.+-"$stamp"$ &&' '-.+-[0-9]{8}-[0-9]{6}-[0-9]+$ &&' normal-cut
-mutant "the records of an interrupted run" run.sh $'  records_interrupted ' $'  : ' normal-term
-mutant "the cleanup of an interrupted run going on past a failed step" run.sh $'  set +e; trap' $'  trap' normal-term
+mutant "the stamp in claim_fields" lib/publish.sh '-.+-"$stamp"$ ]]' '-.+-[0-9]{8}-[0-9]{6}-[0-9]+$ ]]' normal-cut
+mutant "the records of an interrupted run" run.sh $'  records_interrupted\n' "" normal-term
+mutant "the second HUP of a closed terminal ignored" run.sh "trap '' PIPE HUP; trap - INT TERM" "trap '' PIPE; trap - INT TERM HUP" normal-term
+mutant "the cleanup of an interrupted run going on past a failed step" run.sh $'  set +e; trap \'\' PIPE HUP' $'  trap \'\' PIPE HUP' normal-term
 mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear' 'publish_clear' normal-spelled
 
 # The wait for room itself (local/lib/room.py), against a stub docker, with a limit on every wait.

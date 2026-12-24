@@ -339,11 +339,13 @@ run_cleanup() {
 
 # on_signal: an interrupted run (Ctrl-C, a closed terminal, kill) leaves nothing running behind it.
 on_signal() {
-  trap - INT TERM HUP
-  set +e; trap '' PIPE   # a step that fails (a closed terminal, a gone tee, a full disk) does not stop the rest
+  # A step that fails (a closed terminal, a gone tee, a full disk) does not stop the rest, nor does a closed
+  # terminal's second HUP; a second Ctrl-C does.
+  set +e; trap '' PIPE HUP; trap - INT TERM
+  records_interrupted
   exec 2>&9   # the terminal's stderr (main kept it): the signal may land inside a box's log redirect
   say "interrupted: taking down the run's containers, network and volumes"
-  records_interrupted   # first: a second Ctrl-C ends the cleanup below
+  interrupted_say
   # Waited for here, silently: bash would print a "Terminated" line for it later.
   [ -z "${PUBLISH_WAITER:-}" ] || { kill "$PUBLISH_WAITER"; wait "$PUBLISH_WAITER"; } 2>/dev/null
   bo_stop
