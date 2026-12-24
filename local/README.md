@@ -258,14 +258,24 @@ a pending publication still needs the run. The default home is `~/.cache/ticket-
 
 ### Retry after an interruption
 
-Run the same ticket again. A local lock covers each push URL and ticket filename slug in this runner home.
-A matching open build PR is linked instead of building again. Use `--revise` to work its comments.
+Run the same ticket again. A local lock covers each remote (its push URL as git gives it) and ticket filename slug in this
+runner home. A matching open build PR is linked instead of building again. Use `--revise`
+to work its comments. A second, short lock makes publishing one at a time on this machine, named by the ticket's slug alone and held over the
+claim, the push and `gh pr create`: two clones of one remote, however their URLs are written, publish one after the other
+(the second sees the first's PR and stops), and two repositories with a ticket of the same name wait a few seconds for each
+other. It waits up to five minutes (said once), then ends NOT DONE. The code is in `local/lib/publish.sh`.
 
-For a new build PR, the runner records the branch, commit and PR body hash before push. If publication stops,
-the next run checks GitHub and the remote. It can link a matching open PR, open a draft for the verified
-pushed commit using the original body, or rebuild if neither branch nor PR exists. A changed head, altered body
-or ambiguous PR stops recovery. Inspect the named branch and record before clearing a pending publication.
-If recovery reports a saved plan, check it against the PR before approving any further build.
+For a new build PR, the runner records the branch, commit and PR body hash (the claim, a file in
+`$TP_HOME/publishing/`) before push. If publication stops, the next run checks GitHub and the remote. It can link
+a matching open PR, open the PR for the verified pushed commit using the original body (a draft, or ready with
+`TP_PR_READY=1`, as a build does), or rebuild if neither branch nor PR exists. A changed head, altered body or
+ambiguous PR stops recovery, and so does a claim that lacks a field: the message names the file. A PR merged or
+closed since says to delete the claim to build again. Inspect the named branch and record before clearing a
+pending publication. If recovery reports a saved plan, check it against the PR before approving any further build.
+
+A run that cannot take the lock ends NOT DONE with a reason: the lock held (another run, or a program of a run that
+ended with `kill -9`, which keeps it until it ends: `lsof <file>`), no `python3` on `PATH`, or a lock file or folder
+that cannot be created or opened (the message names it).
 
 The lock is local. Separate machines and Actions can still race. Plan-only PRs and updates to existing PRs
 use their own flows.
@@ -802,6 +812,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_AGENT_TIMEOUT` | file | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate; also the longest one command of the `claude` agent may run |
 | `TP_BOX_MEMORY` | file | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; replaces the old `.ticket-to-pr/memory` file, which still counts, with a note, when no layer sets this |
+| `TP_BOX_CPUS` | file | every core of the VM | cores for one box (every kind: agent, gate, red on base, review, `--gate-only`): a whole number from 1 to the VM's cores, else the run stops before any box. The box gets `--cpus` and `GOMAXPROCS` and `OMP_NUM_THREADS` (so Go and `nproc` see it; a repo's own env for either wins). Python's `os.cpu_count()` (so `pytest -n auto`) still sees the VM's cores: pass the number to the tool, as in `-n 4` |
 | `TP_RED_ON_BASE` | file | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
 | `TP_MEMORY` | file | `off` | `on`: lessons from earlier runs on the same repo. After a guard refusal or a failed gate the runner records which checks failed (a test, a lint rule, the guard's reason) in plain fields under `TP_MEMORY_DIR`; before each ticket it retires those whose file or test is gone from the base commit and shows the best five to the agent in `.ticket-lessons.md`, and the second attempt also gets what the first changed and which checks stopped it. The agent writes none of it, and the guard and gate never read it (`local/lib/memory.sh`) |
 | `TP_BEST_OF` | shell | `1` | `2` to `5`: build each ticket that many times at once and push the attempt the runner's checks pick (see [Best of N](#best-of-n)); about N times the tokens |
@@ -825,8 +836,9 @@ for services (about a minute), unless another run is going: then it stops and sa
 or to set a smaller `TP_BOX_MEMORY`. It never shrinks it; to shrink, run `colima stop ticket-to-pr`, then
 `colima start ticket-to-pr --memory 4`. When the kernel kills a process in the gate's box for memory, the run
 says so and names `TP_BOX_MEMORY`, whatever exit code the gate passed on, with the box's limit and the
-VM's cores: build tools start a job per core, so more cores need more memory. `doctor` warns when the VM has
-more than about 2 cores per GB of box memory.
+VM's cores (and the limit, `TP_BOX_CPUS`, when set): build tools start a job per core, so more cores need more memory;
+set `TP_BOX_CPUS` to give a box fewer. `doctor` warns when a box's cores (the limit, else the VM's) are
+more than about 2 per GB of box memory, and fails when the limit is above the VM's cores.
 
 **What fresh caches cost.** With `TP_GATE_CACHE=run` every gate attempt and red on base download the
 repo's dependencies again: on uber-go/zap about 490 MB and 85 s per gate run, against 5 s with a warm cache.

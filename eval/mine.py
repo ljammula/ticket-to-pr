@@ -2,7 +2,7 @@
 """Mine candidate eval tasks from a repo's history: one JSON line per commit that changes code and
 its tests together, small enough for one ticket.
 
-  eval/mine.py <repo-clone> [--max N] [--since 2y] [--hard] [--exclude SHA]...
+  eval/mine.py <repo-clone> [--max N] [--since 2y] [--hard] [--cutoff DAY] [--exclude SHA]...
 
 A candidate is a non-merge commit that touches 2-8 files and at most 300 changed lines, with at
 least one test file (the kit's own TEST_FILE rule, local/lib/guard.sh) and at least one non-test
@@ -15,6 +15,10 @@ at least 2 directories or at least 3 non-test source files; each line also gets 
 "cross" (yes when a test file the commit does not change refers to a changed source module, so a
 naive change can break tests the ticket never names: judged from the diff and the base's test
 layout only). With --hard the lines come cross=yes first, then cross=no, each newest first.
+--cutoff YYYY-MM-DD: only commits whose work started on or after that day (UTC), for tasks no model
+saw in training: the author date, the committer date and, for a subject that names its pull request
+"(#123)", the earliest author date of the pull request's own commits (fetched from origin; one that
+cannot be read is left out). Each line also gets "started", the earliest of them.
 --exclude SHA (repeatable, a prefix): leave that commit out.
 """
 import argparse
@@ -52,6 +56,25 @@ def numstat(repo, sha):
         files.append(path)
         lines += (int(add) if add != "-" else 0) + (int(dele) if dele != "-" else 0)
     return files, lines
+
+
+def started(repo, sha, subject):
+    """The day the commit's work began (YYYY-MM-DD, UTC): the earliest of its author and committer dates
+    and, when the subject ends with its pull request "(#123)", of the author dates of that request's own
+    commits; "" when the request cannot be read. A squash merge is dated by its merge, not its work."""
+    def days(*args):
+        out = subprocess.run(["git", "-C", repo, "log", "--date=format-local:%Y-%m-%d", *args], check=True,
+                             capture_output=True, text=True, env={**os.environ, "TZ": "UTC"}).stdout
+        return [d for d in out.split() if d]
+    dates = days("-1", "--format=%ad %cd", sha)
+    pr = re.search(r"\(#(\d+)\)\s*$", subject)
+    if pr:
+        try:
+            git(repo, "fetch", "-q", "--no-tags", "origin", f"refs/pull/{pr.group(1)}/head")
+            dates += days("--no-merges", "--format=%ad", "FETCH_HEAD", "--not", f"{sha}^")
+        except subprocess.CalledProcessError:
+            return ""
+    return min(dates)
 
 
 def module_refs(repo, base, path):
@@ -119,8 +142,11 @@ def main():
     ap.add_argument("--max", type=int, default=0, help="stop after N candidates (0: all)")
     ap.add_argument("--since", default="2.years", help="git --since, e.g. 2.years; '' for all history")
     ap.add_argument("--hard", action="store_true", help="the harder set's size and spread rule (see above)")
+    ap.add_argument("--cutoff", default="", help="YYYY-MM-DD: only work started on or after that day (see above)")
     ap.add_argument("--exclude", action="append", default=[], help="leave out this commit (a prefix); repeatable")
     a = ap.parse_args()
+    if a.cutoff:
+        a.since = a.cutoff + "T00:00:00Z"
     test_re = test_file_regex()
     url = git(a.repo, "remote", "get-url", "origin").strip() if git(a.repo, "remote").strip() else os.path.abspath(a.repo)
     log = ["log", "--no-merges", "--format=%H%x09%P%x09%s"] + ([f"--since={a.since}"] if a.since else []) + ["HEAD"]
@@ -139,6 +165,10 @@ def main():
             continue
         line = {"repo": url, "clone": os.path.abspath(a.repo), "commit": sha, "base": parents.split()[0], "subject": subject,
                 "files": files, "test_files": tests, "lines": lines}
+        if a.cutoff:
+            line["started"] = started(a.repo, sha, subject)
+            if line["started"] < a.cutoff:   # "" too: a pull request that cannot be read
+                continue
         if a.hard:
             dirs = sorted({os.path.dirname(f) for f in source})
             if len(dirs) < 2 and len(source) < 3:

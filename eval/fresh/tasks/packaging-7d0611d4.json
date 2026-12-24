@@ -1,0 +1,20 @@
+{
+  "repo": "https://github.com/pypa/packaging",
+  "commit": "7d0611d420c80d4da99eb5c254e7c4acdbabbe30",
+  "base": "491af5d517cdf6d72c2cf754f6eafd247ab8f559",
+  "subject": "feat: allow set of extras (#1438)",
+  "files": [
+    "docs/markers.rst",
+    "src/packaging/markers.py",
+    "tests/test_markers.py"
+  ],
+  "test_files": [
+    "tests/test_markers.py"
+  ],
+  "lines": 167,
+  "started": "2026-11-10",
+  "id": "packaging-7d0611d4",
+  "type": "feature",
+  "title": "Markers: evaluate extra against a set of selected extras",
+  "ticket": "## Problem\nA user can install a package with several extras at once, but `Marker.evaluate` takes only one `extra`. Installers work around this by evaluating the marker once per extra and accepting any match. That gives wrong answers. With `gpu` and `cpu` selected, `extra != \"gpu\"` matches because of the `cpu` round. And `extra == \"a\" and extra == \"b\"` can never match.\n\n## What we want\n1. `Marker.evaluate` accepts a set of extra names as `environment[\"extra\"]`. Any other non-string iterable, such as a list or tuple, works too.\n2. `extra == \"x\"` is true when `x` is in the set. `extra != \"x\"` is true when it is not. The literal may be on either side.\n3. Names are normalized on both sides, so `PDF_Support` matches `pdf.support`.\n4. An empty set acts like the empty string: `extra == \"\"` is true and `extra != \"gpu\"` is true.\n5. With a non-empty set of extras, every other operator (`~=`, `<`, `>=`, `in`, `not in` and so on, on either side) raises `UndefinedComparison`.\n6. `prepare_environment` accepts the same values. It returns a `frozenset` of normalized names, or `\"\"` for an empty set.\n7. `Marker.evaluate_prepared` accepts a set or frozenset of normalized names, with the same results, also for an empty set.\n8. Strings work as before. `extra=None` is still treated as `\"\"` by `evaluate` and `prepare_environment`. In `evaluate_prepared`, `None` still raises `UndefinedComparison` with a message containing `Marker 'extra' must be a string`.\n\n## How we'll know it worked\n- `Marker('extra != \"gpu\"').evaluate({\"extra\": {\"gpu\", \"cpu\"}})` is `False`; with `{\"cpu\"}` it is `True`.\n- `Marker('extra == \"a\" and extra == \"b\"')` is `True` for `{\"a\", \"b\"}` and `False` for `{\"a\"}`.\n- `Marker('\"gpu\" == extra')` evaluates to `True` for `[\"gpu\"]`, `(\"gpu\",)` and `frozenset({\"gpu\"})`.\n- `Marker('extra == \"\"')` is `True` for `set()` and `False` for `{\"gpu\"}`.\n- `Marker('extra >= \"gpu\"')`, `Marker('\"gpu\" in extra')` and `Marker('extra not in \"gpu\"')` raise `UndefinedComparison` for `frozenset({\"gpu\"})`.\n- `prepare_environment({\"extra\": {\"GPU\", \"docs\"}})[\"extra\"]` equals `frozenset({\"gpu\", \"docs\"})`, and `prepare_environment({\"extra\": set()})[\"extra\"]` is `\"\"`.\n"
+}

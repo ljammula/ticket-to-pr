@@ -1,0 +1,25 @@
+{
+  "repo": "https://github.com/fastapi/fastapi",
+  "commit": "5f4f9c197654e22c39456bd9c3928069d54c0c41",
+  "base": "7030191986461b9e5192d29489a05f15f7f79707",
+  "subject": "🐛 Fix async yield dependency cleanup on cancellation (#16739)",
+  "files": [
+    "fastapi/concurrency.py",
+    "fastapi/dependencies/utils.py",
+    "tests/test_async_dependency_cleanup.py"
+  ],
+  "test_files": [
+    "tests/test_async_dependency_cleanup.py"
+  ],
+  "lines": 623,
+  "started": "2026-11-13",
+  "source_dirs": [
+    "fastapi",
+    "fastapi/dependencies"
+  ],
+  "cross": "yes",
+  "id": "fastapi-5f4f9c19",
+  "type": "bug",
+  "title": "Cancelling a request cuts off the cleanup of async `yield` dependencies",
+  "ticket": "## Problem\nAn `async def` dependency with `yield` does its cleanup after the `yield`: close a connection, roll back, release a lock. When the request is cancelled (the client is gone, a timeout fires, the server shuts down), the first `await` in that cleanup is cancelled too, so the rest never runs and the resource leaks. This happens with dependencies of scope `\"function\"` and of scope `\"request\"`.\n\n## What we want\n1. Once an async `yield` dependency has been entered, its cleanup code runs to the end, `await`s included, even when the request was cancelled before or during the cleanup, or while the endpoint ran.\n2. The cancellation is delayed, not lost. After the cleanup it still reaches the caller, so the cancel scope around the request reports that it caught it. The dependency itself sees the cancellation as an exception at its `yield`.\n3. Only the cleanup is protected. These stay cancellable: the code before the `yield`, the endpoint, a streaming body and background tasks that run after a `\"function\"` dependency was cleaned up.\n4. A dependency can still limit its own cleanup: `anyio.move_on_after()` inside it works.\n5. A dependency may open an `anyio` cancel scope or task group around its `yield`. It is entered and left in the same task as the endpoint, and context variables set before the `yield` are visible in the endpoint and can be reset after it. Scopes must close in the reverse order of opening, for any mix of `\"function\"` and `\"request\"` dependencies, sync or async, in any order, without errors.\n6. Cleanup order does not change: `\"function\"` dependencies before `\"request\"` ones, inner ones before the ones they depend on.\n7. Errors come through as they are:\n   - if a later dependency fails, or the request is cancelled while it runs, the earlier ones are cleaned up and see that same exception;\n   - an error raised in a cleanup reaches the outer dependencies and the caller, with the cancellation as its `__context__`;\n   - a failing child in a dependency's task group cancels the endpoint and gives an exception group that holds exactly the child's error, after the cleanup is done.\n8. Requests without an async `yield` dependency behave exactly as today, timing included. If the scope is cancelled in the last step of an endpoint that awaits nothing more, the response is still sent. The same goes for plain and sync `yield` dependencies.\n9. `dependency_overrides` counts: what matters is the function that really runs.\n10. All this holds for HTTP routes, WebSocket routes and `app.frontend()`.\n\n## How we'll know it worked\n- An endpoint that sleeps forever is cancelled while its dependency's cleanup waits for an event. The request has not finished before the event is set. After it, the cleanup has run to its last line and the cancel scope reports `cancelled_caught`.\n- The same with the cancellation coming during the cleanup, or right before it.\n- With a `\"function\"` and a `\"request\"` dependency, a stream that is cancelled halfway stops, and the `\"request\"` dependency's cleanup still completes.\n"
+}

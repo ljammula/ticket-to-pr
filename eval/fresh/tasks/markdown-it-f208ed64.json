@@ -1,0 +1,35 @@
+{
+  "repo": "https://github.com/markdown-it/markdown-it",
+  "commit": "f208ed6473ad8e9866cc3708f0e43fc8d21ba4fe",
+  "base": "71a21f71b0225c3c0fd319cee53c18337c6b9ee2",
+  "subject": "Fix paragraph continuation after link reference definitions, close #1213, close #1228",
+  "files": [
+    "src/parser_block.ts",
+    "src/rules_block/code.ts",
+    "src/rules_block/fence.ts",
+    "src/rules_block/heading.ts",
+    "src/rules_block/hr.ts",
+    "src/rules_block/html_block.ts",
+    "src/rules_block/lheading.ts",
+    "src/rules_block/list.ts",
+    "src/rules_block/reference.ts",
+    "src/rules_block/state_block.ts",
+    "src/rules_block/table.ts",
+    "test/fixtures/markdown-it/commonmark_extras.txt",
+    "test/markdown-it/misc.test.mjs"
+  ],
+  "test_files": [
+    "test/markdown-it/misc.test.mjs"
+  ],
+  "lines": 210,
+  "started": "2026-12-20",
+  "source_dirs": [
+    "src",
+    "src/rules_block"
+  ],
+  "cross": "no",
+  "id": "markdown-it-f208ed64",
+  "type": "bug",
+  "title": "A link reference definition should leave the paragraph open",
+  "ticket": "## Problem\nIn CommonMark a link reference definition is the start of a paragraph. When text follows on the next line with no blank line between, that text continues the same paragraph. markdown-it treats the definition as a block that has ended, so the next line starts afresh and is read wrongly:\n\n```\n[r]: /u\n    indented\n```\n\ngives a code block. It should give `<p>indented</p>`: an indented line cannot interrupt a paragraph. The same mistake shows in blockquotes and lists with lazy continuation lines, and with setext headings (text underlined with `===` or `---`).\n\n## What we want\n1. A line right after a definition is read as the continuation of an open paragraph. Lines indented by four or more spaces are text (or another definition), not code. A block that may interrupt a paragraph, such as `# heading`, `---`, a fence, a quote or a list that starts at 1, still does. One that may not, such as a list that starts at 2, does not. After a blank line everything is as before.\n2. Lazy continuation works: inside a blockquote or a list item that ends in a definition, a following unmarked line that would continue a paragraph belongs to the quote or item.\n3. Setext underlines: a line of `=` or `-` ends a multi-line definition that is not complete. Text after a definition can be a setext heading. A line of `===` directly after a complete definition is plain text, since there is nothing to underline.\n4. A complete definition still works as a link target, also when its title runs over several lines and one of those lines looks like a list marker (`+`).\n5. `md.disable('reference')` and `md.disable('lheading')` work independently of each other.\n6. Existing block rules of plugins keep working unchanged.\n\n## How we'll know it worked\nInput, then output:\n\n- `[r]: /u` / `    [s]: /v` / `    text` / `===` gives `<h1>text</h1>`, and both `r` and `s` are defined.\n- `[r]:` / `===` gives `<h1>[r]:</h1>`.\n- `[r]: /u` / `---` gives `<hr>`.\n- `[r]: /u` / `===` / `---` gives `<h2>===</h2>`.\n- `[r]: /u \"a` / `+` / `b\"` defines `r` with a title of three lines.\n- `> [foo]: bar` / `[foo]` gives a blockquote that holds `<p><a href=\"bar\">foo</a></p>`. (Today the paragraph ends up outside the quote.)\n- `> [r]: /u` / `    # head` / `# outside` gives a blockquote with `<p># head</p>`, then `<h1>outside</h1>`.\n- `> [r]: /u` / `> 2. x` / `2. y` gives a blockquote with `<p>2. x</p>`, then a list that starts at 2 with the item `y`.\n- `- [r]: /u` / `lazy` / `- next` gives a tight list with the items `lazy` and `next`.\n- With `reference` disabled, `[r]: /u` / `---` gives `<h2>[r]: /u</h2>`. With `lheading` disabled, `[r]:` / `===` defines `r` with the target `===`.\n"
+}

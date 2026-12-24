@@ -1,0 +1,22 @@
+{
+  "repo": "https://github.com/pypa/packaging",
+  "commit": "0efe21aa398df645c259ee31e54a8a4400b1fc6b",
+  "base": "46167dcdb1c8ae42c2dd72d3fdb91564be65a0db",
+  "subject": "feat: expose syntax error details on InvalidRequirement and InvalidMarker (#1547)",
+  "files": [
+    "src/packaging/markers.py",
+    "src/packaging/requirements.py",
+    "tests/test_markers.py",
+    "tests/test_requirements.py"
+  ],
+  "test_files": [
+    "tests/test_markers.py",
+    "tests/test_requirements.py"
+  ],
+  "lines": 102,
+  "started": "2026-11-16",
+  "id": "packaging-0efe21aa",
+  "type": "feature",
+  "title": "Expose message, source and span on InvalidRequirement and InvalidMarker",
+  "ticket": "## Problem\nWhen `Requirement(...)` or `Marker(...)` fails on a syntax error, the exception has only one long string. It mixes the message, the source text and a line that points at the error. Tools that want to show the error in their own way have to split that string, or read `__cause__` and import an exception class from a private module.\n\n## What we want\n`packaging.requirements.InvalidRequirement` and `packaging.markers.InvalidMarker` get three attributes:\n\n1. `message` (`str`): the error message alone, without the source text and pointer line.\n2. `source` (`str | None`): the text that failed to parse.\n3. `span` (`tuple[int, int] | None`): the start and end index of the error in `source`, the same range the pointer line shows today.\n\nDetails:\n\n4. When the error is not a syntax error, `source` and `span` are `None`, and `message` equals `str(error)`.\n5. The constructors take the usual positional arguments, plus optional keyword-only `message`, `source` and `span`, all `None` by default. If `message` is not given, it is `str(error)`.\n6. `str(error)` does not change. Both classes are still subclasses of `ValueError`.\n7. The attributes survive pickling.\n\n## How we'll know it worked\n- `Requirement(\"name[bar\")` raises an error with `message` `Expected matching RIGHT_BRACKET for LEFT_BRACKET, after extras`, `source` `name[bar` and `span` `(4, 8)`. `str(error)` starts with the message followed by a newline.\n- The Python call `Marker('os_name == \"C:\\\\\"')` raises an error with `message` `Invalid quoted string`, `source` equal to the marker string that was passed, and `span` `(11, 16)`.\n- `Requirement(\"demo===x,y\")` raises an error with `source` and `span` both `None` and `message == str(error)`.\n- `InvalidRequirement(\"custom\")` and `InvalidMarker(\"custom\")` have `message` `custom`, and `source` and `span` are `None`.\n- After `pickle.loads(pickle.dumps(error))`, the string form and all three attributes are the same as before.\n"
+}

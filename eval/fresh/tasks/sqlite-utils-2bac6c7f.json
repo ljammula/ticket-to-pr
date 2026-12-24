@@ -1,0 +1,22 @@
+{
+  "repo": "https://github.com/simonw/sqlite-utils",
+  "commit": "2bac6c7f851a4d4fb99819faf5c2c6b47d45be88",
+  "base": "024097b465128c28b87a114fff6aee88ffecb116",
+  "subject": "Add before_swap= to table.transform() and table.extract() (#1064)",
+  "files": [
+    "docs/python-api.rst",
+    "sqlite_utils/db.py",
+    "tests/test_extract.py",
+    "tests/test_transform.py"
+  ],
+  "test_files": [
+    "tests/test_extract.py",
+    "tests/test_transform.py"
+  ],
+  "lines": 246,
+  "started": "2026-12-14",
+  "id": "sqlite-utils-2bac6c7f",
+  "type": "feature",
+  "title": "Let callers inspect or change the new table before `transform()` and `extract()` swap it in",
+  "ticket": "## Problem\n`table.transform()` and `table.extract()` build a replacement table, copy the rows and swap it in, all in one step. There is no moment at which a caller can look at the copied rows next to the original ones. So you cannot check that a type change lost nothing, or build a new column from two old ones that are being dropped, without doing the whole thing by hand.\n\n`extract()` also has a trap: if the foreign key column it is about to add has the name of a column you are keeping, that column is overwritten.\n\n## What we want\n1. `Table.transform()` takes a new keyword argument `before_swap`, a function called as `before_swap(original, replacement)`. Both arguments are table names (strings) that can be passed straight to `db.table()`.\n2. It is called exactly once, after all rows are in the replacement table and before the original is dropped, or renamed by `keep_table=`. `original` is the table's own name, and at that point it still holds the old columns and rows. The replacement already has the new columns, names and types.\n3. The callback may write to the replacement; those writes are kept. Its return value is ignored.\n4. If the callback raises, the exception reaches the caller unchanged and everything is rolled back: the transformation, and any write the callback made on that connection. The `PRAGMA foreign_keys` setting is as it was before the call.\n5. `Table.extract()` takes the same keyword-only argument. When it is called, the lookup table is already filled, and the replacement is the final source table: extracted columns gone, the foreign key column under its final name, and its foreign key constraint already in place. It is called once in the whole extraction.\n6. If that callback raises, the whole extraction is undone, including a lookup table, rows or index that `extract()` added. An outer transaction that the caller had open stays open, with the caller's earlier writes in it.\n7. `extract()` raises `sqlite_utils.db.AlterError`, with a message that contains `already exists`, when the foreign key column's name (given or default) matches a column that is being kept. Names are compared without regard to case. Nothing is changed. Reusing the name of a column that is being extracted is still allowed.\n8. `transform_sql()` keeps returning the same list of SQL and does not take `before_swap`.\n\n## How we'll know it worked\n- On a table with `first` and `last`, `transform(rename={\"first\": \"name\"}, drop={\"last\"}, before_swap=f)` lets `f` read `last` from the original and write `Cleo Smith` into `name` of the replacement, and the value is there afterwards. With `keep_table=\"backup\"`, `backup` holds the original row.\n- It works for a table whose name contains quotes and spaces.\n- A callback that inserts into another table and then raises leaves no trace of either.\n- A table that already has a `species_id` column gets `AlterError` from `extract(\"species\")`, and from `extract(\"species\", fk_column=\"Species_ID\")`.\n"
+}

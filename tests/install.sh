@@ -279,6 +279,35 @@ check "the checksum step: the packaged change passes" "$(same "$want")" 0
 check "the checksum step: with no checksum it stops"  "$(same '')" 1
 echo other >> "$TMP/same/change/change.patch"
 check "the checksum step: another change stops"       "$(same "$want")" 1
+# Before the agent starts, no folder on the PATH, nor one above it, is open to it. sudo does nothing
+# here (this machine's folders stay as they are), and tp-as-agent can write to STUB_OPEN alone.
+WF_CLOSE="$(wfstep "$WF" "Close the machine's folders to the agent")"
+pa="$TMP/pathdirs"; mkdir -p "$pa/stub" "$pa/top/real" "$pa/links"; ln -s "$pa/top/real" "$pa/links/bin"
+printf '#!/bin/sh\nexit 0\n' > "$pa/stub/sudo"
+# shellcheck disable=SC2016  # the stub's own text
+printf '#!/bin/sh\nfor d; do [ "$d" != "$STUB_OPEN" ] || echo "$d"; done\n' > "$pa/stub/tp-as-agent"; chmod +x "$pa/stub/sudo" "$pa/stub/tp-as-agent"
+real="$(cd -P "$pa" && pwd -P)"
+close_step() { (STUB_OPEN="$1" PATH="$pa/links/bin:$pa/stub:$PATH" bash -eo pipefail -c "$WF_CLOSE") >/dev/null 2>&1; echo $?; }
+check "the PATH's folders: none open, the job goes on"   "$(close_step /elsewhere)" 0
+check "the PATH's folders: an open one stops it"         "$(close_step "$pa/links/bin")" 1
+check "  so does the one above it"                       "$(close_step "$pa/links")" 1
+check "  and the one above where its link leads"         "$(close_step "$real/top")" 1
+# After the agent: the runner takes the change from the agent's copy as tp-agent, and runs no git of its own.
+WF_PACK="$(wfstep "$WF" "Package the change")"
+pk="$TMP/pack"; mkdir -p "$pk/stub" "$pk/temp" "$pk/ws"; echo base > "$pk/msg"
+git init -q "$pk/work"; (cd "$pk/work" && echo a > a && git add a && git commit -qF "$pk/msg"); pkb="$(git -C "$pk/work" rev-parse HEAD)"
+printf '#!/bin/sh\nexit 0\n' > "$pk/stub/sudo"
+# git here fails unless tp-as-agent started it
+# shellcheck disable=SC2016  # the stubs' own text
+printf '#!/bin/sh\n[ "$AS_AGENT" = 1 ] || { echo "the runner ran git" >&2; exit 9; }\nexec %s "$@"\n' "$(command -v git)" > "$pk/stub/git"
+printf '#!/bin/sh\ncd "%s" && AS_AGENT=1 exec "$@"\n' "$pk/work" > "$pk/stub/tp-as-agent"; cp "$TMP/shabin/sha256sum" "$pk/stub/" 2>/dev/null; chmod +x "$pk/stub/"*
+pack() { : > "$pk/out"; (cd "$pk/ws" && RUNNER_TEMP="$pk/temp" BASE_SHA="$pkb" GITHUB_OUTPUT="$pk/out" GITHUB_STEP_SUMMARY="$pk/sum" PATH="$pk/stub:$PATH" bash -eo pipefail -c "$WF_PACK") >"$pk/log" 2>&1; echo $?; }
+check "package: no change stops the job" "$(pack)" 1
+git -C "$pk/work" config diff.noprefix true; echo b > "$pk/work/b"; echo "did b" > "$pk/work/.ticket-summary.md"
+check "package: a change is taken as tp-agent" "$(pack)" 0
+check "  the new file and not the summary" "$(sed -n 's/^+++ //p' "$pk/temp/change.patch")" "b/b"
+check "  the summary by itself" "$(cat "$pk/temp/summary.md")" "did b"
+check "  the checksum is the patch's" "$(cut -d= -f2 "$pk/out")" "$(shasum -a 256 < "$pk/temp/change.patch" | cut -d' ' -f1)"
 # claude.yml's ready job asks GitHub about the PR: its jq filter, on what GitHub answers.
 READY="$(sed -n "s/.*--jq '\(.*\)')\" >> .*/\1/p" "$ROOT/template/.github/workflows/claude.yml")"
 ready() { jq -r "$READY" <<<"{\"draft\":$1,\"head\":{\"repo\":$2},\"base\":{\"repo\":{\"full_name\":\"o/r\"}}}"; }
@@ -359,6 +388,7 @@ has "hook: falls back to the gate" "$body" "./scripts/check.sh"
 has "hook: header names --no-verify" "$body" "git push --no-verify"
 has "hook: marked as the kit's" "$body" "Added by ticket-to-pr"
 has "hook: takes off git's own variables" "$body" "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY"
+has "hook: refuses a push that names another repository" "$body" "REFUSED: GIT_DIR names"
 # shellcheck disable=SC2016  # $OUT expands in the fake script, not here
 printf '#!/bin/sh\necho mac > "$OUT"\n' > "$d/scripts/check.sh"; chmod +x "$d/scripts/check.sh"
 mkdir -p "$TMP/bin" "$TMP/nobin"

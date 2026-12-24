@@ -1,0 +1,26 @@
+{
+  "repo": "https://github.com/stylelint/stylelint",
+  "commit": "0e2e4a5f4e8ef9b2e74f339d0f148bef6f2617e7",
+  "base": "bc78a053a20b187c8be80c0636e3b55e8c60b59f",
+  "subject": "Fix `declaration-block-no-redundant-longhand-properties` false negatives for `border` (#9710)",
+  "files": [
+    ".changeset/border-shorthand.md",
+    "lib/reference/functions.mjs",
+    "lib/rules/declaration-block-no-redundant-longhand-properties/__tests__/index.mjs",
+    "lib/rules/declaration-block-no-redundant-longhand-properties/index.mjs"
+  ],
+  "test_files": [
+    "lib/rules/declaration-block-no-redundant-longhand-properties/__tests__/index.mjs"
+  ],
+  "lines": 216,
+  "started": "2026-12-14",
+  "source_dirs": [
+    "lib/reference",
+    "lib/rules/declaration-block-no-redundant-longhand-properties"
+  ],
+  "cross": "yes",
+  "id": "stylelint-0e2e4a5f",
+  "type": "bug",
+  "title": "`declaration-block-no-redundant-longhand-properties` misses `border-width`, `border-style` and `border-color`",
+  "ticket": "## Problem\n`declaration-block-no-redundant-longhand-properties` does not report this, although `border` says the same in one line:\n\n```css\na { border-width: 0; border-style: solid; border-color: red; }\n```\n\nThe three can be merged only when each has one value. `border: 0 1px solid red` is not valid CSS, so the rule must stay quiet there. And `border` also resets `border-image`, so an automatic fix can change what the page looks like if it is careless.\n\n## What we want\n1. A block with all three of `border-width`, `border-style` and `border-color` is reported, with the rule's usual message for `border`.\n2. It is **not** reported when any of the three:\n   - has more than one value (`border-width: 0 1px`),\n   - is as a whole a function whose result could stand for several values: `var()`, `env()`, `attr()`, `if()`, `inherit()`, `ident()`, `random-item()`, or a custom function such as `--foo()`,\n   - uses non-standard syntax, such as a Sass variable (`$foo`).\n\n   Such a function *inside* another one is fine: `border-color: rgb(var(--foo))` is a single value, so it is reported.\n3. The fix writes `border` where the first of the three stood, with the values in the order width, style, color, and removes the other two. Other declarations stay where they are.\n4. The problem is reported but **not** fixed when merging could change the result:\n   - a `border-image` declaration, or one of its longhands, comes anywhere before the first of the three in the block;\n   - another declaration that sets part of the border stands between the first and the last of the three. That covers physical and flow-relative longhands and their shorthands, such as `border-top` or `border-inline-width`.\n\n   A `border-image` that stands after the first of the three does not block the fix.\n5. Behaviour for all other shorthands stays the same.\n\n## How we'll know it worked\n- `a { border-width: 0; border-style: solid; border-color: red; }` is reported with `border` and fixed to `a { border: 0 solid red; }`.\n- `a { border-width: 0; border-style: solid; border-color: rgb(var(--foo)); }` becomes `a { border: 0 solid rgb(var(--foo)); }`.\n- `a { border-width: 0; border-image: url(example.com); border-style: solid; border-color: red; }` becomes `a { border: 0 solid red; border-image: url(example.com); }`.\n- `a { border-image: url(example.com); color: red; border-width: 0; border-style: solid; border-color: red; }` and `a { border-width: 0; border-top: 0; border-style: solid; border-color: red; }` are reported and left as they are.\n- `border-color: var(--foo)` or `border-color: --foo()` with the other two gives no report.\n"
+}

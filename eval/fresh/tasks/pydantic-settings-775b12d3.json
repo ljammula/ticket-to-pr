@@ -1,0 +1,19 @@
+{
+  "repo": "https://github.com/pydantic/pydantic-settings",
+  "commit": "775b12d395ec44519a3b3b0e2288d575ff79e626",
+  "base": "168137f709c8d5bb5fbde8d0f6aef15185c009a1",
+  "subject": "Skip unreadable GCP secrets when loading nested fields (#1188)",
+  "files": [
+    "pydantic_settings/sources/providers/gcp.py",
+    "tests/test_source_gcp_secret_manager.py"
+  ],
+  "test_files": [
+    "tests/test_source_gcp_secret_manager.py"
+  ],
+  "lines": 174,
+  "started": "2026-12-03",
+  "id": "pydantic-settings-775b12d3",
+  "type": "bug",
+  "title": "An unreadable GCP secret breaks or blanks nested settings",
+  "ticket": "## Problem\nWith `env_nested_delimiter` set, `GoogleSecretManagerSettingsSource` looks at every secret in the project to fill a nested model. One secret that is listed but cannot be read spoils that:\n\n- a nested secret we have no permission for (`api__allowed_networks`) sets the field to `None`, instead of leaving it unset;\n- with case sensitivity on, one secret with no latest version, even one that no setting uses, stops the whole load with an error.\n\nFor top-level fields an unreadable secret simply counts as not set.\n\n## What we want\n1. While filling nested fields, a listed secret that cannot be read (no permission, or no latest version) counts as not set. The field keeps the value from elsewhere, or its default.\n2. That includes a value from a parent secret: if `api` holds `{\"allowed_networks\": [\"10.0.0.0/8\"]}` and `api__allowed_networks` cannot be read, the field is `[\"10.0.0.0/8\"]`.\n3. An unreadable secret never stops other secrets from loading.\n4. The behaviour is the same with `case_sensitive=True` and `case_sensitive=False`.\n5. A secret that can be read and whose value stands for `None` (`env_parse_none_str`) still sets the field to `None`.\n6. When no `env_nested_delimiter` is set, loading a nested model from its own secret (`database` holding JSON) does not list the project's secrets at all.\n7. `explode_env_vars()` on this source still accepts a plain dictionary as `env_vars`.\n\n## How we'll know it worked\n- `allowed_networks: list[str] | None = [\"default\"]` stays `[\"default\"]` when `api__allowed_networks` raises `PermissionDenied` and there is no `api` secret.\n- `database__host` loads although an unrelated secret in the project has no latest version.\n- With a client that counts its calls and no delimiter set, `list_secrets` is never called.\n"
+}

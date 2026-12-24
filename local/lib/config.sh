@@ -47,6 +47,7 @@ CONFIG=(
   "TP_AGENT_TIMEOUT|3600|agent timeout|"
   "TP_GATE_TIMEOUT|1800|gate timeout|"
   "TP_BOX_MEMORY|3g|box memory|"
+  "TP_BOX_CPUS||box cpus|"
   "TP_RED_ON_BASE|warn|red on base|"
   "TP_MEMORY|off|lessons|"
 )
@@ -130,7 +131,7 @@ config_resolve() {
 # memory.sh, review.sh), read again from those config_resolve did not leave at their default.
 config_apply() {
   cfg_to AGENT_TIMEOUT TP_AGENT_TIMEOUT; cfg_to GATE_TIMEOUT TP_GATE_TIMEOUT
-  cfg_to BOX_MEMORY TP_BOX_MEMORY
+  cfg_to BOX_MEMORY TP_BOX_MEMORY; cfg_to BOX_CPUS TP_BOX_CPUS
   cfg_to RED_ON_BASE TP_RED_ON_BASE; cfg_to MEMORY TP_MEMORY
   cfg_to REVIEW_AGENT TP_REVIEW_AGENT; cfg_to REVIEW_BLOCK TP_REVIEW_BLOCK; cfg_to REVIEW_TIMEOUT TP_REVIEW_TIMEOUT
   cfg_to REVIEW_FENCE TP_REVIEW_FENCE; cfg_to REVIEW_FENCE_SLACK TP_REVIEW_FENCE_SLACK
@@ -148,7 +149,7 @@ config_say() {
     [ -z "$sized" ] || continue   # said for each ticket (config_size)
     case "$k" in TP_REVIEW_BLOCK|TP_REVIEW_TIMEOUT|TP_REVIEW_MODEL|TP_REVIEW_FENCE*) [ -n "${TP_REVIEW_AGENT:-}" ] || continue ;; esac
     src="CFG_SRC_$k"; src="${!src:-default}"; v="${!k:-}"
-    case "$k|$v" in TP_MODEL\||TP_REVIEW_MODEL\|) v="the agent's own" ;; TP_REVIEW_AGENT\|) v="none (no review)" ;; esac
+    case "$k|$v" in TP_MODEL\||TP_REVIEW_MODEL\|) v="the agent's own" ;; TP_REVIEW_AGENT\|) v="none (no review)" ;; TP_BOX_CPUS\|) v="all the VM's cores" ;; esac
     say "$name: $v ($([ "$src" = default ] && echo default || echo "from $src"))"
   done
 }

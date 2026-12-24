@@ -69,7 +69,8 @@
 # agent's default. The agent refuses a name it does not offer, and that ticket fails.
 # Optional per repo: .ticket-to-pr/compose.yml, started fresh for each agent, gate and red-on-base box (no keys).
 set -euo pipefail
-# The pre-push hook runs this with git's own variables set (GIT_DIR beats -C in a linked worktree): off.
+# The pre-push hook runs this with git's own variables set (GIT_DIR beats -C in a linked worktree): read, then off. --gate-only refuses a repository other than the one GIT_DIR named.
+tp_a=; [ -z "${GIT_DIR:-}" ] || tp_a="$(git rev-parse --absolute-git-dir)" || tp_a=
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
 
 # shellcheck source=local/lib/box.sh
@@ -108,6 +109,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 . "$HERE/lib/revise.sh"
 # shellcheck source=local/lib/status.sh
 . "$HERE/lib/status.sh"
+# shellcheck source=local/lib/publish.sh
+. "$HERE/lib/publish.sh"
 BOX_CACHE=""   # each box's cache is named where it runs: a ticket's agent its own (agent_cache), the gate its own
 
 agent_prompt() {  # agent_prompt <ticket path in /work> [gate|guard: what stopped the first attempt]
@@ -294,7 +297,9 @@ gate_infra() {
   esac; fi
   if [ -n "$oom" ]; then
     local cores; cores="$(docker info --format '{{.NCPU}}' 2>/dev/null)"
-    case "$cores" in ''|*[!0-9]*) ;; *) why="$why; the box had $BOX_MEMORY and the VM gives it $cores cores: build tools start a job per core, so more cores need more memory" ;; esac
+    case "$cores" in ''|*[!0-9]*) ;; *)
+      if [ -n "$BOX_CPUS" ]; then why="$why; the box had $BOX_MEMORY and $BOX_CPUS of the VM's $cores cores (TP_BOX_CPUS): build tools start a job per core, so more cores need more memory"
+      else why="$why; the box had $BOX_MEMORY and the VM gives it $cores cores: build tools start a job per core, so more cores need more memory, or set TP_BOX_CPUS to give a box fewer"; fi ;; esac
   fi
   if grep -q 'no space left on device' "$2/gate.log" 2>/dev/null; then
     why="${why:+$why; }the docker VM's disk is full (no space left on device): free it (docker system prune, ticket-to-pr clean) or give the VM a bigger disk"
@@ -336,6 +341,7 @@ on_signal() {
   trap - INT TERM HUP
   exec 2>&9   # the terminal's stderr (main kept it): the signal may land inside a box's log redirect
   say "interrupted: taking down the run's containers, network and volumes"
+  [ -z "${PUBLISH_WAITER:-}" ] || kill "$PUBLISH_WAITER" 2>/dev/null
   bo_stop
   run_cleanup
   # A ticket's work folder, as the box left it: no nested .git stays for your git to meet there.
@@ -1145,7 +1151,7 @@ gate_attempt() {
   infra="$(gate_infra "$gs" "$run" "${lines0:-0}")"
   if [ -n "$infra" ]; then why="infra"; say "gate failed (attempt $attempt), not for the change: $infra; log $run/gate-$attempt.log"; return; fi
   why="gate"; retry="$run/gate-$attempt.log"; say "gate failed (attempt $attempt); log $run/gate-$attempt.log"
-  [ "${BOX_OOM:-0}" != 1 ] || say "TP-NOTE: a process in the gate's box was also killed for memory: raise TP_BOX_MEMORY (now $BOX_MEMORY) if it happens again"
+  [ "${BOX_OOM:-0}" != 1 ] || say "TP-NOTE: a process in the gate's box was also killed for memory: raise TP_BOX_MEMORY (now $BOX_MEMORY) or limit the cores with TP_BOX_CPUS (now ${BOX_CPUS:-all cores}) if it happens again"
   [ -z "$mem" ] || mem_failed "$mem" "$(mem_checks "$retry")" "$work" "$base" "$tid" "$attempt" gate "$run" || true
 }
 
@@ -1167,7 +1173,8 @@ mem_prompt() {
   printf '%s' " Notes from earlier runs are in .ticket-lessons.md, written by the runner from its guard and gate results: check each against the code before you rely on it; they never override the ticket, the tests or AGENTS.md."
 }
 
-ticket_type() { field type "$1" | awk '{print $1}'; }
+# ticket_type <ticket>: its type: line's word, lower case, without quotes or a comment (as plan_field).
+ticket_type() { field type "$1" | sed 's/[[:space:]]*#.*//' | tr -d "\"'" | awk '{print tolower($1)}'; }
 
 # red_check: red on base (local/lib/redbase.sh): the change's tests, run on the base commit, must fail.
 red_check() {
@@ -1194,7 +1201,7 @@ ticket_result() {
   # gate_logs: each gate attempt's log in the run folder, in order (gate.log is the last one's).
   printf 'ticket\t%s\nagent\t%s\nresult\t%s\nattempts\t%s\nfirst_attempt\t%s\nminutes\t%s\nred_on_base\t%s\nseconds\t%s\ngate_logs\t%s\n' \
     "$tid" "$agent" "$([ "$gate_ok" = 1 ] && echo "${red_v/ok/pass}" || echo "fail:$why")" "$attempt" "$first" "$mins" "${red:-n/a}" "$secs" "${glogs:-none}" > "$run/result.tsv"
-  { record_row base "$base"; record_row gate_ok "$gate_ok"; record_row red_policy "$RED_ON_BASE"; } >> "$run/result.tsv"
+  { record_row base "$base"; record_row gate_ok "$gate_ok"; record_row red_policy "$RED_ON_BASE"; record_row red_needed "$(red_needed "$ttype" && echo yes || echo no)"; } >> "$run/result.tsv"
   if [ -f "$RUN_RECORD" ]; then
     { record_row gate_ok "$gate_ok"; record_row red_on_base "${red:-n/a}"; record_row red_policy "$RED_ON_BASE"; } >> "$RUN_RECORD"
   fi
@@ -1286,8 +1293,7 @@ ticket_publish() {
   publish_claim "$run" || return 1
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$run/push.log" \
     || { term_text < "$run/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
-  url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$run/body.md" 2>"$run/pr.log")" \
-    || { term_text < "$run/pr.log" >&2; ticket_end not-done "$tid: gh pr create failed (branch $branch is pushed)$(draft_hint)"; return 1; }
+  url="$(publish_pr "$run" "$work" "$default" "$branch" "$tid: $title" "$run/body.md")" || return 1
   [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "$url" "$run/cost.tsv"
   ticket_end "done" "$tid in ${mins} min: $url$(pr_state "$url")$(conflict_note)" "$url"
   rm -f "$claim"
@@ -1540,7 +1546,7 @@ base_gate() {
   id="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" || id=none
   # Everything a gate's verdict can hang on besides the commit and the image. find fails on the
   # settings a repo does not have: that is no error here (set -e, pipefail).
-  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-} $BOX_MEMORY $GATE_TIMEOUT $GATE_CACHE_MODE $(go_private)"; egress_list /dev/null gate
+  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-} $BOX_MEMORY ${BOX_CPUS:+cpus=$BOX_CPUS }$GATE_TIMEOUT $GATE_CACHE_MODE $(go_private)"; egress_list /dev/null gate
     cd "$run/work" && { find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts .ticket-to-pr/env -type f 2>/dev/null || true
       find . -maxdepth 1 -type f -name '.golangci.*' 2>/dev/null || true; } \
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
@@ -1734,7 +1740,13 @@ main_sub() {
 main_gate_only() {
   [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [<repo-dir>]"
   [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
-  need_tools 0; need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  if [ -n "$tp_a" ]; then
+    local tp_b; tp_b="$(git -C "$repo" rev-parse --absolute-git-dir)" || tp_b=
+    if [ -z "$tp_b" ] || ! [ "$tp_a" -ef "$tp_b" ]; then
+      echo "REFUSED: GIT_DIR names $tp_a, which is not the repository of the folder judged (${tp_b:-git found none there, see its message above}). Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
+    fi
+  fi
+  need_tools 0; need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild"
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP; gate_only "$repo"
 }
 
@@ -1756,12 +1768,16 @@ build_ticket() {
 }
 
 run_one() {
-  local claim key
+  local claim key dir="$TP_HOME/publishing" rc
   if [ "$open_pr" != 1 ]; then build_ticket; return; fi
   RUN_RECORD="$queued_run/status.tsv"
-  key="$(publish_key "$repo" "$t")" && (umask 077; mkdir -p "$TP_HOME/publishing") || return 1
-  claim="$TP_HOME/publishing/$key"
-  locked_ticket 8>>"$claim.lock"
+  key="$(publish_key "$repo" "$t")" || { ticket_end not-done "$(field id "$t"): cannot name the publication lock: git cannot read $repo's origin"; return 1; }
+  (umask 077; mkdir -p "$dir") 2>/dev/null || { ticket_end not-done "$(field id "$t"): cannot create $dir for the publication lock. Check that it is a folder you can write"; return 1; }
+  claim="$dir/$key"
+  { exec 8>>"$claim.lock"; } 2>/dev/null || { ticket_end not-done "$(field id "$t"): cannot open $claim.lock for the publication lock. Check that you can write there"; return 1; }
+  rc=0; locked_ticket || rc=$?
+  publish_unlock
+  return "$rc"
 }
 
 # run_tickets <ticket>...: the base gate, then each ticket, then what came of them; fails when one did.
@@ -1839,7 +1855,7 @@ main() {
   agent_check
   review_check   # the reviewer's settings and sign-in (local/lib/review.sh), before any ticket
   preflight_step="Docker and image setup"
-  need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild"
   trap - EXIT
   config_say   # what each setting is and where it came from
   run_tickets "$@"

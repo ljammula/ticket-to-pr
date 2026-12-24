@@ -1,0 +1,28 @@
+{
+  "repo": "https://github.com/pypa/packaging",
+  "commit": "f1c57155f97329b1723b3c088dd664f9294f3d25",
+  "base": "0efe21aa398df645c259ee31e54a8a4400b1fc6b",
+  "subject": "fix: load 26.3 pickles of pylock and direct_url dataclasses (#1548)",
+  "files": [
+    "pyproject.toml",
+    "src/packaging/_structures.py",
+    "src/packaging/direct_url.py",
+    "src/packaging/pylock.py",
+    "tests/test_direct_url.py",
+    "tests/test_pylock.py"
+  ],
+  "test_files": [
+    "tests/test_direct_url.py",
+    "tests/test_pylock.py"
+  ],
+  "lines": 391,
+  "started": "2026-11-16",
+  "source_dirs": [
+    "src/packaging"
+  ],
+  "cross": "yes",
+  "id": "packaging-f1c57155",
+  "type": "bug",
+  "title": "Pickles of `pylock` and `direct_url` objects from packaging 26.3 and older load as corrupted objects",
+  "ticket": "## Problem\nThe dataclasses in `packaging.pylock` and `packaging.direct_url` now use slots. This changed their pickle format.\n\nIn packaging 26.3 and older, the pickled state of each object was its instance `__dict__`: a dict that maps field names to values. In the current development version, the state is a list of the field values in field order.\n\nLoading an old pickle with the current code does not restore the object. There is no error at load time, but the fields hold the wrong values. For example, `url` of a loaded `DirectUrl` is the string `\"url\"` instead of the real URL. Anyone who caches these objects on disk gets broken data after upgrading.\n\n## What we want\n1. Pickles made by packaging 26.3 and older load correctly for all the public dataclasses in the two modules:\n   - `packaging.direct_url`: `DirectUrl`, `VcsInfo`, `ArchiveInfo`, `DirInfo`\n   - `packaging.pylock`: `Pylock`, `Package`, `PackageVcs`, `PackageDirectory`, `PackageArchive`, `PackageSdist`, `PackageWheel`\n2. This also works for nested objects, such as a `Pylock` that holds packages, which hold wheels.\n3. The current format, with a list of values in field order as the state, keeps loading. Pickles already made with 26.4.dev0 must stay readable.\n4. An old-style dict state must have exactly the fields of the class as its keys. If a field is missing or there is an unknown key, unpickling raises `TypeError`, and the message contains the class name (for example `DirectUrl`). It must not return a partly filled object.\n5. This works on every supported Python version, including 3.10.\n\nThe classes stay frozen, keyword-only and slotted.\n\n## How we'll know it worked\n- A `DirectUrl` with a `VcsInfo`, pickled with 26.1 or 26.3, loads with `pickle.loads` and equals the same object built today. The same holds for one with a `DirInfo` or an `ArchiveInfo`.\n- A `Pylock` pickled with 26.0, 26.1 or 26.3 loads and equals the result of `Pylock.from_dict` on the same data. This includes its versions, markers, specifiers and nested wheel and VCS entries.\n- Pickles of the same objects made with 26.4.dev0 load and compare equal.\n- `pickle.loads(pickle.dumps(obj)) == obj` and `copy.deepcopy(obj) == obj` hold for `DirectUrl` and `Pylock` objects.\n- A `DirectUrl` pickle whose dict state is only `{\"url\": \"file:///p\"}` raises `TypeError` mentioning `DirectUrl`. So does one that has all five fields plus an extra `\"unknown\"` key.\n\n## Out of scope\n- Making new pickles readable by older versions of packaging.\n"
+}
