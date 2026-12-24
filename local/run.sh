@@ -1527,6 +1527,8 @@ base_gate() {
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
   mark="$TP_HOME/base-gate/$(printf '%s-%s-%s' "$sha" "$id" "$fp" | tr -c 'A-Za-z0-9._-' '_')"
   if [ -f "$mark" ]; then say "base gate: passed on ${sha:0:9} before, skipped"; rm_tree "$run"; CUR_STAMP=""; return 0; fi
+  # From cron, a red base is judged once: again when it, or what its gate hangs on, changes.
+  if [ "$REVISE_ALL" = 1 ] && [ -f "$mark.failed" ]; then say "BASE GATE FAILED on ${sha:0:9} before, not run again: $(cat "$mark.failed")"; rm_tree "$run"; CUR_STAMP=""; return 1; fi
   say "base gate: running the gate on ${sha:0:9} ($default) before any ticket"
   gate_run "$run" "$stamp" "$repo" "$sha" "$ref" || status=$?
   CUR_STAMP=""
@@ -1536,6 +1538,7 @@ base_gate() {
   local infra
   if [ -f "$run/gate-not-run" ]; then infra="the gate did not start: $(cat "$run/gate-not-run")"
   else gate_show "$run"; infra="$(gate_infra "$status" "$run" 0)"; fi
+  [ "$REVISE_ALL" = 0 ] || [ -n "$infra" ] || { mkdir -p "$TP_HOME/base-gate"; echo "log $run/gate.log" > "$mark.failed"; }
   say "BASE GATE FAILED: the gate fails on ${sha:0:9} ($default) without any ticket (the base or the box, not a ticket's work${infra:+: $infra}). No agent was run. Log: $run/gate.log. For a ticket that makes the base pass: --no-base-gate (or TP_BASE_GATE=off)"
   services_hint "$run/gate.log" "$run/work"
   return 1
@@ -1727,7 +1730,7 @@ main_tickets() {
 
 # run_tickets <ticket>...: the base gate, then each ticket, then what came of them; fails when one did.
 run_tickets() {
-  local failed=0 waiting=0 rc
+  local failed=0 waiting=0 left=0 rc   # left: --revise-all's that had nothing to do any more
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP   # an interrupted run takes down what it started (run_cleanup)
   # The gate on the base, once, before any agent (a pass is remembered): no agent's time on a red base.
   # Skipped on request (a ticket that makes a red base pass), said here and in each PR's warnings.
@@ -1736,7 +1739,7 @@ run_tickets() {
     say "TP-NOTE: $BASE_NOTE"
   else base_gate "$repo" || exit 1; fi
   for t in "$@"; do
-    [ "$REVISE_ALL" = 0 ] || revise_claim "$t" || continue
+    [ "$REVISE_ALL" = 0 ] || revise_claim "$t" || { left=$((left + 1)); continue; }
     rc=0
     if [ "$BEST_OF" -gt 1 ]; then best_of_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
     else work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?; fi
@@ -1748,7 +1751,7 @@ run_tickets() {
   # Model spend over every agent session this run started (each run folder's cost.tsv).
   while IFS= read -r r; do [ ! -f "$r/cost.tsv" ] || files+=("$r/cost.tsv"); done <<< "${SPEND_RUNS:-}"
   [ "${#files[@]}" = 0 ] || spend="$(SPEND_NEW=1 spend_text "${files[@]}")"   # this run's sessions, not a saved plan's
-  say "$(( $# - failed - waiting )) of $# tickets done$plans${spend:+; model spend: $spend}"
+  say "$(( $# - failed - waiting - left )) of $(( $# - left )) tickets done$plans${spend:+; model spend: $spend}"
   [ "$failed" = 0 ]
 }
 
