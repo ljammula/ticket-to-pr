@@ -50,6 +50,14 @@ live_comment() {
   (cd "$repo" && gh pr comment "$pr" --body-file "$run/comment.md" >/dev/null)
 }
 
+# live_checkout <work> <default branch> <sha>: the PR checked out, git reading .gitattributes from the default
+# branch (attr_base), never from the PR's files: set before the checkout writes them.
+live_checkout() {
+  git_min_ok || die "$(git_min_why)"
+  attr_base "$1" "$(git -C "$1" rev-parse "refs/remotes/origin/$2")"
+  git -C "$1" checkout -q --detach "$3"
+}
+
 main_live() {
   local yes=0 comment=1
   while [ $# -gt 0 ]; do
@@ -105,7 +113,7 @@ main_live() {
          git -C "$work" fetch -q --no-tags "$repo" "+refs/remotes/origin/$default:refs/remotes/origin/$default"; }; then
     die "could not copy PR #$pr and origin/$default from $repo"
   fi
-  git -C "$work" checkout -q --detach "$sha"
+  live_checkout "$work" "$default" "$sha"
   if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/compose.yml" 2>/dev/null; then
     git -C "$repo" show "origin/$default:.ticket-to-pr/compose.yml" > "$run/compose.yml"
     # Checked like a ticket's (compose_up refuses a build, host paths, .git, other volumes); on the

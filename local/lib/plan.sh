@@ -393,9 +393,6 @@ build_with_plan() {  # build_with_plan <plan dir>: added to the build prompt whe
 plan_only() {
   local bad
   plain_tree "$1" "$3" || return 1
-  # Before git reads the tree: an attribute the agent wrote could run a filter from your git config.
-  bad="$(attrs_changed "$1" "$2" "$3")"
-  [ -z "$bad" ] || { say "the planning session changed files outside $3: $(printf '%s\n' "$bad" | head -3 | paste -sd, - | term_text)"; return 1; }
   # A failed add must fail the step: an empty list would read as "nothing outside the plan".
   if ! bad="$(git -C "$1" add -A 2>&1)" || ! bad="$(git -C "$1" diff --cached --name-only "$2")"; then
     git -C "$1" reset -q 2>/dev/null
