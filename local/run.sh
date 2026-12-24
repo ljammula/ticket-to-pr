@@ -5,6 +5,8 @@
 #   ticket-to-pr T-001 [T-002...]          work these tickets (an id finds backlog/<id>-*.md)
 #   ticket-to-pr --approve T-001           build a plan you have reviewed
 #   ticket-to-pr --revise T-001            give the agent your review comments on the ticket's PR; it updates that PR
+#   ticket-to-pr --revise-all              the same for each of your open ticket PRs with a new comment or failed check
+#                                          (for cron; at most 3 rounds a PR)
 #   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
 #   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (what a commit of the working tree would hold, never
@@ -689,7 +691,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     IFS=$'\t' read -r ppr purl approved built < <(plan_pr "$work" "$pbranch") || true
   fi
   if [ -n "$ppr" ] && [ "$built" = 1 ]; then end_run; ticket_end already-built "$tid: $purl (merge or close it to run the ticket again)" "$purl"; return 0; fi
-  local merge_tip="" conflicts=""   # --revise: the default's tip brought into the PR (revise.sh); at publish, the files the PR conflicts with
+  local asked=comments merge_tip="" conflicts=""   # --revise: what the agent was given; the default's tip brought into the PR (revise.sh); at publish, the files the PR conflicts with
   local built_on=""   # the tree the build starts from, when it is not the base's: the PR being revised
   if [ "$REVISE" = 1 ]; then ticket_revise || return 1; else ticket_plan || return $?; fi
 
@@ -1239,7 +1241,7 @@ ticket_publish() {
   # Signed if your git config signs (commit.gpgsign): a signer that fails stops the run here, and
   # nothing is pushed (HEAD would still be the base, or the plan's commit).
   local head0 subject="$tid: $title"; head0="$(git -C "$work" rev-parse HEAD)"
-  [ "$REVISE" != 1 ] || subject="$tid: address the review comments"
+  [ "$REVISE" != 1 ] || subject="$tid: address the ${asked/#comments/review comments}"
   # The default branch's tip comes in as the commit's second parent: a merge, pushed as a fast-forward.
   if [ -n "$merge_tip" ]; then
     printf '%s\n' "$merge_tip" > "$(git -C "$work" rev-parse --absolute-git-dir)/MERGE_HEAD"
@@ -1655,6 +1657,7 @@ main_opts() {
       --approve) PLAN_APPROVE=1; shift ;;
       --plan-pr) PLAN_TO_PR=1; shift ;;
       --revise) REVISE=1; shift ;;
+      --revise-all) REVISE=1 REVISE_ALL=1; shift ;;
       --gate-only) gate=1; shift ;;
       --older-than) older="${2:-}"; shift 2 || die "--older-than takes a number of days, such as 14d" ;;
       -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
@@ -1710,6 +1713,18 @@ main_gate_only() {
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP; gate_only "$repo"
 }
 
+# main_tickets "$@": the ticket files the arguments name, or those --revise-all finds, into main's tickets.
+main_tickets() {
+  local t
+  if [ "$REVISE_ALL" = 1 ]; then
+    [ $# = 0 ] || die "--revise-all finds the tickets itself: name none (for one: --revise <ticket>)"
+    revise_scan "$repo"
+    while IFS=$'\t' read -r t _; do [ -z "$t" ] || tickets+=("$t"); done <<< "$REVISE_WAITING"
+    return
+  fi
+  for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
+}
+
 # run_tickets <ticket>...: the base gate, then each ticket, then what came of them; fails when one did.
 run_tickets() {
   local failed=0 waiting=0 rc
@@ -1721,6 +1736,7 @@ run_tickets() {
     say "TP-NOTE: $BASE_NOTE"
   else base_gate "$repo" || exit 1; fi
   for t in "$@"; do
+    [ "$REVISE_ALL" = 0 ] || revise_claim "$t" || continue
     rc=0
     if [ "$BEST_OF" -gt 1 ]; then best_of_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
     else work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?; fi
@@ -1757,7 +1773,7 @@ main() {
   config_resolve "$repo"
   agent="$TP_AGENT"
   if [ "$gate" = 1 ]; then main_gate_only "$@"; return; fi
-  [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr|--revise] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
+  [ $# -ge 1 ] || [ "$REVISE_ALL" = 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr|--revise] [<repo-dir>] <ticket id or file>... | ticket-to-pr --revise-all [<repo-dir>] | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
   [ "$REVISE" = 0 ] || [ "$PLAN_APPROVE$PLAN_TO_PR$open_pr$BEST_OF" = 0011 ] || die "--revise updates the ticket's open PR: it goes without --approve, --plan-pr, --no-pr and TP_BEST_OF"
   [ "$PLAN_TO_PR$open_pr" != 10 ] || die "--plan-pr opens a PR: drop --no-pr"
@@ -1767,9 +1783,9 @@ main() {
   case "$TP_MODEL" in *[!A-Za-z0-9._:/-]*) die "--model takes a model name such as sonnet or gpt-5.6-luna" ;; esac
   export TP_MODEL
   [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
-  local tickets=() t
-  for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
-  set -- "${tickets[@]}"
+  local tickets=()
+  main_tickets "$@"; set -- ${tickets[@]+"${tickets[@]}"}
+  [ $# -ge 1 ] || return 0   # --revise-all, and nothing waits
   agent_check
   review_check   # the reviewer's settings and sign-in (local/lib/review.sh), before any ticket
   need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"

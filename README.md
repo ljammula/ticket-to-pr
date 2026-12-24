@@ -68,7 +68,8 @@ Steps and options: [INSTALL.md](INSTALL.md). Or hand it to your coding agent:
    - **Actions:** **Actions > Ticket to PR > Run workflow**, or
      `gh workflow run ticket.yml -f ticket=backlog/T-001-short-name.md -f agent=claude`
 3. Read the draft PR. Want something changed? Comment on it, then `ticket-to-pr --revise T-001` (Mac): the agent
-   works your comments and updates the same PR. Then mark it ready (`gh pr ready <n>`) and merge.
+   works your comments and any failed checks, and updates the same PR. `--revise-all` does it for every PR that waits, from cron
+   if you like ([how](local/README.md#revise-every-waiting-pr)). Then mark it ready (`gh pr ready <n>`) and merge.
 
 > **Drafts still run your CI.** Make jobs that hold secrets or run the change's code skip drafts, and limit
 > `on: push` to `main`: [CI and drafts](local/README.md#ci-and-drafts). `ticket-to-pr doctor` names jobs that don't.
