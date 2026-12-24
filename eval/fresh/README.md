@@ -5,7 +5,7 @@ ends (Oct 2026), so neither arm can have learned an answer. Each `tasks/<id>.jso
 parent and a ticket; the commit's own tests are the hidden tests. How they were picked, with every skip:
 [selection.md](selection.md). Margin and verdict rule, written before any run: [verdict.md](verdict.md).
 
-**Status: the full run has not been made.** Only the pilot below has.
+**Status: run once, on Dec 24, with Opus 5.6. The verdict is "not shown"** ([Full run](#full-run-dec-24-cloud-sandbox)).
 
 Every task was proven both ways with `eval/validate.sh`: the hidden tests fail on the parent commit 3 of 3 times and pass
 on the real commit 3 of 3 times, the whole suite passes on the real commit, and the kit's gate passes on the parent.
@@ -13,7 +13,7 @@ A ticket is a description of the behaviour, the public names and the messages th
 set's, these tickets were written by an agent (Claude Opus 5.6, from the commit's diff, by a fixed brief) and checked
 by script and by sample, not each read by a person: read a task's ticket before trusting a surprising result on it.
 
-**Not all are hard.** 20 come from the hard tier (several source files, 60 to 800 changed lines) and 15 from the smaller
+**Not all are hard.** 19 come from the hard tier (several source files, 60 to 800 changed lines) and 16 from the smaller
 second tier, because too few hard commits are both this new and able to run in the locked box.
 
 The checks ran in a cloud sandbox, in an image with the kit's pinned tools. `prepare` repeats them on your machine. Drop
@@ -37,7 +37,7 @@ a task that fails there before any arm runs, and say so with the result.
 | go-mail-54472a85 | wneessen/go-mail | Go | 2026-11-08 | 1 | RequestMDNToFormat and RequestMDNAddToFormat break on names with quotes or backslashes |
 | goja-2eded47d | dop251/goja | Go | 2026-11-13 | 4 | Computed object keys call setters, nested array pattern defaults are rejected, and await fails in async arrows inside parameters |
 | pflag-fa02ca0a | spf13/pflag | Go | 2026-11-17 | 1 | IPNetSlice flags should implement SliceValue |
-| ogen-8cb59733 | ogen-go/ogen | Go | 2026-11-29 | 4 | Support numeric `exclusiveMinimum` and `exclusiveMaximum` (OpenAPI 3.1) |
+| revive-f222b2fb | mgechev/revive | Go | 2026-12-10 | 2 | Rules give different results from run to run when a folder holds an external test package |
 | packaging-f1c57155 | pypa/packaging | Python | 2026-11-16 | 4 | Pickles of `pylock` and `direct_url` objects from packaging 26.3 and older load as corrupted objects |
 | beartype-45c7810e | beartype/beartype | Python | 2026-12-14 | 3 | Deprecate `BoolType`, `BoolOrNumberTypes` and `ScalarTypes` in `beartype.cave` |
 | packaging-0efe21aa | pypa/packaging | Python | 2026-11-16 | 2 | Expose message, source and span on InvalidRequirement and InvalidMarker |
@@ -70,6 +70,54 @@ eval/hard/run.sh compare
 ```
 
 A model whose training data ends later than Oct 2026 needs a newer set: check its cutoff first.
+
+## Full run (Dec 24, cloud sandbox)
+
+Kit at e1c8679, Opus 5.6 subagents through `--agent external` in both arms, planning skipped, one trial an arm, scored by
+the rule in [verdict.md](verdict.md).
+
+**Verdict: not shown.** This run does not show that the factory is as good as the bare agent within 10 points.
+
+| | factory | bare |
+|---|---|---|
+| tasks passed | 34 of 35 | 35 of 35 |
+| hidden tests passed | 35 of 35 | 35 of 35 |
+| tokens, 35 tasks | 7.67M (219K a task) | 7.15M (204K a task) |
+
+Factory minus bare: -2.9 points, 95% interval -14.5 to +7.3 (paired Newcombe, the one that decides; its lower end is not
+above -10). The paired bootstrap beside it says -9 to 0. Only bare passed one task, only the factory passed none.
+
+**The one task that differs is a flaky test, not worse code.** On bubbletea-a9a8067a the factory passed the hidden tests,
+then `TestProgramNotificationSupportMsg` failed in the whole-suite run. Its program sends a message and quits at the same
+moment, and sometimes quits first. Run 800 times under load, that test fails on every version: 55 on the untouched
+parent, 60 on the real fix, 60 on bare's code, 50 on the factory's. By the written rule it still counts as a fail, and it
+was not scored again. It would not change much: without the task, 34 ties give -10.2 to +10.2, still not shown. With a
+pass there, 35 ties give -9.9 to +9.9, as good, just.
+
+**What it does say:**
+- **These tasks are too easy to separate the arms.** 69 of 70 runs passed. On work this model gets right alone, a gate has
+  nothing to catch: every factory run passed the gate on its first attempt, the guard refused nothing, and red on base
+  blocked nothing. The factory cost 7% more tokens. The next set needs tasks the bare agent fails, not more like these.
+- **Three validation repeats let a flaky test in.** A test that fails 7% of the time passes three repeats 80% of the time.
+  Repeat the hidden tests many times, under load, before a task gets a place.
+
+**Dropped, rerun, rescored:**
+- ogen-8cb59733 is out for both arms, decided before any run was scored. Its race suite runs past the time limits here, so
+  the kit's gate failed on the untouched parent twice, once with the machine to itself, and selection rule 5 (a suite
+  under 5 minutes) does not hold. Bare had passed it. revive-f222b2fb, the one spare valid task, took its place. Counted as
+  a factory fail instead, ogen would make it 33 against 35, -18.6 to +5.0, also not shown.
+- The three h3 tasks' factory runs started again from clean: with several gates at once, a 5-second test timed out in the
+  gate on the untouched parent, before any prompt was given.
+- beartype-45c7810e was scored again in both arms: the disk filled while its dependencies installed.
+
+**Tokens:** 15.55M in all: 14.82M for the 70 counted runs, 0.51M for four agents whose factory run never started (h3 and
+ogen, above), 0.22M for bare's ogen run. No run passed 0.3M.
+
+**Limits:** one trial an arm. Hidden tests were in a sealed archive while the agents worked, with a watcher on it, but the
+agents were not in the box. Kit faults found on the way, not fixed here: the Python install and gate read a pinned line
+such as `"name==1.0"` in `[dependency-groups]` as a group name (llm, datasette and black fail), the Go gate does not
+compare `go build ./...` with the base (expr, minify), and `scripts/check.sh` in a work folder can fail on the kit's own
+added files (sqlite-utils, h3) though the runner's gate passes.
 
 ## Pilot (Dec 24, cloud sandbox)
 

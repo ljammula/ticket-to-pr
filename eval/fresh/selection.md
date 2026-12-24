@@ -76,8 +76,14 @@ maypok86/otter, go-openapi/validate, rs/zerolog, samber/oops
 - **Order:** Go is nearly full, so Python and Node candidates are validated first. More repos already on the lists
   above get a turn (pypdf, sqlite-utils, pydantic-settings, stylelint, ogen, sh and others).
 
+## Amendment 5 (2026-12-24 08:56 UTC, during the full run, before any run was scored)
+ogen-8cb59733 is out for both arms and revive-f222b2fb, the one valid task left over in the queue, takes its place. ogen
+passed validation once, but its race suite then ran past the time limits in the kit's gate on the untouched parent, twice,
+once with the machine to itself. That breaks rule 5 and Amendment 4. This helps the factory's score, since a gate that
+fails on the parent is a factory fail, so the README gives the result both ways.
+
 ## Result (2026-12-24)
-35 tasks hold up: 15 Go, 13 Python, 7 Node, from 21 repos, 20 of the first tier and 15 of the second. They are listed in [README.md](README.md). Places go in
+35 tasks hold up: 15 Go, 13 Python, 7 Node, from 21 repos, 19 of the first tier and 16 of the second. They are listed in [README.md](README.md). Places go in
 the order the tasks were queued, so a valid task that came after the 35th is not in the set. Node has 7, one more than
 the aim, because Python ran one short.
 
@@ -140,6 +146,7 @@ the aim, because Python ran one short.
 - mcp-go-737bf07f: ticket: The tests are in the server package and read the private inflightCancels map through the private inflightKey helper; a correct fix that reworks this tracking would not compile against them, and no issue could ask to keep those names
 - oapi-codegen-c4e7f51d: check: the real commit fails its own suite here (TestRemoteExternalReference)
 - ogen-637b3c1c: ticket: its test imports a package generated from a spec file that only the commit adds, under exact names
+- ogen-8cb59733: run: its race suite runs past the time limits here, so the gate fails on the parent (Amendment 5)
 - ogen-a3c866a3: ticket: its test uses endpoints generated from a spec that only the commit extends, under exact names
 - sqlglot-0ca053a1: check: the patch touches a submodule and does not apply
 - sqlglot-a9982280: ticket: the tests compare long generated SQL exactly: the ticket would have to hold the answer word for word

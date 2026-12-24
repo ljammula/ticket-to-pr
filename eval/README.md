@@ -7,7 +7,7 @@ setup cost of an eval: budget for it per task. The same agent runs twice: once t
 factory (`local/run.sh --agent external`: kit, guard, gate, one retry, red on base) and once bare
 (a plain clone and the ticket). `compare.py` says whether the gap is real.
 
-[`fresh/`](fresh/README.md) holds 35 ready tasks from after Oct 2026, with their margin and verdict rule. `hard/run.sh` runs
+[`fresh/`](fresh/README.md) holds 35 tasks from after Oct 2026, with their margin, verdict rule and first result. `hard/run.sh` runs
 them with `EVAL_SET=$PWD/eval/fresh`.
 
 ```bash
