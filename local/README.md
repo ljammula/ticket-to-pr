@@ -258,14 +258,24 @@ a pending publication still needs the run. The default home is `~/.cache/ticket-
 
 ### Retry after an interruption
 
-Run the same ticket again. A local lock covers each push URL and ticket filename slug in this runner home.
-A matching open build PR is linked instead of building again. Use `--revise` to work its comments.
+Run the same ticket again. A local lock covers each remote (its push URL as git gives it) and ticket filename slug in this
+runner home. A matching open build PR is linked instead of building again. Use `--revise`
+to work its comments. A second, short lock makes publishing one at a time on this machine, named by the ticket's slug alone and held over the
+claim, the push and `gh pr create`: two clones of one remote, however their URLs are written, publish one after the other
+(the second sees the first's PR and stops), and two repositories with a ticket of the same name wait a few seconds for each
+other. It waits up to five minutes (said once), then ends NOT DONE. The code is in `local/lib/publish.sh`.
 
-For a new build PR, the runner records the branch, commit and PR body hash before push. If publication stops,
-the next run checks GitHub and the remote. It can link a matching open PR, open a draft for the verified
-pushed commit using the original body, or rebuild if neither branch nor PR exists. A changed head, altered body
-or ambiguous PR stops recovery. Inspect the named branch and record before clearing a pending publication.
-If recovery reports a saved plan, check it against the PR before approving any further build.
+For a new build PR, the runner records the branch, commit and PR body hash (the claim, a file in
+`$TP_HOME/publishing/`) before push. If publication stops, the next run checks GitHub and the remote. It can link
+a matching open PR, open the PR for the verified pushed commit using the original body (a draft, or ready with
+`TP_PR_READY=1`, as a build does), or rebuild if neither branch nor PR exists. A changed head, altered body or
+ambiguous PR stops recovery, and so does a claim that lacks a field: the message names the file. A PR merged or
+closed since says to delete the claim to build again. Inspect the named branch and record before clearing a
+pending publication. If recovery reports a saved plan, check it against the PR before approving any further build.
+
+A run that cannot take the lock ends NOT DONE with a reason: the lock held (another run, or a program of a run that
+ended with `kill -9`, which keeps it until it ends: `lsof <file>`), no `python3` on `PATH`, or a lock file or folder
+that cannot be created or opened (the message names it).
 
 The lock is local. Separate machines and Actions can still race. Plan-only PRs and updates to existing PRs
 use their own flows.
@@ -437,7 +447,7 @@ is `NOT DONE` and nothing is pushed.
   builds it N times. A plan PR (`--plan-pr`) builds once, as without best of N. `plan: skip` builds N times at once.
 - **Cost:** about N times the tokens of one run, and the time of the slowest attempt.
 - **Memory:** N boxes run at once in the VM, each up to `TP_BOX_MEMORY` (3 GB by default). Give the VM room
-  (`colima stop ticket-to-pr; colima start ticket-to-pr --memory 10` for 3); a box that does not fit waits for the
+  (`colima stop ticket-to-pr; colima start ticket-to-pr --memory 12` for 3: each box counts 3 GB and 1 GB for its services); a box that does not fit waits for the
   others (`TP_BOX_WAIT`), so a smaller VM is slower, not killed for memory.
 - Shared caches (`TP_AGENT_CACHE=shared`, `TP_GATE_CACHE=shared`) are shared by the attempts at the same time.
 - Local only: on Actions each ticket is one agent job.

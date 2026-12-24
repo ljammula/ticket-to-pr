@@ -116,51 +116,108 @@ vm_gb() {
 # frees when its run dies; it waits with it until its memory, 1 GB for the services and every running
 # box's fit in the VM, starts, and lets go once Docker lists its container (room_release). The wait is
 # before the box's own time limit starts. Containers without the label are not the runner's: not counted.
-ROOM_TEXT=""; ROOM_SAID=""
+ROOM_TEXT=""; ROOM_SAID=""; ROOM_REL=""
 
 room_setting() { case "$ROOM_WAIT" in on|off) ;; *) die "TP_BOX_WAIT must be on or off, not '$ROOM_WAIT'" ;; esac; }
 
-# room_used: GB the running boxes take, each with its services.
+# room_say <text>: on the terminal, where the box's output goes to a log: descriptor 7 (a best-of attempt's
+# parent's terminal), else 9 (run.sh keeps the terminal there), else stderr.
+room_say() {
+  if { : >&7; } 2>/dev/null; then printf '%s\n' "$*" >&7
+  elif { : >&9; } 2>/dev/null; then printf '%s\n' "$*" >&9
+  else say "$*"; fi
+}
+
+# room_vm: the docker VM's memory in GB; fails when docker does not say.
+room_vm() {
+  local have; have="$(docker info --format '{{.MemTotal}}' 2>/dev/null)" || return 1
+  case "$have" in ''|*[!0-9]*) return 1 ;; esac
+  have=$(( (have + 536870912) / 1073741824 )); [ "$have" -gt 0 ] && echo "$have"
+}
+
+# room_used: GB the running boxes take, each with its services; fails when docker cannot list them.
 room_used() {
-  local b n=0
+  local b n=0 list
+  list="$(docker ps --filter label=ticket-to-pr.box --format '{{.Label "ticket-to-pr.box"}}' 2>/dev/null)" || return 1
   while IFS= read -r b; do
     case "$b" in ''|*[!0-9]*) continue ;; esac
     n=$(( n + $(gb_up "$b") + 1 ))
-  done < <(docker ps --filter label=ticket-to-pr.box --format '{{.Label "ticket-to-pr.box"}}' 2>/dev/null)
+  done <<< "$list"
   echo "$n"
 }
 
-# room_note <text>: what the run waits for ("" once it does not): said once, and in the run's record for status.
+# room_try <function> <what>: the function's output, asked up to 3 times ROOM_POLL apart (said once); fails
+# when it fails every time. Called as $(exec 6>&-; room_try ...): without the lock's descriptor (a redirect
+# on a function call keeps a copy of it), so a run killed in a slow docker frees the lock at once.
+room_try() {
+  local i out
+  for i in 1 2 3; do
+    out="$("$1")" && { printf '%s' "$out"; return 0; }
+    [ "$i" = 3 ] && break
+    [ "$i" != 1 ] || room_say "docker did not tell $2: asking again"
+    sleep "$ROOM_POLL"
+  done
+  return 1
+}
+
+# room_note <text>: what the run waits for ("" once it does not): said once on the terminal, and in the
+# record for status (the parent's, for an attempt of best of N: TP_WAIT_RECORD).
 room_note() {
-  [ -z "$1" ] || [ -n "$ROOM_SAID" ] || { say "waiting for room in the VM: $1 (TP_BOX_WAIT=off to start at once)"; ROOM_SAID=1; }
+  [ -z "$1" ] || [ -n "$ROOM_SAID" ] || { room_say "waiting for room in the VM: $1 (TP_BOX_WAIT=off to start at once)"; ROOM_SAID=1; }
   [ "$1" != "$ROOM_TEXT" ] || return 0
   ROOM_TEXT="$1"
-  if declare -F record_row >/dev/null && [ -f "${RUN_RECORD:-}" ]; then record_row waiting "$1" >> "$RUN_RECORD"; fi
+  local rec="${TP_WAIT_RECORD:-${RUN_RECORD:-}}"
+  if declare -F record_row >/dev/null && [ -f "$rec" ]; then record_row waiting "$1" >> "$rec"; fi
 }
 
 # room_take <name> <bytes>: succeeds holding the lock and room for the box; fails, holding nothing, where
-# there is nothing to wait for (off, no python3, a box the VM can never hold, docker silent on the VM).
+# there is nothing to wait for (off, no python3, a box the VM can never hold) or the room cannot be known
+# (said). Docker or python3 failing for good starts the box without the wait.
 room_take() {
   room_setting
   [ "$ROOM_WAIT" = on ] && [ "${2:-0}" -gt 0 ] && command -v python3 >/dev/null 2>&1 || return 1
-  local vm need; vm="$(vm_gb)"; need=$(( $(gb_up "$2") + 1 ))
+  local vm need used rc err; need=$(( $(gb_up "$2") + 1 ))
+  vm="$(exec 6>&-; room_try room_vm "the VM's memory")" || { room_say "the room in the VM is not known: starting the box without waiting"; return 1; }
   [ "$need" -le "$vm" ] || return 1
   mkdir -p "$TP_HOME"; exec 6>>"$TP_HOME/box.lock" || return 1
   ROOM_SAID=""; ROOM_TEXT=""
-  until python3 -c 'import fcntl; fcntl.flock(6, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; do
-    room_note "another run's box starts first"; sleep "$ROOM_POLL"
+  while :; do   # 11: another holds the lock; any other failure is python3's own
+    rc=0
+    err="$(python3 -c 'import fcntl, sys
+try: fcntl.flock(6, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError: sys.exit(11)' 2>&1)" || rc=$?
+    case "$rc" in
+      0) break ;;
+      11) room_note "another run's box starts first"; sleep "$ROOM_POLL" 6>&- ;;
+      *) room_say "python3 could not take $TP_HOME/box.lock ($(printf '%s' "$err" | tail -n 1 | cut -c1-120)): starting the box without waiting"
+         exec 6>&-; return 1 ;;
+    esac
   done
-  local used
-  while used="$(room_used)"; [ $(( used + need )) -gt "$vm" ]; do
-    room_note "$used of the VM's $vm GB are in use by running boxes, this one needs $need"; sleep "$ROOM_POLL"
+  while :; do
+    used="$(exec 6>&-; room_try room_used "what runs")" || { room_say "the room in the VM is not known: starting the box without waiting"; break; }
+    [ $(( used + need )) -gt "$vm" ] || break
+    room_note "$used of the VM's $vm GB are in use by running boxes, this one needs $need"; sleep "$ROOM_POLL" 6>&-
   done
   room_note ""
 }
 
-# room_release <name> <pid>: let go of the lock once Docker lists the container <name> or its client <pid> is gone.
+# room_release <name> <parent pid>, in the background and holding the lock: ends once Docker lists the
+# container <name>, the parent is gone, or Docker has not answered 3 times (a box that started while docker
+# fails cannot be seen: the next box must not wait for the whole of its life).
 room_release() {
-  until [ -n "$(docker ps -q --filter "name=^/$1\$" 2>/dev/null)" ] || ! kill -0 "$2" 2>/dev/null; do sleep "$ROOM_POLL"; done
+  local fails=0 out
+  while kill -0 "$2" 2>/dev/null; do
+    if out="$(docker ps -q --filter "name=^/$1\$" 2>/dev/null)"; then fails=0; [ -z "$out" ] || return 0
+    else fails=$(( fails + 1 )); [ "$fails" -lt 3 ] || return 0; fi
+    sleep 0.1 6>&-
+  done
+}
+
+# room_stop: the background holder of the lock ends, and this shell's own descriptor of it closes.
+room_stop() {
   exec 6>&-
+  [ -z "$ROOM_REL" ] || { kill "$ROOM_REL" 2>/dev/null; wait "$ROOM_REL" 2>/dev/null; ROOM_REL=""; }
+  return 0
 }
 
 # mem_bytes <size>: a memory size as docker takes it (plain bytes, or a whole number with k, m or g,
@@ -317,14 +374,20 @@ repo_cpus() {
   [ "$BOX_CPUS" -le "$vm" ] || die "TP_BOX_CPUS is $BOX_CPUS, but the docker VM has $vm cores: set it to $vm or fewer"
 }
 
-# box_run <name> <bytes> <docker run command...>: the command, once the VM has room (room_take), with no
-# descriptor of the lock for docker's client; in the background under run.sh's trap (BOX_WAIT=1).
+# box_run <name> <bytes> <docker run command...>: the command, once the VM has room (room_take). The lock
+# passes to a holder in the background (room_release) that lets go once Docker lists the box; the command
+# gets no descriptor of it. In the foreground, but under run.sh's signal trap (BOX_WAIT=1) in the background,
+# where the shell waits and a signal acts at once.
 box_run() {
-  local name="$1" bytes="$2" pid; shift 2
+  local name="$1" bytes="$2" pid st=0; shift 2
   if room_take "$name" "$bytes"; then
-    "$@" 6>&- & pid=$!; room_release "$name" "$pid"; wait "$pid"
-  elif [ "${BOX_WAIT:-0}" = 1 ]; then "$@" & wait "$!"
-  else "$@"; fi
+    ( room_release "$name" "$$" ) & ROOM_REL=$!
+    exec 6>&-
+  fi
+  if [ "${BOX_WAIT:-0}" = 1 ]; then "$@" 6>&- & pid=$!; wait "$pid" || st=$?
+  else "$@" 6>&- || st=$?; fi
+  room_stop
+  return "$st"
 }
 
 box() {
@@ -353,7 +416,7 @@ box() {
   [ -n "$BOX_CACHE" ] || box_env_set XDG_CACHE_HOME ${extra[@]+"${extra[@]}"} || extra+=(-e XDG_CACHE_HOME=/tmp/xdg)
   local status=0 drun=(docker run --rm --name "$name" --init) bytes
   bytes="$(mem_bytes "$BOX_MEMORY" 2>/dev/null)" || bytes=0
-  [ "$bytes" -le 0 ] || drun+=(--label "ticket-to-pr.box=$bytes" --label "ticket-to-pr.run=$name")
+  [ "$bytes" -le 0 ] || drun+=(--label "ticket-to-pr.box=$bytes")
   # Under run.sh's signal trap (BOX_WAIT=1) docker runs in the background and the shell waits: a
   # Ctrl-C reaches the trap at once, which removes the box (docker's own client would take three).
   [ "${BOX_WAIT:-0}" != 1 ] || drun+=(--sig-proxy=false)

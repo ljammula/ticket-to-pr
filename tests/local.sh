@@ -1584,11 +1584,15 @@ await() {   # await <seconds> <pid>: the pid's status, or 124 when it is still g
 room_docker() {
   echo "$*" >> "$rm/calls"
   case "$1" in
-    info) echo $(( $(cat "$rm/vm") * 1073741824 )) ;;
-    ps) if [ "$2" = -q ]; then n="${4#name=^/}"; [ ! -f "$rm/up-${n%\$}" ] || echo id; else cat "$rm/boxes"; fi ;;
+    info) [ ! -f "$rm/infofail" ] || return 1; echo $(( $(cat "$rm/vm") * 1073741824 )) ;;
+    ps) [ ! -f "$rm/pslag" ] || sleep "$(cat "$rm/pslag")"
+      if [ "$2" = -q ]; then [ ! -f "$rm/psfail-q" ] || return 1; n="${4#name=^/}"; [ ! -f "$rm/up-${n%\$}" ] || echo id
+      else [ ! -f "$rm/psfail" ] || return 1
+        case "$*" in *label=ticket-to-pr.box*) cat "$rm/boxes" ;; *) cat "$rm/boxes"; echo 99999999999 ;; esac; fi ;;
     run) local n="" b="" a p=""
       for a in "$@"; do case "$p" in --name) n="$a" ;; --label) case "$a" in ticket-to-pr.box=*) b="${a#*=}" ;; esac ;; esac; p="$a"; done
-      printf '%s\n' "$*" > "$rm/args-$n"; echo "$n" >> "$rm/starts"; echo "$b" >> "$rm/boxes"; : > "$rm/up-$n"
+      printf '%s\n' "$*" > "$rm/args-$n"; echo "$n" >> "$rm/starts"; echo "$b" >> "$rm/boxes"; echo "$BASHPID" > "$rm/pid-$n"
+      if [ -f "$rm/lag" ]; then ( sleep "$(cat "$rm/lag")"; : > "$rm/up-$n" ) & else : > "$rm/up-$n"; fi
       until [ -f "$rm/end-$n" ]; do sleep 0.1; done
       grep -vxF "$b" "$rm/boxes" > "$rm/boxes.n"; mv "$rm/boxes.n" "$rm/boxes" ;;
   esac; return 0
@@ -1607,7 +1611,7 @@ sleep 1; check "room: 6 GB beside a running 6 GB box in a 7 GB VM does not start
 await 5 "$pa"; check "room: it starts once there is room" "$(cat "$rm/starts")" "tp-a"
 has "room: it said what it waited for" "$(cat "$rm/out-a")" "waiting for room in the VM: 7 of the VM's 7 GB are in use by running boxes, this one needs 7"
 check "room: and said it once" "$(grep -c 'waiting for room' "$rm/out-a")" 1
-has "room: the box carries its memory and run as labels" "$(cat "$rm/args-tp-a")" "--label ticket-to-pr.box=$G6 --label ticket-to-pr.run=tp-a"
+has "room: the box carries its memory as a label" "$(cat "$rm/args-tp-a")" "--label ticket-to-pr.box=$G6"
 has "room: the wait is not in the box's time limit" "$(cat "$rm/args-tp-a")" "timeout --kill-after=30 10 true"
 room_reset 8; echo "$G3" > "$rm/boxes"; : > "$rm/end-tp-b"
 rbox b 3g & await 3 $!; check "room: two 3 GB runs in 8 GB run together, with no wait" "$(cat "$rm/starts")|$(grep -c waiting "$rm/out-b")" "tp-b|0"
@@ -1649,11 +1653,64 @@ kill -9 "$ph1"; wait "$ph1" 2>/dev/null; : > "$rm/boxes"
 await 5 "$ph2"; check "room: the killed holder's lock frees by itself" "$(cat "$rm/starts")" "tp-h2"
 # status shows the wait; an interrupt ends it.
 room_reset 7; echo "$G6" > "$rm/boxes"; st_run 10-w T-8; rec="$sh/runs/10-w/status.tsv"
-( RUN_RECORD="$rec"; trap 'exit 130' INT; rbox i1 6g ) & pi=$!; sleep 0.8
+( RUN_RECORD="$rec"; trap 'exit 130' TERM; rbox i1 6g ) & pi=$!; sleep 0.8   # TERM: bash 3.2 cannot trap INT in a background job
 has "room: status shows a run that waits" "$(st_out)" "waiting for room in the VM: 7 of the VM's 7 GB are in use"
-kill -INT "$pi"; await 3 "$pi"; check "room: Ctrl-C ends a waiting run" "$?" 130
+kill -TERM "$pi"; await 3 "$pi"; check "room: an interrupt ends a waiting run" "$?" 130
 check "room: nothing was started, stopped or removed" "$(nstarts)$(grep -cE '^(rm|stop|kill) ' "$rm/calls")" 00
 rm -rf "$sh/runs/10-w"
+# Said on the terminal (descriptor 9), and cleared in the record once the box starts.
+room_reset 7; echo "$G6" > "$rm/boxes"; : > "$rm/end-tp-j"; st_run 10-w T-8; rec="$sh/runs/10-w/status.tsv"
+( RUN_RECORD="$rec"; exec 9> "$rm/term"; rbox j 6g ) & pj=$!; sleep 0.8
+has "room: the wait is said on descriptor 9, where the terminal is" "$(cat "$rm/term")" "waiting for room in the VM"
+check "room: and not in the box's log" "$(grep -c 'waiting for room' "$rm/out-j")" 0
+: > "$rm/boxes"; await 5 "$pj"
+check "room: the record's wait is cleared once the box starts" "$(st_out | grep -c 'waiting for room')" 0
+# A best-of attempt: its wait goes to the parent's record (TP_WAIT_RECORD).
+room_reset 7; echo "$G6" > "$rm/boxes"; : > "$rm/end-tp-k"; st_run 10-w T-8
+( TP_WAIT_RECORD="$rec"; rbox k 6g ) & pk=$!; sleep 0.8
+has "room: an attempt's wait shows in its run's status" "$(st_out)" "waiting for room in the VM: 7 of the VM's 7 GB are in use"
+: > "$rm/boxes"; await 5 "$pk"; rm -rf "$sh/runs/10-w"
+# Docker that fails is not "there is room": asked again, then the box starts and says the room is not known.
+room_reset 7; echo "$G6" > "$rm/boxes"; : > "$rm/end-tp-l"; : > "$rm/psfail"
+rbox l 6g & pl=$!; sleep 1.5
+check "room: docker ps failing: the box starts after a few tries" "$(cat "$rm/starts")" "tp-l"
+has "room: and it says it asked again" "$(cat "$rm/out-l")" "docker did not tell what runs: asking again"
+has "room: and that the room is not known" "$(cat "$rm/out-l")" "the room in the VM is not known"; await 5 "$pl"
+room_reset 7; : > "$rm/end-tp-m"; : > "$rm/infofail"
+rbox m 6g & pm=$!; sleep 1.5
+check "room: docker info failing: the box starts, saying so" "$(cat "$rm/starts")|$(grep -c 'is not known' "$rm/out-m")" "tp-m|1"; await 5 "$pm"
+# python3 failing for another reason than a held lock is not a wait.
+mkdir -p "$rm-py"; printf '#!/bin/sh\necho boom >&2\nexit 2\n' > "$rm-py/python3"; chmod +x "$rm-py/python3"
+room_reset 7; : > "$rm/end-tp-n"
+PATH="$rm-py:$PATH" rbox n 6g & pn=$!; sleep 1.2
+check "room: python3 failing: the box starts" "$(cat "$rm/starts")" "tp-n"
+has "room: and it says what failed" "$(cat "$rm/out-n")" "python3 could not take"; await 5 "$pn"
+# Without the signal trap (live.sh) the docker client runs in the foreground; under it, in the background.
+room_reset 16; : > "$rm/end-tp-o"; : > "$rm/end-tp-o2"
+( echo "$BASHPID" > "$rm/me-o"; rbox o 3g ) & po=$!; await 3 "$po"
+( echo "$BASHPID" > "$rm/me-o2"; BOX_WAIT=1 rbox o2 3g ) & po=$!; await 3 "$po"
+check "room: BOX_WAIT=0, the client runs in the shell that called box" "$([ "$(cat "$rm/pid-tp-o")" = "$(cat "$rm/me-o")" ] && echo same)" same
+check "room: BOX_WAIT=1, in the background" "$([ "$(cat "$rm/pid-tp-o2")" != "$(cat "$rm/me-o2")" ] && echo other)" other
+# The lock is let go at once when its run is killed, even in a slow docker ps; and not before Docker lists the box.
+lockfree() { python3 -c "
+import fcntl
+f = open('$rm/home/box.lock', 'a')
+try:
+    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); print('free')
+except OSError: print('held')"; }
+room_reset 7; echo "$G6" > "$rm/boxes"; : > "$rm/end-tp-p"
+rbox p 6g & pp=$!; sleep 0.8; echo 3 > "$rm/pslag"; sleep 0.5
+kill -9 "$pp"; wait "$pp" 2>/dev/null; sleep 0.1
+check "room: a run killed during a slow ps frees the lock at once" "$(lockfree)" free
+rm -f "$rm/pslag"
+room_reset 7; echo 1.5 > "$rm/lag"
+rbox q 3g & pq=$!; sleep 0.6
+check "room: the lock is held until Docker lists the box" "$(lockfree)" held
+sleep 1.6; check "room: and let go once it does" "$(lockfree)" free; : > "$rm/end-tp-q"; await 5 "$pq"
+# When ps fails once the box has started, the lock does not stay for the box's life.
+room_reset 7; : > "$rm/psfail-q"
+rbox r 3g & pr=$!; sleep 1.2
+check "room: ps failing after the start: the lock is let go" "$(lockfree)" free; : > "$rm/end-tp-r"; await 5 "$pr"
 ln -s "$bw/run/git" "$bw/l"; rm -f "$bw/run/work/.git"; ln -s "$bw/l" "$bw/run/work/.git"
 has   "box: a .git that is a link gets no box" "$(realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true 2>&1; echo "rc=$?")" "no box
 rc=1"
@@ -2304,6 +2361,9 @@ check "repo_memory: and stops" "$st" 1
 out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=6g; BOX_MEMORY=6g; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
 check "repo_memory: TP_BOX_MEMORY=6g is accepted" "$out" "ok 6g"
 # shellcheck disable=SC2030,SC2031  # PATH is set again inside this subshell
+out="$( PATH="$TMP/fake8g:$PATH"; BOX_MEMORY=1g; ROOM_WAIT=maybe; repo_memory "$mm" 2>&1 )"
+has   "repo_memory: a bad TP_BOX_WAIT is refused before any box" "$out" "TP_BOX_WAIT must be on or off"
+# shellcheck disable=SC2030,SC2031  # PATH is set again inside this subshell
 out="$( PATH="$TMP/fake8g:$PATH"; TP_BOX_MEMORY=512m; BOX_MEMORY=512m; repo_memory "$mm" 2>&1 && echo "ok $BOX_MEMORY" )"
 check "repo_memory: TP_BOX_MEMORY=512m is accepted (a size below a GB)" "$out" "ok 512m"
 # T-113: the header shows what the box gets: the old file's size from the file, a set size as before.
@@ -2452,7 +2512,7 @@ check "local kit: a changed .golangci.yml runs the base gate again" "$(bg_gates)
 
 # --- ticket-to-pr update --check with a kit behind: the repo's files are judged against the new kit -----
 uk="$TMP/upd"; mkdir -p "$uk/kit"
-(cd "$ROOT" && git ls-files -z | xargs -0 tar -cf -) | tar -xf - -C "$uk/kit"
+(cd "$ROOT" && git ls-files -co --exclude-standard -z | xargs -0 tar -cf -) | tar -xf - -C "$uk/kit"
 git -C "$uk/kit" init -q; git -C "$uk/kit" add -A; git -C "$uk/kit" commit -qm old
 git clone -q --bare "$uk/kit" "$uk/origin.git"; git -C "$uk/kit" remote add origin "$uk/origin.git"
 git -C "$uk/kit" fetch -q origin; git -C "$uk/kit" branch -q -u origin/main
@@ -3655,27 +3715,37 @@ check "no grep -q on git ls-tree or docker logs output" "$long" ""
 # Publication recovery uses a real Git remote and the original PR body.
 publication_case() (
   local repo="$TMP/bs" work="$TMP/bs-bo/attempt-1/work" branch="ticket/t-5-claude-20260101-120000-1" default=main
-  local ticket="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
+  local ticket="$repo/T-5.md" t="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
   mkdir "$r"; echo "review evidence" > "$r/body.md"
   run_record "$r" "$repo" "$repo/T-5.md"
   sha="$(git -C "$work" rev-parse HEAD)"
   if [ "$mode" = plan ]; then PLAN_APPROVE=1; fi
-  if [ "$mode" = absent ]; then branch="ticket/no-push"; fi
+  if [ "$mode" = ready ]; then TP_PR_READY=1; fi
+  if [ "$mode" = refused ]; then TP_PR_READY=""; fi
+  if [ "$mode" = absent ]; then branch="ticket/t-5-claude-20260101-120000-2"; fi
   # shellcheck disable=SC2329  # publish_clear checks again on recovery
   code_prs() { if [ "$mode" = other ] && [ -f "$claim" ]; then echo other; fi; }
   publish_claim "$r" || return 1
   RUN_RECORD="$r/retry.tsv"; touch "$RUN_RECORD"
+  case "$mode" in
+    (empty) : > "$claim" ;;
+    (no-*) grep -v "^${mode#no-}$(printf '\t')" "$claim" > "$r/cut.tsv"; cat "$r/cut.tsv" > "$claim" ;;   # in place: the claim is a link
+  esac
+  if [ "$mode" = shortbranch ]; then printf 'branch\tticket/t-5-claude\n' >> "$claim"; fi
   if [ "$mode" = edited ]; then echo altered > "$r/body.md"; fi
   gh() {
     if [ "$2" = create ]; then
-      [ "$3" = --draft ] && [ "$(cat "${@: -1}")" = "review evidence" ] || return 1
+      [ "$mode" != refused ] || return 1
+      if [ "${TP_PR_READY:-0}" = 1 ]; then [ "$3" != --draft ]; else [ "$3" = --draft ]; fi && [ "$(cat "${@: -1}")" = "review evidence" ] || return 1
       echo https://github.com/o/r/pull/10
-    elif [ "$mode" = lost ] || [ "$mode" = mismatch ]; then
-      [ "$mode" = lost ] || sha=bad
-      printf '[{"headRefName":"%s","headRefOid":"%s","isCrossRepository":false,"baseRefName":"main","url":"https://github.com/o/r/pull/9","state":"OPEN"}]' "$branch" "$sha"
+    elif [[ "$mode" = lost || "$mode" = mismatch || "$mode" = merged || "$mode" = closed ]]; then
+      [ "$mode" != mismatch ] && [ "$mode" != merged ] && [ "$mode" != closed ] || sha=bad
+      printf '[{"headRefName":"%s","headRefOid":"%s","isCrossRepository":false,"baseRefName":"main","url":"https://github.com/o/r/pull/9","state":"%s"}]' "$branch" "$sha" \
+        "$(case "$mode" in (merged) echo MERGED ;; (closed) echo CLOSED ;; (*) echo OPEN ;; esac)"
     else echo '[]'; fi
   }
   publish_pending 2>/dev/null || rc=$?
+  record_get "$RUN_RECORD" message > "$TMP/pc-msg-$mode"
   echo "$rc|$(record_get "$RUN_RECORD" url)|$([ -f "$claim" ] && echo held)"
 )
 # shellcheck disable=SC2329  # the lock must stop before these functions run
@@ -3690,6 +3760,47 @@ check "a draft on another machine blocks recovery" "$(publication_case other)" "
 check "a different head cannot be claimed" "$(publication_case mismatch)" "1||held"
 check "a replaced body cannot be published" "$(publication_case edited)" "1||held"
 check "a push that never landed allows another build" "$(publication_case absent)" "2||"
+check "recovery opens the PR ready when TP_PR_READY=1, as a build does" "$(publication_case ready)" "0|https://github.com/o/r/pull/10|"
+check "a refused PR keeps the claim" "$(publication_case refused)" "1||held"
+has   "  and names TP_PR_READY=1 and that the branch is pushed" "$(cat "$TMP/pc-msg-refused")" "is pushed; run the ticket again to retry); if the repo cannot have draft PRs"
+# A claim that lacks a field is never a push that did not land: it stays, and the message names it.
+check "an empty claim stays" "$(publication_case empty)" "1||held"
+has   "  and the message names the file" "$(cat "$TMP/pc-msg-empty")" "pending-empty lacks \"plan\""
+for f in plan branch commit target body body_hash subject; do
+  check "a claim without $f stays" "$(publication_case "no-$f")" "1||held"
+  has   "  and the message names the file and $f" "$(cat "$TMP/pc-msg-no-$f")" "pending-no-$f lacks \"$f\""
+done
+check "a claim without slug is recovered (a name with no ASCII letter has none)" "$(publication_case no-slug)" "0|https://github.com/o/r/pull/10|"
+check "a claim whose branch is cut short stays" "$(publication_case shortbranch)" "1||held"
+has   "  and the message names the branch" "$(cat "$TMP/pc-msg-shortbranch")" "has a branch \"ticket/t-5-claude\""
+check "a PR merged since: the claim stays" "$(publication_case merged)" "1||held"
+has   "  and the message says to delete the claim to build again" "$(cat "$TMP/pc-msg-merged")" "was merged. If its change is not wanted again, close the ticket; to build it again, delete $TMP/pending-merged"
+check "a PR closed since: the claim stays" "$(publication_case closed)" "1||held"
+has   "  and the message says to reopen it or delete the claim" "$(cat "$TMP/pc-msg-closed")" "was closed. To open it again, reopen it; to build the ticket again, delete $TMP/pending-closed"
+
+# The publication through the real main: tests/publish.sh. Then, in a copy of the kit with one safeguard removed, the same
+# test must fail: a run that ends between push and PR, and its retry, end with one PR only because each is there.
+check "main: a run that ends between push and PR, then a retry (a build, best of 2, other spellings, locks)" "$(bash "$ROOT/tests/publish.sh" "$ROOT" 2>&1 | grep -v '^ok' | tail -20)" "all passed"
+mut_n=0
+mutant() {  # mutant <what> <file in local/> <old text> <new text> <case>...
+  local what="$1" f="$2" dir="$TMP/mut-$((mut_n += 1))"; shift 2
+  mkdir -p "$dir"; cp -R "$ROOT/local" "$dir/local"
+  if ! python3 -I -c 'import sys
+p, old, new = sys.argv[1:4]
+s = open(p).read()
+if old not in s: sys.exit(1)
+open(p, "w").write(s.replace(old, new, 1))' "$dir/local/$f" "$1" "$2"; then fail "mutant: $what: the text to remove is not in $f"; return; fi
+  shift 2
+  if bash "$ROOT/tests/publish.sh" "$dir" "$@" >/dev/null 2>&1; then fail "without $what: the test still passes"; else ok "without $what: the test fails"; fi
+  rm -rf "$dir"
+}
+mutant "publish_claim in work_ticket" run.sh $'  publish_claim "$run" || return 1\n' "" normal-ready
+mutant "publish_claim in bo_ship" lib/bestof.sh $'  publish_claim "$bo" || return 1\n' "" bestof-ready
+mutant "the claim in locked_ticket" lib/publish.sh 'if [ -f "$claim" ]; then' 'if false; then' normal-ready bestof-ready
+mutant "publish_clear in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear "$repo" "$slug" || return 1' 'publish_slot "$slug" || return 1' normal-other bestof-other
+mutant "the check of the remote tip" lib/publish.sh 'if [ "$tip" != "$sha"$'"'"'\t'"'"'"refs/heads/$ref" ] || [ ! -f "$body" ] ||' 'if [ ! -f "$body" ] ||' normal-moved bestof-moved
+mutant "the check of the body's hash" lib/publish.sh '[ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]' 'false' normal-edited bestof-edited
+mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear' 'publish_clear' normal-spelled
 
 TP_END=1
 echo
