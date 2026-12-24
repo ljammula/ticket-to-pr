@@ -1297,6 +1297,57 @@ gitdir_case() {  # gitdir_case <outer: yes|no> <pass|fail> <abs|rel> <runner: ye
   else fail "own GIT_DIR ($p, outer repo $o, gate $want, runner $r): dot.git changed"; printf '%s\n--- after\n%s\n' "$before" "$after" | sed 's/^/    /'; fi
 }
 for o in yes no; do for want in pass fail; do for p in abs rel; do for r in yes no; do gitdir_case "$o" "$want" "$p" "$r"; done; done; done; done
+# What git's variables name against what the hook judges, with the real hook text under sh:
+# 1. dot.git has core.worktree=outer/home and outer is a repository: pushed from inside dot.git, refused.
+# 2. an ordinary checkout named by --git-dir and --work-tree from its parent folder: judged and pushed.
+# 4. the same repository by another spelling (a symlink, as a disk that ignores case spells it): judged, not refused.
+hook_push() {  # hook_push <dir>: the hook install.sh writes, taken from it, to <dir>/hook
+  local d="$1"
+  awk "/<<'HOOK'/ {on=1; next} /^HOOK\$/ {on=0} on" "$ROOT/install.sh" > "$d/hook"; chmod +x "$d/hook"
+}
+own_case() {  # own_case <name> <want: pushed|refused>
+  local n="$1" want="$2" d="$TMP/own-$1" st=0 got=refused
+  rm -rf "$d"; mkdir -p "$d/own/scripts"; git init -q --bare "$d/remote.git"; git init -q "$d/own"
+  sed -e "s|@TARGETS@|test|" -e "s|@STACK@||" "$ROOT/stacks/make/check.sh" > "$d/own/scripts/check.sh"; chmod +x "$d/own/scripts/check.sh"
+  (cd "$d/own" && sh_runner && printf 'add\n' > tests.txt && : > broken.txt && git add -A && git commit -qm base \
+    && git remote add origin "$d/remote.git" && git push -q origin main && git fetch -q origin \
+    && git checkout -q -b feat && printf 'add\nmul\n' > tests.txt && git add -A && git commit -qm change)
+  hook_push "$d"; cp "$d/hook" "$d/own/.git/hooks/pre-push"
+  case "$n" in
+    ordinary) (cd "$d" && git --git-dir=own/.git --work-tree=own push -q origin feat) > "$d/push.log" 2>&1 || st=$? ;;
+    symlink) ln -s "$d/own" "$d/alias"; (cd "$d/own" && GIT_DIR="$d/alias/.git" git push -q origin feat) > "$d/push.log" 2>&1 || st=$? ;;
+    outer)
+      mv "$d/own/.git" "$d/dot.git"; mkdir -p "$d/outer/home"; mv "$d/own"/* "$d/outer/home/"
+      git --git-dir="$d/dot.git" config core.bare false; git --git-dir="$d/dot.git" config core.worktree "$d/outer/home"
+      (cd "$d/outer" && git init -q && git add -A && git commit -qm outer)
+      (cd "$d/dot.git" && git --git-dir=. push -q origin feat) > "$d/push.log" 2>&1 || st=$? ;;
+  esac
+  [ "$st" != 0 ] || got=pushed
+  if [ "$got" = "$want" ] && { [ "$want" = pushed ] || grep -q 'REFUSED: GIT_DIR names' "$d/push.log"; }; then ok "hook under sh, $n: $want"
+  else fail "hook under sh, $n: $got, wanted $want"; tail -6 "$d/push.log" | sed 's/^/    /'; fi
+}
+own_case outer refused; own_case ordinary pushed; own_case symlink pushed
+# A repository git cannot open (safe.directory): git's own words come through (stderr is not silenced), and no
+# message of ours says there is none.
+if ! grep -qE 'tp_[abt]=.*2>/dev/null|no repository' "$ROOT/install.sh" "$ROOT/local/run.sh" "$ROOT"/stacks/*/check.sh; then ok "git's own words come through when it finds no repository"
+else fail "a refusal silences git or says there is no repository"; fi
+# Each gate, once, with a GIT_DIR naming a repository other than the one it sits in: refused, nothing run.
+for st in go python node make; do
+  gd="$TMP/gate-foreign-$st"; rm -rf "$gd"; mkdir -p "$gd/r/scripts"; git init -q "$gd/r"; git init -q "$gd/other"
+  sed -e "s|@TARGETS@|test|" -e "s|@STACK@||" "$ROOT/stacks/$st/check.sh" > "$gd/r/scripts/check.sh"; chmod +x "$gd/r/scripts/check.sh"
+  gout="$(cd "$gd/r" && GIT_DIR="$gd/other/.git" ./scripts/check.sh 2>&1 || true)"
+  case "$gout" in "REFUSED: GIT_DIR names $gd/other/.git, which is not the repository of the folder judged"*) ok "$st gate: a foreign GIT_DIR is refused";; *) fail "$st gate: a foreign GIT_DIR: $gout";; esac
+done
+# The gates share their lines: the same block in all four, and the hook and the runner use the same message.
+gate_block() { sed -n '/^tp_a=/,/^fi$/p' "$ROOT/stacks/$1/check.sh"; }
+for st in python node make; do
+  if [ "$(gate_block go)" = "$(gate_block $st)" ] && [ -n "$(gate_block go)" ]; then ok "$st gate: the same refusal lines as go's"
+  else fail "$st gate: the refusal lines differ from go's"; fi
+done
+for f in install.sh local/run.sh; do
+  if [ "$(grep -F 'echo "REFUSED: GIT_DIR names' "$ROOT/$f" | sed 's/^ *//')" = "$(grep -F 'echo "REFUSED: GIT_DIR names' "$ROOT/stacks/go/check.sh" | sed 's/^ *//')" ]; then ok "$f: the same refusal message as the gates"
+  else fail "$f: the refusal message differs from the gates'"; fi
+done
 for st in go python node make; do
   if grep -qE '^unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY$' "$ROOT/stacks/$st/check.sh" \
     && ! grep -q 'unset.*GIT_CONFIG' "$ROOT/stacks/$st/check.sh"; then ok "$st gate takes off git's own variables"

@@ -69,14 +69,9 @@
 # agent's default. The agent refuses a name it does not offer, and that ticket fails.
 # Optional per repo: .ticket-to-pr/compose.yml, started fresh for each agent, gate and red-on-base box (no keys).
 set -euo pipefail
-# The pre-push hook runs this with git's own variables set (GIT_DIR beats -C in a linked worktree): off; refused when git without them finds another git folder than they name.
-tp_rp() { (cd -P "$1" 2>/dev/null && pwd -P) || echo "$1"; }
-tp_a="$(git rev-parse --absolute-git-dir 2>/dev/null)" || tp_a=
+# The pre-push hook runs this with git's own variables set (GIT_DIR beats -C in a linked worktree): read, then off. --gate-only refuses a repository other than the one GIT_DIR named.
+tp_a=; [ -z "${GIT_DIR:-}" ] || tp_a="$(git rev-parse --absolute-git-dir)" || tp_a=
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
-tp_b="$(git rev-parse --absolute-git-dir 2>/dev/null)" || tp_b=
-if [ -n "$tp_a$tp_b" ] && [ "$(tp_rp "$tp_a")" != "$(tp_rp "$tp_b")" ]; then
-  echo "REFUSED: GIT_DIR names ${tp_a:-no repository}, but git here finds ${tp_b:-no repository}. Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
-fi
 
 # shellcheck source=local/lib/box.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"
@@ -300,7 +295,9 @@ gate_infra() {
   esac; fi
   if [ -n "$oom" ]; then
     local cores; cores="$(docker info --format '{{.NCPU}}' 2>/dev/null)"
-    case "$cores" in ''|*[!0-9]*) ;; *) why="$why; the box had $BOX_MEMORY and the VM gives it $cores cores: build tools start a job per core, so more cores need more memory" ;; esac
+    case "$cores" in ''|*[!0-9]*) ;; *)
+      if [ -n "$BOX_CPUS" ]; then why="$why; the box had $BOX_MEMORY and $BOX_CPUS of the VM's $cores cores (TP_BOX_CPUS): build tools start a job per core, so more cores need more memory"
+      else why="$why; the box had $BOX_MEMORY and the VM gives it $cores cores: build tools start a job per core, so more cores need more memory, or set TP_BOX_CPUS to give a box fewer"; fi ;; esac
   fi
   if grep -q 'no space left on device' "$2/gate.log" 2>/dev/null; then
     why="${why:+$why; }the docker VM's disk is full (no space left on device): free it (docker system prune, ticket-to-pr clean) or give the VM a bigger disk"
@@ -1151,7 +1148,7 @@ gate_attempt() {
   infra="$(gate_infra "$gs" "$run" "${lines0:-0}")"
   if [ -n "$infra" ]; then why="infra"; say "gate failed (attempt $attempt), not for the change: $infra; log $run/gate-$attempt.log"; return; fi
   why="gate"; retry="$run/gate-$attempt.log"; say "gate failed (attempt $attempt); log $run/gate-$attempt.log"
-  [ "${BOX_OOM:-0}" != 1 ] || say "TP-NOTE: a process in the gate's box was also killed for memory: raise TP_BOX_MEMORY (now $BOX_MEMORY) if it happens again"
+  [ "${BOX_OOM:-0}" != 1 ] || say "TP-NOTE: a process in the gate's box was also killed for memory: raise TP_BOX_MEMORY (now $BOX_MEMORY) or limit the cores with TP_BOX_CPUS (now ${BOX_CPUS:-all cores}) if it happens again"
   [ -z "$mem" ] || mem_failed "$mem" "$(mem_checks "$retry")" "$work" "$base" "$tid" "$attempt" gate "$run" || true
 }
 
@@ -1546,7 +1543,7 @@ base_gate() {
   id="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" || id=none
   # Everything a gate's verdict can hang on besides the commit and the image. find fails on the
   # settings a repo does not have: that is no error here (set -e, pipefail).
-  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-} $BOX_MEMORY $GATE_TIMEOUT $GATE_CACHE_MODE $(go_private)"; egress_list /dev/null gate
+  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-} $BOX_MEMORY ${BOX_CPUS:+cpus=$BOX_CPUS }$GATE_TIMEOUT $GATE_CACHE_MODE $(go_private)"; egress_list /dev/null gate
     cd "$run/work" && { find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts .ticket-to-pr/env -type f 2>/dev/null || true
       find . -maxdepth 1 -type f -name '.golangci.*' 2>/dev/null || true; } \
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
@@ -1740,7 +1737,13 @@ main_sub() {
 main_gate_only() {
   [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [<repo-dir>]"
   [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
-  need_tools 0; need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  if [ -n "$tp_a" ]; then
+    local tp_b; tp_b="$(git -C "$repo" rev-parse --absolute-git-dir)" || tp_b=
+    if [ -z "$tp_b" ] || ! [ "$tp_a" -ef "$tp_b" ]; then
+      echo "REFUSED: GIT_DIR names $tp_a, which is not the repository of the folder judged (${tp_b:-git found none there, see its message above}). Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
+    fi
+  fi
+  need_tools 0; need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild"
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP; gate_only "$repo"
 }
 
@@ -1845,7 +1848,7 @@ main() {
   agent_check
   review_check   # the reviewer's settings and sign-in (local/lib/review.sh), before any ticket
   preflight_step="Docker and image setup"
-  need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild"
   trap - EXIT
   config_say   # what each setting is and where it came from
   run_tickets "$@"

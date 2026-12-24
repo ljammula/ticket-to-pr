@@ -633,14 +633,14 @@ elif [ "$hook" = 1 ]; then
 # Added by ticket-to-pr: run the gate before every push. Skip once with: git push --no-verify
 # With the runner installed the gate runs in its box, with the repo's services, as
 # ticket-to-pr --gate-only does; without it, ./scripts/check.sh runs on this machine.
-tp_rp() { (cd -P "$1" 2>/dev/null && pwd -P) || echo "$1"; }
-tp_a="$(git rev-parse --absolute-git-dir 2>/dev/null)" || tp_a=
+tp_a="$(git rev-parse --absolute-git-dir)" || exit 1
+tp_t="$(git rev-parse --show-toplevel)" || exit 1
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
-tp_b="$(git rev-parse --absolute-git-dir 2>/dev/null)" || tp_b=
-if [ -n "$tp_a$tp_b" ] && [ "$(tp_rp "$tp_a")" != "$(tp_rp "$tp_b")" ]; then
-  echo "REFUSED: GIT_DIR names ${tp_a:-no repository}, but git here finds ${tp_b:-no repository}. Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
+cd "$tp_t" || exit 1
+tp_b="$(git rev-parse --absolute-git-dir)" || tp_b=
+if [ -z "$tp_b" ] || ! [ "$tp_a" -ef "$tp_b" ]; then
+  echo "REFUSED: GIT_DIR names $tp_a, which is not the repository of the folder judged (${tp_b:-git found none there, see its message above}). Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
 fi
-cd "$(git rev-parse --show-toplevel)" || exit 1
 git fetch -q origin 2>/dev/null || true
 if command -v ticket-to-pr >/dev/null 2>&1; then exec ticket-to-pr --gate-only; fi
 exec ./scripts/check.sh

@@ -1145,6 +1145,19 @@ check "gate_infra: a test failure is the change's" "$(gate_infra 1 "$gt" 3)" ""
 has   "gate_infra: a timeout is not" "$(gate_infra 124 "$gt" 3)" "past its time limit"
 has   "gate_infra: nor a kill for memory" "$(gate_infra 137 "$gt" 3)" "out of memory"
 oom_msg="$(docker() { echo 12; }; BOX_MEMORY=3g; gate_infra 137 "$gt" 3)"
+for lim in 4 16; do
+  out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g BOX_CPUS=$lim; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
+  case $lim in
+    4) has "doctor: a limit of 4 cores for 3g is fine" "$out" "fails=0"; check "doctor: and no cores warning" "$(printf '%s' "$out" | grep -c 'cores for a box')" 0 ;;
+    *) has "doctor: a limit above the VM's cores fails, naming the setting" "$out" "TP_BOX_CPUS is 16, but the VM has 12 cores"; has "doctor: counts as a failure" "$out" "fails=1" ;;
+  esac
+done
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=""; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1) 2>&1)"
+has "doctor: no limit, the warning offers TP_BOX_CPUS" "$out" "or set TP_BOX_CPUS"
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=8; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1) 2>&1)"
+has "doctor: a limit still too high for the memory says lower" "$out" "or lower TP_BOX_CPUS"
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=abc; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
+has "doctor: a limit that is no number fails with repo_cpus's sentence" "$out" "TP_BOX_CPUS must be a whole number above 0, not 'abc'"; has "doctor: counts as a failure (abc)" "$out" "fails=1"
 has   "gate_infra: a memory kill names the box's limit and the VM's cores" "$oom_msg" "had 3g and the VM gives it 12 cores"
 for sz in 3g 3072m; do
   out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=$sz; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
@@ -1527,6 +1540,22 @@ has   "box: HOME is still the mount" "$(cat "$dk/run-args")" "$bw/run/home:/home
 check "box: no volume for either path" "$(grep -c -e ':/tmp' "$dk/run-args")" 0
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e TMPDIR=/x -- true
 check "box: -e TMPDIR wins" "$(grep -c '^TMPDIR=' "$dk/run-args"):$(grep -c '^TMPDIR=/x$' "$dk/run-args")" "1:1"
+BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+check "box: TP_BOX_CPUS=4 adds --cpus 4, GOMAXPROCS and OMP_NUM_THREADS" "$(grep -c -x -e '--cpus' -e '4' -e 'GOMAXPROCS=4' -e 'OMP_NUM_THREADS=4' "$dk/run-args")" 4
+BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e GOMAXPROCS=2 -- true
+check "box: a GOMAXPROCS of the repo's wins" "$(grep -c '^GOMAXPROCS=' "$dk/run-args"):$(grep -c '^GOMAXPROCS=2$' "$dk/run-args")" "1:1"
+BOX_CPUS="" BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
+check "box: no limit, no flag and no env" "$(grep -c -e '--cpus' -e GOMAXPROCS -e OMP_NUM "$dk/run-args")" 0
+for v in 0 abc 2.5 -1 00 12345; do
+  out="$( (docker() { echo 8; }; BOX_CPUS=$v; repo_cpus) 2>&1 )"; st=$?
+  has "repo_cpus: '$v' is refused by name" "$out" "TP_BOX_CPUS must be a whole number above 0"; check "repo_cpus: '$v' stops" "$st" 1
+done
+out="$( (docker() { echo 8; }; BOX_CPUS=9; repo_cpus) 2>&1 )"; st=$?
+has "repo_cpus: more than the VM has names both" "$out" "TP_BOX_CPUS is 9, but the docker VM has 8 cores"; check "repo_cpus: and stops" "$st" 1
+check "repo_cpus: 08 on an 8 core VM is 8" "$( (docker() { echo 8; }; BOX_CPUS=08; repo_cpus; echo "$BOX_CPUS") 2>&1 )" 8
+check "repo_cpus: VM's cores unreadable (docker info fails), a good value passes, under set -e" "$( (set -euo pipefail; docker() { return 1; }; BOX_CPUS=4; repo_cpus; echo ok) 2>&1 )" ok
+check "repo_cpus: unset passes" "$( (docker() { echo bad; }; BOX_CPUS=""; repo_cpus; echo ok) 2>&1 )" ok
+check "gate_infra: a limit is named" "$(docker() { echo 12; }; BOX_MEMORY=3g BOX_CPUS=4 gate_infra 137 "$gt" 3 | grep -o 'had 3g and 4 of the VM.s 12 cores (TP_BOX_CPUS)')" "had 3g and 4 of the VM's 12 cores (TP_BOX_CPUS)"
 printf 'XDG_CACHE_HOME=/mine\n' > "$bw/env"
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 --env-file "$bw/env" -- true
 check "box: an env-file's XDG_CACHE_HOME wins" "$(grep -c '^XDG_CACHE_HOME=' "$dk/run-args")" 0
@@ -2278,6 +2307,12 @@ for bg_gd in "$TMP/bg-other/.git|$bg/repo" "bg-other/.git|$TMP"; do
   has "a GIT_DIR naming another repository (${bg_gd%|*}): refused with the reason" "$bg_out" "REFUSED: GIT_DIR names"
 done
 check "a GIT_DIR naming another repository: no gate ran, nothing changed" "$(bg_gates)|$(bg_state)$(bg_ostate)" "0|$bg_before"
+# The same repository named from elsewhere (GIT_DIR=<repo>/.git, started in another folder): judged, not refused.
+: > "$bg/log"
+# shellcheck disable=SC2031
+( cd "$TMP" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="$bg/repo/.git" "$ROOT/local/run.sh" --gate-only "$bg/repo" >"$bg/same.out" 2>&1 )
+check "a GIT_DIR naming the repository given: the runner ran the gate" "$(bg_gates)" 1
 
 # A red base with the override: the gate is not run, a TP-NOTE says so, the ticket starts.
 rm -rf "$TP_HOME/base-gate"; : > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr --no-base-gate "$bg/repo" backlog/T-1.md)"
@@ -2781,6 +2816,10 @@ check "TP_BOX_MEMORY from the repo's file; the old memory file is not read" "$(c
 check "  your shell over it" "$(cbm "TP_BOX_MEMORY=6g" TP_BOX_MEMORY=4g)" "4g (your shell) legacy="
 check "  no layer sets it: the old file still counts" "$(cbm "")" "3g (default) legacy=8g"
 rm -f "$cf/.ticket-to-pr/memory"
+# TP_BOX_CPUS from the repo's file reaches a box (stub docker).
+( unset TP_BOX_CPUS; printf 'TP_BOX_CPUS=3\n' > "$cf/.ticket-to-pr/config"; : > "$XDG_CONFIG_HOME/ticket-to-pr/config"
+  config_resolve "$cf" >/dev/null; BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true )
+check "TP_BOX_CPUS from the repo's file reaches the box" "$(grep -c -x -e '--cpus' -e '3' -e 'GOMAXPROCS=3' "$dk/run-args")" 3
 check "  no old file: nothing" "$(cbm "")" "3g (default) legacy="
 # Every setting the template shows, its # taken off, is a line the files take.
 bad=""; n=0
