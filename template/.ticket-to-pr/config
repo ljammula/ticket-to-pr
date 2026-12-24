@@ -19,8 +19,9 @@
 # TP_MODEL=
 
 # By size, for a ticket with no plan: line (its own line wins): review (the plan waits for you), auto
-# (built at once unless it touches .ticket-to-pr/plan-paths) or skip (no plan). Default review.
-# TP_PLAN_EASY=skip
+# (built at once unless it touches .ticket-to-pr/plan-paths) or skip (no plan). Default: skip for
+# easy, review for medium and hard.
+# TP_PLAN_EASY=review
 # on: before the build, a session writes tests from the ticket alone, in new test files; they must fail
 # on the base, and the building agent must make them pass without changing them. By size, default off.
 # TP_REPRO_HARD=on

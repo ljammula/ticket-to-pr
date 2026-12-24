@@ -43,7 +43,8 @@
 #      only), with the kit:
 #      the repo's local kit (.ticket-to-pr/kit/, copied in and never committed), or the one
 #      committed on that branch
-#   2. a plan, unless the ticket says "plan: skip": an agent writes one (HumanLayer's rpi,
+#   2. a plan, unless the ticket says "plan: skip" or, with no plan: line, TP_PLAN skips it (by
+#      default for easy tickets); --plan-pr always plans: an agent writes one (HumanLayer's rpi,
 #      local/vendor/rpi) and no code. The plan is saved in the repo's .ticket-to-pr/plans/<ticket id>/
 #      (uncommitted, gitignored) and the run stops: edit it there, then --approve builds it, or notes in its feedback.md and a plain
 #      rerun revise it. --plan-pr opens a draft PR with it instead; then PR comments revise it and
@@ -855,8 +856,8 @@ ticket_plan() {
   elif plan_waiting "$repo" "$tid"; then plan_from_saved
   elif [ "$PLAN_APPROVE" = 1 ]; then
     end_run; ticket_end not-done "$tid: --approve, but no plan is waiting in $saved"; return 1
-  elif [ "$(plan_mode "$ticket")" != skip ]; then
-    plan_new
+  elif [ "$PLAN_TO_PR" = 1 ] || [ "$(plan_mode "$ticket")" != skip ]; then
+    plan_new   # --plan-pr asks for a plan PR: planned even where the ticket or TP_PLAN skips it
   fi
 }
 
