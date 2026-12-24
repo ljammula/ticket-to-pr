@@ -77,7 +77,7 @@ find_gh() {
   local url; gh=0; slug=""
   url="$(git remote get-url origin 2>/dev/null)"
   slug="$(printf '%s\n' "$url" | sed -E 's#/+$##; s#\.git$##; s#^.*[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$#\1#')"
-  case "$url" in *github*|http*|ssh:*|*@*:*) ;; *) return ;; esac   # a folder has no GitHub
+  case "$url" in *github*|*:*) ;; *) return ;; esac   # a folder has no GitHub
   command -v gh >/dev/null 2>&1 && [ "$(gh api "repos/$slug" --jq .id 2>/dev/null)" ] && gh=1
 }
 # open_prs: number, branch and title of each open PR whose branch is in this repo (anyone can open one from a fork).
@@ -164,15 +164,15 @@ machine() {
 # released <commit> <name>: it is that claim's release as it was made. A rebase copies the message, not the
 # parent (read with cat-file: log shows none at the edge of a shallow clone).
 released() { [ "$(git log -1 --format=%s "$1")" = "release $2" ] && [ "$(field "$1" Released-Tip)" = "$(git cat-file commit "$1" | sed -n 's/^parent //p')" ]; }
-# claim_commit <commit> <name>: the claim it was made under. What the default branch holds comes last: a squash merge puts
-# other claims' messages there.
+# claim_commit <commit> <name>: the claim it was made under. Only a commit that mark made counts, and what the
+# default branch holds comes last: a squash merge puts other claims' messages there.
 claim_commit() {
-  local c; c="$(git log -1 --format=%H --grep="^Claim-Of: $2\$" "$1" "^$base")"
-  [ -n "$c" ] || c="$(git log -1 --format=%H --grep="^Claim-Of: $2\$" "$1")"
+  local c; c="$(git log -1 --format=%H --author=claim@claim.invalid --grep="^Claim-Of: $2\$" "$1" "^$base")"
+  [ -n "$c" ] || c="$(git log -1 --format=%H --author=claim@claim.invalid --grep="^Claim-Of: $2\$" "$1")"
   printf '%s\n' "$c"
 }
 # on_default <t-132> [^commit]: the newest commit of the default branch whose subject starts with that ticket.
-on_default() { git log --format='%h %s' "$base" ${2:+"$2"} | grep -iE "^[0-9a-f]+ $1[: ]" | sed -n 1p | one_line; }
+on_default() { git log --format='%h %s' "$base" ${2:+"$2"} | grep -iE "^[0-9a-f]+ $1:" | sed -n 1p | one_line; }
 field() { git log -1 --format=%B "$1" | sed -nE "s/^$2: //p" | head -1; }
 # held <name>: somebody has it. Sets $at (the claim that is worked on: t-132 for an issue locked with that ticket) and
 # $at_tip (its commit). What cannot be read counts as held.

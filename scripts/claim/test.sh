@@ -151,10 +151,15 @@ fresh; mkdir "$TMP/a/backlog"; printf 'Closes #222\n' > "$TMP/a/backlog/T-139-a.
 
 $m" && git push -q "$ORIGIN" main; cd "$TMP/a" && git pull -q --no-rebase --no-edit origin main && git push -q) >/dev/null 2>&1
 run b 222; is "squash merged in part: the issue is still held" "$rc" 3; has "squash merged in part: by the same claim" "$out" "as claim/t-139"
+(cd "$TMP/seed" && git pull -q --no-rebase --no-edit "$ORIGIN" claim/t-139 && git push -q "$ORIGIN" main) >/dev/null 2>&1; run b 222; is "then merged by a merge commit: still held" "$rc" 3
 # a lock the runner's merged PR leaves behind says so
-fresh; run a T-132; (cd "$TMP/seed" && git commit -q --allow-empty -m "Other work" -m "T-132: ticket written" && git push -q "$ORIGIN" main); run b T-132; hasnt "merged: not before" "$out" MERGED
+fresh; run a T-132; (cd "$TMP/seed" && git commit -q --allow-empty -m "Other work" -m "T-132: ticket written" && git commit -q --allow-empty -m "T-132 ticket: its limits" && git push -q "$ORIGIN" main); run b T-132; hasnt "merged: not before" "$out" MERGED
 (cd "$TMP/seed" && git commit -q --allow-empty -m "T-132: done" && git push -q "$ORIGIN" main); run b T-132; is "merged: still taken" "$rc" 3; has "merged: but says it can be released" "$out" "MERGED (main has "
 run b --release T-132 "$(tip claim/t-132)"; run b T-132; is "merged: and claimed again" "$rc" 0
+}
+
+# --- after a rebase, or a look at the list ----------------------------------------------------------------------------
+t_rebase() {
 # a release that a rebase copied over newer work is no release
 fresh; run a 218; run b --release claim/218 "$(tip claim/218)"; run b 218
 (cd "$TMP/seed" && git commit -q --allow-empty -m two && git push -q "$ORIGIN" main); git clone -q "$ORIGIN" "$TMP/c"; (cd "$TMP/c" && git switch -q claim/218 && git rebase -q main && git push -q -f) >/dev/null 2>&1
@@ -234,7 +239,7 @@ has "hostile title: the PR's has none of it" "$(grep ^pr "$FAKE/log")" '"title":
 }
 
 # Each group has a folder of its own, so they run at once.
-groups="t_lock t_tickets t_release t_merge t_faults t_titles t_github t_github2"
+groups="t_lock t_tickets t_release t_merge t_rebase t_faults t_titles t_github t_github2"
 for g in $groups; do
   ( TMP="$ALL/$g"; export FAKE="$TMP/fake"; ORIGIN="$TMP/github/o/r.git"; mkdir -p "$TMP"; no_gh; "$g"; echo "ended $g" ) > "$ALL/$g.out" 2>&1 &
 done; wait
