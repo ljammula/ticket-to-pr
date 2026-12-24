@@ -24,7 +24,7 @@ REVISE=0   # 1: --revise
 code_prs() {
   (cd "$1" && gh pr list --state open --limit 500 --json number,url,headRefName,title,isCrossRepository --jq ".[]
     | select((.isCrossRepository | not) and (.title | startswith(\"Plan: \") | not))
-    | select(.headRefName | test(\"^ticket/$2-(plan|[a-z0-9]+-[0-9]{8}-[0-9]{6}-[0-9]+)\$\"))
+    | select(.headRefName | test(\"^ticket/$2-(plan|[a-z0-9]+-([0-9]{8}-[0-9]{6}-)?[0-9]+)\$\"))
     | [.number, .url, .headRefName] | @tsv")
 }
 

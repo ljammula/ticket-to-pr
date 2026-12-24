@@ -50,6 +50,9 @@ git -C "$wr" add -A; git -C "$wr" commit -qm init; git -C "$wr" push -q origin m
 lastrun() { ls -td "$TP_HOME"/runs/*-t-2 | head -1; }   # newest by time: runs in the same second sort by a random number
 branches() { git -C "$og" for-each-ref --format='%(refname)' refs/heads/ticket/ | wc -l | tr -d ' '; }
 
+# Direct calls below bypass run_one's publication lock.
+# shellcheck disable=SC2034
+claim="$TMP/claim"
 # The reviewer's signer: commit.gpgsign on, a program that fails.
 git config --global commit.gpgsign true; git config --global gpg.program /bin/false
 : > "$TMP/gh.log"
@@ -588,12 +591,13 @@ printf '#!/bin/sh\n' > "$bw/scripts/check.sh"; chmod +x "$bw/scripts/check.sh"
 echo kit > "$bw/AGENTS.md"; echo t > "$bw/.claude/skills/tdd/SKILL.md"; echo b > "$bw/.claude/skills/before-done/SKILL.md"
 printf 'id: T-3\ntitle: three\ntype: feature\nstatus: ready\nplan: skip\n' > "$bw/backlog/T-3.md"
 git -C "$bw" add -A; git -C "$bw" commit -qm init; git -C "$bw" push -q origin main
-: > "$TMP/gh-bo.log"
+claim="$TMP/bo-claim"; : > "$TMP/gh-bo.log"
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0 BEST_OF=4 BASE_GATE=on; best_of_ticket ext "$bw" "$bw/backlog/T-3.md" 1 2>&1)"; st=$?
 # shellcheck disable=SC2012  # run folder names are the runner's own
 borun() { ls -td "$TP_HOME"/runs/*-t-3 | head -1; }
 bocount() { find "$1" -mindepth 1 -maxdepth 1 -name "$2" | wc -l | tr -d ' '; }
 bo="$(borun)"
+check "best of 4: evidence survives cleanup" "$(record_get "$bo/status.tsv" gate_ok)|$(record_get "$bo/status.tsv" best_of_pick)" "1|1"
 check "best of 4: done" "$st" 0
 has   "best of 4: says which attempt and the PR" "$out" "attempt 1 picked"
 has   "  DONE with the PR" "$out" "DONE T-3"
