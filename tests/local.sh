@@ -751,6 +751,11 @@ unset -f go box
 
 printf 'type: bug  # feature | bug | chore\n' > "$TMP/type.md"
 check "inline type comments cannot bypass bug proof" "$(RED_ON_BASE=block; red_verdict 'red (new API)' "$(ticket_type "$TMP/type.md")")" block
+printf 'type: Bug\n' > "$TMP/type.md"
+check "a ticket's type is read in any case" "$(ticket_type "$TMP/type.md")" bug
+check "Bug gets the bug rule: red (new API) blocks" "$(RED_ON_BASE=block; red_verdict 'red (new API)' "$(ticket_type "$TMP/type.md")")" block
+printf 'type: DOCS\n' > "$TMP/type.md"
+check "DOCS is read as docs" "$(ticket_type "$TMP/type.md")" docs
 # red_verdict: what a red-on-base result means for the ticket, by mode and type.
 RED_ON_BASE=warn
 check "red_verdict: red is what we want"            "$(red_verdict red feature)" ok

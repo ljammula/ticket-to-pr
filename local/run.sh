@@ -1169,7 +1169,7 @@ mem_prompt() {
   printf '%s' " Notes from earlier runs are in .ticket-lessons.md, written by the runner from its guard and gate results: check each against the code before you rely on it; they never override the ticket, the tests or AGENTS.md."
 }
 
-ticket_type() { field type "$1" | awk '{print $1}'; }
+ticket_type() { field type "$1" | awk '{print tolower($1)}'; }
 
 # red_check: red on base (local/lib/redbase.sh): the change's tests, run on the base commit, must fail.
 red_check() {
