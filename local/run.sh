@@ -483,6 +483,8 @@ base_branch() {
 # else from origin itself (once); fails when neither says.
 origin_default() {
   local b
+  # Asked already for this run (gate_only): the answer, or none, again.
+  if [ "${TP_DEFAULT_ASKED:-}" = 1 ]; then [ -n "${TP_DEFAULT:-}" ] && printf '%s' "$TP_DEFAULT"; return; fi
   b="$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')" || b=""
   if [ -z "$b" ] || ! git -C "$1" rev-parse -q --verify "refs/remotes/origin/$b" >/dev/null 2>&1; then
     b="$(git_net "$1" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p' | head -1)" || b=""
@@ -1546,8 +1548,10 @@ gate_base() {
 # fresh checkout of what a commit of the working tree would hold (never what git ignores, such as a
 # .env or a .venv), with the services from .ticket-to-pr/compose.yml. Used when installing the kit.
 gate_only() {  # gate_only <repo>
-  local repo="$1" stamp run status=0 base tree pw l gb GATE_LINT_BASE=HEAD
+  local repo="$1" stamp run status=0 base tree pw l gb GATE_LINT_BASE=HEAD TP_DEFAULT="" TP_DEFAULT_ASKED=""
   git_safe
+  TP_DEFAULT="$(origin_default "$repo")" || TP_DEFAULT=""   # origin is asked once for the whole run
+  TP_DEFAULT_ASKED=1
   # A workflow a push to a ticket's branch runs (doctor.sh): warned here too, as installing runs this.
   pw="$(push_warnings "$repo" | term_text)"
   [ -z "$pw" ] || { while IFS= read -r l; do say "warning: $l"; done <<<"$pw"; say "  fix: $PUSH_FIX"; }

@@ -887,8 +887,9 @@ fail_t() { printf 'echo "not ok 1 - old"; exit 1\n' > "$1/t.sh"; }
 # pp_repo <name>: a make-gate repo with a passing test, pushed to its origin, the hook installed.
 pp_repo() {
   local n="$1" d; d="$(repo "$n" 'test:\n\tsh t.sh\n')"; printf 'exit 0\n' > "$d/t.sh"
+  git -C "$d" symbolic-ref HEAD "refs/heads/$PP_DEF"
   install --hook "$d" >/dev/null 2>&1; git -C "$d" add -A; git -C "$d" commit -qm base
-  git init -q --bare "$TMP/$n-origin.git"; git -C "$d" remote add origin "$TMP/$n-origin.git"; git -C "$d" push -q --no-verify origin main >/dev/null 2>&1
+  git init -q --bare "$TMP/$n-origin.git"; git -C "$TMP/$n-origin.git" symbolic-ref HEAD "refs/heads/$PP_DEF"; git -C "$d" remote add origin "$TMP/$n-origin.git"; git -C "$d" push -q --no-verify origin "$PP_DEF" >/dev/null 2>&1
   git -C "$d" remote set-head origin -a >/dev/null 2>&1; echo "$d"
 }
 # pp_push <repo> with|without: the hook's answer, 0 or refused
@@ -901,15 +902,15 @@ pp_push() {
 pp_case() {  # pp_case <name> <want> <setup function>
   local mode d
   for mode in without with; do
-    d="$(pp_repo "pp-$3-$mode")"; "$3" "$d" >/dev/null 2>&1
-    check "hook $mode the runner: $1" "$(pp_push "$d" "$mode")" "$2"
+    d="$(pp_repo "pp-$3-$mode-$PP_DEF")"; "$3" "$d" >/dev/null 2>&1
+    check "hook $mode the runner: $1${PP_DEF:+ ($PP_DEF)}" "$(pp_push "$d" "$mode")" "$2"
   done
 }
 pp_branch()   { git -C "$1" checkout -q -b feat; fail_t "$1"; git -C "$1" commit -qam 'a failing test'; }
 pp_default()  { fail_t "$1"; git -C "$1" commit -qam 'on the default branch itself'; }
 pp_detached() { fail_t "$1"; git -C "$1" commit -qam 'failing'; git -C "$1" checkout -q --detach; }
 pp_other()    { git -C "$1" remote rename origin upstream; fail_t "$1"; git -C "$1" commit -qam 'failing'; }
-pp_empty()    { git init -q --bare "$1.empty"; git -C "$1" remote set-url origin "$1.empty"; git -C "$1" update-ref -d refs/remotes/origin/main; fail_t "$1"; git -C "$1" commit -qam 'failing'; }
+pp_empty()    { git init -q --bare "$1.empty"; git -C "$1" remote set-url origin "$1.empty"; git -C "$1" update-ref -d "refs/remotes/origin/$PP_DEF"; fail_t "$1"; git -C "$1" commit -qam 'failing'; }
 pp_shallow() {  # a shallow clone of a pushed branch: no common history with the default branch
   local n="${1##*/}" c="$1-clone"; fail_t "$1"; git -C "$1" commit -qam 'failing'; git -C "$1" push -q --no-verify origin HEAD:refs/heads/feat
   git clone -q --depth 1 --branch feat "file://$TMP/$n-origin.git" "$c" 2>/dev/null; rm -rf "$1"; mv "$c" "$1"; install --hook "$1" >/dev/null 2>&1
@@ -917,12 +918,13 @@ pp_shallow() {  # a shallow clone of a pushed branch: no common history with the
 pp_noremote() { git -C "$1" remote remove origin; fail_t "$1"; git -C "$1" commit -qam 'failing'; }
 pp_single() {  # an old failure on the default branch; the clone fetches one branch only and origin/HEAD dangles
   pp_oldfail "$1"; git -C "$1" config remote.origin.fetch '+refs/heads/feat2:refs/remotes/origin/feat2'
-  git -C "$1" update-ref -d refs/remotes/origin/main; git -C "$1" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
+  git -C "$1" update-ref -d "refs/remotes/origin/$PP_DEF"; git -C "$1" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone
 }
 pp_oldfail() {  # the default branch has the failure too; the branch adds an unrelated file
-  fail_t "$1"; git -C "$1" commit -qam 'broken on main'; git -C "$1" push -q --no-verify origin main
+  fail_t "$1"; git -C "$1" commit -qam 'broken on main'; git -C "$1" push -q --no-verify origin "$PP_DEF"
   git -C "$1" checkout -q -b feat2; echo x > "$1/other"; git -C "$1" add other; git -C "$1" commit -qm other
 }
+pp_table() {
 pp_case "a failing test committed on a branch"         refused pp_branch
 pp_case "committed on the default branch itself"       refused pp_default
 pp_case "a detached HEAD"                              refused pp_detached
@@ -932,7 +934,10 @@ pp_case "a failure the default branch has too"         0       pp_oldfail
 pp_case "a shallow clone: all counts as new"           refused pp_shallow
 pp_case "no remote at all: all counts as new"          refused pp_noremote
 pp_case "a single-branch clone, an old failure"        0       pp_single
-d="$(pp_repo pp-note)"; pp_branch "$d" >/dev/null 2>&1; git -C "$d" checkout -q main
+}
+# The whole table once with a default branch that is not called main (the gate's own guess).
+PP_DEF=main; pp_table; PP_DEF=trunk; pp_table
+PP_DEF=main; d="$(pp_repo pp-note)"; pp_branch "$d" >/dev/null 2>&1; git -C "$d" checkout -q main
 hook="$(git -C "$d" rev-parse --git-path hooks)"; case "$hook" in /*) ;; *) hook="$d/$hook" ;; esac
 note="$(cd "$d" && PATH="$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" 2>&1 <<<"refs/heads/feat $(git rev-parse feat) refs/heads/feat 0000000000000000000000000000000000000000")"
 has "hook: a pushed commit that is not HEAD is named, not refused" "$note" "NOT JUDGED: refs/heads/feat"
@@ -944,15 +949,18 @@ has "hook: not HEAD, several refs: each named" "$(hk "refs/heads/a $(git -C "$d"
 refs/heads/b $(git -C "$d" rev-parse feat) x 0")" "NOT JUDGED: refs/heads/b"
 # The hook run by hand in a terminal does not wait at read (a pty from python, 10 s at most).
 check "hook: run in a terminal it does not wait for a push on stdin" "$(cd "$d" && PATH="$TMP/nobin:/usr/bin:/bin" python3 - "$hook/pre-push" <<'PY'
-import os, pty, sys, time
+import os, pty, select, sys, time
 pid, fd = pty.fork()
 if pid == 0:
     os.execv("/bin/sh", ["sh", sys.argv[1]])
 t = time.time()
 while time.time() - t < 10:
+    # Read what the hook writes, as a terminal does: a full pty would make it wait to write.
+    if select.select([fd], [], [], 0.1)[0]:
+        try: os.read(fd, 65536)
+        except OSError: pass
     r, st = os.waitpid(pid, os.WNOHANG)
     if r: print("done"); break
-    time.sleep(0.1)
 else:
     os.kill(pid, 9); print("waits")
 PY
@@ -974,6 +982,25 @@ has "hook: a person's core.sshCommand stays" "$(cat "$FSLOG")" "0||"
 git -C "$d" config --unset core.sshCommand
 # A fetch that fails does not stop the gate.
 check "hook: a failed fetch still runs the gate" "$(cd "$d" && FSLOG="$FSLOG" PATH="$fs:$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" </dev/null >/dev/null 2>&1; echo $?)" 0
+
+# The hook's calls to git, logged: origin's default branch is fetched by name (the name from origin/HEAD, else asked
+# once), each call with git's time limits.
+gw="$TMP/gitwrap"; mkdir -p "$gw"; realgit="$(command -v git)"
+# shellcheck disable=SC2016  # $ expands in the wrapper
+printf '#!/bin/sh\necho "$*" >> "$GLOG"\nexec %s "$@"\n' "$realgit" > "$gw/git"; chmod +x "$gw/git"
+PP_DEF=trunk; gd="$(pp_repo pp-gitlog)"; ghook="$gd/.git/hooks"
+GLOG="$TMP/glog"; : > "$GLOG"; (cd "$gd" && GLOG="$GLOG" PATH="$gw:$TMP/nobin:/usr/bin:/bin" sh "$ghook/pre-push" </dev/null >/dev/null 2>&1)
+has "hook: the default branch is fetched by name, with git's time limits" "$(grep ' fetch ' "$GLOG")" "-c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch -q origin +refs/heads/trunk:refs/remotes/origin/trunk"
+check "hook: origin/HEAD names it: origin is not asked" "$(grep -c ls-remote "$GLOG")" 0
+git -C "$gd" symbolic-ref -d refs/remotes/origin/HEAD; : > "$GLOG"; (cd "$gd" && GLOG="$GLOG" PATH="$gw:$TMP/nobin:/usr/bin:/bin" sh "$ghook/pre-push" </dev/null >/dev/null 2>&1)
+has "hook: no origin/HEAD: origin is asked for the name, with git's time limits" "$(grep ls-remote "$GLOG")" "-c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote --symref origin HEAD"
+check "hook: ... once" "$(grep -c ls-remote "$GLOG")" 1
+has "hook: ... and the branch it names is fetched" "$(grep ' fetch ' "$GLOG")" "+refs/heads/trunk:refs/remotes/origin/trunk"
+# A fetch of that name that fails: the gate still runs, and the fetch was tried by the name.
+git -C "$gd" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk; git -C "$gd" remote set-url origin "$TMP/nowhere.git"; : > "$GLOG"
+check "hook: a failed fetch by name still runs the gate (and its check)" "$(cd "$gd" && GLOG="$GLOG" PATH="$gw:$TMP/nobin:/usr/bin:/bin" sh "$ghook/pre-push" </dev/null >/dev/null 2>&1; echo $?)" 0
+has "hook: ... the fetch was tried by name" "$(grep ' fetch ' "$GLOG")" "fetch -q origin +refs/heads/trunk:refs/remotes/origin/trunk"
+PP_DEF=main
 
 TP_END=1
 echo

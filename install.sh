@@ -662,6 +662,8 @@ if [ -z "$tp_d" ] || ! git rev-parse -q --verify "refs/remotes/origin/$tp_d" >/d
   tp_d="$(git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)[[:space:]]HEAD$#\1#p' | head -1)"
 fi
 [ -z "$tp_d" ] || git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch -q origin "+refs/heads/$tp_d:refs/remotes/origin/$tp_d" 2>/dev/null || true
+# The gate looks for origin/main unless told: name the branch the hook knows, unless the person has chosen.
+if [ -z "${LINT_BASE:-}" ] && [ -n "$tp_d" ] && git rev-parse -q --verify "refs/remotes/origin/$tp_d" >/dev/null 2>&1; then LINT_BASE="origin/$tp_d"; export LINT_BASE; fi
 exec ./scripts/check.sh
 HOOK
     chmod +x "$hooks/pre-push"; echo "added     pre-push hook (runs the gate in the box with ticket-to-pr, else scripts/check.sh)"
