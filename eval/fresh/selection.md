@@ -44,3 +44,25 @@ Three points the rule left open, settled the stricter way:
 - **Private helpers (rule 4), checked by script:** a commit is out when its tests use a name that the commit itself
   adds outside the tests and that is private (a lower-case Go name, a Python name with a leading underscore). The
   ticket writer drops what the script cannot see: a private helper whose signature or result changed.
+
+## Amendment 2 (2026-12-24 00:53 UTC, after 9 candidates were validated and one pilot ticket ran, before the added repos were mined)
+Python and Node are filling slowly: the locked box cannot install many repos (reasons under Skips). Both stacks get
+more repos, in this order, same rule, still at most 3 tasks a repo. No rule is relaxed. The pilot result played no part.
+- Python: fastapi/fastapi, pydantic/pydantic-ai, pydantic/logfire, urllib3/urllib3, mkdocstrings/griffe, google/adk-python,
+  marimo-team/marimo, stanfordnlp/dspy, a2aproject/a2a-python, koxudaxi/datamodel-code-generator,
+  commitizen-tools/commitizen, copier-org/copier, wntrblm/nox, scrapy/scrapy, py-pdf/pypdf, jpadilla/pyjwt, pallets/quart,
+  sphinx-doc/sphinx, vitalik/django-ninja, pdm-project/pdm
+- Node: svg/svgo, nodemailer/nodemailer, sindresorhus/ky, npm/node-semver, stylelint/stylelint, jsdom/jsdom, websockets/ws,
+  acornjs/acorn, terser/terser, immerjs/immer, lint-staged/lint-staged, mswjs/msw, sindresorhus/eslint-plugin-unicorn
+
+## Note (2026-12-24 01:35 UTC): the second tier is open
+With the repos whose suites cannot run here out, Go's and Python's first tiers leave their stacks short, so the second
+tier (`mine.py` without `--hard`) is used for the repos already listed, as the rule above allows. Refactors, performance
+work, documentation and test-only commits stay out (rule 3).
+
+## Amendment 3 (2026-12-24 01:57 UTC, with 13 tasks validated and 4 pilot tickets scored, before the added repos were mined)
+Python and Node run short even with Amendment 2, so their places pass to Go, as the rule says, and Go gets more
+repos, in this order, same rule, both tiers, at most 3 tasks a repo: stretchr/testify, spf13/viper, spf13/pflag,
+uber-go/zap, santhosh-tekuri/jsonschema, PuerkitoBio/goquery, golang-jwt/jwt, lestrrat-go/jwx, go-viper/mapstructure,
+qax-os/excelize, mvdan/sh, dop251/goja, google/starlark-go, wneessen/go-mail, miekg/dns, jedib0t/go-pretty,
+maypok86/otter, go-openapi/validate, rs/zerolog, samber/oops
