@@ -1,7 +1,7 @@
 name: Claude fix on request (reusable)
 
 # Comment "@claude <what to fix>" on a PR and Claude pushes a fix to that PR's branch.
-# Caches are restored, never saved: this runs on the default branch's cache scope (see ticket.yml).
+# No cache is restored or saved: this job holds a secret and can push. Actions are pinned by commit.
 on:
   workflow_call:
     inputs:
@@ -11,6 +11,10 @@ on:
       golangci-lint-version:
         type: string
         default: v2.14.0
+      comments-from:
+        description: "Whose PR comments and reviews Claude is given, besides those of the person who asked: logins, comma-separated"
+        type: string
+        default: "claude[bot],github-actions[bot],chatgpt-codex-connector[bot],copilot-pull-request-reviewer[bot]"
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -23,30 +27,25 @@ jobs:
       # The PR's own gate runs the full scripts/check.sh on the pushed fix, so this run may be shorter.
       TICKET_AUTHOR_CHECK: quick
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ inputs.go-version }}
           check-latest: true
           cache: false
-      # Go's caches as trusted CI saved them on this branch (setup-go's paths and key), never saved here.
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            /home/runner/go/pkg/mod
-            /home/runner/.cache/go-build
-          key: setup-go-restore-only
-          restore-keys: setup-go-Linux-x64-
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: ${{ inputs.golangci-lint-version }}
           install-only: true
-          skip-save-cache: true
-      - uses: anthropics/claude-code-action@v1
+          skip-cache: true
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Never a fork's PR, and only the comments of the person who asked and of comments-from.
+          allow_fork_prs: "false"
+          include_comments_by_actor: "${{ github.actor }},${{ inputs.comments-from }}"
           claude_args: |
             --max-turns 80
             --append-system-prompt "Follow AGENTS.md and the engineering standards it names, and the repo's own instruction files where they exist: CLAUDE.md, .github/copilot-instructions.md, and README.md for build, test and dev setup. Where they differ on code conventions, the repo's own files win; the rules in this prompt still hold. Never edit the protected paths listed in AGENTS.md. Use the tdd skill for code changes and run ./scripts/check.sh before pushing."

@@ -1998,7 +1998,7 @@ check "code_span: a mention inside is broken" "$(code_span '@claude #3')" "\` @$
 # The kit's claude.yml: never on the runner's own comments, never on a draft.
 wf="$ROOT/template/.github/workflows/claude.yml"
 has   "claude.yml: skips the runner's comments" "$(cat "$wf")" "!contains(github.event.comment.body, '<!-- ticket-to-pr')"
-has   "claude.yml: asks whether the PR is a draft" "$(cat "$wf")" "--jq '.draft == false'"
+has   "claude.yml: asks whether the PR is a draft" "$(cat "$wf")" "--jq '.draft == false and "
 has   "claude.yml: the fix job runs only on a ready PR" "$(cat "$wf")" "if: needs.ready.outputs.ready == 'true'"
 python3 -c 'import sys, yaml' 2>/dev/null && check "claude.yml: YAML" "$(python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); print(d["jobs"]["claude"]["needs"])' "$wf")" ready
 

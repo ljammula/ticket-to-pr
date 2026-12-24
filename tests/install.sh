@@ -240,6 +240,46 @@ for a in Claude Codex Copilot; do
   check "Actions lock: the $a step runs the agent as tp-agent" "$(grep -qE '^ +tp-as-agent (claude|bash|copilot) ' <<<"$step" && echo yes)" yes
 done
 
+# --- what the jobs that hold a secret take in --------------------------------------------------------
+# wfstep <file> <step name>: the step's run script.
+wfstep() {
+  awk -v n="      - name: $2" '$0 == n { on = 1; next } on && /^        run: \|$/ { r = 1; next }
+    r && /^          / { print substr($0, 11); next } r && !/^$/ { exit }' "$1"
+}
+for f in ticket fix review; do
+  check "$f.yml pins every action by commit, its version beside it" \
+    "$(grep -E '^ +(- )?uses: ' "$ROOT/.github/workflows/$f.yml" | grep -vcE 'uses: [A-Za-z0-9_./-]+@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+(;|$)')" 0
+done
+check "an action has one pin in all of them" \
+  "$(cat "$ROOT"/.github/workflows/{ticket,fix,review}.yml | sed -nE 's/.*uses: ([^@ ]+)@([0-9a-f]{40}).*/\1 \2/p' | sort -u | cut -d' ' -f1 | uniq -d)" ""
+FIX="$(cat "$ROOT/.github/workflows/fix.yml")"
+hasnt "fix.yml restores no cache" "$FIX" "actions/cache"
+has   "  nor does its linter's install" "$FIX" "skip-cache: true"
+has   "fix.yml refuses a fork's PR itself" "$FIX" 'allow_fork_prs: "false"'
+# shellcheck disable=SC2016  # the workflow's own text
+has   "fix.yml gives Claude the asker's comments and comments-from's" "$FIX" 'include_comments_by_actor: "${{ github.actor }},${{ inputs.comments-from }}"'
+for f in claude claude-review; do
+  hasnt "$f.yml passes on the one secret it needs" "$(cat "$ROOT/template/.github/workflows/$f.yml")" "secrets: inherit"
+done
+# The patch publish applies is the one the agent job packaged.
+WF_SAME="$(wfstep "$WF" "The change is the one the agent job packaged")"
+mkdir -p "$TMP/same/change"; echo patch > "$TMP/same/change/change.patch"
+want="$(sha256sum < "$TMP/same/change/change.patch" 2>/dev/null | cut -d' ' -f1)"
+[ -n "$want" ] || want="$(shasum -a 256 < "$TMP/same/change/change.patch" | cut -d' ' -f1)"
+mkdir -p "$TMP/shabin"; command -v sha256sum >/dev/null || { printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' > "$TMP/shabin/sha256sum"; chmod +x "$TMP/shabin/sha256sum"; }
+same() { (RUNNER_TEMP="$TMP/same" CHANGE_SHA256="$1" PATH="$PATH:$TMP/shabin" bash -eo pipefail -c "$WF_SAME") >/dev/null 2>&1; echo $?; }
+check "publish: the packaged change passes" "$(same "$want")" 0
+check "publish: with no checksum it stops"  "$(same '')" 1
+echo other >> "$TMP/same/change/change.patch"
+check "publish: another change stops"       "$(same "$want")" 1
+# claude.yml's ready job asks GitHub about the PR: its jq filter, on what GitHub answers.
+READY="$(sed -n "s/.*--jq '\(.*\)')\" >> .*/\1/p" "$ROOT/template/.github/workflows/claude.yml")"
+ready() { jq -r "$READY" <<<"{\"draft\":$1,\"head\":{\"repo\":$2},\"base\":{\"repo\":{\"full_name\":\"o/r\"}}}"; }
+check "claude.yml: a ready PR of the repo's own runs" "$(ready false '{"full_name":"o/r"}')" true
+check "claude.yml: a draft does not"                  "$(ready true '{"full_name":"o/r"}')" false
+check "claude.yml: a fork's PR does not"              "$(ready false '{"full_name":"x/r"}')" false
+check "claude.yml: nor one whose fork is gone"        "$(ready false null)" false
+
 # --- the publish job's token: a GitHub App's, for this repo alone ----------------------------------
 # The "Choose the token" step, run as Actions runs it, for each way the repo may be set up.
 WF_AUTH="$(awk '/^      - name: Choose the token$/ { on = 1; next }
