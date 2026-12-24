@@ -149,7 +149,7 @@ net_hosts() {
 # inline code, at most 10, each cut at 300 characters.
 gate_notes() {
   local l
-  grep '^TP-NOTE: ' "$1" 2>/dev/null | cut -c10-309 | tr -d '\r' | awk '!seen[$0]++' | head -10 \
+  grep '^TP-NOTE: ' "$1" 2>/dev/null | cut -c10-309 | tr -d '\r' | awk '!seen[$0]++ && ++n <= 10' \
     | while IFS= read -r l; do echo "Gate note: $(code_span "$l")"; done
 }
 

@@ -135,15 +135,25 @@ remove it: `security delete-generic-password -s ticket-to-pr -a COPILOT_GITHUB_T
 ```bash
 ticket-to-pr T-001 [T-002 ...]           # backlog/T-001-*.md, in turn; Claude, default model
 ticket-to-pr --agent codex --model gpt-5.6-luna T-002
+ticket-to-pr --issue 42                  # GitHub issue #42 as a ticket, backlog/T-GH42.md, then run
 ticket-to-pr --gate-only                 # just the gate
+ticket-to-pr history                     # one JSON object per run, including archived records
 ticket-to-pr status                      # what is running and what waits for you, over all repos
 ticket-to-pr clean --older-than 14d      # remove run folders not changed for 14 days (the default; 0d: all), and Docker leftovers of ended runs
 ticket-to-pr prune --days 30 [--check]   # run folders only, older than 30 days, naming each (--check: only list them)
 ticket-to-pr login --agent copilot <client id>   # Copilot through a GitHub App, not a token (above)
 ```
 
-A ticket is its id or its file: markdown with `status: ready`. A run needs `jq`, and `gh` (signed in) unless
-`--no-pr`: it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo,
+A ticket is its id or its file: markdown with `status: ready`. `--issue 42` writes one from the open issue #42 of the repo:
+its title and text (not its comments or labels), `status: ready` and `Closes #42`. From there it is a ticket like any other: `ticket-to-pr --approve T-GH42`,
+`--revise T-GH42`. Its plan and size are the repo's defaults, whatever the issue says; add a `plan:` or `size:` line to change them.
+A ticket already there is used as it is, never written again. Anyone can open an issue on a public repo, so one by a person who cannot
+write to the repo becomes `status: draft` and the command stops: read it, and set `status: ready` to run it. An issue you made
+from someone else's text (a discussion, a forwarded report) counts as yours: read it first. In the PR the issue's text is quoted as plain text, by this runner only:
+Actions puts a committed ticket's "How we'll know it worked" in the PR as it is. The file is not committed; commit it if your repo keeps its tickets.
+
+A run needs `jq`, and `gh` (signed in) unless
+`--no-pr` (`--issue` always needs it): it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo,
 and the agent and reviewer a run there would use (from the same flags, shell and [settings files](#settings-files)),
 and changes nothing, except renewing a Copilot app sign-in that has expired. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
 
@@ -197,7 +207,7 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
 
 ### Status
 
-`ticket-to-pr status` shows the last run of each ticket, from the records in the run folders (`status.tsv`):
+`ticket-to-pr status` shows live runs, open PRs and the latest result for each ticket. A failed retry leaves the open PR visible.
 
 | It shows | Until |
 |---|---|
@@ -206,8 +216,32 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
 | A PR (draft or ready, `CI failed` when a check did, `CI did not start (GitHub billing)` when every failed check's annotation says GitHub kept the job from starting for billing, `conflicts with the default branch` with the files the run recorded when GitHub says so), read with `gh` | it is merged or closed |
 | Any other end (`not done`, `needs human`, `no change`, `stopped`), with the reason | the ticket runs again, or is no longer `status: ready` |
 
-A run with `--no-pr` that ended `DONE` is not listed. Runs from before this command have no record, and `clean` and
-`prune` remove a run's record with its folder.
+A successful `--no-pr` run leaves the inbox. Use `ticket-to-pr history` to read all recorded runs
+as JSON Lines, including failed starts. After the command resolves the ticket files, it records each one
+before sign-in checks, Docker and the base gate. A record without a final state may be running or interrupted.
+Use `status` to check liveness. A waiting plan is a successful handoff and can exit zero.
+
+```bash
+ticket-to-pr history | jq 'select(.id == "T-001") | {run, state, base, gate_ok, red_on_base, commit, url}'
+```
+
+`clean` and `prune` archive status.tsv in `$TP_HOME/history/`. These local records include paths,
+titles, messages and PR links. They stay until you delete them. Logs and clones go away, except when
+a pending publication still needs the run. The default home is `~/.cache/ticket-to-pr`.
+
+### Retry after an interruption
+
+Run the same ticket again. A local lock covers each push URL and ticket filename slug in this runner home.
+A matching open build PR is linked instead of building again. Use `--revise` to work its comments.
+
+For a new build PR, the runner records the branch, commit and PR body hash before push. If publication stops,
+the next run checks GitHub and the remote. It can link a matching open PR, open a draft for the verified
+pushed commit using the original body, or rebuild if neither branch nor PR exists. A changed head, altered body
+or ambiguous PR stops recovery. Inspect the named branch and record before clearing a pending publication.
+If recovery reports a saved plan, check it against the PR before approving any further build.
+
+The lock is local. Separate machines and Actions can still race. Plan-only PRs and updates to existing PRs
+use their own flows.
 
 ### Settings files
 
@@ -597,8 +631,13 @@ passes without the change does not test it. The result is one of:
 - `green`: it passes without the change (in every group). `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
   top; `block` fails the ticket instead; `off` skips the step, and the PR says so at the top;
 - `unknown (why)`: a build, import or environment error that is not the change's new name, no runner, or none of
-  the changed tests ran (Go and pytest: each was skipped, or left out by a build tag). Never a block: the PR says it
-  was not judged. For tests that need a build tag or a service's address, give the command in `.ticket-to-pr/test-cmd`.
+  the changed tests ran (Go and pytest: each was skipped, or left out by a build tag). The PR names the gap. For tests that need a build tag or a service's address, give the command in `.ticket-to-pr/test-cmd`.
+
+For bug and feature tickets, missing tests, unknown results and partial coverage warn by default.
+`TP_RED_ON_BASE=block` stops publication for these cases. For bugs this also applies when only a missing
+new API made the base fail. The run records gate success separately from this evidence.
+Shell scripts under `tests/` count as changed suites. Without a trusted `.ticket-to-pr/test-cmd` on base,
+the runner names them as unsupported. It never hands them to pytest or npm by default.
 
 Chore, docs and refactor tickets are not judged. `red (new API)` shows the test needs the new code, not that it
 asserts anything. The base tree gets the change's test files, any data files it adds (fixtures, snapshots) and its added or

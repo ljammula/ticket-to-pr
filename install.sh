@@ -15,7 +15,7 @@
 #   --update refresh only the kit-owned files (standards, skills, ticket template) in a repo
 #            that already has the kit, and its gate while it is an unedited older kit gate;
 #            files a repo tunes for itself (an edited gate too) are never touched
-#   --check  with --update: change nothing, report what is stale, exit 1 if anything is; An update that ends early for any other reason says so and exits non-zero.
+#   --check  with --update: change nothing, report what is stale, exit 1 if anything is
 #            with --uninstall: change nothing, say what would go
 #   --uninstall  take the kit out of a repo: removes the files it added that are unchanged, its
 #            AGENTS.md block, .gitignore lines and pre-push hook; keeps and lists anything edited,
@@ -328,7 +328,7 @@ if [ "$update" = 1 ]; then
   changed=0 said=0
   # An update that ends early for any reason but the deliberate exits below says so.
   # shellcheck disable=SC2329  # runs from the EXIT trap below
-  on_exit() { local s=$?; [ "$s" = 0 ] || [ "$said" = 1 ] || echo "install.sh --update stopped early (status $s) before it finished; nothing says why, so run it again with bash -x" >&2; }
+  on_exit() { local s=$?; [ "$s" = 0 ] || [ "$said" = 1 ] || echo "install.sh --update stopped early (status $s) before it finished; nothing says why, so run it again with bash -x" >&2; rm -rf "$gen"; }
   trap on_exit EXIT
   for rel in "${KIT_OWNED[@]}"; do
     src="$tpl/$rel"; dst="$dest/$rel"

@@ -62,7 +62,8 @@ Steps and options: [INSTALL.md](INSTALL.md). Or hand it to your coding agent:
 ## Run a ticket
 
 1. Copy `.ticket-to-pr/kit/backlog/TEMPLATE.md` (committed kit: `backlog/TEMPLATE.md`) to
-   `backlog/T-001-short-name.md`. Fill it in and set `status: ready`.
+   `backlog/T-001-short-name.md`. Fill it in and set `status: ready`. Or start from a GitHub issue, on the Mac:
+   `ticket-to-pr --issue 42` ([how](local/README.md#run-tickets)).
 2. Run it:
    - **Mac:** `ticket-to-pr T-001`
    - **Actions:** **Actions > Ticket to PR > Run workflow**, or
@@ -89,7 +90,9 @@ Every option, setting and output: [Run tickets](local/README.md#run-tickets). Ol
 
 `ticket-to-pr status`, from any folder, lists every ticket on this machine, over all repos, that is running (with the
 log to follow) or waits for you: a plan to read, a draft PR and whether its CI failed, a question the agent stopped
-on, a failed or killed run. More: [Status](local/README.md#status).
+on, a failed or killed run. Use `ticket-to-pr history` for JSON Lines, including failed starts and pruned records.
+[Retrying a ticket](local/README.md#retry-after-an-interruption) checks for an existing draft or interrupted push.
+Set `TP_RED_ON_BASE=block` to stop bug and feature builds when the [test evidence](local/README.md#red-on-base) is inconclusive.
 
 ### Review a plan
 

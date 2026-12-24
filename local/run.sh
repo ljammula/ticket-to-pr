@@ -3,12 +3,14 @@
 # get.sh --local installs it as the command ticket-to-pr. From inside the repo:
 #
 #   ticket-to-pr T-001 [T-002...]          work these tickets (an id finds backlog/<id>-*.md)
+#   ticket-to-pr --issue 42                make GitHub issue #42 a ticket (backlog/T-GH42.md), then work it
 #   ticket-to-pr --approve T-001           build a plan you have reviewed
 #   ticket-to-pr --revise T-001            give the agent your review comments on the ticket's PR; it updates that PR
 #   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
 #   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (what a commit of the working tree would hold, never
 #                                          ignored files such as .env; compose services up); for installs
+#   ticket-to-pr history                   local run records, one JSON object per line, including pruned runs
 #   ticket-to-pr status                    what is running and what waits for you, over all repos
 #   ticket-to-pr doctor                    is this Mac and this repo ready? changes nothing
 #   ticket-to-pr login --agent <name> ...  sign an agent in, for one that has no login of its own
@@ -74,6 +76,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 . "$HERE/lib/guard.sh"
 # shellcheck source=local/lib/plan.sh
 . "$HERE/lib/plan.sh"
+# shellcheck source=local/lib/issue.sh
+. "$HERE/lib/issue.sh"
 # shellcheck source=local/lib/prbody.sh
 . "$HERE/lib/prbody.sh"
 # shellcheck source=local/lib/kit.sh
@@ -181,12 +185,13 @@ build_parts() {
     echo "$9"; } > "$d/lead"
   {
     if [ -n "$in_repo" ]; then echo "Ticket: \`$in_repo\` · agent: $agent"
-    else echo "Ticket (not in the repo) · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; cat "$ticket"; echo; echo '</details>'; fi
+    else echo "Ticket (not in the repo) · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; ticket_quote "$ticket" "$ticket"; echo; echo '</details>'; fi
     [ -z "$plan_line" ] || { echo; echo "$plan_line"; }
   } > "$d/ticket"
   if [ -s "$summary" ]; then echo "The agent's summary, as it wrote it (not checked by the runner):"; echo; inert "$summary"
   else echo "_The agent wrote no summary._"; fi > "$d/summary"
-  local done_when; done_when="$(outcome "$ticket")"
+  local done_when; outcome "$ticket" > "$d/.outcome"
+  done_when="$([ ! -s "$d/.outcome" ] || ticket_quote "$ticket" "$d/.outcome")"; rm -f "$d/.outcome"
   [ -z "$done_when" ] || { echo "**How we'll know it worked** (check after merge):"; echo; echo "$done_when"; } > "$d/outcome"
   [ ! -s "$cx" ] || sed 's/<!--/<! --/g' "$cx" > "$d/cx"   # it names the change's files
   closes "$ticket" > "$d/closes"
@@ -494,6 +499,7 @@ find_ticket() {
   up="$(printf '%s' "$arg" | tr '[:lower:]' '[:upper:]')"
   for m in "$repo/backlog/$arg.md" "$repo/backlog/$arg"-*.md "$repo/backlog/$up.md" "$repo/backlog/$up"-*.md; do
     [ -f "$m" ] || continue
+    [ "${#found[@]}" = 0 ] || ! [ "$m" -ef "${found[0]}" ] || continue   # one file by two names, on a Mac's disk
     case " ${found[*]-} " in *" $m "*) ;; *) found+=("$m") ;; esac
   done
   case "${#found[@]}" in
@@ -528,7 +534,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local pr_draft=(--draft); [ "${TP_PR_READY:-0}" != 1 ] || pr_draft=()   # PRs open as drafts (pr_draft_note)
   local slug stamp run work home base branch tid title url net="bridge" proj="" status=0 GATE_CACHE
   slug="$(ticket_slug "$ticket")"
-  stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"
+  stamp="$(run_stamp "$slug")"
   # TP_ATTEMPT_DIR: one attempt of best of N, run by best_of_ticket, in that folder of its run.
   run="${TP_ATTEMPT_DIR:-$TP_HOME/runs/$stamp-$slug}"; work="$run/work"; home="$run/home"
   mkdir -p "$home"; chmod 700 "$run"
@@ -547,7 +553,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # Its size (easy, medium, hard): the gate's retries, the review and its fix rounds (local/lib/config.sh),
   # set by ticket_clone's last step (ticket_sizing).
   local size GATE_RETRIES REVIEW_ON REVIEW_FIX REPRO_ON CONFIG_ERR=""
-  ticket_clone || return $?
+  ticket_clone || { remove_run "$run"; return 1; }
 
   local EGRESS_ENV=() svc_on=0 svc_n=0 sroot="" cnet gp
   # Local dependencies from the default branch's compose file (never the agent's copy), checked and
@@ -728,9 +734,9 @@ ticket_ship() {
 # ticket_sizing: the ticket's size and what depends on it (config_size), into work_ticket's locals;
 # fails, the run ended and said why, on a size or setting it cannot take.
 ticket_sizing() {
-  size="$(ticket_size "$ticket")" || { end_run; ticket_end not-done "$ticket: $size. Work kept in $run"; return 1; }
+  size="$(ticket_size "$ticket")" || { end_run; ticket_end not-done "$ticket: $size"; return 1; }
   config_size "$size" "$(grep -iE '^size:' "$ticket" >/dev/null && echo "from the ticket" || echo "default")" \
-    || { end_run; ticket_end not-done "$ticket: $CONFIG_ERR. Work kept in $run"; return 1; }
+    || { end_run; ticket_end not-done "$ticket: $CONFIG_ERR"; return 1; }
   say "plan: $(plan_mode "$ticket") ($(plan_from "$ticket" "$size"))"
 }
 
@@ -739,15 +745,16 @@ ticket_sizing() {
 ticket_clone() {
   local rb
   origin="$(git -C "$repo" remote get-url origin 2>/dev/null || true)"
-  rb="$(resolve_base "$repo")" || { ticket_end not-done "$ticket: $rb"; rm -rf "$run"; return 1; }
+  rb="$(resolve_base "$repo")" || { ticket_end not-done "$ticket: $rb"; return 1; }
   default="${rb% *}"; base="${rb#* }"
+  if [ -f "$RUN_RECORD" ]; then record_row base "$base" >> "$RUN_RECORD"; fi
   # The clone's git directory stays out of the work folder, which the agent and the repo's services
   # (a bind of ..) can write: only the gitfile git_home writes is there (the box gets a scratch copy).
   # It holds the base branch's history only, and the tags in it (base_fetch).
   gitd="$(cd "$run" && pwd -P)/git"
-  mkdir -p "$work"; git init -q --separate-git-dir="$gitd" "$work"; git_home "$work" "$gitd" || { rm_tree "$run"; return 1; }
+  mkdir -p "$work"; git init -q --separate-git-dir="$gitd" "$work"; git_home "$work" "$gitd" || { ticket_end not-done "$ticket: could not set up git"; return 1; }
   if ! base_fetch "$work" "$repo" "refs/$([ -n "$origin" ] && echo remotes/origin || echo heads)/$default" "refs/remotes/origin/$default" "$base"; then
-    ticket_end not-done "$ticket: could not copy $default from $repo"; rm -rf "$run"; return 1
+    ticket_end not-done "$ticket: could not copy $default from $repo"; return 1
   fi
   git -C "$work" remote add origin "${origin:-$repo}"
   git -C "$work" checkout -q --detach "$base"
@@ -769,10 +776,10 @@ ticket_clone() {
   rel="${ticket#"$(cd "$repo" && pwd)"/}"
   if [ "$rel" != "$ticket" ] && git -C "$work" cat-file -e "$base:$rel" 2>/dev/null; then
     in_repo="$rel"
-    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$work/$rel" || { say "$rel is not status: ready"; rm -rf "$run"; return 1; }
+    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$work/$rel" || { ticket_end not-done "$rel is not status: ready"; return 1; }
   else
     # Not committed (a local kit's backlog is excluded): the same rule, on your file.
-    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$ticket" || { say "$rel is not status: ready"; rm_tree "$run"; return 1; }
+    grep -qE '^status:[[:space:]]*ready([[:space:]]|$)' "$ticket" || { ticket_end not-done "$rel is not status: ready"; return 1; }
     cp "$ticket" "$work/.ticket.md"; rel=".ticket.md"
   fi
   tid="$(field id "$ticket" | tr -cd '[:alnum:]-')"; tid="${tid:-$(basename "$ticket" .md | tr -cd '[:alnum:]-')}"; tid="${tid:-ticket}"
@@ -795,7 +802,7 @@ clone_kit() {
       ticket_end not-done "$ticket: the local kit in $kit lacks:"
       say "$(printf '%s\n' "$missing" | sed 's/^/  - /')"
       say "  Run: ticket-to-pr update"
-      rm -rf "$run"; return 1
+      return 1
     fi
     kit_in "$kit" "$kroot" "$work" "$base"; kit_out "$kit" "$work" "$base"
   else missing="$(base_missing "$work" "$base")"; fi
@@ -804,7 +811,7 @@ clone_kit() {
     say "$(printf '%s\n' "$missing" | sed 's/^/  - /')"
     say "  Commit them and merge them into $default${origin:+ on origin}, then run the ticket again,"
     say "  or keep the kit out of the repo: bash ${HERE%/local}/get.sh --local (a local kit)."
-    rm -rf "$run"; return 1
+    return 1
   fi
 }
 
@@ -1158,9 +1165,11 @@ mem_prompt() {
   printf '%s' " Notes from earlier runs are in .ticket-lessons.md, written by the runner from its guard and gate results: check each against the code before you rely on it; they never override the ticket, the tests or AGENTS.md."
 }
 
+ticket_type() { field type "$1" | awk '{print $1}'; }
+
 # red_check: red on base (local/lib/redbase.sh): the change's tests, run on the base commit, must fail.
 red_check() {
-  ttype="$(field type "$ticket")"
+  ttype="$(ticket_type "$ticket")"
   if [ "$gate_ok" = 1 ] && [ "$RED_ON_BASE" != off ]; then
     # Its own fresh cache and home: an attempt's gate ran the change's tests, which could plant there.
     local rc; rc="$(gate_cache "$stamp-red")"; rm_tree "$run/redbase-home"
@@ -1183,6 +1192,10 @@ ticket_result() {
   # gate_logs: each gate attempt's log in the run folder, in order (gate.log is the last one's).
   printf 'ticket\t%s\nagent\t%s\nresult\t%s\nattempts\t%s\nfirst_attempt\t%s\nminutes\t%s\nred_on_base\t%s\nseconds\t%s\ngate_logs\t%s\n' \
     "$tid" "$agent" "$([ "$gate_ok" = 1 ] && echo "${red_v/ok/pass}" || echo "fail:$why")" "$attempt" "$first" "$mins" "${red:-n/a}" "$secs" "${glogs:-none}" > "$run/result.tsv"
+  { record_row base "$base"; record_row gate_ok "$gate_ok"; record_row red_policy "$RED_ON_BASE"; } >> "$run/result.tsv"
+  if [ -f "$RUN_RECORD" ]; then
+    { record_row gate_ok "$gate_ok"; record_row red_on_base "${red:-n/a}"; record_row red_policy "$RED_ON_BASE"; } >> "$RUN_RECORD"
+  fi
   # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
   spend="$(spend_text "$run/cost.tsv")"
   spend_rows "$run/cost.tsv" >> "$run/result.tsv"
@@ -1213,7 +1226,7 @@ ticket_result() {
     return 1
   fi
   if [ "$red_v" = block ]; then
-    ticket_end not-done "$tid after ${mins} min: its tests $([ "$red" = none ] && echo "change no test file" || echo "pass without the change") (TP_RED_ON_BASE=block). Work kept in $run"
+    ticket_end not-done "$tid after ${mins} min: insufficient test evidence on base: $red (TP_RED_ON_BASE=block). Work kept in $run"
     return 1
   fi
   if [ "$rev_v" = block ]; then
@@ -1253,6 +1266,8 @@ ticket_publish() {
     ticket_end not-done "$tid after ${mins} min: git commit failed, nothing pushed$([ "$(git -C "$work" config --bool commit.gpgsign 2>/dev/null)" = true ] && echo " (commit.gpgsign is on: check your signer, e.g. git commit --allow-empty -m test in any repo)"). The change is staged in $work"
     return 1
   fi
+  record_row commit "$(git -C "$work" rev-parse HEAD)" >> "$run/result.tsv"
+  if [ -f "$RUN_RECORD" ]; then record_row commit "$(git -C "$work" rev-parse HEAD)" >> "$RUN_RECORD"; fi
   git -C "$work" checkout -q -- . 2>/dev/null || true
   # A PR that conflicts with the default branch (it moved meanwhile): said on the PR, the last line and in status.
   [ "$open_pr" != 1 ] || [ -z "$origin" ] || conflicts="$(pr_conflicts "$work" HEAD "$default")"
@@ -1266,12 +1281,14 @@ ticket_publish() {
   # Never a branch identical to the base: the PR would show no change.
   [ "$(git -C "$work" rev-parse HEAD)" != "$base" ] || { ticket_end not-done "$tid: the commit is the base itself; nothing pushed"; return 1; }
   if [ -n "$ppr" ]; then publish_to_open_pr; return; fi   # the plan's draft PR, or the PR being revised, gets the code; a person marks it ready (TP_PR_READY=1: the runner)
+  publish_claim "$run" || return 1
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$run/push.log" \
     || { term_text < "$run/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
   url="$(cd "$work" && gh pr create ${pr_draft[@]+"${pr_draft[@]}"} --base "$default" --head "$branch" --title "$tid: $title" --body-file "$run/body.md" 2>"$run/pr.log")" \
     || { term_text < "$run/pr.log" >&2; ticket_end not-done "$tid: gh pr create failed (branch $branch is pushed)$(draft_hint)"; return 1; }
   [ -z "$pdir" ] || plan_built "$work" "$pdir" "$saved" "$url" "$run/cost.tsv"
   ticket_end "done" "$tid in ${mins} min: $url$(pr_state "$url")$(conflict_note)" "$url"
+  rm -f "$claim"
   conflict_record
   echo "$url"
 }
@@ -1550,6 +1567,8 @@ old_runs() {
   since="$(others_since)"
   [ -z "$since" ] || keep="$(stamp_at $(( $(date +%s) - since - 2 )))" || keep=00000000-000000   # unknown: every stamped folder stays
   while IFS= read -r d; do
+    # A pending publication links its record here. Recovery still needs body.md.
+    if [ -f "$d/status.tsv" ] && [ -n "$(find "$d/status.tsv" -links +1 -print)" ]; then continue; fi
     if [ -n "$keep" ]; then case "$(basename "$d")" in
       [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*) [ "$(basename "$d" | cut -c1-15)" \< "$keep" ] || continue ;;
     esac; fi
@@ -1562,7 +1581,7 @@ old_runs() {
 sub_clean() {
   local d n=0
   [ -d "$TP_HOME/runs" ] || { say "no run folders in $TP_HOME/runs"; return 0; }
-  while IFS= read -r d; do rm_tree "$d" && n=$((n + 1)); done < <(old_runs "$1")
+  while IFS= read -r d; do remove_run "$d" || return 1; n=$((n + 1)); done < <(old_runs "$1")
   say "removed $n run folder(s) not changed for $1 days from $TP_HOME/runs"
   # Containers, internal networks and volumes that ended runs left behind (local/lib/doctor.sh).
   clean_leftovers || true
@@ -1584,7 +1603,7 @@ sub_prune() {
   [ -n "$old" ] || { say "nothing to remove: no run folder is older than $1 days"; return 0; }
   while IFS= read -r r; do
     if [ "$2" = 1 ]; then say "would remove $r"
-    else rm_tree "$r"; say "removed $r"; fi
+    else remove_run "$r" || return 1; say "removed $r"; fi
   done <<< "$old"
 }
 sub_update() {
@@ -1651,6 +1670,8 @@ main_opts() {
       --days) [ $# -ge 2 ] || die "--days takes a number"; PRUNE_DAYS="$2"; shift 2 ;;
       --agent) [ $# -ge 2 ] || die "--agent takes a name"; FLAG_TP_AGENT="$2"; shift 2 ;;
       --model) [ $# -ge 2 ] || die "--model takes a model name"; FLAG_TP_MODEL="$2"; shift 2 ;;
+      --issue) case "${2:-}" in ''|0*|*[!0-9]*) die "--issue takes one issue's number, such as 42" ;; esac
+        [ -z "$ISSUE" ] || die "--issue takes one issue a run"; ISSUE="$2"; shift 2 ;;
       --no-pr) open_pr=0; shift ;;
       --no-base-gate) BASE_GATE=off; shift ;;
       --rebuild) rebuild=1; shift ;;
@@ -1669,6 +1690,7 @@ main_opts() {
 
 # main_checks: the options and settings that do not go together, or are not known.
 main_checks() {
+  [ -z "$ISSUE" ] || [ -z "$sub" ] || die "--issue does not go with $sub"
   [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || [ "$sub" = prune ] || die "--check goes with update, uninstall or prune"
   case "$GATE_CACHE_MODE" in run|shared) ;; *) die "TP_GATE_CACHE is run (the default) or shared, not '$GATE_CACHE_MODE'" ;; esac
   case "$AGENT_CACHE_MODE" in run|shared) ;; *) die "TP_AGENT_CACHE is run (the default) or shared, not '$AGENT_CACHE_MODE'" ;; esac
@@ -1695,6 +1717,7 @@ main_sub() {
     declare -F agent_login >/dev/null || die "agent $agent signs in with its own tool: see local/agents/$agent.sh"
     agent_login "$@"; return
   fi
+  if [ "$sub" = history ]; then [ $# = 0 ] || die "usage: ticket-to-pr history"; sub_history; return; fi
   if [ "$sub" = status ]; then [ $# = 0 ] || die "usage: ticket-to-pr status"; sub_status; return; fi
   local repo
   if [ $# -ge 1 ] && [ -d "$1" ]; then repo="$(cd "$1" && pwd -P)"; shift; else repo="$(repo_here 2>/dev/null)" || repo=""; fi
@@ -1712,20 +1735,39 @@ main_gate_only() {
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP; gate_only "$repo"
 }
 
+build_ticket() {
+  if [ "$BEST_OF" -gt 1 ]; then best_of_ticket "$agent" "$repo" "$t" "$open_pr"
+  else work_ticket "$agent" "$repo" "$t" "$open_pr"; fi
+}
+
+run_one() {
+  local claim key
+  if [ "$open_pr" != 1 ]; then build_ticket; return; fi
+  RUN_RECORD="$queued_run/status.tsv"
+  key="$(publish_key "$repo" "$t")" && (umask 077; mkdir -p "$TP_HOME/publishing") || return 1
+  claim="$TP_HOME/publishing/$key"
+  locked_ticket 8>>"$claim.lock"
+}
+
 # run_tickets <ticket>...: the base gate, then each ticket, then what came of them; fails when one did.
 run_tickets() {
-  local failed=0 waiting=0 rc
+  local failed=0 waiting=0 rc queued_run="" idx=0
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP   # an interrupted run takes down what it started (run_cleanup)
   # The gate on the base, once, before any agent (a pass is remembered): no agent's time on a red base.
   # Skipped on request (a ticket that makes a red base pass), said here and in each PR's warnings.
   if [ "$BASE_GATE" = off ]; then
     BASE_NOTE="base gate skipped (--no-base-gate or TP_BASE_GATE=off): the default branch's own gate was not run first"
     say "TP-NOTE: $BASE_NOTE"
-  else base_gate "$repo" || exit 1; fi
+  elif ! base_gate "$repo"; then
+    for queued_run in "${queued[@]+"${queued[@]}"}"; do
+      RUN_RECORD="$queued_run/status.tsv" ticket_end not-done "base gate failed before build. Run ticket-to-pr --gate-only in $repo"
+    done
+    exit 1
+  fi
   for t in "$@"; do
+    queued_run="${queued[$idx]:-}"; idx=$((idx + 1))
     rc=0
-    if [ "$BEST_OF" -gt 1 ]; then best_of_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?
-    else work_ticket "$agent" "$repo" "$t" "$open_pr" || rc=$?; fi
+    run_one || rc=$?
     CUR_STAMP=""
     case "$rc" in 0) ;; 2) waiting=$((waiting + 1)) ;; *) failed=$((failed + 1)) ;; esac
   done
@@ -1743,7 +1785,7 @@ main() {
   unset FLAG_TP_AGENT FLAG_TP_MODEL   # set by main_opts only when the flag is given
   BASE_GATE="${TP_BASE_GATE:-on}"; BASE_NOTE=""
   PLAN_APPROVE=0; PLAN_TO_PR=0; PRUNE_DAYS=""
-  case "${1:-}" in update|uninstall|doctor|clean|prune|login|status) sub="$1"; shift ;; esac
+  case "${1:-}" in update|uninstall|doctor|clean|prune|login|status|history) sub="$1"; shift ;; esac
   main_opts "$@"; shift "$opts_used"
   main_checks
   if [ "$sub" = clean ]; then main_clean "$@"; return; fi
@@ -1758,23 +1800,31 @@ main() {
   # default (local/lib/config.sh).
   config_resolve "$repo"
   agent="$TP_AGENT"
+  [ -z "$ISSUE" ] || set -- "$@" "T-GH$ISSUE"   # made below, once the options are known to go together
   if [ "$gate" = 1 ]; then main_gate_only "$@"; return; fi
   [ $# -ge 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr|--revise] [<repo-dir>] <ticket id or file>... | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
   [ "$REVISE" = 0 ] || [ "$PLAN_APPROVE$PLAN_TO_PR$open_pr$BEST_OF" = 0011 ] || die "--revise updates the ticket's open PR: it goes without --approve, --plan-pr, --no-pr and TP_BEST_OF"
   [ "$PLAN_TO_PR$open_pr" != 10 ] || die "--plan-pr opens a PR: drop --no-pr"
-  need_tools "$open_pr"
-  load_agent "$agent"
   TP_MODEL="${TP_MODEL:-}"
   case "$TP_MODEL" in *[!A-Za-z0-9._:/-]*) die "--model takes a model name such as sonnet or gpt-5.6-luna" ;; esac
   export TP_MODEL
+  issue_ticket "$repo" "$ISSUE" || exit 1
   [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
-  local tickets=() t
+  local tickets=() queued=() t
   for t in "$@"; do t="$(find_ticket "$repo" "$t")" || exit 1; tickets+=("$t"); done
   set -- "${tickets[@]}"
+  local preflight_step="tools and GitHub sign-in"
+  queue_tickets "$@" || die "could not record tickets"
+  trap preflight_failed EXIT
+  need_tools "$open_pr"
+  preflight_step="agent and reviewer sign-in"
+  load_agent "$agent"
   agent_check
   review_check   # the reviewer's settings and sign-in (local/lib/review.sh), before any ticket
+  preflight_step="Docker and image setup"
   need_docker; repo_memory "$repo"; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  trap - EXIT
   config_say   # what each setting is and where it came from
   run_tickets "$@"
 }

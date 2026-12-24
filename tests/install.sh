@@ -784,6 +784,11 @@ has   "update that stops early says so" "$out" "stopped early"
 check "  and exits non-zero" "$([ "$st" != 0 ] && echo nz)" nz
 out="$("$mk_kit/install.sh" --update --check "$mn" 2>&1)"
 hasnt "a stale --check ends with only its Stale line" "$out" "stopped early"
+# --update leaves no temp folder behind, on success or on an early stop.
+tmpd="$TMP/tmpcount"; mkdir -p "$tmpd"
+TMPDIR="$tmpd" "$mk_kit/install.sh" --update "$mn" >/dev/null 2>&1
+TMPDIR="$tmpd" PATH="$fb:$PATH" "$mk_kit/install.sh" --update --check "$mn" >/dev/null 2>&1
+check "--update leaves no temp folder behind" "$(find "$tmpd" -mindepth 1 | wc -l | tr -d ' ')" 0
 
 TP_END=1
 echo
