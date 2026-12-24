@@ -6,7 +6,7 @@
 # Each attempt is a whole run of run.sh --no-pr in <run>/attempt-<k>/ (TP_ATTEMPT_DIR): its own clone,
 # agent box, guard, gate with its one retry, red on base, caches and network, as a ticket alone gets.
 # local/lib/bestof.py picks the attempt to ship, from what the runner checked (no hidden test, no
-# model as judge): it ran to DONE; red on base red, then not judged, then a warning; more attempts made the same
+# model as judge): it ran to DONE; red on base red (failed on the base), then not judged, then green (passed on the base); more attempts made the same
 # change; fewer guard warnings; the smaller change; the lower number. The rest are never pushed.
 # A new plan is made once and waits for your review, whatever the ticket's plan mode (PLAN_WAIT):
 # --approve builds it N times. A plan PR (--plan-pr) is built once, as without best of N.

@@ -9,8 +9,14 @@
 # target covers runs instead, judging only what the change adds.
 set -euo pipefail
 # A hook runs with git's own variables set (GIT_DIR is absolute in a linked worktree and beats -C): off,
-# so this gate judges the folder it sits in and its copy of the base is a copy. Not GIT_CONFIG_*.
+# so this gate judges the folder it sits in and its copy of the base is a copy. If git, without them, finds
+# another git folder than the one this file sits in (a person's own GIT_DIR and work tree), the gate refuses. Not GIT_CONFIG_*.
+tp_a=; [ -z "${GIT_DIR:-}" ] || tp_a="$(git rev-parse --absolute-git-dir)" || exit 1
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
+tp_b=; [ -z "$tp_a" ] || tp_b="$(cd "$(dirname "$0")/.." && git rev-parse --absolute-git-dir)" || tp_b=
+if [ -n "$tp_a" ] && { [ -z "$tp_b" ] || ! [ "$tp_a" -ef "$tp_b" ]; }; then
+  echo "REFUSED: GIT_DIR names $tp_a, which is not the repository of the folder judged (${tp_b:-git found none there, see its message above}). Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
+fi
 # TP_CHECK_QUIET=1: the local runner sets it for the agent's session, never for the gate that judges
 # the change. The whole output goes to ticket-check.log in the git folder (never committed); printed
 # are the TP-NOTE lines and one pass line, or the end of the step that failed: each run's full log

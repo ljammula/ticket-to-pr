@@ -751,8 +751,18 @@ unset -f go box
 
 printf 'type: bug  # feature | bug | chore\n' > "$TMP/type.md"
 check "inline type comments cannot bypass bug proof" "$(RED_ON_BASE=block; red_verdict 'red (new API)' "$(ticket_type "$TMP/type.md")")" block
+printf 'type: Bug\n' > "$TMP/type.md"
+check "a ticket's type is read in any case" "$(ticket_type "$TMP/type.md")" bug
+check "Bug gets the bug rule: red (new API) blocks" "$(RED_ON_BASE=block; red_verdict 'red (new API)' "$(ticket_type "$TMP/type.md")")" block
+for t in 'type: "Bug"' "type: 'bug'" 'type: bug# c'; do
+  printf '%s\n' "$t" > "$TMP/type.md"; check "ticket_type reads [$t] as bug" "$(ticket_type "$TMP/type.md")" bug
+done
+printf 'type: DOCS\n' > "$TMP/type.md"
+check "DOCS is read as docs" "$(ticket_type "$TMP/type.md")" docs
 # red_verdict: what a red-on-base result means for the ticket, by mode and type.
 RED_ON_BASE=warn
+check "red_needed: a bug yes, a chore no" "$(red_needed bug && echo y; red_needed chore || echo n)" "y
+n"
 check "red_verdict: red is what we want"            "$(red_verdict red feature)" ok
 check "red_verdict: green warns on a feature"       "$(red_verdict green feature)" warn
 check "red_verdict: no test changed warns on a bug" "$(red_verdict none bug)" warn
@@ -2282,6 +2292,38 @@ rm -rf "$TP_HOME/base-gate"; : > "$bg/log"
 bg_main 0 --gate-only "$bg/repo" >/dev/null
 check "--gate-only: runs the gate once and keeps no mark" "$(bg_gates),$(bg_marks)" "1,0"
 
+# A push from a linked worktree: the hook hands the runner GIT_DIR and GIT_WORK_TREE of that worktree. The
+# runner takes them off, and the repository is left as it was (not bare, HEAD where it was, no refs/tp/base).
+git -C "$bg/repo" worktree add -q -b wtb "$TMP/bg-wt" HEAD
+bg_state() { git -C "$bg/repo" config core.bare; git -C "$bg/repo" rev-parse HEAD; git -C "$bg/repo" for-each-ref refs/tp; git -C "$TMP/bg-wt" symbolic-ref HEAD; }
+bg_before="$(bg_state)"; : > "$bg/log"
+bg_wtgit="$(git -C "$TMP/bg-wt" rev-parse --absolute-git-dir)"
+# shellcheck disable=SC2031  # the earlier PATH change was in a subshell on purpose
+( cd "$TMP/bg-wt" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="$bg_wtgit" GIT_WORK_TREE="$TMP/bg-wt" "$ROOT/local/run.sh" --gate-only "$TMP/bg-wt" >"$bg/wt.out" 2>&1 )
+check "a push from a linked worktree: the runner ran the gate" "$(bg_gates)" 1
+check "a push from a linked worktree: the repository is as it was" "$(bg_state)" "$bg_before"
+git -C "$bg/repo" worktree remove --force "$TMP/bg-wt"; git -C "$bg/repo" branch -qD wtb
+
+# A person's own GIT_DIR naming another repository than the one found here: refused with the reason, and
+# neither repository is touched (no bare, no moved HEAD, no refs/tp/base).
+git init -q "$TMP/bg-other"; git -C "$TMP/bg-other" -c user.name=t -c user.email=t@t commit -q --allow-empty -m o
+bg_ostate() { git -C "$TMP/bg-other" config core.bare || true; git -C "$TMP/bg-other" rev-parse HEAD; git -C "$TMP/bg-other" for-each-ref; }
+bg_before="$(bg_state)$(bg_ostate)"; : > "$bg/log"
+for bg_gd in "$TMP/bg-other/.git|$bg/repo" "bg-other/.git|$TMP"; do
+  # shellcheck disable=SC2031
+  bg_out="$( cd "${bg_gd#*|}" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="${bg_gd%|*}" "$ROOT/local/run.sh" --gate-only "$bg/repo" 2>&1 || true )"
+  has "a GIT_DIR naming another repository (${bg_gd%|*}): refused with the reason" "$bg_out" "REFUSED: GIT_DIR names"
+done
+check "a GIT_DIR naming another repository: no gate ran, nothing changed" "$(bg_gates)|$(bg_state)$(bg_ostate)" "0|$bg_before"
+# The same repository named from elsewhere (GIT_DIR=<repo>/.git, started in another folder): judged, not refused.
+: > "$bg/log"
+# shellcheck disable=SC2031
+( cd "$TMP" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="$bg/repo/.git" "$ROOT/local/run.sh" --gate-only "$bg/repo" >"$bg/same.out" 2>&1 )
+check "a GIT_DIR naming the repository given: the runner ran the gate" "$(bg_gates)" 1
+
 # A red base with the override: the gate is not run, a TP-NOTE says so, the ticket starts.
 rm -rf "$TP_HOME/base-gate"; : > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr --no-base-gate "$bg/repo" backlog/T-1.md)"
 has   "--no-base-gate: a TP-NOTE line says the base gate was skipped" "$out" "TP-NOTE: base gate skipped"
@@ -3530,14 +3572,14 @@ check "no grep -q on git ls-tree or docker logs output" "$long" ""
 # Publication recovery uses a real Git remote and the original PR body.
 publication_case() (
   local repo="$TMP/bs" work="$TMP/bs-bo/attempt-1/work" branch="ticket/t-5-claude-20260101-120000-1" default=main
-  local ticket="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
+  local ticket="$repo/T-5.md" t="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
   mkdir "$r"; echo "review evidence" > "$r/body.md"
   run_record "$r" "$repo" "$repo/T-5.md"
   sha="$(git -C "$work" rev-parse HEAD)"
   if [ "$mode" = plan ]; then PLAN_APPROVE=1; fi
   if [ "$mode" = ready ]; then TP_PR_READY=1; fi
   if [ "$mode" = refused ]; then TP_PR_READY=""; fi
-  if [ "$mode" = absent ]; then branch="ticket/no-push"; fi
+  if [ "$mode" = absent ]; then branch="ticket/t-5-claude-20260101-120000-2"; fi
   # shellcheck disable=SC2329  # publish_clear checks again on recovery
   code_prs() { if [ "$mode" = other ] && [ -f "$claim" ]; then echo other; fi; }
   publish_claim "$r" || return 1
@@ -3546,6 +3588,7 @@ publication_case() (
     (empty) : > "$claim" ;;
     (no-*) grep -v "^${mode#no-}$(printf '\t')" "$claim" > "$r/cut.tsv"; cat "$r/cut.tsv" > "$claim" ;;   # in place: the claim is a link
   esac
+  if [ "$mode" = shortbranch ]; then printf 'branch\tticket/t-5-claude\n' >> "$claim"; fi
   if [ "$mode" = edited ]; then echo altered > "$r/body.md"; fi
   gh() {
     if [ "$2" = create ]; then
@@ -3579,11 +3622,14 @@ check "a refused PR keeps the claim" "$(publication_case refused)" "1||held"
 has   "  and names TP_PR_READY=1 and that the branch is pushed" "$(cat "$TMP/pc-msg-refused")" "is pushed; run the ticket again to retry); if the repo cannot have draft PRs"
 # A claim that lacks a field is never a push that did not land: it stays, and the message names it.
 check "an empty claim stays" "$(publication_case empty)" "1||held"
-has   "  and the message names the file" "$(cat "$TMP/pc-msg-empty")" "pending-empty lacks \"slug\""
-for f in slug plan branch commit target body body_hash subject; do
+has   "  and the message names the file" "$(cat "$TMP/pc-msg-empty")" "pending-empty lacks \"plan\""
+for f in plan branch commit target body body_hash subject; do
   check "a claim without $f stays" "$(publication_case "no-$f")" "1||held"
   has   "  and the message names the file and $f" "$(cat "$TMP/pc-msg-no-$f")" "pending-no-$f lacks \"$f\""
 done
+check "a claim without slug is recovered (a name with no ASCII letter has none)" "$(publication_case no-slug)" "0|https://github.com/o/r/pull/10|"
+check "a claim whose branch is cut short stays" "$(publication_case shortbranch)" "1||held"
+has   "  and the message names the branch" "$(cat "$TMP/pc-msg-shortbranch")" "has a branch \"ticket/t-5-claude\""
 check "a PR merged since: the claim stays" "$(publication_case merged)" "1||held"
 has   "  and the message says to delete the claim to build again" "$(cat "$TMP/pc-msg-merged")" "was merged. If its change is not wanted again, close the ticket; to build it again, delete $TMP/pending-merged"
 check "a PR closed since: the claim stays" "$(publication_case closed)" "1||held"

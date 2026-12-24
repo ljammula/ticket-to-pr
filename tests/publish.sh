@@ -7,7 +7,7 @@
 set -uo pipefail
 
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"; [ $# = 0 ] || shift
-CASES=(normal-ready bestof-ready normal-other bestof-other normal-moved bestof-moved normal-edited bestof-edited normal-spelled normal-samename normal-unlink normal-plain normal-lockdir normal-nopy normal-held)
+CASES=(normal-ready bestof-ready normal-other bestof-other normal-moved bestof-moved normal-edited bestof-edited normal-spelled normal-samename normal-unlink normal-plain normal-lockdir normal-nopy normal-held normal-branch normal-slot normal-unlock bestof-spelled)
 TMP="$(mktemp -d)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT
 export TP_HOME="$TMP/tp-home" GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
@@ -172,6 +172,38 @@ case_held() {
   has "$1: it says how to look" "$out" "a program of a run that ended (kill -9) still holds it: lsof $(pt_claim).lock"
   has "$1: and the run's record has it" "$(ended)" "still holds it"
   check "$1: nothing was built" "$(pt_branches)" 0
+}
+# A claim whose branch is cut short is incomplete, not a push that never landed; a claim without a slug is
+# complete (a name with no ASCII letter has none).
+case_branch() {
+  fresh "$1"; interrupted "$1" "${@:2}"
+  printf 'branch\tticket/t-2-ext\n' >> "$(pt_claim)"
+  out="$(pt_main TP_PR_READY=1 "${@:2}")"
+  has   "$1: a cut-short branch is not recovered" "$out" "has a branch \"ticket/t-2-ext\""
+  check "$1: no PR, the claim kept" "$(pt_prs),$(pt_claims)" "0,1"
+  fresh "$1-b"; interrupted "$1-b" "${@:2}"
+  printf 'slug\t\n' >> "$(pt_claim)"
+  has   "$1: an empty slug does not make it incomplete" "$(pt_main TP_PR_READY=1 "${@:2}")" "recovered the previous publication"
+}
+# Recovery takes the short lock too, and the limit ends the ticket with a result and where to look.
+case_slot() {
+  fresh "$1"; interrupted "$1" "${@:2}"; mkdir -p "$TP_HOME/publishing"
+  ( exec 7>>"$TP_HOME/publishing/publish-t-2.lock"; python3 -c 'import fcntl; fcntl.flock(7, fcntl.LOCK_EX)'; exec sleep 60 ) & holder=$!
+  sleep 1; out="$(pt_main TP_PR_READY=1 PUBLISH_WAIT=1 "${@:2}")"; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  has   "$1: recovery waits for the short lock, then ends" "$out" "NOT DONE t-2: still waiting for another run's publication after 1 s"
+  has   "$1: it names lsof and the built commit's folder" "$out" "lsof $TP_HOME/publishing/publish-t-2.lock"
+  has   "$1: and the folder" "$out" "the built commit is in"
+  check "$1: no PR, the claim kept" "$(pt_prs),$(pt_claims)" "0,1"
+}
+# A child that keeps descriptors 7 and 8 open does not keep the locks once publish_unlock ran.
+case_unlock() {
+  fresh "$1"; mkdir -p "$TP_HOME/publishing"; local f="$TP_HOME/publishing/x.lock" rc=0
+  ( exec 7>>"$f" 8>>"$f.2"; python3 -c 'import fcntl; fcntl.flock(7, fcntl.LOCK_EX); fcntl.flock(8, fcntl.LOCK_EX)' 2>/dev/null
+    sleep 30 & kid=$!; publish_unlock
+    python3 -c 'import fcntl, sys
+fd = open(sys.argv[1], "a")
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)' "$f"; r=$?; kill "$kid"; exit "$r" ) || rc=$?
+  check "$1: the lock is free while a child still holds the descriptor" "$rc" 0
 }
 
 [ $# -gt 0 ] || set -- "${CASES[@]}"

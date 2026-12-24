@@ -32,9 +32,24 @@ while True:
   python3 -c "$try" 0 || rc=$?
   [ "$rc" = 0 ] && return 0
   say "$1: another run is publishing a ticket of this name; waiting up to ${PUBLISH_WAIT:-300} s"
-  rc=0; python3 -c "$try" "${PUBLISH_WAIT:-300}" || rc=$?
-  [ "$rc" = 0 ] || ticket_end not-done "$1: still waiting for another run's publication after ${PUBLISH_WAIT:-300} s ($f is held). Retry when it ends"
+  # In the background and waited for, as the box does: a TERM then acts at once (on_signal), and Ctrl-C leaves no traceback.
+  python3 -c "$try" "${PUBLISH_WAIT:-300}" & PUBLISH_WAITER=$!
+  rc=0; wait "$PUBLISH_WAITER" || rc=$?
+  PUBLISH_WAITER=""
+  [ "$rc" = 0 ] || ticket_end not-done "$1: still waiting for another run's publication after ${PUBLISH_WAIT:-300} s ($f is held; the built commit is in ${work:-the run folder}). A program of a run that ended may hold it: lsof $f. Retry when it ends"
   [ "$rc" = 0 ]
+}
+
+# publish_unlock: let go of both locks. Closing a descriptor does not release a lock a child of git still
+# holds open (a credential-cache daemon lives 15 minutes), so unlock the open file first.
+publish_unlock() {
+  python3 -c 'import fcntl
+for fd in (7, 8):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass' 2>/dev/null
+  exec 7>&- 8>&-; PUBLISH_SLOT=""
 }
 
 # publish_pr <log dir> <dir> <base> <branch> <title> <body file>: open the PR (a draft unless TP_PR_READY=1)
@@ -52,11 +67,15 @@ publish_pr() {
 # claim_fields: the claim has every field recovery needs; else the ticket ends, naming the file. A claim
 # with a field gone is never read as a push that did not land.
 claim_fields() {
-  local f
-  for f in slug plan branch commit target body body_hash subject; do
+  local f slug branch
+  for f in plan branch commit target body body_hash subject; do
     [ -n "$(record_get "$claim" "$f")" ] || {
       ticket_end not-done "the publication claim $claim lacks \"$f\". Check branch \"$(record_get "$claim" branch)\" on origin and for a PR, then delete the claim to build again"; return 1; }
   done
+  # A branch cut short is not a push that never landed: ticket/<slug>-<agent>-<the run's stamp>.
+  slug="$(ticket_slug "$t")"; branch="$(record_get "$claim" branch)"
+  [[ "$branch" =~ ^ticket/"$slug"-.+-[0-9]{8}-[0-9]{6}-[0-9]+$ ]] && return 0
+  ticket_end not-done "the publication claim $claim has a branch \"$branch\" that is not ticket/$slug-<agent>-<stamp>. Check origin and for a PR, then delete the claim to build again"; return 1
 }
 
 # publish_row <row> <sha> <target>: the PR a claim's branch already has: its URL in $link when it is the
@@ -105,7 +124,7 @@ publish_pending() {
        [ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]; then
       ticket_end not-done "check $ref against $sha and the saved PR body at $body. Publication paused at $claim"; return 1
     fi
-    publish_slot "$(record_get "$claim" slug)" && publish_clear "$repo" "$(record_get "$claim" slug)" || return 1
+    publish_slot "$(ticket_slug "$t")" && publish_clear "$repo" "$(ticket_slug "$t")" || return 1
     link="$(publish_pr "${RUN_RECORD%/*}" "$repo" "$target" "$ref" "$(record_get "$claim" subject)" "$body")" || return 1
   fi
   [[ "$link" == https://* && "$link" != *[[:space:]]* ]] || { ticket_end not-done "check GitHub for $ref and retry"; return 1; }
