@@ -258,20 +258,27 @@ has   "  nor does its linter's install" "$FIX" "skip-cache: true"
 has   "fix.yml refuses a fork's PR itself" "$FIX" 'allow_fork_prs: "false"'
 # shellcheck disable=SC2016  # the workflow's own text
 has   "fix.yml gives Claude the asker's comments and comments-from's" "$FIX" 'include_comments_by_actor: "${{ github.actor }},${{ inputs.comments-from }}"'
-for f in claude claude-review; do
-  hasnt "$f.yml passes on the one secret it needs" "$(cat "$ROOT/template/.github/workflows/$f.yml")" "secrets: inherit"
+# stub_secrets <stub>, wf_secrets <workflow>: the secrets a stub passes, and those its workflow declares.
+stub_secrets() { sed -nE 's/^      ([A-Z_]+): \$\{\{ secrets\.([A-Z_]+) \}\}$/\1=\2/p' "$ROOT/template/.github/workflows/$1.yml" | sort | paste -sd' ' -; }
+wf_secrets() { awk '/^    secrets:$/ { on = 1; next } on && /^[^ ]/ { exit } on' "$ROOT/.github/workflows/$1.yml" | sed -nE 's/^      ([A-Z_]+):$/\1=\1/p' | sort | paste -sd' ' -; }
+for f in claude:fix claude-review:review ticket:ticket; do
+  hasnt "the ${f%:*}.yml stub does not pass every secret" "$(cat "$ROOT/template/.github/workflows/${f%:*}.yml")" "secrets: inherit"
+  check "  it passes the ones ${f#*:}.yml declares" "$(stub_secrets "${f%:*}")" "$(wf_secrets "${f#*:}")"
 done
-# The patch publish applies is the one the agent job packaged.
+# The patch the gate and publish jobs apply is the one the agent job packaged: each checks it before it applies it.
+check "gate and publish check the change before they apply it" \
+  "$(awk '/^  [a-z]+:$/ { job = $1 } /- name: The change is the one the agent job packaged$/ { seen[job] = 1 }
+          /git apply --index --binary/ { print job (seen[job] ? "checked" : "not checked") }' "$WF" | paste -sd' ' -)" "gate:checked publish:checked"
 WF_SAME="$(wfstep "$WF" "The change is the one the agent job packaged")"
 mkdir -p "$TMP/same/change"; echo patch > "$TMP/same/change/change.patch"
 want="$(sha256sum < "$TMP/same/change/change.patch" 2>/dev/null | cut -d' ' -f1)"
 [ -n "$want" ] || want="$(shasum -a 256 < "$TMP/same/change/change.patch" | cut -d' ' -f1)"
 mkdir -p "$TMP/shabin"; command -v sha256sum >/dev/null || { printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' > "$TMP/shabin/sha256sum"; chmod +x "$TMP/shabin/sha256sum"; }
 same() { (RUNNER_TEMP="$TMP/same" CHANGE_SHA256="$1" PATH="$PATH:$TMP/shabin" bash -eo pipefail -c "$WF_SAME") >/dev/null 2>&1; echo $?; }
-check "publish: the packaged change passes" "$(same "$want")" 0
-check "publish: with no checksum it stops"  "$(same '')" 1
+check "the checksum step: the packaged change passes" "$(same "$want")" 0
+check "the checksum step: with no checksum it stops"  "$(same '')" 1
 echo other >> "$TMP/same/change/change.patch"
-check "publish: another change stops"       "$(same "$want")" 1
+check "the checksum step: another change stops"       "$(same "$want")" 1
 # claude.yml's ready job asks GitHub about the PR: its jq filter, on what GitHub answers.
 READY="$(sed -n "s/.*--jq '\(.*\)')\" >> .*/\1/p" "$ROOT/template/.github/workflows/claude.yml")"
 ready() { jq -r "$READY" <<<"{\"draft\":$1,\"head\":{\"repo\":$2},\"base\":{\"repo\":{\"full_name\":\"o/r\"}}}"; }
