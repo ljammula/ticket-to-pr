@@ -1,0 +1,26 @@
+{
+  "repo": "https://github.com/charmbracelet/bubbletea",
+  "commit": "a9a8067af8f8eed09e8272b2a867dd5124002a1a",
+  "base": "a1df022dc7f8e867765d02dadded870a8b154e76",
+  "subject": "fix: keep click reports out of the shell",
+  "files": [
+    "examples/notify/main.go",
+    "notification.go",
+    "notification_test.go",
+    "tea.go",
+    "tty.go"
+  ],
+  "test_files": [
+    "notification_test.go"
+  ],
+  "lines": 99,
+  "started": "2026-12-01",
+  "source_dirs": [
+    ""
+  ],
+  "cross": "yes",
+  "id": "bubbletea-a9a8067a",
+  "type": "bug",
+  "title": "Notification click reports end up in the shell after the program exits",
+  "ticket": "## Problem\nOn Kitty-style terminals, a notification with an `ID` asks the terminal to report clicks. The notification can stay on screen after the program has quit, been suspended, or handed the terminal to another process with `ExecProcess`. If the user clicks it then, the terminal still sends the report. Nobody reads it, so the escape sequence is typed into the shell or into the other process.\n\nClose reports make this worse. We also ask the terminal to report when a notification is dismissed or expires, which can happen at any time without the user doing anything.\n\n## What we want\n1. Before the program lets go of the terminal (exit, suspend, `ExecProcess`, releasing the terminal), it closes the notifications it sent that can report a click. These are the ones with a non-empty `ID`, sent while the terminal reports clicks (`NotificationSupportMsg.ReportsClicks` is true).\n2. The close request for an ID is the OSC 99 sequence `\\x1b]99;i=<ID>:p=close;\\a`. It uses the cleaned ID, the same one the notification was sent with.\n3. Each ID is closed once, even if several notifications used it. After that it is forgotten until it is used again.\n4. Notifications without an `ID` are never closed. They may stay on screen.\n5. We stop asking for close reports. The `c=1` field is no longer part of the notification sequence. The rest of the sequence, including the order of its fields, does not change.\n6. `NotificationClosedMsg` is removed. If a terminal sends a close report anyway, it is ignored and produces no message. Click reports still produce `NotificationClickedMsg`.\n7. The documentation of `Notification.ID` says that notifications with an ID are closed when the program exits, suspends or runs `ExecProcess`, and that the ID should be left empty for notifications that should stay.\n\n## How we'll know it worked\n- With click reports available, a notification with title `Done`, ID `job-7`, `OnlyWhenUnfocused` and `UrgencyHigh` is sent as `\\x1b]99;i=job-7:e=1:a=focus,report:o=unfocused:u=2;RG9uZQ==\\a`.\n- With only the ID `abcd` and the title `Done`, it is `\\x1b]99;i=abcd:e=1:a=focus,report;RG9uZQ==\\a`.\n- An incoming `\\x1b]99;i=job-7:p=close;\\a` gives no message.\n- A program runs with `TERM=xterm-kitty`. It sends two notifications with ID `job-7` and one without an ID, and then quits. Its output contains the `job-7` notifications, followed by `\\x1b]99;i=job-7:p=close;\\a`. The text `p=close` appears exactly once in the whole output.\n- On a terminal that does not report clicks, no close request is written.\n"
+}

@@ -1,0 +1,32 @@
+{
+  "repo": "https://github.com/danielgtaylor/huma",
+  "commit": "40fd0983557b267dc0340c20be4cc1e77f9c0d16",
+  "base": "5c9ee6d5626dfdb02f4f8959963868e5bddee0dd",
+  "subject": "fix: validate the same body keys the decoder assigns (#1172)",
+  "files": [
+    "defaults.go",
+    "defaults_test.go",
+    "formats/cbor/cbor.go",
+    "formats/cbor/cbor_test.go",
+    "huma_test.go",
+    "validate.go",
+    "validate_test.go"
+  ],
+  "test_files": [
+    "defaults_test.go",
+    "formats/cbor/cbor_test.go",
+    "huma_test.go",
+    "validate_test.go"
+  ],
+  "lines": 327,
+  "started": "2026-11-17",
+  "source_dirs": [
+    "",
+    "formats/cbor"
+  ],
+  "cross": "yes",
+  "id": "huma-40fd0983",
+  "type": "bug",
+  "title": "Request bodies can carry values that validation never sees",
+  "ticket": "## Problem\nGo's `encoding/json` matches object keys to struct fields without regard to case, and it merges duplicate keys. Our validation does not see the body the same way. It checks one key per property and only the last of several duplicates. A client can therefore get an invalid value into the handler:\n\n- `{\"role\":\"viewer\",\"Role\":\"admin\"}` passes an `enum:\"viewer,editor\"` check, but the handler gets `admin`.\n- `{\"inner\":{\"a\":9},\"inner\":{}}` passes `maximum:\"5\"` on `a`, but the handler gets `9`.\n\nThe CBOR format has the same problem.\n\n## What we want\n1. Validation of a `map[string]any` checks every key that matches a property when case is ignored, not just one. Each such value must pass that property's schema. Errors use the property's declared name in the location, for example `body.role`.\n2. This also happens when the exact key is present, when `ValidateStrictCasing` is on, and whether or not additional properties are allowed. A key that matches several properties, such as `Ab` for `ab` and `AB`, is checked against each of them. An exact match for a declared property is checked against that property only.\n3. `dependentRequired` applies to these keys too, even if the exact key is present with a null value.\n4. A null value under such a key is ignored if the property is optional or nullable. For a required, non-nullable property it is an error, as for the exact key.\n5. Each problem is reported once.\n6. `DefaultJSONFormat.Unmarshal` returns an error with the exact text `duplicate object key` when it decodes into an untyped value (`*any`) and any object, at any depth, repeats a key. Keys are compared as decoded, so two keys whose invalid UTF-8 bytes both become the replacement character are duplicates. Keys that differ only in case are not. Typed targets are not checked. Errors for malformed JSON do not change.\n7. `DefaultCBORFormat.Unmarshal` matches struct field names with exact case and rejects duplicate map keys. The error contains `duplicate map key`.\n\n## How we'll know it worked\n- A `PUT` with the `role` body above returns 422 with `\"location\":\"body.role\"`. The `inner` body returns 400, and the response contains `duplicate object key`.\n- With `value` limited to `maxLength:\"3\"`, both `{\"value\":\"ok\",\"VALUE\":\"fails\"}` and `{\"VALUE\":\"ok\",\"Value\":\"fails\"}` give exactly one error, `expected length <= 3`.\n- With optional `value` having `dependentRequired:\"other\"`, `{\"value\":null,\"VALUE\":\"x\"}` gives `expected property other to be present when value is present`. `{\"VALUE\":\"x\",\"other\":\"y\"}` is valid.\n- With `ValidateStrictCasing` on and additional properties allowed, `{\"value\":\"ok\",\"Value\":\"fails\"}` also gives exactly that one error.\n- `{\"VALUE\":null}` gives `expected string` if `value` is a required string. `{\"value\":\"ok\",\"VALUE\":null}` is valid if it is optional.\n- These decode into `*any` without error: `{\"a\":1,\"A\":2}`, `[{\"a\":1},{\"a\":2}]`, and objects with colons, escaped quotes or JSON text inside strings.\n- `[{\"a\":1,\"a\":1}]` fails when decoded into `*any`. `{\"a\":1,\"a\":2}` decodes into a `map[string]int`.\n- CBOR `{\"Source\":\"ok\"}` leaves a field tagged `json:\"source\"` empty, without an error.\n"
+}

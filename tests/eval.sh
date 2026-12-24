@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for eval/: compare.py's trials, intervals, margin, --plan and catches per layer; prepare.sh
+# Tests for eval/: mine.py --cutoff; compare.py's trials, intervals, margin, --plan and catches per layer; prepare.sh
 # keeping the gold commit and everything scored out of the task folder; bare.sh's arm. Offline by
 # default; --live also scores tiny Python and Go tasks in the box (docker, and a network that
 # reaches PyPI): a conftest hook that turns failures into passes must not score, gold's tests must
@@ -18,6 +18,27 @@ ok()   { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 has()  { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to contain: %s\n  got: %s\n' "$3" "$2" ;; esac; }
 hasnt() { case "$2" in *"$3"*) fail "$1"; printf '  want it not to contain: %s\n' "$3" ;; *) ok "$1" ;; esac; }
+
+# --- mine.py --cutoff: work that started before the day is out, however late it was merged ---------
+mo="$TMP/mine-origin.git"; mr="$TMP/mine"; git init -q --bare "$mo"; git clone -q "$mo" "$mr" 2>/dev/null
+mc() {  # mc <author day> <commit day> <subject> <n>: a commit changing code and its test
+  printf 'x = %s\n' "$4" > "$mr/a.py"; mkdir -p "$mr/tests"; printf 'def test_a(): assert %s\n' "$4" > "$mr/tests/test_a.py"
+  git -C "$mr" add -A; GIT_AUTHOR_DATE="$1T12:00:00Z" GIT_COMMITTER_DATE="$2T12:00:00Z" git -C "$mr" commit -qm "$3"
+}
+pull() {  # pull <number> <author day> <n>: a pull request's own commit, on a branch off main, as refs/pull/<number>/head
+  git -C "$mr" checkout -q -b "pr$1"; mc "$2" "$2" "work on $1" "$3"
+  git -C "$mr" push -q origin "HEAD:refs/pull/$1/head"; git -C "$mr" checkout -q main; git -C "$mr" branch -qD "pr$1"
+}
+mc 2026-01-01 2026-01-01 "base" 1
+pull 7 2026-09-01 2; mc 2026-11-05 2026-11-05 "old work, merged late (#7)" 3
+pull 8 2026-11-06 4; mc 2026-11-07 2026-11-07 "new work (#8)" 5
+mc 2026-09-02 2026-11-08 "rebased old commit" 6
+mc 2026-11-09 2026-11-09 "a pull request nobody can read (#9)" 7
+mc 2026-11-10 2026-11-10 "new, no pull request" 8
+git -C "$mr" push -q origin main
+out="$(python3 "$ROOT/eval/mine.py" "$mr" --cutoff 2026-11-01 2>/dev/null | jq -r '.started + " " + .subject')"
+if [ "$out" = "$(printf '2026-11-10 new, no pull request\n2026-11-06 new work (#8)')" ]; then ok "mine: --cutoff keeps only work started after the day"
+else fail "mine: --cutoff keeps only work started after the day"; printf '  got: %s\n' "$out"; fi
 
 # --- compare.py: trials by majority, pass@1, the paired interval, the margin, gate catches ------
 # scores <task> <label status>...: a scores.tsv with one row per pair.

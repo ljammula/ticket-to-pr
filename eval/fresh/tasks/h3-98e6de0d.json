@@ -1,0 +1,43 @@
+{
+  "repo": "https://github.com/unjs/h3",
+  "commit": "98e6de0d5599c26e20bc29bf4caf397ced0020f7",
+  "base": "85547cdefed7d753aeb642ad51b68ae17ce28edd",
+  "subject": "fix: share one staged-header merge (#1725)",
+  "files": [
+    "docs/1.guide/1.basics/5.response.md",
+    "docs/1.guide/1.basics/6.error.md",
+    "src/response.ts",
+    "src/rules/cache.ts",
+    "src/utils/cache.ts",
+    "src/utils/internal/cache-control.ts",
+    "src/utils/internal/staged-headers.ts",
+    "src/utils/internal/vary.ts",
+    "test/app.test.ts",
+    "test/cache.test.ts",
+    "test/errors.test.ts",
+    "test/rules/cache.test.ts",
+    "test/rules/rules.test.ts",
+    "test/utils.test.ts"
+  ],
+  "test_files": [
+    "test/app.test.ts",
+    "test/cache.test.ts",
+    "test/errors.test.ts",
+    "test/rules/cache.test.ts",
+    "test/rules/rules.test.ts",
+    "test/utils.test.ts"
+  ],
+  "lines": 467,
+  "started": "2026-12-11",
+  "source_dirs": [
+    "src",
+    "src/rules",
+    "src/utils",
+    "src/utils/internal"
+  ],
+  "cross": "yes",
+  "id": "h3-98e6de0d",
+  "type": "bug",
+  "title": "Cached routes lose or repeat list headers, and quoted `Cache-Control` values are misread",
+  "ticket": "## Problem\nMiddleware can prepare headers on `event.res.headers`, which h3 then merges into the response that the handler returns. `Set-Cookie`, `Server-Timing` and `Vary` are lists, so both sides are kept. Cached routes do not follow this fully:\n\n- With `withCacheIsolation`, a `Server-Timing` entry from middleware replaces the one from the handler, or the other way round. One of them is lost.\n- A route has both a `cors` rule that reflects the origin and a `cache` rule, and `routeRules()` is used as route middleware. On a cache miss, the `Vary` header repeats names, for example `origin, origin`.\n\nSeparately, `handleCacheHeaders` looks for `private`, `no-store` and `public` in the `cacheControls` option. It also finds these words inside a quoted argument, such as `x=\"a, private, b\"`, and then leaves out `public` or `s-maxage`.\n\n## What we want\n1. `withCacheIsolation` merges prepared headers like any other route. `Set-Cookie`, `Server-Timing` and `Vary` entries from both sides are kept.\n2. In the `cors` plus `cache` case, the client gets each `Vary` name once, on a miss and on a hit. The `Vary: Origin` of the `cors` rule still does not become part of the cache entry.\n3. `handleCacheHeaders` ignores directive names inside quoted arguments. An escaped quote (`\\\"`) does not end the quoted text. A quote that is never closed runs to the end of the value.\n4. The general rule does not change. Except for the three list headers, a prepared header replaces the returned response's own header of the same name. This includes `Cache-Control`, even when the response's own value is `private` or `no-store`. `errHeaders` do the same for error responses.\n\n## How we'll know it worked\n- Middleware appends `server-timing: mw;dur=1`. A handler in `withCacheIsolation` that returns a `Response` with `db;dur=2` gives `db;dur=2, mw;dur=1`. A handler that appends `db;dur=2` to `event.res.headers` and returns `\"hi\"` gives `mw;dur=1, db;dur=2`.\n- A `cors` rule allows `https://a.com` and `https://b.com`, with `cache: { maxAge: 60 }`. The first request, from `a.com`, has `x-cache: MISS` and `vary: origin`. The second, from `b.com`, is a `HIT` with the same body and `access-control-allow-origin: https://b.com`.\n- If that handler also returns `vary: accept-language`, and the rule has `varies: [\"accept-language\"]`, both the miss and the hit have `vary: accept-language, origin`.\n- `handleCacheHeaders(event, { maxAge: 60, cacheControls: [value] })` sends:\n\n| value | `cache-control` |\n|---|---|\n| `x=\"a, private, b\"` | `public, x=\"a, private, b\", max-age=60, s-maxage=60` |\n| `x=\"a, public, b\"` | `public, x=\"a, public, b\", max-age=60, s-maxage=60` |\n| `x=\"a\\\", private, b\"` | `public, x=\"a\\\", private, b\", max-age=60, s-maxage=60` |\n| `x=\"a, private` | `public, x=\"a, private, max-age=60, s-maxage=60` |\n| `private=\"set-cookie\"` | `private=\"set-cookie\", max-age=60` |\n"
+}

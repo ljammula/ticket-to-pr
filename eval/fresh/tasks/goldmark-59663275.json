@@ -1,0 +1,21 @@
+{
+  "repo": "https://github.com/yuin/goldmark",
+  "commit": "596632752b6746a0c1e83a41b22db4d96ef41b5e",
+  "base": "56219fc11c247b5b14212e9aa261c6ac39d590b9",
+  "subject": "feat(extension): support attributes for definition terms",
+  "files": [
+    "README.md",
+    "extension/definition_list.go",
+    "extension/definition_list_test.go",
+    "extension/extension.go"
+  ],
+  "test_files": [
+    "extension/definition_list_test.go"
+  ],
+  "lines": 251,
+  "started": "2026-12-13",
+  "id": "goldmark-59663275",
+  "type": "feature",
+  "title": "Support attributes on definition list terms",
+  "ticket": "## Problem\nHeadings can carry attributes, as in `# Title {#id .cls}`, when `parser.WithAttribute` is on. Terms in definition lists cannot. A glossary author who writes this gets the braces as plain text, and has no way to link to the term:\n\n```\nTerm {#term-foo .glossary}\n: Desc\n```\n\n## What we want\n1. A trailing attribute block on a definition term is parsed as attributes of that term. It is removed from the term's text, together with the space before it. The syntax is the same as for headings.\n2. There are two ways to turn this on:\n   - `parser.WithAttribute()` on the parser\n   - a new option for the definition list extension alone: `extension.WithAttribute()`, passed as `extension.NewDefinitionListParser(extension.WithAttribute())`. It works even if `parser.WithAttribute` is not set.\n3. `NewDefinitionListParser` takes zero or more options of a new public interface type `extension.DefinitionListParserOption`. Calls with no arguments keep working.\n4. Without either option, nothing changes and the block stays plain text.\n5. When several terms share a description, each term has its own attributes.\n6. A block that is invalid, escaped or not at the end of the term stays plain text.\n\nThe README should say that definition terms support attributes.\n\n## How we'll know it worked\nWith either option on, the example above renders as:\n\n```html\n<dl>\n<dt id=\"term-foo\" class=\"glossary\">Term</dt>\n<dd>Desc</dd>\n</dl>\n```\n\nWith neither option on, the term renders as `<dt>Term {#term-foo .glossary}</dt>`.\n\nWith `parser.WithAttribute()`:\n- The terms `A {#a}`, `B` and `C {.c}` on three lines before one `: Desc` render as `<dt id=\"a\">A</dt>`, `<dt>B</dt>` and `<dt class=\"c\">C</dt>`.\n- A second item later in the same list, `Term 3 {#t3 .c3}`, renders as `<dt id=\"t3\" class=\"c3\">Term 3</dt>`.\n- `A {#a` (not closed) renders as `<dt>A {#a</dt>`.\n- `B \\{#b}` (escaped) renders as `<dt>B {#b}</dt>`.\n- `C {#c} d` (not at the end) renders as `<dt>C {#c} d</dt>`.\n\n## Out of scope\n- Attributes on definition descriptions or on the list itself.\n"
+}

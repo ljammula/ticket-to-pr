@@ -1,0 +1,39 @@
+{
+  "repo": "https://github.com/unjs/h3",
+  "commit": "6ba6005f3abd1e9202d11c8e0730e014fe82fb63",
+  "base": "3d0a43c09327ae8bd3f289b8e23d642c411efefc",
+  "subject": "fix(validate): preserve custom validation error details and log unhandled errors once (#1731)",
+  "files": [
+    "docs/4.examples/validate-data.md",
+    "src/response.ts",
+    "src/utils/body.ts",
+    "src/utils/cookie.ts",
+    "src/utils/internal/validate.ts",
+    "src/utils/request.ts",
+    "src/utils/route.ts",
+    "test/errors.test.ts",
+    "test/handler.test.ts",
+    "test/route.test.ts",
+    "test/unit/types.test-d.ts",
+    "test/validate.test.ts"
+  ],
+  "test_files": [
+    "test/errors.test.ts",
+    "test/handler.test.ts",
+    "test/route.test.ts",
+    "test/unit/types.test-d.ts",
+    "test/validate.test.ts"
+  ],
+  "lines": 314,
+  "started": "2026-12-16",
+  "source_dirs": [
+    "src",
+    "src/utils",
+    "src/utils/internal"
+  ],
+  "cross": "yes",
+  "id": "h3-6ba6005f",
+  "type": "bug",
+  "title": "Validation `onError` loses custom error details, and unhandled errors are logged twice",
+  "ticket": "## Problem\n`readValidatedBody`, `getValidatedQuery`, `getValidatedRouterParams`, `getValidatedCookies`, `defineValidatedHandler` and `defineRoute` accept an `onError` callback for validation errors. Much of what it returns is lost:\n\n- `data` is replaced by the default `{ issues, message }` object, and `body` is dropped.\n- The deprecated `statusCode` and `statusMessage` fields are ignored, so the response is always `400 Validation failed`.\n- With `defineValidatedHandler`, a schema whose failure result has its own `_source` property overwrites the `_source` that h3 passes to `onError`.\n- For plain validation functions, the TypeScript type of `onError` takes no arguments, although it already receives the issues at runtime.\n\nSeparately, when the app-level `onError` hook returns nothing, an unhandled error is printed with `console.error` twice.\n\n## What we want\n1. When validation `onError` returns a plain details object, its `data` is sent under `data` exactly as returned. Any value other than `undefined` counts, including `null`, `false`, `0` and `\"\"`. If `data` is omitted, the default `data` stays as today.\n2. The properties of a returned `body` are added to the top level of the JSON error response. Returned `status`, `statusText`, `message` and `headers` keep working.\n3. `statusCode` and `statusMessage` returned in a plain object are honoured when `status` and `statusText` are not set.\n4. Errors that are not `HTTPError` must not leak. If a validator throws an `Error`, or `onError` returns an `Error` instance, its `data`, `body` and `statusCode` are not forwarded. Its `status`, `statusText`, `headers` and `message` are still used, as today. `HTTPError` instances pass through unchanged.\n5. `_source` passed to `onError` is always the request part that failed: `\"body\"`, `\"headers\"` or `\"query\"`.\n6. For function validators, the four standalone utilities type `onError` as receiving the failure result, so `({ issues }) => ({ message: issues[0]?.message })` type-checks.\n7. An unhandled error is logged once when the app `onError` hook returns nothing. The logged value is the error passed to the hook. The response is unchanged.\n\n## How we'll know it worked\n- `onError` returning `{ status: 422, message: \"Invalid input\", data: { fields: [\"x\"] }, body: { code: \"INVALID_INPUT\" }, headers: { \"x-validation\": \"failed\" } }` gives a 422 with that header. The JSON has `message: \"Invalid input\"`, `code: \"INVALID_INPUT\"` and `data` equal to `{ fields: [\"x\"] }`.\n- A validator returning `false`, with `onError` returning `{ data: null, body: { reason: issues[0].message } }`, gives a 400 with `data: null` and `reason: \"Validation failed\"`.\n- `onError` returning `{ statusCode: 422, statusMessage: \"Unprocessable Content\" }` gives that status and status text.\n- A validator throwing an `Error` that carries `data` and `body` gives `data` equal to `{ message: \"Validation failed\" }` and no keys from `body`.\n- `onError` returning an `Error` with `statusCode: 409`, `data` and `body` gives a 400 with `data` equal to `{ message: \"Validation failed\" }` and no keys from `body`.\n- A query schema that fails with `{ issues: [...], _source: \"schema\" }` still calls `onError` with `_source: \"query\"`.\n- A route throwing a plain `Error` with `status: 401`, in an app whose `onError` returns nothing, responds 401 and calls `console.error` once.\n"
+}

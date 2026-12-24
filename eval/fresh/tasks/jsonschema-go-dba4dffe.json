@@ -1,0 +1,21 @@
+{
+  "repo": "https://github.com/google/jsonschema-go",
+  "commit": "dba4dffe52f745f33dfc41c231263d811f4f98a9",
+  "base": "794ce5e429b22f05aee47a62f9151c1e7b54fd22",
+  "subject": "fix: fail on reference cycles instead of overflowing the stack (#94)",
+  "files": [
+    "jsonschema/resolve_test.go",
+    "jsonschema/validate.go",
+    "jsonschema/validate_test.go"
+  ],
+  "test_files": [
+    "jsonschema/resolve_test.go",
+    "jsonschema/validate_test.go"
+  ],
+  "lines": 227,
+  "started": "2026-12-07",
+  "id": "jsonschema-go-dba4dffe",
+  "type": "bug",
+  "title": "Validating against a schema with a reference cycle crashes the process",
+  "ticket": "## Problem\nA schema can refer back to itself without moving to a child of the instance. The smallest case is `{\"$ref\": \"#\"}`. It resolves without error, but `Resolved.Validate` then recurses until the Go runtime stops with `fatal error: stack overflow`. A program cannot recover from that. So a 12-byte schema kills any process that validates against schemas it did not write.\n\n`Schema.Resolve` with `ValidateDefaults: true` can crash in the same way through a default value.\n\n## What we want\n1. `Validate` returns an error when a schema is applied to an instance while that same schema is already being applied to that same instance. The error message contains `reference cycle`.\n2. This holds for every keyword that applies a schema in place: `$ref`, `$dynamicRef`, `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, `dependentSchemas` and draft-07 `dependencies`.\n3. A cycle is always an error for the whole validation. It is not an ordinary subschema failure, so `not`, `anyOf`, `oneOf`, `if` or `contains` with `minContains: 0` must not hide it.\n4. It is still a cycle if the recursion would end by itself later because the dynamic scope grows on each round.\n5. Validation stops at the first cycle. A small schema that can reach a cycle by very many paths must return quickly.\n6. `Resolve` with `ValidateDefaults` returns the same kind of error when validating a default meets a cycle.\n7. Applying a schema again to an array item, a property value or a property name is not a cycle. Recursive schemas keep working, even when the same schema is applied to a parent and, in place, to its child.\n8. Resolving a cyclic schema without `ValidateDefaults` still succeeds.\n\n## How we'll know it worked\nThese fail with an error containing `reference cycle`:\n- instance `42` with `{\"$ref\": \"#\"}`, `{\"$dynamicRef\": \"#\"}`, `{\"allOf\": [{\"$ref\": \"#\"}]}`, `{\"not\": {\"$ref\": \"#\"}}`, `{\"anyOf\": [{\"$ref\": \"#\"}, {}]}` or `{\"if\": {\"$ref\": \"#\"}, \"then\": false}`\n- instance `{\"a\": 1}` with `{\"properties\": {\"a\": {}}, \"dependentSchemas\": {\"a\": {\"$ref\": \"#\"}}}`\n- instance `[1]` with `{\"contains\": {\"$ref\": \"#/$defs/a\"}, \"minContains\": 0, \"$defs\": {\"a\": {\"$ref\": \"#/$defs/a\"}}}`\n- resolving `{\"not\": {\"$ref\": \"#\"}, \"default\": 0}` with `ValidateDefaults: true`\n\nEleven definitions, each an `anyOf` (or `oneOf`) of references to all eleven, give the same error well within 10 seconds.\n\nThese stay valid:\n- `{\"a\": {\"a\": 1}}` with `{\"properties\": {\"a\": {\"$ref\": \"#\"}}}`, and likewise for `patternProperties`, `additionalProperties` and `unevaluatedProperties`\n- `[[1]]` with `{\"items\": {\"$ref\": \"#\"}}`, and likewise for `prefixItems`, `unevaluatedItems` and the draft-07 array form of `items`\n- `{\"a\": 1}` with `{\"propertyNames\": {\"$ref\": \"#\"}}`\n"
+}

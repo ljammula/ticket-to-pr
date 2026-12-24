@@ -1,0 +1,27 @@
+{
+  "repo": "https://github.com/stylelint/stylelint",
+  "commit": "ca4f28985bfae2b520eb3a335ad5b51d053a92e7",
+  "base": "048f6300ff70a700ab05b3b5bdc339581f43498e",
+  "subject": "Add `except: [\"with-alpha-component\"]` to `color-function-alias-notation` (#9699)",
+  "files": [
+    ".changeset/color-function-alias-alpha.md",
+    "lib/rules/color-function-alias-notation/README.md",
+    "lib/rules/color-function-alias-notation/__tests__/index.mjs",
+    "lib/rules/color-function-alias-notation/index.mjs",
+    "types/stylelint/index.d.ts"
+  ],
+  "test_files": [
+    "lib/rules/color-function-alias-notation/__tests__/index.mjs"
+  ],
+  "lines": 168,
+  "started": "2026-12-07",
+  "source_dirs": [
+    "lib/rules/color-function-alias-notation",
+    "types/stylelint"
+  ],
+  "cross": "yes",
+  "id": "stylelint-ca4f2898",
+  "type": "feature",
+  "title": "`color-function-alias-notation`: add `except: [\"with-alpha-component\"]`",
+  "ticket": "## Problem\n`color-function-alias-notation` can demand `rgb`/`hsl` everywhere (`\"without-alpha\"`) or `rgba`/`hsla` everywhere (`\"with-alpha\"`). Some teams want the name to say whether the colour has an alpha value: `rgba(0, 0, 0, 1)` but `rgb(0, 0, 0)`. Neither setting allows that.\n\n## What we want\n1. A secondary option `except: [\"with-alpha-component\"]`. It reverses the primary option for functions that have an alpha component.\n   - `\"without-alpha\"` with it: functions with an alpha component must be `rgba`/`hsla`, all others `rgb`/`hsl`.\n   - `\"with-alpha\"` with it: the other way round.\n2. A function has an alpha component when it has one after a slash (`hsl(270 60% 50% / 0)`), or a fourth value separated by commas (`rgb(0, 0, 0, 1)`). A slash or comma inside a nested function, such as `calc(180 / 2)` or `max(0, 1)`, does not count.\n3. When no alpha component can be seen but one of the values is a `var()`, nothing is reported, because the variable may hold several values: `rgba(var(--foo), 1)` is accepted.\n4. Messages, positions and the automatic fix work as for the primary option: only the function's name changes.\n5. An unknown value for `except` is reported as an invalid option. The TypeScript types accept the new option.\n6. Without the option nothing changes.\n\n## How we'll know it worked\nWith `[\"without-alpha\", { except: [\"with-alpha-component\"] }]`:\n- accepted: `rgba(0, 0, 0, 1)`, `hsl(calc(180 / 2) 60% 50%)`, `rgb(0, 0, max(0, 1))`, `rgba(var(--foo), 1)`;\n- `rgb(0, 0, 0, 1)` is fixed to `rgba(0, 0, 0, 1)`;\n- `hsl(270 60% 50% / 0)` is fixed to `hsla(270 60% 50% / 0)`;\n- `hsla(270 60% 50%)` is fixed to `hsl(270 60% 50%)`.\n"
+}
