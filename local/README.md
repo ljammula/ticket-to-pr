@@ -364,6 +364,10 @@ Four checks compare names as a Mac's disk does (`.gitattributes`; `HEAD`, `refs`
 
 **Names the guard compares.** A Mac's disk takes names that differ in letter case for one file, so the guard compares folded names (`fold_name` in `local/lib/guard.sh`): A-Z as a-z, U+017F (long s) as `s`, U+212A (Kelvin sign) as `k`, the ligatures U+FB00 as `ff`, U+FB01 as `fi`, U+FB02 as `fl`, U+FB03 as `ffi`, U+FB04 as `ffl`, U+FB05 and U+FB06 as `st`, and U+00DF and U+1E9E as `ss` (each looked up on the disk). Nothing else is folded. The protected paths, `.gitmodules` and a `.gitattributes` are read this way, so `claude.md`, `.Claude/x` and `Makeﬁle` are refused, `docs/Scripts.md` is not, and the refusal names the path as written. The checks use no temp file: where a step cannot run, the guard refuses and says so, it never reads that as "nothing protected".
 
+**A disk that ignores case.** A Mac's disk takes `c` and `C` for one name, the box's own `/` does not, and a tool that finds
+out by looking for its own path in other letters (tsc, some tests) would be told wrong. On such a disk the box shows `/work`
+at `/WORK` too, read-only. The home and `/cache` have no such twin.
+
 **Temp files and git glitches.** `/work`, the home and `/tp-git` are folders of the Mac, and under Colima git there now and then
 cannot read an object it has just written (`loose object ... is corrupt`, `... is not a valid object`). So every box gets
 `TMPDIR=/tmp` and, with no cache volume, `XDG_CACHE_HOME=/tmp/xdg`: the container's own disk, gone with the box. The repo's `.ticket-to-pr/env`

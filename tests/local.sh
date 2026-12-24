@@ -1505,6 +1505,20 @@ has   "box: TMPDIR on the container's disk" "$(cat "$dk/run-args")" "TMPDIR=/tmp
 has   "box: XDG_CACHE_HOME there too without a cache volume" "$(cat "$dk/run-args")" "XDG_CACHE_HOME=/tmp/xdg"
 has   "box: HOME is still the mount" "$(cat "$dk/run-args")" "$bw/run/home:/home/agent"
 check "box: no volume for either path" "$(grep -c -e ':/tmp' "$dk/run-args")" 0
+# A disk that ignores case (a Mac's): /WORK is there too, read-only, its .git masked. A link in capitals stands in for one.
+cw="$bw/run"; mkdir "$cw/twin"; if [ -e "$cw/TWIN" ]; then same=yes; else same=no; fi; rmdir "$cw/twin"
+check "ignores_case: as this disk is" "$(ignores_case "$cw/work" && echo yes || echo no)" "$same"
+check "box: /WORK only on a disk that ignores case" "$(grep -c -e ':/WORK' "$dk/run-args")" "$([ "$same" = no ] && echo 0 || echo 2)"
+[ "$same" = yes ] || ln -s work "$cw/WORK"
+BOX_GIT="$cw/git" realbox tp-x "$cw/work" "$cw/home" none 10 -- true
+check "box: a disk that ignores case is told so at /WORK, .git masked by the gitfile" "$(grep -e ':/WORK' "$dk/run-args")" "$cw/work:/WORK:ro
+$cw/home.gitfile:/WORK/.git:ro"
+[ "$same" = yes ] || { rm "$cw/WORK"; ln -s src "$bw/SRC"; }
+: > "$cw/home.gitfile"; realbox tp-x "$bw/src" "$cw/home" none 10 -- true 2>/dev/null
+check "box: and without BOX_GIT by the scratch copy" "$(grep -e ':/WORK' "$dk/run-args")" "$bw/src:/WORK:ro
+$cw/home.git:/WORK/.git:ro"
+[ "$same" = yes ] || rm "$bw/SRC"
+BOX_GIT="$cw/git" realbox tp-x "$cw/work" "$cw/home" none 10 -- true
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e TMPDIR=/x -- true
 check "box: -e TMPDIR wins" "$(grep -c '^TMPDIR=' "$dk/run-args"):$(grep -c '^TMPDIR=/x$' "$dk/run-args")" "1:1"
 BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true

@@ -279,6 +279,12 @@ cache_drop() {
   case "$1" in *-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) return 0 ;; tp-cache-*|tp-gate-cache-*) docker volume rm -f "$1" >/dev/null 2>&1 || true ;; esac
 }
 
+# ignores_case <dir>: succeeds when the disk that holds <dir> takes its name in capitals for the same folder, as a Mac's does.
+ignores_case() {
+  local up; up="$(basename "$1" | tr '[:lower:]' '[:upper:]')"
+  [ "$up" != "$(basename "$1")" ] && [ "$1" -ef "$(dirname "$1")/$up" ]
+}
+
 # box <name> <workdir> <home> <network> <timeout> [docker args...] -- <command...>
 # A container that sees only <workdir> at /work and <home>. The clone's own git directory is masked by
 # a throwaway copy, so nothing the box does to git reaches this Mac's git. A ticket's clone keeps its
@@ -286,6 +292,8 @@ cache_drop() {
 # may have rewritten to aim anywhere): the copy is mounted at /tp-git, with a read-only gitfile pointing
 # there over /work/.git. Without BOX_GIT, <workdir>/.git must be a folder. The copy's remote URLs lose
 # any user:token@.
+# Where the disk under <workdir> ignores case (a Mac's), /WORK shows it too, read-only: a program that asks which kind
+# it is on by looking for its own path in capitals (stylelint's tests; tsc) would else be told the Linux root's kind.
 # BOX_CACHE names the volume at /cache; empty, the box gets none. Sets BOX_OOM to 1 when the kernel
 # killed a process in the box for memory: a test killed so exits with its runner's code, not 137.
 BOX_OOM=0
@@ -339,13 +347,16 @@ box_run() {
 
 box() {
   local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
-  local scratch="$home.git" ids="$home.ids" gd="${BOX_GIT:-$work/.git}" gitm
+  local scratch="$home.git" ids="$home.ids" gd="${BOX_GIT:-$work/.git}" mask="$home.git" gitm
   rm -rf "$scratch" "$home.gitfile"
   if [ -n "${BOX_GIT:-}" ]; then
-    printf 'gitdir: /tp-git\n' > "$home.gitfile"
-    gitm=(-v "$scratch:/tp-git" -v "$home.gitfile:/work/.git:ro")
+    mask="$home.gitfile"; printf 'gitdir: /tp-git\n' > "$mask"
+    gitm=(-v "$scratch:/tp-git" -v "$mask:/work/.git:ro")
   elif [ -d "$gd" ] && [ ! -L "$gd" ]; then gitm=(-v "$scratch:/work/.git")
   else say "$gd is not a folder (a link or a gitfile): no box"; return 1; fi
+  if ignores_case "$work"; then   # its .git is masked there too
+    gitm+=(-v "$work:/WORK:ro"); [ ! -e "$work/.git" ] || gitm+=(-v "$mask:/WORK/.git:ro")
+  fi
   cp -R "$gd" "$scratch"
   # An origin such as https://user:TOKEN@host/repo would hand the box this Mac's token.
   sed -E 's#(://)[^/@[:space:]"]*@#\1#g' "$scratch/config" > "$scratch/config.tp" && mv "$scratch/config.tp" "$scratch/config"
