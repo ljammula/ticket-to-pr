@@ -8,6 +8,9 @@
 # not the change's to fix: it is reported, not judged, and the stack's own check for what that
 # target covers runs instead, judging only what the change adds.
 set -euo pipefail
+# A hook runs with git's own variables set (GIT_DIR is absolute in a linked worktree and beats -C): off,
+# so this gate judges the folder it sits in and its copy of the base is a copy. Not GIT_CONFIG_*.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
 # TP_CHECK_QUIET=1: the local runner sets it for the agent's session, never for the gate that judges
 # the change. The whole output goes to ticket-check.log in the git folder (never committed); printed
 # are the TP-NOTE lines and one pass line, or the end of the step that failed: each run's full log

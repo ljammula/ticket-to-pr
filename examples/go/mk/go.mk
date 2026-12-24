@@ -5,3 +5,4 @@ check:
 
 test:
 	go test -race ./...
+	sh tests/smoke.sh

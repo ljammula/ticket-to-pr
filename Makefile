@@ -13,6 +13,7 @@ check: syntax lint
 	bash tests/eval.sh
 	python3 tests/egress.py
 	python3 tests/bestof.py
+	python3 tests/inject.py
 
 # One bash -n a script: given several, bash parses the first and takes the rest as its arguments.
 syntax:
