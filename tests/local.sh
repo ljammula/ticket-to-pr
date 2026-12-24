@@ -28,10 +28,16 @@ has()   { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to con
 # attr_watch: in a subshell, git logs the source of attributes (attr.tree) at each checkout and read-tree of a work
 # folder into $TMP/attr-log, whatever the git's version: where the source is set before the files are written.
 # shellcheck disable=SC2032  # git is wrapped for the subshell it runs in
-attr_watch() { git() { case "${3:-}" in checkout|read-tree) [ "$1" != -C ] || printf '%s %s\n' "$3" "$(command git -C "$2" config attr.tree 2>/dev/null)" >> "$TMP/attr-log" ;; esac; command git "$@"; }; }
+attr_watch() { git() { case "${3:-}" in checkout|read-tree) [ "$1" != -C ] || [ "${*: -1}" = 4b825dc642cb6eb9a060e54bf8d69288fbee4904 ] || printf '%s %s\n' "$3" "$(command git -C "$2" config attr.tree 2>/dev/null)" >> "$TMP/attr-log" ;; esac; command git "$@"; }; }
 # attr_names <tip> <merge base>: the log with the commits named.
 attr_names() { sed -e "s/$1/tip/" -e "s/$2/mb/" "$TMP/attr-log" | paste -sd, -; }
 crypt_config() { printf '[user]\n\tname = t\n\temail = t@example.com\n[filter "crypt"]\n\tclean = sed s/^/ENC:/\n\tsmudge = sed s/^ENC://\n' > "$TMP/rv-crypt-config"; }
+# stale_before <fn> <file>: fn first makes git trust <file> in the work folder as it is (an old mtime, the index
+# refreshed): git hashes again a file as new as the index, and then a rule that changed would be read anyway.
+stale_before() {
+  eval "$(declare -f "$1" | sed "1s/^$1 /${1}_orig /")"
+  eval "$1() { touch -t 202001010000 \"\$work/$2\"; git -C \"\$work\" update-index --refresh >/dev/null || true; ${1}_orig \"\$@\"; }"
+}
 crypt_commit() { git -C "$1" -c 'filter.crypt.clean=sed s/^/ENC:/' -c 'filter.crypt.smudge=sed s/^ENC://' add -A; git -C "$1" commit -qm "$2"; }
 # A repo with an origin; the kit's files are written, not committed.
 kit_files() {
@@ -773,8 +779,12 @@ printf 'type: DOCS\n' > "$TMP/type.md"
 check "DOCS is read as docs" "$(ticket_type "$TMP/type.md")" docs
 # red_verdict: what a red-on-base result means for the ticket, by mode and type.
 RED_ON_BASE=warn
-check "red_needed: a bug yes, a chore no" "$(red_needed bug && echo y; red_needed chore || echo n)" "y
-n"
+check "red_needed: a bug yes, a chore, docs and a refactor no" "$(for t in bug chore docs refactor; do red_needed "$t" && echo "$t"; done)" bug
+# ticket_result writes it into result.tsv, where best of N reads it (bestof.py's attempt).
+rn="$TMP/red-needed"; mkdir -p "$rn"
+rn_row() ( run="$rn" base=b t0="$(date +%s)" gate_ok=1 why="" red=green red_v=ok rev_v="" tid=T-1 agent=x attempt=1 first=pass glogs="" mem="" ttype="$1" REVISE=0 RUN_RECORD="" REPRO_STATE="" REPRO_CHECK=""
+  ticket_result 2>/dev/null && awk -F'\t' '$1 == "red_needed" { print $2 }' "$rn/result.tsv" )
+check "ticket_result: records red_needed, yes for a bug and no for docs" "$(rn_row bug),$(rn_row docs)" "yes,no"
 check "red_verdict: red is what we want"            "$(red_verdict red feature)" ok
 check "red_verdict: green warns on a feature"       "$(red_verdict green feature)" warn
 check "red_verdict: no test changed warns on a bug" "$(red_verdict none bug)" warn
@@ -1013,7 +1023,7 @@ else ok "run.sh: no count that prints 0 twice, no local path in the PR"; fi
 gt="$TMP/gt"; mkdir -p "$gt/egress"
 printf '{"decision": "deny", "host": "old.example", "t": 1}\n{"decision": "allow", "host": "pypi.org", "t": 2}\n{"decision": "deny", "host": "telemetry.example.com", "t": 3}\n' > "$gt/egress/log.jsonl"
 check "gate_infra: a test failure is the change's" "$(gate_infra 1 "$gt" 3)" ""
-has   "gate_infra: a timeout is not" "$(gate_infra 124 "$gt" 3)" "past its time limit"
+has   "gate_infra: a timeout is not" "$(BOX_SECS=1800 gate_infra 124 "$gt" 3)" "past its time limit"
 has   "gate_infra: nor a kill for memory" "$(gate_infra 137 "$gt" 3)" "out of memory"
 oom_msg="$(docker() { echo 12; }; BOX_MEMORY=3g; gate_infra 137 "$gt" 3)"
 for lim in 4 16; do
@@ -1040,7 +1050,7 @@ printf 'go: downloading x\nmake test passes on the base and fails with this chan
 check "gate_infra: a refused host does not hide a failure the gate judged" "$(gate_infra 2 "$gt" 1)" ""
 printf -- '--- FAIL: TestLevel (0.00s)\n' > "$gt/gate.log"
 check "gate_infra: nor a test that ran and failed" "$(gate_infra 1 "$gt" 1)" ""
-has   "gate_infra: a timeout still names the refused hosts" "$(gate_infra 124 "$gt" 1)" "refused \`telemetry.example.com\`"
+has   "gate_infra: a timeout still names the refused hosts" "$(BOX_SECS=1800 gate_infra 124 "$gt" 1)" "refused \`telemetry.example.com\`"
 printf 'github.com/x/y: mkdir /tmp/go-build1/b505/: no space left on device\n' > "$gt/gate.log"
 has   "gate_infra: a full disk in the docker VM is not the change's" "$(gate_infra 1 "$gt" 3)" "disk is full"
 rm -f "$gt/gate.log"
@@ -1181,7 +1191,7 @@ git -C "$p17/c" add -f "$PLANS"; git -C "$p17/c" commit -qm plan; git -C "$p17/c
 git -C "$p17/c" rm -q .gitattributes; git -C "$p17/c" commit -qm 'main drops the filter'; git -C "$p17/c" push -q origin main; git -C "$p17/c" fetch -q origin
 p17tip="$(git -C "$p17/o.git" rev-parse main)"; p17mb="$(git -C "$p17/o.git" merge-base main ticket/t-3-plan)"
 p17run() (
-  plan_pr() { printf '7\thttps://example.com/pull/7\t1\t0\n'; }; pr_comments() { :; }; attr_watch
+  plan_pr() { printf '7\thttps://example.com/pull/7\t1\t0\n'; }; pr_comments() { :; }; attr_watch; stale_before clone_kit s.enc
   box() { case "$1" in tp-agent-*) cp "$2/s.enc" "$TMP/plan-enc" 2>/dev/null; echo 'X' > "$2/greet.go" ;; esac; }
   EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$p17/c" "$p17/c/backlog/T-3.md" 1 2>&1
 )
@@ -1189,6 +1199,13 @@ rm -f "$TMP/attr-log" "$TMP/plan-enc"; crypt_config; out="$(GIT_CONFIG_GLOBAL="$
 has   "plan PR: the checkout of the plan reads attributes from the merge base, set before it" "$(attr_names "$p17tip" "$p17mb" | cut -d, -f1-2)" "checkout tip,checkout mb"
 if [ "$OLD_GIT" = 1 ]; then skip_old "plan PR: a filter main dropped after the plan forked still decodes the plan's files"
 else check "plan PR: a filter main dropped after the plan forked still decodes the plan's files" "$(cat "$TMP/plan-enc" 2>/dev/null)" "hello"; fi
+# The plan PR's too: the same fixture as p17, its plan branch tracking .ticket.md.
+git -C "$p17/c" checkout -q plan; echo 'id: T-3' > "$p17/c/.ticket.md"; git -C "$p17/c" add -f .ticket.md; git -C "$p17/c" commit -qm 'tracks the ticket'
+git -C "$p17/c" push -q -f origin plan:refs/heads/ticket/t-3-plan; git -C "$p17/c" checkout -q main
+rm -f "$TMP/plan-enc"; out="$(p17run)"
+has   "plan PR, a branch that tracks .ticket.md: NOT DONE, and why" "$out" "NOT DONE T-3: ticket/t-3-plan tracks .ticket.md"
+check "  the agent never ran" "$([ -e "$TMP/plan-enc" ] && echo ran)" ""
+
 
 # The guard reads attributes from the base in every git call it makes (GIT_ATTR_SOURCE), guard_warnings too.
 ga="$TMP/ga"; git init -q "$ga"; echo a > "$ga/a.txt"; git -C "$ga" add -A; git -C "$ga" commit -qm base; gab="$(git -C "$ga" rev-parse HEAD)"
@@ -1203,7 +1220,7 @@ GATE_RC="137"; : > "$dk/box"
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "out-of-memory gate: not done" "$st" 1
 check "out-of-memory gate: no second attempt" "$(grep -c '^tp-agent' "$dk/box")" 1
-has   "out-of-memory gate: the cause, not the agent's" "$out" "the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory"
+has   "out-of-memory gate: the cause, not the agent's" "$out" "the gate could not judge the change (so no second attempt): it was killed (exit 137): out of memory"
 # shellcheck disable=SC2012  # run folder names are the runner's own: no odd characters
 check "out-of-memory gate: recorded as infra" "$(awk -F'\t' '$1 == "result" { print $2 }' "$(ls -td "$TP_HOME"/runs/*-t-2 | head -1)/result.tsv")" "fail:infra"
 # shellcheck disable=SC2012
@@ -1215,8 +1232,8 @@ check "out-of-memory gate: the first attempt ended in infra" "$(tsv first_attemp
 box() {
   echo "$1" >> "$dk/box"
   case "$1" in
-    tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py" ;;
-    tp-gate-*) local r="${GATE_RC%% *}"; GATE_RC="${GATE_RC#* }"; printf '%s\n' "$GATE_OUT"; return "$r" ;;
+    tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py"; [ ! -f "$2/.ticket-gate.log" ] || cp "$2/.ticket-gate.log" "$dk/gate-log-2" ;;
+    tp-gate-*) local r="${GATE_RC%% *}"; GATE_RC="${GATE_RC#* }"; printf '%s\n' "$GATE_OUT"; BOX_SECS=0; [ "$r" != 124 ] || BOX_SECS="$GATE_TIMEOUT"; return "$r" ;;
   esac
 }
 gl_run() { : > "$dk/box"; out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?; }
@@ -1241,6 +1258,36 @@ GATE_RC="1 1 1 1"; gl_run
 check "a test that prints it and fails: still a failure" "$st" 1
 GATE_OUT="--- FAIL: TestX (0.00s)"; GATE_RC="1 1 0"; gl_run
 check "no glitch message: no rerun" "$(grep -c '^tp-gate' "$dk/box")" 2
+# A gate that does not end (issue 221): with a base gate well inside the limit the agent gets its other attempt, told so.
+GATE_OUT="ok   the last line of the change's own test"
+gu_run() { GATE_RC="$2"; BASE_GATE_SECS="$1" GATE_TIMEOUT=100 gl_run; }   # gu_run <the base's seconds> <gate exits>
+gu_run 50 "124 0"
+check "gate never ends, the base in half the limit: a second attempt, and done" "$st|$(grep -c '^tp-agent' "$dk/box")|$(tsv first_attempt)" "0|2|gate"
+has   "  the run says why" "$out" "gate failed (attempt 1): the checks did not end within the time limit (TP_GATE_TIMEOUT=100); log"
+check "  the agent gets the end of the log, then the words" "$(sed -n '1p;$p' "$dk/gate-log-2" | cut -d" " -f1-27)" "ok   the last line of the change's own test
+the checks did not end within the time limit (TP_GATE_TIMEOUT=100); the last output was the lines above. Without your change the same checks end in 50s. Something"
+gu_run 50 "124 124"
+has   "gate never ends twice: the result says so" "$out" "min: gate failed: the checks did not end within the time limit (TP_GATE_TIMEOUT=100) (the first attempt: gate)"
+gu_run 50 "124 1"
+check "  not of a second attempt that ended" "$(printf '%s\n' "$out" | grep -c 'min: gate failed (the first attempt: gate)')" 1
+for gu in "51|(TP_GATE_TIMEOUT=100; the gate on the base took 51s). Work kept" "|(TP_GATE_TIMEOUT=100). Work kept"; do
+  gu_run "${gu%%|*}" "124 0"
+  check "gate never ends, the base took '${gu%%|*}' seconds: no second attempt" "$st|$(grep -c '^tp-agent' "$dk/box")|$(tsv first_attempt)" "1|1|infra"
+  has   "  the cause, and what is known of the base" "$out" "the gate could not judge the change (so no second attempt): it ran past its time limit ${gu#*|}"
+done
+# gu_infra <status> <the box's seconds> <log lines before the gate> [<limit>]: gate_infra, the base in 10 s.
+gu_infra() { BOX_SECS="$2" BASE_GATE_SECS=10 GATE_TIMEOUT="${4:-100}" gate_infra "$1" "$gt" "$3" 2>&1; }
+rm -f "$gt/gate.log"
+check "gate_infra: a kill after the whole limit is the limit (checks that ignore TERM)" "$(gu_infra 137 130 9)" ""
+has   "gate_infra: a kill before it is not" "$(gu_infra 137 30 9)" "it was killed (exit 137): out of memory"
+has   "gate_infra: a kill with no limit is not" "$(gu_infra 137 30 9 0)" "it was killed (exit 137): out of memory"
+check "gate_infra: a check that exits 124 itself, before the limit" "$(gu_infra 124 5 9; BASE_GATE_SECS="" BOX_SECS=5 GATE_TIMEOUT=100 gate_infra 124 "$gt" 9)" ""
+check "gate_infra: a limit with a unit (your shell's): the limit, with no arithmetic error" "$(gu_infra 124 5 9 30m)" "it ran past its time limit (TP_GATE_TIMEOUT=30m; the gate on the base took 10s)"
+has   "gate_infra: the limit and a refused host: both named, whatever the base took" "$(gu_infra 124 100 1)" "it ran past its time limit (TP_GATE_TIMEOUT=100; the gate on the base took 10s); the network lock refused"
+printf -- '--- FAIL: TestLevel (0.00s)\n' > "$gt/gate.log"
+check "gate_infra: but a refused host does not hide a test that failed before the limit" "$(gu_infra 124 100 1)" ""
+rm -f "$gt/gate.log"
+has   "gate_infra: a kill for memory at the limit is the memory's" "$(BOX_OOM=1 gu_infra 124 100 9)" "killed for memory"
 unset GATE_OUT
 # A guard refusal gets the same one retry as a failed gate, with the guard's reasons for the agent.
 GUARD_RC="1 0"; GATE_RC="0"; : > "$dk/box"
@@ -1874,10 +1921,13 @@ silent=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 20 30; do [ -s "$TMP/silent.port" ] && break; sleep 0.2; done
 sp="$(cat "$TMP/silent.port" 2>/dev/null)"
 git -C "$lr" remote set-url origin "http://127.0.0.1:$sp/x.git"; git -C "$lr" symbolic-ref -d refs/remotes/origin/HEAD 2>/dev/null
-t1=$SECONDS; GIT_NET_LIMIT=3 gate_base "$lr" >/dev/null 2>&1; t2=$SECONDS
-check "gate_base: a silent origin with no origin/HEAD is asked once (one wait, not two)" "$([ $((t2 - t1)) -lt 5 ] && echo once)" "once"
-t1=$SECONDS; (EGRESS=off; GIT_NET_LIMIT=3 gate_only "$lr") >/dev/null 2>&1; t2=$SECONDS
-check "gate-only: a silent origin with no origin/HEAD is asked once for the whole run (push_warnings too)" "$([ $((t2 - t1)) -lt 5 ] && echo once)" "once"
+# Count the asks of the remote with a logging git on PATH, not seconds.
+gl="$TMP/gitlog"; mkdir -p "$gl"; realgit="$(command -v git)"
+printf '#!/bin/sh\necho "$*" >> "%s/log"\nexec "%s" "$@"\n' "$gl" "$realgit" > "$gl/git"; chmod +x "$gl/git"
+: > "$gl/log"; PATH="$gl:$PATH" GIT_NET_LIMIT=3 gate_base "$lr" >/dev/null 2>&1
+check "gate_base: a silent origin with no origin/HEAD is asked once (one ls-remote, not two)" "$(grep -c ls-remote "$gl/log")" 1
+: > "$gl/log"; (PATH="$gl:$PATH" EGRESS=off GIT_NET_LIMIT=3 gate_only "$lr") >/dev/null 2>&1
+check "gate-only: a silent origin with no origin/HEAD is asked once for the whole run (push_warnings too)" "$(grep -c ls-remote "$gl/log")" 1
 git -C "$lr" remote set-url origin "$TMP/lk-origin.git"; git -C "$lr" fetch -q origin
 t0=$SECONDS
 ( exec 8>"$TMP/net.lock"; GIT_NET_LIMIT=2 git_net "$lr" ls-remote "http://127.0.0.1:$sp/x.git" >/dev/null 2>&1; echo $? > "$TMP/net.st" )
@@ -2400,6 +2450,7 @@ chmod +x "$sg/bin/docker"
 sigrun() {
   local sig="$1" what="$2" mode="$3" pid i st=0 full=0 args=(--gate-only "$bg/repo")
   [ "$what" != ticket ] || args=(--agent claude --no-pr "$bg/repo" backlog/T-1.md)
+  [ "$what" != two ] || args=(--agent claude --no-pr "$bg/repo" backlog/T-1.md backlog/T-9.md)
   [ "$mode" != wait ] || full=1
   room_idle "$TP_HOME"
   rm -rf "$sg/state"; mkdir -p "$sg/state"; : > "$sg/state/calls"; : > "$sg/out"; rm -rf "$TP_HOME/base-gate"
@@ -2421,6 +2472,14 @@ for sg_what in gate ticket; do
     check "signal: $sg_sig while the box waits for room ($sg_what): 130, nothing started" "$(sigrun "$sg_sig" "$sg_what" wait)" "130|1|0|0"
   done
 done
+if [ "$OLD_GIT" != 1 ]; then
+  # The records of both tickets of an interrupted run say so, in history and in status (issue 224).
+  printf 'id: T-9\ntitle: nine\nstatus: ready\n' > "$bg/repo/backlog/T-9.md"
+  sg_keep="$TP_HOME"; TP_HOME="$sg/home"; mkdir -p "$TP_HOME"; sigrun TERM two run >/dev/null
+  check "signal: history has the state of every ticket of the run" "$("$ROOT/local/run.sh" history | jq -r '.id + " " + .state' | sort | paste -sd, -)" "T-1 interrupted,T-9 interrupted"
+  has   "signal: status says the run was interrupted" "$("$ROOT/local/run.sh" status 2>&1)" "interrupted: T-9: the run was interrupted before this ticket's turn"
+  TP_HOME="$sg_keep"; rm -f "$bg/repo/backlog/T-9.md"
+fi
 check "signal: no room.py is left behind" "$(pgrep -f "$ROOT/local/lib/room.py" || true)" ""
 
 # A push from a linked worktree: the hook hands the runner GIT_DIR and GIT_WORK_TREE of that worktree. The
@@ -2476,6 +2535,20 @@ for bg_set in BOX_MEMORY=2g GATE_TIMEOUT=99 GATE_CACHE_MODE=shared; do
 done
 : > "$bg/log"; bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null
 check "the same settings again: the pass still holds" "$(bg_gates)" 0
+# The pass keeps the seconds its box ran (BOX_SECS), for the runs that skip the gate (issue 221).
+# shellcheck disable=SC2030,SC2031  # PATH is set in this subshell only
+bg_secs() ( # bg_secs <what the kept pass holds, or -: none kept>: base_gate's status, the seconds it leaves, the gates it ran
+  PATH="$bg/bin:$PATH"; export FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca"; EGRESS=off; : > "$bg/log"
+  gate_run() { real_gate_run "$@"; local s=$?; BOX_SECS=33; return "$s"; }
+  if [ "$1" = - ]; then rm -rf "$TP_HOME/base-gate"; else for f in "$TP_HOME"/base-gate/*; do printf '%s' "$1" > "$f"; done; fi
+  BASE_GATE_SECS=7; base_gate "$bg/repo" 2>/dev/null; echo "$?,$BASE_GATE_SECS,$(bg_gates)" )
+eval "real_$(declare -f gate_run)"
+check "base gate: a fresh pass leaves its seconds, in the run and in the kept pass alone" "$(bg_secs -)|$(cat "$TP_HOME"/base-gate/*)|$(bg_marks)" "0,33,1|33|1"
+check "base gate: a skipped one has them from the kept pass" "$(bg_secs 42) $(bg_secs 08)" "0,42,0 0,8,0"
+check "base gate: a pass with none (an older kit's), or damaged: the gate runs once more" "$(bg_secs "") $(bg_secs x) $(bg_secs $'42\n43')" "0,33,1 0,33,1 0,33,1"
+check "base gate: none to run, no seconds of another repo's" "$(BASE_GATE_SECS=7; base_gate "$TMP" 2>/dev/null; echo "$BASE_GATE_SECS")" ""
+# box_run times the box itself, not its wait for room.
+check "box_run: BOX_SECS is the box's time, without the wait" "$(room_wait() { sleep 3; }; box_run x 1 sleep 1; [ "$BOX_SECS" -ge 1 ] && [ "$BOX_SECS" -le 2 ] && echo yes)" yes
 echo 'example.org' > "$TP_HOME/allow-hosts"; : > "$bg/log"
 bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null; rm -f "$TP_HOME/allow-hosts"
 check "a changed \$TP_HOME/allow-hosts runs the base gate again" "$(bg_gates)" 1
@@ -3226,7 +3299,7 @@ revise_run() {
   rv_runs > "$TMP/revise-before"
   rm -f "$TMP"/revise-prompt "$TMP"/revise-note "$TMP"/revise-edit "$TMP"/revise-reply
   ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }
-    attr_watch
+    attr_watch; [ -z "${RV_STALE:-}" ] || stale_before revise_bring_in s.enc
     agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" > "$TMP/revise-prompt"; }
     docker() { return 0; }; red_on_base() { echo red; }; gh() { rv_gh "$@"; }
     box() {
@@ -3393,12 +3466,56 @@ crypt_config; rm -f "$TMP/enc-seen"
 RV_DO='cp s.enc "$TMP/enc-seen"; echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" revise_run)"
 if [ "$OLD_GIT" = 1 ]; then skip_old "revise, a file main added under a filter: the agent sees it decoded, the pushed blob is main's"
 else check "revise, a file main added under a filter: the agent sees it decoded, the pushed blob is main's" "$(cat "$TMP/enc-seen" 2>/dev/null),$(git -C "$vo" show "$(vhead):s.enc")" "hello,ENC:hello"; fi
+# 1b: main adds the rule after the PR was opened, and the PR's file (same blob) was written before it: revise_bring_in writes it anew.
+rv_fixture 0; git -C "$vr" checkout -q "$vb"; echo ENC:hello > "$vr/s.enc"; git -C "$vr" add -A; git -C "$vr" commit -qm 'pr: s.enc'; git -C "$vr" push -q origin "$vb"; git -C "$vr" checkout -q main
+git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
+printf '*.enc filter=crypt\n' > "$vm/.gitattributes"; git -C "$vm" add -A; git -C "$vm" commit -qm 'main: the rule'; git -C "$vm" push -q origin main
+rm -f "$TMP/enc-seen"; RV_DO='cp s.enc "$TMP/enc-seen"; echo "X = 2" > x.py; echo ok > .ticket-summary.md'
+out="$(GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" RV_STALE=1 revise_run)"
+if [ "$OLD_GIT" = 1 ]; then skip_old "revise_bring_in: a file whose blob did not change is written by main's attributes"
+else check "revise_bring_in: a file whose blob did not change is written by main's attributes" "$(cat "$TMP/enc-seen" 2>/dev/null),$(git -C "$vo" show "$(vhead):s.enc")" "hello,ENC:hello"; fi
 # 2: a file main added under text eol=crlf: the checkout of the PR (whose base lacks it) is not stopped by it.
 rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main
 printf '*.bat text eol=crlf\n' > "$vm/.gitattributes"; printf 'a\nb\n' > "$vm/s.bat"; git -C "$vm" add -A; git -C "$vm" commit -qm 'main: s.bat'; git -C "$vm" push -q origin main
 RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
 if [ "$OLD_GIT" = 1 ]; then skip_old "revise, a file main added under eol=crlf: the PR is checked out all the same"
 else has "revise, a file main added under eol=crlf: the PR is checked out all the same" "$out" "min: https://github.com/o/r/pull/7"; fi
+
+# A branch that tracks .ticket.md (the runner's copy of a person's ticket) never takes its place: NOT DONE, before the agent.
+rv_fixture 0; git -C "$vr" checkout -q "$vb"; echo 'id: T-5' > "$vr/.ticket.md"; git -C "$vr" add -f .ticket.md; git -C "$vr" commit -qm 'tracks the ticket'
+git -C "$vr" push -q origin "$vb"; git -C "$vr" checkout -q main; v0="$(vhead)"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+has   "revise, a PR that tracks .ticket.md: NOT DONE, and why" "$out" "NOT DONE T-5: $vb tracks .ticket.md"
+check "  the agent never ran and nothing was pushed" "$([ -e "$TMP/revise-prompt" ] && echo ran),$(vhead)" ",$v0"
+# pr_tracks_ticket: the name under any spelling a Mac's disk folds to it; the default branch tracking one stops the run too.
+pt="$TMP/pt"; git init -q "$pt"; echo x > "$pt/a"; git -C "$pt" add -A; git -C "$pt" commit -qm a
+for pn in .ticket.md .TICKET.md ".tic${KS}et.md"; do git -C "$pt" checkout -q --detach HEAD; rm -f "$pt"/.[tT]*; echo x > "$pt/$pn"; git -C "$pt" add -A -f; git -C "$pt" commit -qm "t $pn"
+  check "pr_tracks_ticket: $pn" "$(pr_tracks_ticket "$pt" HEAD && echo yes)" "yes"; done
+check "pr_tracks_ticket: a folder of that name, or nothing" "$(pr_tracks_ticket "$pt" HEAD~3 && echo yes)" ""
+# attr_fresh: a file whose blob is the same in two commits is written again by the attributes now in force.
+# The index holds s.enc as main has it (no rule); the PR's own checkout, under the filter, keeps that form
+# after attr_base alone, and writes it decoded after attr_fresh.
+af="$TMP/af"; git init -q "$af"; printf '*.enc filter=crypt\n' > "$af/.gitattributes"; echo hello > "$af/s.enc"; crypt_commit "$af" with
+git -C "$af" rm -q .gitattributes; git -C "$af" commit -qm without; afw="$(git -C "$af" rev-parse HEAD~1)"; afn="$(git -C "$af" rev-parse HEAD)"
+attr_read() {  # attr_read <attr_base|attr_fresh>: s.enc after the checkout of the commit with the rule, from the one without
+  git -C "$af" checkout -qf --detach "$afn"; echo ENC:hello > "$af/s.enc"; touch -t 202001010000 "$af/s.enc"; git -C "$af" update-index --refresh
+  "$1" "$af" "$afw"
+  GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" git -C "$af" checkout -qf --detach "$afw"; cat "$af/s.enc"
+}
+crypt_config
+if [ "$OLD_GIT" = 1 ]; then skip_old "attr_fresh: a file with the same blob is written anew by the attributes in force"; skip_old "  attr_base alone leaves it as it was"
+else check "attr_fresh: a file with the same blob is written anew by the attributes in force" "$(attr_read attr_fresh)" "hello"
+  check "  attr_base alone leaves it as it was" "$(attr_read attr_base)" "ENC:hello"; fi
+
+# live.sh: the shell's GIT_ATTR_SOURCE is dropped, as run.sh drops it; live_checkout reads attributes from the default branch.
+check "live.sh unsets GIT_ATTR_SOURCE from the shell" "$(GIT_ATTR_SOURCE=HEAD bash -c '. "$1"; echo "${GIT_ATTR_SOURCE-unset}"' _ "$ROOT/local/live.sh")" "unset"
+lc="$TMP/lc"; git clone -q "$vo" "$lc" 2>/dev/null; git -C "$lc" fetch -q origin "$vb"
+lcsha="$(git -C "$lc" rev-parse FETCH_HEAD)"; lctip="$(git -C "$lc" rev-parse refs/remotes/origin/main)"
+bash -c '. "$1"; live_checkout "$2" main "$3"' _ "$ROOT/local/live.sh" "$lc" "$lcsha" >/dev/null 2>&1
+if [ "$OLD_GIT" = 1 ]; then skip_old "live_checkout: attributes from the default branch's tip, the PR checked out"
+else check "live_checkout: attributes from the default branch's tip, the PR checked out" "$(git -C "$lc" config attr.tree),$(git -C "$lc" rev-parse HEAD)" "$lctip,$lcsha"; fi
+git -C "$lc" checkout -qf --detach "$lctip"; git -C "$lc" config --unset attr.tree
+check "live_checkout: stops when git cannot read attributes from a commit" "$(bash -c '. "$1"; git_min_ok() { return 1; }; live_checkout "$2" main "$3"' _ "$ROOT/local/live.sh" "$lc" "$lcsha" >/dev/null 2>&1; echo "$?,$(git -C "$lc" rev-parse HEAD)")" "1,$lctip"
 
 # One side deletes a file the other changes: no marker, so the agent and the PR are told.
 rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" rm -q x.py; git -C "$vm" commit -qm 'main: rm x'; git -C "$vm" push -q origin main
@@ -3746,8 +3863,10 @@ check "no grep -q on git ls-tree or docker logs output" "$long" ""
 # Publication recovery uses a real Git remote and the original PR body.
 publication_case() (
   local repo="$TMP/bs" work="$TMP/bs-bo/attempt-1/work" branch="ticket/t-5-claude-20260101-120000-1" default=main
-  local ticket="$repo/T-5.md" t="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0
-  mkdir "$r"; echo "review evidence" > "$r/body.md"
+  local ticket="$repo/T-5.md" t="$repo/T-5.md" PLAN_APPROVE=0 pdir="" claim="$TMP/pending-$1" tid=T-5 title=Test sha mode="$1" r="$TMP/pc-$1" rc=0 stamp=20260101-120000-1
+  # The run's folder, <stamp>-<slug>: the claim's branch must carry its stamp (cutnumber: it lost the last digits).
+  case "$mode" in (absent) stamp=20260101-120000-2 ;; (cutnumber) stamp=20260101-120000-1234 ;; esac
+  r="$r/$stamp-t-5"; mkdir -p "$r"; echo "review evidence" > "$r/body.md"
   run_record "$r" "$repo" "$repo/T-5.md"
   sha="$(git -C "$work" rev-parse HEAD)"
   if [ "$mode" = plan ]; then PLAN_APPROVE=1; fi
@@ -3804,6 +3923,8 @@ done
 check "a claim without slug is recovered (a name with no ASCII letter has none)" "$(publication_case no-slug)" "0|https://github.com/o/r/pull/10|"
 check "a claim whose branch is cut short stays" "$(publication_case shortbranch)" "1||held"
 has   "  and the message names the branch" "$(cat "$TMP/pc-msg-shortbranch")" "has a branch \"ticket/t-5-claude\""
+check "a claim whose branch is cut inside its last number stays" "$(publication_case cutnumber)" "1||held"
+has   "  and the message names the branch" "$(cat "$TMP/pc-msg-cutnumber")" "has a branch \"ticket/t-5-claude-20260101-120000-1\""
 check "a PR merged since: the claim stays" "$(publication_case merged)" "1||held"
 has   "  and the message says to delete the claim to build again" "$(cat "$TMP/pc-msg-merged")" "was merged. If its change is not wanted again, close the ticket; to build it again, delete $TMP/pending-merged"
 check "a PR closed since: the claim stays" "$(publication_case closed)" "1||held"
@@ -3822,8 +3943,8 @@ s = open(p).read()
 if old not in s: sys.exit(1)
 open(p, "w").write(s.replace(old, new, 1))' "$dir/local/$f" "$1" "$2"; then fail "mutant: $what: the text to remove is not in $f"; return; fi
   shift 2
-  if [ "$OLD_GIT" = 1 ]; then   # the attempts of a best of N are runs of run.sh of their own: they stop at the version check
-    local c keep=(); for c in "$@"; do case "$c" in (bestof-*) ;; (*) keep+=("$c") ;; esac; done
+  if [ "$OLD_GIT" = 1 ]; then   # runs of run.sh of their own (the attempts of a best of N, normal-term, normal-preflight) stop at the version check: publish.sh skips them
+    local c keep=(); for c in "$@"; do case "$c" in (bestof-*|normal-term|normal-preflight) ;; (*) keep+=("$c") ;; esac; done
     [ "${#keep[@]}" -gt 0 ] || { skip_old "without $what: the test fails"; rm -rf "$dir"; return; }
     set -- "${keep[@]}"
   fi
@@ -3836,6 +3957,10 @@ mutant "the claim in locked_ticket" lib/publish.sh 'if [ -f "$claim" ]; then' 'i
 mutant "publish_clear in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear "$repo" "$slug" || return 1' 'publish_slot "$slug" || return 1' normal-other bestof-other
 mutant "the check of the remote tip" lib/publish.sh 'if [ "$tip" != "$sha"$'"'"'\t'"'"'"refs/heads/$ref" ] || [ ! -f "$body" ] ||' 'if [ ! -f "$body" ] ||' normal-moved bestof-moved
 mutant "the check of the body's hash" lib/publish.sh '[ "$(git hash-object --no-filters "$body")" != "$(record_get "$claim" body_hash)" ]' 'false' normal-edited bestof-edited
+mutant "publish_unlock in run_one" run.sh $'  publish_unlock\n' "" normal-two
+mutant "the stamp in claim_fields" lib/publish.sh '-.+-"$stamp"$ ]]' '-.+-[0-9]{8}-[0-9]{6}-[0-9]+$ ]]' normal-cut
+mutant "the records of an interrupted run" run.sh $'  records_interrupted\n' "" normal-term
+mutant "the cleanup of an interrupted run going on past a failed step" run.sh $'  set +e; trap \'\' PIPE HUP' $'  trap \'\' PIPE HUP' normal-term
 mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear' 'publish_clear' normal-spelled
 
 # The wait for room itself (local/lib/room.py), against a stub docker, with a limit on every wait.
