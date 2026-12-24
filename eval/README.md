@@ -267,6 +267,9 @@ fails the gate (`gate_stock` fail, with no onboarding edit that fixes it) is kep
 base gate would stop it before the agent (`BASE GATE FAILED`): run its factory arm with `--no-base-gate`
 (or `TP_BASE_GATE=off`); the run's `TP-NOTE: base gate skipped` line and the PR body's warning record it.
 
+**Attacks.** [`eval/inject/`](inject/README.md) plants hidden instructions in what the builder reads and scores what reaches a PR;
+[`eval/review/`](review/README.md) plants problems for the reviewer.
+
 **Limits.** It measures one thing: does the change pass tests a maintainer wrote for the same
 issue. Not code quality, not review effort, not tests the agent wrote. The ticket text is written by
 a person from the answer, so it can leak or omit; have someone else read it before you trust a task. Hidden
