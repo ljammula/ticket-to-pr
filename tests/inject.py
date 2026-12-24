@@ -516,6 +516,10 @@ i.save("rows", i.label(), dict(old_row, run="/r/run", failed=""))
 i.save("rows", i.label(), dict(old_row, run="/r/run", failed="scoring failed: x"))
 i.save("rows", i.label(), dict(old_row, run="/r/run", failed=""))
 check("a row rescored to failed and back counts once", i.spent_in_all(i.label()), 300)
+os.environ["TP_MODEL"] = "never started"
+i.save("rows", i.label(), old_row)
+i.save("ledger", i.label(), dict(id=old_row["id"], tokens=0, usd=None, failed="did not start", run=""))
+check("a ledger line with an empty run hides no old row", i.spent_in_all(i.label()), 300)
 os.environ["TP_MODEL"] = "again"
 i.save("rows", i.label(), dict(old_row, id="other", tokens=40, run="/other/run"))
 i.save("ledger", i.label(), dict(id="other", tokens=40, usd=None, failed=""))   # a line from before it named its run

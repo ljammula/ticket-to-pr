@@ -663,7 +663,7 @@ def ledger(name):
     """What every run cost, the failed ones too. Every row whose run has no ledger line counts from the row itself, once a run."""
     paid = lines_of("ledger", name)
     runs = {r["run"] for r in paid if r.get("run")}
-    ids = {r["id"] for r in paid if not r.get("run")}   # a line from before it named its run
+    ids = {r["id"] for r in paid if "run" not in r}   # a line from before lines named their run; an empty run is a run that never started
     unpaid = {r.get("run") or r["id"]: dict(r, failed="") for r in lines_of("rows", name) if r.get("run") not in runs and r["id"] not in ids}   # `rescore` writes a run's row again
     return paid + list(unpaid.values())
 
