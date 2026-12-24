@@ -27,6 +27,8 @@ set -uo pipefail
 export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
 
 ME="scripts/claim/claim.sh"
+# Settings of a person's git that would change what a lookup finds or prints.
+git() { command git -c log.showSignature=false -c log.mailmap=false -c grep.patternType=extended "$@"; }
 say()  { printf '%s\n' "$*"; }
 note() { printf 'note: %s\n' "$*"; }
 die()  { local rc="$1"; shift; printf '%s\n' "$*" >&2; exit "$rc"; }
@@ -77,7 +79,7 @@ find_gh() {
   local url; gh=0; slug=""
   url="$(git remote get-url origin 2>/dev/null)"
   slug="$(printf '%s\n' "$url" | sed -E 's#/+$##; s#\.git$##; s#^.*[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$#\1#')"
-  case "$url" in *github*|*:*) ;; *) return ;; esac   # a folder has no GitHub
+  case "$url" in file:*) return ;; *github*|*:*) ;; *) return ;; esac   # a folder has no GitHub
   command -v gh >/dev/null 2>&1 && [ "$(gh api "repos/$slug" --jq .id 2>/dev/null)" ] && gh=1
 }
 # open_prs: number, branch and title of each open PR whose branch is in this repo (anyone can open one from a fork).
@@ -177,7 +179,7 @@ field() { git log -1 --format=%B "$1" | sed -nE "s/^$2: //p" | head -1; }
 # held <name>: somebody has it. Sets $at (the claim that is worked on: t-132 for an issue locked with that ticket) and
 # $at_tip (its commit). What cannot be read counts as held.
 held() {
-  local c now tip
+  local c now tip new
   at="$1"; at_tip="$(tip_of "claim/$1")"
   [ -n "$at_tip" ] || return 1
   have "claim/$1" "$at_tip" || return 0
@@ -185,13 +187,17 @@ held() {
   c="$(claim_commit "$at_tip" "$1")"
   [ -n "$c" ] || return 0
   now="$(field "$c" Claim-Of)"
-  [ "$now" != "$1" ] || return 0
-  # A pointer: it holds for as long as the claim it was made with does.
+  [ "$now" != "$1" ] && [ "$at_tip" = "$c" ] || return 0
+  # A pointer. It lets go only with the claim it was made with: that one gone, or released or made anew with this very
+  # commit in its history. A rebase or an amend on either branch breaks that, and what is left counts as held.
   tip="$(tip_of "claim/$now")"; [ -n "$tip" ] || return 1
+  if have "claim/$now" "$tip"; then
+    new="$(claim_commit "$tip" "$now")"
+    if released "$tip" "$now" || { [ -n "$new" ] && [ "$(field "$new" Claim-Id)" != "$(field "$c" Claim-Id)" ]; }; then
+      ! git merge-base --is-ancestor "$c" "$tip"; return
+    fi
+  fi
   at="$now"; at_tip="$tip"
-  have "claim/$now" "$tip" || return 0
-  ! released "$tip" "$now" || return 1
-  now="$(claim_commit "$tip" "$now")"; [ -z "$now" ] || [ "$now" = "$c" ]
 }
 # finished <name> <commit> <its claim>: what shows that the claimed work was merged: its PR at this very commit, or, for a
 # ticket whose claim holds no work (the runner built it), a commit on the default branch made since.
