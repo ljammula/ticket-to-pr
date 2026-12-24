@@ -3872,8 +3872,8 @@ s = open(p).read()
 if old not in s: sys.exit(1)
 open(p, "w").write(s.replace(old, new, 1))' "$dir/local/$f" "$1" "$2"; then fail "mutant: $what: the text to remove is not in $f"; return; fi
   shift 2
-  if [ "$OLD_GIT" = 1 ]; then   # the attempts of a best of N are runs of run.sh of their own: they stop at the version check
-    local c keep=(); for c in "$@"; do case "$c" in (bestof-*) ;; (*) keep+=("$c") ;; esac; done
+  if [ "$OLD_GIT" = 1 ]; then   # runs of run.sh of their own (the attempts of a best of N, normal-term, normal-preflight) stop at the version check: publish.sh skips them
+    local c keep=(); for c in "$@"; do case "$c" in (bestof-*|normal-term|normal-preflight) ;; (*) keep+=("$c") ;; esac; done
     [ "${#keep[@]}" -gt 0 ] || { skip_old "without $what: the test fails"; rm -rf "$dir"; return; }
     set -- "${keep[@]}"
   fi
