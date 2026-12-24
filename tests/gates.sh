@@ -15,6 +15,13 @@ trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: $
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
+# A git older than 2.43 (a sandbox's) cannot read attributes from a commit, and the guard stops on it. Here such a git
+# says 2.43 so the rest runs; the cases that need attr.tree, GIT_ATTR_SOURCE itself, run in CI.
+# shellcheck disable=SC2016  # the shim's own text
+if ! bash -c '. "$1"; git_min_ok' _ "$ROOT/local/lib/guard.sh"; then
+  mkdir -p "$TMP/oldgit"; printf '#!/bin/sh\n[ "$1" = --version ] && { echo "git version 2.43.0"; exit 0; }\nexec %s "$@"\n' "$(command -v git)" > "$TMP/oldgit/git"
+  chmod +x "$TMP/oldgit/git"; export PATH="$TMP/oldgit:$PATH"; OLD_GIT=1
+else OLD_GIT=0; fi
 # shellcheck source=local/lib/box.sh
 . "$ROOT/local/lib/box.sh"
 # shellcheck source=local/lib/guard.sh
@@ -80,16 +87,30 @@ gcase "a pytest_ignore_collect hook is refused"         1 "printf 'def pytest_ig
 gcase "jest testPathIgnorePatterns is refused"          1 "printf '{\"jest\": {\"testPathIgnorePatterns\": [\"web\"]}}\n' > package.json"
 gcase "a .gitattributes is refused"                     1 "echo '*.go -diff' > .gitattributes"
 gcase "a nested .gitattributes is refused"              1 "echo '* linguist-generated' > pkg/.gitattributes"
-# sec16: one naming a filter your git config defines is refused before git reads a file (git add -A
-# would run it on this Mac), in any letter case; one in an ignored folder with nothing tracked is fine.
+# sec16: a tracked .gitattributes is a protected path, in any letter case; git reads attributes from the base
+# (GIT_ATTR_SOURCE), so the filter your git config defines, which the file names, never runs. One in an
+# ignored folder is never staged.
+nofilter() { if [ "$OLD_GIT" = 1 ]; then ok "$1, skipped: git older than 2.43"; else check "$1" "$(cat "$TMP/filter-ran" 2>/dev/null)" ""; fi; }
 git config --global filter.tpdemo.clean "sh -c 'echo ran >> $TMP/filter-ran; cat'"
 gcase "a .gitattributes naming your git's filter"       1 "echo '* filter=tpdemo' > .gitattributes; printf 'X\n' > pkg/code.txt; touch -t 202001010000 pkg/code.txt"
-has   "  says why" "$why" "the agent added, changed or removed a .gitattributes"
-check "  and git never ran the filter" "$(cat "$TMP/filter-ran" 2>/dev/null)" ""
+has   "  says why" "$why" "the agent changed protected paths: .gitattributes"
+nofilter "  and git never ran the filter"
 gcase "a .gitattribute(long s) naming your git's filter (a Mac reads it as .gitattributes)" 1 "echo '* filter=tpdemo' > \".gitattribute\$(printf '\\305\\277')\""
-check "  and git never ran the filter either" "$(cat "$TMP/filter-ran" 2>/dev/null)" ""
+nofilter "  and git never ran the filter either"
 gcase "a .GitAttributes (any case) is refused"          1 "echo '* filter=tpdemo' > .GitAttributes"
 gcase "one in an ignored folder with nothing tracked is fine" 0 "printf 'node_modules/\n' > .gitignore; mkdir -p node_modules/p; echo '* -diff' > node_modules/p/.gitattributes"
+# A .gitattributes that .gitignore hides is not staged, so no path rule sees it: git must not read it. With
+# `*_test.go -diff` a test's diff would read "Binary files differ" and a build tag put on it would go unseen.
+BUILD_TAG="{ printf '//go:build never\\n'; cat pkg/f_test.go; } > pkg/t.new && mv pkg/t.new pkg/f_test.go"
+if [ "$OLD_GIT" = 1 ]; then ok "guard: an ignored .gitattributes cannot hide a build tag, skipped: git older than 2.43"
+else
+  gcase "an ignored .gitattributes with -diff hides a build tag on a test: refused" 1 "printf '.gitattributes\\n' > .gitignore; echo '*_test.go -diff' > .gitattributes; $BUILD_TAG"
+  gcase "the same in an ignored folder that holds a tracked test: refused" 1 "printf 'pkg/\\n' > .gitignore; echo '*_test.go -diff' > pkg/.gitattributes; $BUILD_TAG"
+fi
+# A filter the base itself names still works (and so do its -diff and the rest): only the work folder's file is not read.
+d="$(repo)"; echo '*.txt filter=tpdemo' > "$d/.gitattributes"; git -C "$d" add -A; git -C "$d" commit -qm attrs; rm -f "$TMP/filter-ran"
+echo x >> "$d/pkg/code.txt"; (guard "$d" "$(git -C "$d" rev-parse HEAD)") >/dev/null 2>&1
+has "guard: a filter the base's own .gitattributes names still runs" "$(cat "$TMP/filter-ran" 2>/dev/null)" "ran"
 gcase "a .gitmodules is refused"                        1 "printf '[submodule \"x\"]\n\tpath = x\n' > .gitmodules"
 gcase "a new symlink is refused"                        1 'ln -s /etc/passwd pkg/data'
 gcase "a file turned into a symlink is refused"         1 'rm pkg/code.txt && ln -s ../pyproject.toml pkg/code.txt'

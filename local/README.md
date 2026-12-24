@@ -186,8 +186,8 @@ Comment on the ticket's PR (on lines, in a review, or below it), then `ticket-to
   reply that says what was done for each comment, or answers it (`ANSWERED`: an answer and no commit). The PR goes back to a draft unless `TP_PR_READY=1`.
 - **When the default branch has moved:** the revision merges it into the PR, as a merge commit on top (a plain push,
   never a rebase or force-push); the merge itself runs none of your git config's merge drivers, and your filters (Git LFS,
-  encryption) run on the files as everywhere else. A PR that changed a `.gitattributes` (any folder) is not revised: it ends
-  `NOT DONE`, and a person finishes it. Without
+  encryption) run on the files as everywhere else, by the attributes of the base (git 2.43 or later reads them from a
+  commit, `attr.tree`; the PR's own `.gitattributes` is a protected path, and refused). Without
   conflicts the runner merges; with them the agent gets the conflicted files, with their markers, and the
   prompt asks it to keep what both sides meant. A marker (`<<<<<<<`, `>>>>>>>`, of any length) left in a file that conflicted, or a `=======` line left alone in one that had
   markers, refuses the change, like a guard refusal (one retry). The guard, gate, red on base and review then judge the change against the new base, so

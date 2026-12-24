@@ -10,6 +10,13 @@ TMP="$(mktemp -d)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { ec
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig" XDG_CONFIG_HOME="$TMP/xdg"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main
+# A git older than 2.43 (a sandbox's) cannot read attributes from a commit, and the guard stops on it. Here such a git
+# says 2.43 so the rest runs; the cases that need attr.tree, GIT_ATTR_SOURCE itself, run in CI.
+# shellcheck disable=SC2016  # the shim's own text
+if ! bash -c '. "$1"; git_min_ok' _ "$ROOT/local/lib/guard.sh"; then
+  mkdir -p "$TMP/oldgit"; printf '#!/bin/sh\n[ "$1" = --version ] && { echo "git version 2.43.0"; exit 0; }\nexec %s "$@"\n' "$(command -v git)" > "$TMP/oldgit/git"
+  chmod +x "$TMP/oldgit/git"; export PATH="$TMP/oldgit:$PATH"
+fi
 
 fails=0
 ok()   { printf 'ok   %s\n' "$1"; }

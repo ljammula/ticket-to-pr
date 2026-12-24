@@ -14,6 +14,8 @@ git config --global init.defaultBranch main
 # shellcheck source=local/run.sh
 . "$ROOT/local/run.sh"
 set +e   # run.sh sets -e; a test checks failures itself
+# A git older than 2.43 (a sandbox's) stops need_tools: here it runs as if it were new enough (tests/local.sh tests the stop).
+git_min_ok || git_min_ok() { return 0; }
 
 fails=0
 ok()   { printf 'ok   %s\n' "$1"; }

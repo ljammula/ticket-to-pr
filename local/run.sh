@@ -137,11 +137,9 @@ field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -1 | tr -d '\r'; }
 # keep_exec <work> <base>: an agent's editor can rewrite a file through a temp file and drop its
 # executable bit (seen in the box: run.sh came back 0600). Put back the bit on files that had it, only
 # on a plain file reached through no link (the box wrote the tree; chmod follows a link). The guard
-# still refuses a bit it could not put back, and the Actions gate refuses any. Nothing while the
-# agent's .gitattributes differ from the base's (attrs_changed): the guard refuses those first.
+# still refuses a bit it could not put back, and the Actions gate refuses any.
 keep_exec() {
   local f
-  [ -z "$(attrs_changed "$1" "$2")" ] || return 0
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     { box_path_ok "$1" "$(dirname "$f")" && [ -f "$1/$f" ] && [ ! -L "$1/$f" ]; } || continue
@@ -458,7 +456,6 @@ secrets_add() {
 
 # no_change <work> <base> [plan dir]: the agent changed no file, the plan aside (it staged nothing).
 no_change() {
-  [ -z "$(attrs_changed "$1" "$2" "${3:-}")" ] || return 1   # a change, which the guard refuses before git reads it
   git -C "$1" add -A && [ -z "$(git -C "$1" diff --cached --name-only "$2" -- . ${3:+":(exclude)$3"})" ]
 }
 
@@ -631,10 +628,6 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     case $'\n'"${SPEND_RUNS:-}" in *$'\n'"$run"$'\n'*) ;; *) SPEND_RUNS="${SPEND_RUNS:-}$run"$'\n' ;; esac
     svc down || { git_stop; return 1; }
     rpi_out "$work"
-    # kit_out restores the kit with git checkout, which would apply a .gitattributes the agent wrote.
-    if [ -n "$kit" ] && [ -n "$(attrs_changed "$work" "$base")" ]; then
-      end_run; ticket_end not-done "$tid: the agent wrote a .gitattributes, and with a local kit the runner restores the kit's files with git, which would apply it: nothing of it is used. Work kept in $run"; return 1
-    fi
     if [ -n "$kit" ] && ! kit_out "$kit" "$work" "${built_on:-$base}"; then
       end_run; ticket_end not-done "$tid: the agent replaced a kit folder with a link (see above): nothing of it is used. Work kept in $run"; return 1
     fi
@@ -759,6 +752,7 @@ ticket_clone() {
     ticket_end not-done "$ticket: could not copy $default from $repo"; return 1
   fi
   git -C "$work" remote add origin "${origin:-$repo}"
+  attr_base "$work" "$base"
   git -C "$work" checkout -q --detach "$base"
   # Push where the checkout pushes: a repo may fetch over one URL (a read-only deploy key) and
   # push over another (git remote set-url --push origin <url>).
@@ -865,6 +859,7 @@ plan_from_pr() {
     git -C "$work" checkout -q --detach refs/tp/plan &&
     base="$(git -C "$work" merge-base refs/tp/plan "origin/$default")"; } \
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
+  attr_base "$work" "$base"
   plan_in "$work" "$tid" "$pdir" || { end_run; ticket_end not-done "$tid: the plan on $pbranch is behind a link (see above)"; return 1; }
   pr_comments "$work" "$ppr" \
     || { end_run; ticket_end not-done "$tid: could not read the comments on $purl"; return 1; }
@@ -1053,9 +1048,8 @@ attempt_check() {
     [ -z "$gl" ] || { refused=1; echo "the agent added nested git repos, which the commit would carry without their files: $(echo "$gl" | paste -sd, -)" > "$run/guard-$attempt.log"; }
   fi
   if [ -z "$refused" ] && [ -s "$run/conflicts" ] && ! revise_markers "$work" "$tree" "$run/conflicts" "$run/marked" "$merge_tip" > "$run/guard-$attempt.log"; then refused=1; fi
-  # Staged nothing when the agent's .gitattributes differ (the guard refused first); reset would read them.
   # A revision that merged the default branch resets to the merged tree: HEAD is the PR's, and a tracked file of the default's that .gitignore covers would be left out of the next add -A.
-  if [ -z "$(attrs_changed "$work" "$base" "$pdir")" ]; then if [ -n "$merge_tip" ]; then git -C "$work" read-tree "$built_on"; else git -C "$work" reset -q; fi; fi
+  if [ -n "$merge_tip" ]; then git -C "$work" read-tree "$built_on"; else git -C "$work" reset -q; fi
   if [ -n "$refused" ]; then
     why="guard"; retry="$run/guard-$attempt.log"
     say "guard refused the change (attempt $attempt):"; term_text < "$retry" | sed 's/^/  /' >&2
@@ -1643,6 +1637,7 @@ sub_update() {
 # and, when it opens PRs, gh, signed in (else found missing only after the push).
 need_tools() {
   command -v jq >/dev/null 2>&1 || die "jq is not installed, and the run reads the network lock's log, compose files and sign-ins with it: $(install_hint jq)"
+  git_min_ok || die "$(git_min_why)"
   [ "$1" = 1 ] || return 0
   command -v gh >/dev/null 2>&1 \
     || die "gh is not installed, and the run opens its PRs with it: $(install_hint gh), then gh auth login (or run with --no-pr)"

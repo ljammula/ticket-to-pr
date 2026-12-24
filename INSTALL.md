@@ -17,7 +17,7 @@ Needs a clean git checkout you can push a branch to, and a Mac with [Homebrew](h
 Node) or Actions (Go, Python; also do step 6).
 
 **Your own git.** On every Mac that runs tickets or checks out their branches, run
-`git config --global safe.bareRepository explicit` (git 2.38 or later; before 2.45, such as Apple's 2.39,
+`git config --global safe.bareRepository explicit` (git 2.43 or later, which the runner needs to read `.gitattributes` from the base commit and not from the agent's files; before 2.45, such as Apple's 2.39,
 it also stops git commands you run inside a `.git` folder, which the runner never does): git then never takes
 a folder for a repository of its own unless you name it (`--git-dir`). A folder holding `HEAD` with `refs` and
 `objects`, or with a `commondir` file naming a folder that holds them, is one to git even with no `.git`, and
