@@ -147,7 +147,7 @@ unchanged line because of the change is missed; ruff, ESLint and gofmt look only
 that repeats an error the base already has elsewhere (a new test in a repo whose typecheck lacks `@types/node`)
 counts as new.
 
-**What `--gate-only` proves.** On an untouched tree there is no change: build, tests, `go vet`, mypy and the
+**What `--gate-only` proves.** On a branch it compares with where the branch left the default branch, so its commits are the change. On the default branch's untouched tree there is no change: build, tests, `go vet`, mypy and the
 repo's own scripts and make targets run whole, and one red on the base is reported as an old failure, not judged.
 Lint and format have nothing to judge, so they count the whole repo's issues instead and report the count in a
 `TP-NOTE` (Go: golangci-lint and gofmt; Python: ruff and ruff format). A gate that passes here can still fail a
