@@ -398,15 +398,16 @@ REVISE_WHY="" REVISE_TRIES=""
 }
 
 # revise_lock <file>: this process has <file> (a repo's scan or a PR), for as long as it lives; fails while another has it.
+# <file>.d is held for the moment of the look: of two calls at once, one gets to look, and the other fails.
 revise_lock() {
-  local new; mkdir -p "$(dirname "$1")"; new="$(mktemp "$1.XXXXXX")" || return 1
-  { record_row pid "$$"; record_row process "$(process_start "$$")"; } > "$new"
-  # An ended process's is moved away, then looked at again: another call may have just taken it.
-  if [ -f "$1" ] && { [ "$(record_get "$1" pid)" = "$$" ] || ! status_alive "$1"; } && mv "$1" "$new.old" 2>/dev/null; then
-    [ "$(record_get "$new.old" pid)" = "$$" ] || ! status_alive "$new.old" || ln "$new.old" "$1" 2>/dev/null || true
+  local rc=0; mkdir -p "$(dirname "$1")"
+  if ! mkdir "$1.d" 2>/dev/null; then
+    [ -z "$(find "$1.d" -prune -mmin +1 2>/dev/null)" ] || rmdir "$1.d"   # left by a killed call: free for the next one
+    return 1
   fi
-  # ln makes the whole file or fails: of two calls at the same moment, one has it.
-  if ln "$new" "$1" 2>/dev/null; then rm -f "$new" "$new.old"; else rm -f "$new" "$new.old"; return 1; fi
+  if [ -f "$1" ] && [ "$(record_get "$1" pid)" != "$$" ] && status_alive "$1"; then rc=1
+  else { record_row pid "$$"; record_row process "$(process_start "$$")"; } > "$1" || rc=1; fi
+  rmdir "$1.d"; return "$rc"
 }
 
 # revise_busy <repo>: a ticket of that repo is being worked on this machine.

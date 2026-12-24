@@ -3342,6 +3342,13 @@ has   "  while another call is at its base gate too" "$(cat "$TMP/rv-running"),$
   { TZ=America/New_York revise_run; TZ=America/New_York revise_run --all; } > "$TMP/rv-running" 2>&1; kill "$!"; rm -f "$lk" )
 has   "--revise, another process on the PR: not done" "$(cat "$TMP/rv-running")" "NOT DONE T-5: another run is revising https://github.com/o/r/pull/7"
 check "  --revise-all: no round, no agent" "$(grep -c 'another run has it' "$TMP/rv-running"),$(rounds),$([ -e "$TMP/revise-prompt" ] && echo ran)" "1,0,"
+# Ten processes at once, after one that ended: one has it. Then a killed call's leftover holds it for a minute only.
+# shellcheck disable=SC2016  # the script's own
+printf '. "%s/local/run.sh"; if revise_lock "$1"; then echo got; echo >> "$1.tried"; for i in $(seq 60); do [ "$(wc -l < "$1.tried")" -lt 10 ] || exit 0; sleep 1; done; else echo >> "$1.tried"; fi\n' "$ROOT" > "$TMP/lock.sh"
+lk="$TMP/lock"; : > "$lk.tried"; printf 'pid\t1\nprocess\tlong ago\n' > "$lk"
+check "revise_lock: one of ten calls at the same moment" "$( (for i in 1 2 3 4 5 6 7 8 9 10; do bash "$TMP/lock.sh" "$lk" & done; wait) | grep -c got)" 1
+mkdir "$lk.d"; touch -t 202601010000 "$lk.d"
+check "  a killed call's leftover goes" "$(revise_lock "$lk"; echo "$?"; revise_lock "$lk"; echo "$?")" $'1\n0'
 claim() { ( gh() { rv_gh "$@"; }; repo="$vr" REVISE_WAITING="$vr/backlog/T-5.md"$'\t7\t'"https://github.com/o/r/pull/7"; revise_claim "$vr/backlog/T-5.md" 2>&1 ); }
 check "revise_claim: a PR merged since the scan takes no round" "$(RV_PRS='[]' claim | grep -c 'nothing to do any more'),$(rounds)" "1,0"
 ( for i in 1 2 3 4 5; do claim > "$TMP/claim-$i" & done; wait )
