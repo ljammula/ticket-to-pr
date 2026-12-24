@@ -237,14 +237,19 @@ box_env_set() {
   return 1
 }
 
+# cpus_error <value>: why a TP_BOX_CPUS value is no whole number above 0 (nothing, and 0, when it is one).
+cpus_error() {
+  case "$1" in ''|*[!0-9]*|?????*) ;; (*) [ "$((10#$1))" -gt 0 ] && return 0 ;; esac
+  echo "TP_BOX_CPUS must be a whole number above 0, not '$1'"; return 1
+}
+
 # repo_cpus: stop, before any box, unless BOX_CPUS (TP_BOX_CPUS) is empty or a whole number from 1 to
 # the VM's cores (when docker tells them).
 repo_cpus() {
   [ -n "$BOX_CPUS" ] || return 0
-  case "$BOX_CPUS" in ''|*[!0-9]*|?????*) die "TP_BOX_CPUS must be a whole number above 0, not '$BOX_CPUS'" ;; esac
-  [ "$((10#$BOX_CPUS))" -gt 0 ] || die "TP_BOX_CPUS must be a whole number above 0, not '$BOX_CPUS'"
+  local msg vm; msg="$(cpus_error "$BOX_CPUS")" || die "$msg"
   BOX_CPUS="$((10#$BOX_CPUS))"
-  local vm; vm="$(docker info --format '{{.NCPU}}' 2>/dev/null)"
+  vm="$(docker info --format '{{.NCPU}}' 2>/dev/null)" || vm=""
   case "$vm" in ''|*[!0-9]*) return 0 ;; esac
   [ "$BOX_CPUS" -le "$vm" ] || die "TP_BOX_CPUS is $BOX_CPUS, but the docker VM has $vm cores: set it to $vm or fewer"
 }

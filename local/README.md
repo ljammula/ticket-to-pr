@@ -556,8 +556,8 @@ run's head, unless the branch filter leaves out `ticket/**`; a draft check witho
 types; and a file it cannot read (a flow mapping, an anchor). The reading is loose (any `if:` that mentions
 `draft` counts as checking): read a warned file, and one that passes, by hand. Comment-triggered jobs need the
 same care: the kit's `claude.yml` (an
-`@claude` comment asks Claude to push a fix) runs only on a PR that is ready for review, and never on a comment the
-runner posted (they start with `<!-- ticket-to-pr`). The runner's comments and PR bodies quote the agent's words
+`@claude` comment asks Claude to push a fix) runs only on a PR that is ready for review and not from a fork, and
+never on a comment the runner posted (they start with `<!-- ticket-to-pr`). The runner's comments and PR bodies quote the agent's words
 with each `@`, `#N` and `://` broken by a zero-width space, so they read the same but trigger no mention, issue
 link or workflow that searches a comment for `@claude`.
 
@@ -802,7 +802,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_AGENT_TIMEOUT` | file | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate; also the longest one command of the `claude` agent may run |
 | `TP_BOX_MEMORY` | file | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; replaces the old `.ticket-to-pr/memory` file, which still counts, with a note, when no layer sets this |
-| `TP_BOX_CPUS` | file | every core of the VM | cores for one box (every kind: agent, gate, red on base, review, `--gate-only`): a whole number from 1 to the VM's cores, else the run stops before any box. The box gets `--cpus` and `GOMAXPROCS` and `OMP_NUM_THREADS` (so Go and `nproc` see it; a repo's own env for either wins) |
+| `TP_BOX_CPUS` | file | every core of the VM | cores for one box (every kind: agent, gate, red on base, review, `--gate-only`): a whole number from 1 to the VM's cores, else the run stops before any box. The box gets `--cpus` and `GOMAXPROCS` and `OMP_NUM_THREADS` (so Go and `nproc` see it; a repo's own env for either wins). Python's `os.cpu_count()` (so `pytest -n auto`) still sees the VM's cores: pass the number to the tool, as in `-n 4` |
 | `TP_RED_ON_BASE` | file | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
 | `TP_MEMORY` | file | `off` | `on`: lessons from earlier runs on the same repo. After a guard refusal or a failed gate the runner records which checks failed (a test, a lint rule, the guard's reason) in plain fields under `TP_MEMORY_DIR`; before each ticket it retires those whose file or test is gone from the base commit and shows the best five to the agent in `.ticket-lessons.md`, and the second attempt also gets what the first changed and which checks stopped it. The agent writes none of it, and the guard and gate never read it (`local/lib/memory.sh`) |
 | `TP_BEST_OF` | shell | `1` | `2` to `5`: build each ticket that many times at once and push the attempt the runner's checks pick (see [Best of N](#best-of-n)); about N times the tokens |

@@ -1154,6 +1154,10 @@ for lim in 4 16; do
 done
 out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=""; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1) 2>&1)"
 has "doctor: no limit, the warning offers TP_BOX_CPUS" "$out" "or set TP_BOX_CPUS"
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=8; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1) 2>&1)"
+has "doctor: a limit still too high for the memory says lower" "$out" "or lower TP_BOX_CPUS"
+out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=3g; BOX_CPUS=abc; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
+has "doctor: a limit that is no number fails with repo_cpus's sentence" "$out" "TP_BOX_CPUS must be a whole number above 0, not 'abc'"; has "doctor: counts as a failure (abc)" "$out" "fails=1"
 has   "gate_infra: a memory kill names the box's limit and the VM's cores" "$oom_msg" "had 3g and the VM gives it 12 cores"
 for sz in 3g 3072m; do
   out="$( (docker() { echo "Ubuntu|host|17179869184|29.1.0|12"; }; DOCKER_HOST=""; BOX_MEMORY=$sz; DOC_FAIL=0; TP_HOME="$gt/none" doctor_host "" 1; echo "fails=$DOC_FAIL") 2>&1)"
@@ -1549,7 +1553,7 @@ done
 out="$( (docker() { echo 8; }; BOX_CPUS=9; repo_cpus) 2>&1 )"; st=$?
 has "repo_cpus: more than the VM has names both" "$out" "TP_BOX_CPUS is 9, but the docker VM has 8 cores"; check "repo_cpus: and stops" "$st" 1
 check "repo_cpus: 08 on an 8 core VM is 8" "$( (docker() { echo 8; }; BOX_CPUS=08; repo_cpus; echo "$BOX_CPUS") 2>&1 )" 8
-check "repo_cpus: VM's cores unreadable, a good value passes" "$( (docker() { return 1; }; BOX_CPUS=4; repo_cpus; echo ok) 2>&1 )" ok
+check "repo_cpus: VM's cores unreadable (docker info fails), a good value passes, under set -e" "$( (set -euo pipefail; docker() { return 1; }; BOX_CPUS=4; repo_cpus; echo ok) 2>&1 )" ok
 check "repo_cpus: unset passes" "$( (docker() { echo bad; }; BOX_CPUS=""; repo_cpus; echo ok) 2>&1 )" ok
 check "gate_infra: a limit is named" "$(docker() { echo 12; }; BOX_MEMORY=3g BOX_CPUS=4 gate_infra 137 "$gt" 3 | grep -o 'had 3g and 4 of the VM.s 12 cores (TP_BOX_CPUS)')" "had 3g and 4 of the VM's 12 cores (TP_BOX_CPUS)"
 printf 'XDG_CACHE_HOME=/mine\n' > "$bw/env"
@@ -2023,7 +2027,7 @@ check "code_span: a mention inside is broken" "$(code_span '@claude #3')" "\` @$
 # The kit's claude.yml: never on the runner's own comments, never on a draft.
 wf="$ROOT/template/.github/workflows/claude.yml"
 has   "claude.yml: skips the runner's comments" "$(cat "$wf")" "!contains(github.event.comment.body, '<!-- ticket-to-pr')"
-has   "claude.yml: asks whether the PR is a draft" "$(cat "$wf")" "--jq '.draft == false'"
+has   "claude.yml: asks whether the PR is a draft" "$(cat "$wf")" "--jq '.draft == false and "
 has   "claude.yml: the fix job runs only on a ready PR" "$(cat "$wf")" "if: needs.ready.outputs.ready == 'true'"
 python3 -c 'import sys, yaml' 2>/dev/null && check "claude.yml: YAML" "$(python3 -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); print(d["jobs"]["claude"]["needs"])' "$wf")" ready
 
@@ -2780,6 +2784,10 @@ check "TP_BOX_MEMORY from the repo's file; the old memory file is not read" "$(c
 check "  your shell over it" "$(cbm "TP_BOX_MEMORY=6g" TP_BOX_MEMORY=4g)" "4g (your shell) legacy="
 check "  no layer sets it: the old file still counts" "$(cbm "")" "3g (default) legacy=8g"
 rm -f "$cf/.ticket-to-pr/memory"
+# TP_BOX_CPUS from the repo's file reaches a box (stub docker).
+( unset TP_BOX_CPUS; printf 'TP_BOX_CPUS=3\n' > "$cf/.ticket-to-pr/config"; : > "$XDG_CONFIG_HOME/ticket-to-pr/config"
+  config_resolve "$cf" >/dev/null; BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true )
+check "TP_BOX_CPUS from the repo's file reaches the box" "$(grep -c -x -e '--cpus' -e '3' -e 'GOMAXPROCS=3' "$dk/run-args")" 3
 check "  no old file: nothing" "$(cbm "")" "3g (default) legacy="
 # Every setting the template shows, its # taken off, is a line the files take.
 bad=""; n=0

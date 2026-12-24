@@ -1542,7 +1542,7 @@ base_gate() {
   id="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" || id=none
   # Everything a gate's verdict can hang on besides the commit and the image. find fails on the
   # settings a repo does not have: that is no error here (set -e, pipefail).
-  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-} $BOX_MEMORY $BOX_CPUS $GATE_TIMEOUT $GATE_CACHE_MODE $(go_private)"; egress_list /dev/null gate
+  fp="$( { echo "$EGRESS ${TP_UPSTREAM_PROXY:-} $BOX_MEMORY ${BOX_CPUS:+cpus=$BOX_CPUS }$GATE_TIMEOUT $GATE_CACHE_MODE $(go_private)"; egress_list /dev/null gate
     cd "$run/work" && { find scripts .ticket-to-pr/compose.yml .ticket-to-pr/allow-hosts .ticket-to-pr/env -type f 2>/dev/null || true
       find . -maxdepth 1 -type f -name '.golangci.*' 2>/dev/null || true; } \
     | LC_ALL=C sort | while IFS= read -r l; do printf '%s\n' "$l"; cat "$l"; done; } | shasum -a 256 | cut -c1-16)"
