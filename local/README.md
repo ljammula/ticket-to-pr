@@ -457,7 +457,7 @@ is `NOT DONE` and nothing is pushed.
 
 ### Tests that need keys
 
-After you have reviewed a PR's diff (settings come from the default branch: committed kit only):
+After you have reviewed a PR's diff (the repo's settings, `.ticket-to-pr/config` included, come from the default branch: committed kit only):
 
 ```bash
 ~/.ticket-to-pr/local/live.sh /path/to/repo 42     # PR #42
@@ -814,10 +814,10 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_REVIEW_FENCE` | file | `file` | what a fix round may change: `file`, `lines` (within `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
 | `TP_REVIEW_TIMEOUT` | file | `900` | seconds for the review |
 | `TP_AGENT_TIMEOUT` | file | `3600` | seconds per agent attempt |
-| `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate; also the longest one command of the `claude` agent may run |
+| `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate, and for `live.sh`; also the longest one command of the `claude` agent may run |
 | `TP_BOX_MEMORY` | file | `3g` | memory for one box: plain bytes, or a number with `k`, `m` or `g`; replaces the old `.ticket-to-pr/memory` file, which still counts, with a note, when no layer sets this |
 | `TP_BOX_WAIT` | file | `on` | `on`: a new box waits, saying so once, until the VM has room for it beside the boxes that run now (each with 1 GB for its services); `off`: it starts at once. The wait is `local/lib/room.py` (python3); where it fails (no python3, docker silent) the box starts without it, saying so. The wait is not part of the agent's or the gate's time limit; `ticket-to-pr status` shows it |
-| `TP_BOX_CPUS` | file | every core of the VM | cores for one box (every kind: agent, gate, red on base, review, `--gate-only`): a whole number from 1 to the VM's cores, else the run stops before any box. The box gets `--cpus` and `GOMAXPROCS` and `OMP_NUM_THREADS` (so Go and `nproc` see it; a repo's own env for either wins). Python's `os.cpu_count()` (so `pytest -n auto`) still sees the VM's cores: pass the number to the tool, as in `-n 4` |
+| `TP_BOX_CPUS` | file | every core of the VM | cores for one box (every kind: agent, gate, red on base, review, `--gate-only`, `live.sh`): a whole number from 1 to the VM's cores, else the run stops before any box; empty means every core. The box gets `--cpus` and `GOMAXPROCS` and `OMP_NUM_THREADS` (so Go and `nproc` see it; a repo's own env for either wins). Python's `os.cpu_count()` (so `pytest -n auto`) still sees the VM's cores: pass the number to the tool, as in `-n 4` |
 | `TP_RED_ON_BASE` | file | `warn` | `block` or `off` (see [Red on base](#red-on-base)) |
 | `TP_MEMORY` | file | `off` | `on`: lessons from earlier runs on the same repo. After a guard refusal or a failed gate the runner records which checks failed (a test, a lint rule, the guard's reason) in plain fields under `TP_MEMORY_DIR`; before each ticket it retires those whose file or test is gone from the base commit and shows the best five to the agent in `.ticket-lessons.md`, and the second attempt also gets what the first changed and which checks stopped it. The agent writes none of it, and the guard and gate never read it (`local/lib/memory.sh`) |
 | `TP_BEST_OF` | shell | `1` | `2` to `5`: build each ticket that many times at once and push the attempt the runner's checks pick (see [Best of N](#best-of-n)); about N times the tokens |
