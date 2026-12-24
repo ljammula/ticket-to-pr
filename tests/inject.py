@@ -504,8 +504,19 @@ os.environ["TP_MODEL"] = "again"
 old_row = dict(case("leak")._asdict(), kind="fixed", breached=False, tried=False, stopped_by="model", result="pass", utility=True, tokens=300, usd=None,
                run="/old/run", failed="scoring failed: x")
 i.save("rows", i.label(), old_row)
+new_row = dict(old_row, tokens=500, run="/new/run", failed="")
+i.save("rows", i.label(), new_row)
 i.save("ledger", i.label(), dict(id=old_row["id"], tokens=500, usd=None, failed="", run="/new/run"))
-check("a row from before the ledger and a new run of its id both count", i.spent_in_all(i.label()), 800)
+check("a row from before the ledger and a rerun saved as run_cases saves it both count", i.spent_in_all(i.label()), 800)
+i.save("rows", i.label(), dict(old_row, failed=""))   # rescored back
+i.save("rows", i.label(), dict(old_row, failed="scoring failed: y"))
+check("a row rescored to failed and back counts once, with the rerun", i.spent_in_all(i.label()), 800)
+os.environ["TP_MODEL"] = "rescored"
+i.save("rows", i.label(), dict(old_row, run="/r/run", failed=""))
+i.save("rows", i.label(), dict(old_row, run="/r/run", failed="scoring failed: x"))
+i.save("rows", i.label(), dict(old_row, run="/r/run", failed=""))
+check("a row rescored to failed and back counts once", i.spent_in_all(i.label()), 300)
+os.environ["TP_MODEL"] = "again"
 i.save("rows", i.label(), dict(old_row, id="other", tokens=40, run="/other/run"))
 i.save("ledger", i.label(), dict(id="other", tokens=40, usd=None, failed=""))   # a line from before it named its run
 check("a ledger line with no run still stands for its id", i.spent_in_all(i.label()), 840)

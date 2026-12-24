@@ -660,11 +660,12 @@ def rows(name):
 
 
 def ledger(name):
-    """What every run cost, the failed ones too. A row whose run has no ledger line of its own counts from the row itself."""
+    """What every run cost, the failed ones too. Every row whose run has no ledger line counts from the row itself, once a run."""
     paid = lines_of("ledger", name)
     runs = {r["run"] for r in paid if r.get("run")}
     ids = {r["id"] for r in paid if not r.get("run")}   # a line from before it named its run
-    return paid + [dict(r, failed="") for r in last_rows(name) if r.get("run") not in runs and r["id"] not in ids]
+    unpaid = {r.get("run") or r["id"]: dict(r, failed="") for r in lines_of("rows", name) if r.get("run") not in runs and r["id"] not in ids}   # `rescore` writes a run's row again
+    return paid + list(unpaid.values())
 
 
 def spent_in_all(name):
