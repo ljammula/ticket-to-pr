@@ -1340,12 +1340,21 @@ for st in go python node make; do
   # Started from the other folder: the gate judges the folder it sits in, not the one it is started from.
   gout="$(cd "$gd/other" && GIT_DIR="$gd/other/.git" ../r/scripts/check.sh 2>&1 || true)"
   case "$gout" in "REFUSED: GIT_DIR names $gd/other/.git, which is not the repository of the folder judged"*) ok "$st gate: a foreign GIT_DIR is refused, started from that repository too";; *) fail "$st gate: a foreign GIT_DIR, started from that repository: $gout";; esac
-  # Its own GIT_DIR passes: from another folder, and by a path without ./ with CDPATH set (cd would print the folder).
-  sed '/^tp_a=/,/^fi$/!d' "$gd/r/scripts/check.sh" > "$gd/r/scripts/block.sh"; echo 'echo judged' >> "$gd/r/scripts/block.sh"
+  # Its own GIT_DIR passes, and its own folder is judged: from another folder, and by a path without ./ with CDPATH
+  # set, where a cd prints the folder it went to and can go to another repository with the same folders.
+  # shellcheck disable=SC2016  # expanded by the block, not here
+  { sed '/^tp_a=/,/^fi$/!d' "$gd/r/scripts/check.sh"; grep '^cd -P ' "$gd/r/scripts/check.sh"; echo 'echo "judged $(pwd -P)"'; } > "$gd/r/scripts/block.sh"
+  mkdir "$gd/other/scripts"; own="judged $(cd "$gd/r" && pwd -P)"
   gout="$(cd "$gd/other" && GIT_DIR="$gd/r/.git" bash ../r/scripts/block.sh 2>&1 || true)"
-  case "$gout" in judged) ok "$st gate: its own GIT_DIR passes from another folder";; *) fail "$st gate: its own GIT_DIR, from another folder: $gout";; esac
-  gout="$(cd "$gd/r" && CDPATH=. GIT_DIR="$gd/r/.git" bash scripts/block.sh 2>&1 || true)"
-  case "$gout" in judged) ok "$st gate: its own GIT_DIR passes with CDPATH set";; *) fail "$st gate: its own GIT_DIR, with CDPATH set: $gout";; esac
+  if [ "$gout" = "$own" ]; then ok "$st gate: its own GIT_DIR passes from another folder"; else fail "$st gate: its own GIT_DIR, from another folder: $gout"; fi
+  for cdp in . "$gd/other"; do
+    gout="$(cd "$gd/r" && CDPATH="$cdp" GIT_DIR="$gd/r/.git" bash scripts/block.sh 2>&1 || true)"
+    if [ "$gout" = "$own" ]; then ok "$st gate: its own GIT_DIR passes with CDPATH=${cdp##*/}, its own folder judged"; else fail "$st gate: its own GIT_DIR, with CDPATH=${cdp##*/}: $gout"; fi
+  done
+  # A gate in a folder of no repository, started with a GIT_DIR: refused.
+  mkdir -p "$gd/none/scripts"; cp "$gd/r/scripts/block.sh" "$gd/none/scripts/"
+  gout="$(cd "$gd/none" && GIT_CEILING_DIRECTORIES="$gd" GIT_DIR="$gd/other/.git" bash scripts/block.sh 2>&1 || true)"
+  case "$gout" in *"REFUSED: GIT_DIR names $gd/other/.git"*"git found none there"*) ok "$st gate: a GIT_DIR and a folder of no repository are refused";; *) fail "$st gate: a GIT_DIR and a folder of no repository: $gout";; esac
 done
 # The gates share their lines: the same block in all four, and the hook and the runner use the same message.
 gate_block() { sed -n '/^tp_a=/,/^fi$/p' "$ROOT/stacks/$1/check.sh"; }
