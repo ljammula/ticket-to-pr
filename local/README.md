@@ -148,7 +148,8 @@ its title and text (not its comments or labels), `status: ready` and `Closes #42
 `--revise T-GH42`. Its plan and size are the repo's defaults, whatever the issue says; add a `plan:` or `size:` line to change them.
 A ticket already there is used as it is, never written again. Anyone can open an issue on a public repo, so one by a person who cannot
 write to the repo becomes `status: draft` and the command stops: read it, and set `status: ready` to run it. An issue you made
-from someone else's text (a discussion, a forwarded report) counts as yours: read it first. In the PR the issue's text is quoted as plain text. The file is not committed; commit it if your repo keeps its tickets.
+from someone else's text (a discussion, a forwarded report) counts as yours: read it first. In the PR the issue's text is quoted as plain text, by this runner only:
+Actions puts a committed ticket's "How we'll know it worked" in the PR as it is. The file is not committed; commit it if your repo keeps its tickets.
 
 A run needs `jq`, and `gh` (signed in) unless
 `--no-pr` (`--issue` always needs it): it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo,

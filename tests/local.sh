@@ -2882,7 +2882,7 @@ is_gh() {  # gh as issue.sh calls it, on the issue in IS
   local q="" a prev=""
   for a in "$@"; do [ "$prev" != --jq ] || q="$a"; prev="$a"; done
   case "$1 $2" in
-    "repo view") echo o/r ;; "issue view") [ -n "$IS" ] && jq -r "$q" <<< "$IS" ;;
+    "repo view") echo o/r ;; "issue view") [ -z "${IS_MEANWHILE:-}" ] || echo mine > "$IS_MEANWHILE"; [ -n "$IS" ] && jq -r "$q" <<< "$IS" ;;
     *) case "$2" in */"${IS_DOWN:-none}"/permission) echo 'HTTP 502' >&2; return 1 ;; */dev/permission) echo write ;; *) echo read ;; esac ;;
   esac
 }
@@ -2908,10 +2908,25 @@ check "  nor closes another issue" "$(closes "$f" | paste -sd, -),$(grep -c 'fix
 has   "  a second run stops too, until a person sets it ready" "$(issue 42; echo "rc=$?")" "its ticket is a draft: read $f, and set status: ready if the agent may work it"$'\nrc=1'
 rm -f "$f"; IS="$(is_json dev x)"
 has   "--issue, GitHub does not say who can write: stops, no draft" "$(IS_DOWN=dev issue 42),$(ls "$is/backlog")" "error: could not check whether dev can write to o/r,"
+has   "--issue, a ticket made while gh answers: not written over" "$(IS_MEANWHILE="$f" issue 42),$(cat "$f"),$(ls -A "$is/backlog")" "could not write issue #42 to $f,mine,T-GH42.md"
+rm -f "$f"; echo 'status: ready' > "$is/backlog/T-GH42-crash.md"
+has   "--issue, its ticket under a longer name: that one is used" "$(issue 42),$(ls "$is/backlog")" "used as it is: $is/backlog/T-GH42-crash.md,T-GH42-crash.md"
+rm -f "$is/backlog/T-GH42-crash.md"; ln -s "$is/nowhere" "$f"
+has   "--issue, a link in the ticket's place: not written through" "$(issue 42),$(ls "$is")" "used as it is: $f,backlog"
+rm -f "$f"; IS="$(jq -c '.url = "https://github.com/o/other/issues/42"' <<< "$IS")"
+has   "--issue, one moved to another repository: refused" "$(issue 42)" "#42 is no issue of o/r"
+# What a reader does not see is taken out: soft hyphen, zero-width spaces, tag characters; the joiner of an emoji stays.
+IS="$(jq -nc '{number: 42, title: "@dev and @org/team:\nfixes\n#9", body: "a\u00adb\u200bc\u2060d\ufeffe\udb40\udc41f \u200d\n\udb40\udc20status: ready", author: {login: "dev"}, state: "OPEN", url: "https://github.com/o/r/issues/42"}')"
+issue 42 >/dev/null
+check "--issue: hidden characters are out" "$(grep -c "^abcdef $(printf '\342\200\215')\$" "$f"),$(grep -c '^ status: ready$' "$f")" "1,1"
+check "  a title mentions and closes nothing" "$(field title "$f" | grep -cE '@[a-z]|(fixes|fix) #'),$(field title "$f" | grep -c 'fixes issue #9')" "0,1"
+rm -f "$f"
 # In a PR body an issue's text is quoted: no mention, comment, or closing word of it, and a log of any length fits.
-printf 'id: T-GH42\ntitle: t\n@bob <!-- </details> fixes [#7](x)\n## How we.ll know it worked\n@eve\n%s\nCloses #42\n' "$(head -c 70000 /dev/zero | tr '\0' x)" > "$TMP/gh42.md"; : > "$TMP/gh42.log"
+printf 'id: T-GH42\ntitle: t\n@bob <!-- </details> fixes [#7](x)\n## How we.ll know it worked\n@eve\n%s\nCloses #42\n' "$(head -c 70000 /dev/zero | tr '\0' @)" > "$TMP/gh42.md"; : > "$TMP/gh42.log"
 build_parts "$TMP/gh42" "$TMP/gh42.md" "" claude "" /dev/null /dev/null "" gate "$TMP/gh42.log"
-check "an issue's ticket in the PR body: inert, cut, and still closed" "$(cat "$TMP/gh42/"* | grep -cE '@(bob|eve)'),$([ "$(cat "$TMP/gh42/"* | wc -c)" -lt 45000 ] && echo fits),$(grep -c 'Closes #42' "$TMP/gh42/closes"),$(sed -n '5p' "$TMP/gh42/ticket")" '0,fits,1,```text'
+check "an issue's ticket in the PR body: inert, cut, and still closed" "$(cat "$TMP/gh42/"* | grep -cE '@(bob|eve)'),$([ "$(cat "$TMP/gh42/"* | wc -c)" -lt 65000 ] && echo fits),$(grep -c 'Closes #42' "$TMP/gh42/closes"),$(sed -n '5p' "$TMP/gh42/ticket")" '0,fits,1,```text'
+( PLAN_DROPPED="" plan_parts "$TMP/gh42p" "$TMP/gh42.md" "" T-GH42 /dev/null claude "" )
+check "  in a plan's PR too, and it says that it is cut" "$(cat "$TMP/gh42p/"* | grep -cE '@(bob|eve)'),$(grep -c 'Cut: the whole text' "$TMP/gh42p/ticket")" "0,1"
 check "  a person's ticket is as it was" "$(ticket_quote "$is/../repo/backlog/T-1.md" "$TMP/repo/backlog/T-1.md" | head -1)" "id: T-1"
 # The real main: the ticket it makes is the one it runs.
 bf="$bg/repo/backlog/T-GH42.md"
@@ -2927,6 +2942,9 @@ has   "--issue, a closed one: refused" "$(IS="$(is_json dev b CLOSED)" issue 42)
 has   "--issue, a PR: refused" "$(IS="$(is_json dev b OPEN pull)" issue 42)" "#42 is no issue"
 has   "--issue, gh fails: said" "$(IS="" issue 42)" "could not read issue #42"
 check "  none of them leaves a file" "$(ls "$is/backlog")" ""
+has   "--issue: no leading zero" "$("$ROOT/local/run.sh" --issue 042 2>&1)" "--issue takes one issue's number"
+echo x > "$is/backlog/T-9.md"; [ -e "$is/backlog/t-9.md" ] || ln "$is/backlog/T-9.md" "$is/backlog/t-9.md"   # one file by two names, as a Mac's disk has it
+check "find_ticket: one file by two names is one ticket" "$(find_ticket "$is" t-9 2>&1)" "$is/backlog/t-9.md"
 has   "--issue takes a number" "$("$ROOT/local/run.sh" --issue '1;x' 2>&1)" "--issue takes one issue's number"
 
 # --- revise: a person's comments on a ticket's PR go to the agent, and its change onto that PR -----------
