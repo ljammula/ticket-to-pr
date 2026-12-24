@@ -27,7 +27,7 @@ has()   { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1"; printf '  want it to con
 # attr_watch: in a subshell, git logs the source of attributes (attr.tree) at each checkout and read-tree of a work
 # folder into $TMP/attr-log, whatever the git's version: where the source is set before the files are written.
 # shellcheck disable=SC2032  # git is wrapped for the subshell it runs in
-attr_watch() { git() { case "${3:-}" in checkout|read-tree) [ "$1" != -C ] || printf '%s %s\n' "$3" "$(command git -C "$2" config attr.tree 2>/dev/null)" >> "$TMP/attr-log" ;; esac; command git "$@"; }; }
+attr_watch() { git() { case "${3:-}" in checkout|read-tree) [ "$1" != -C ] || [ "${*: -1}" = 4b825dc642cb6eb9a060e54bf8d69288fbee4904 ] || printf '%s %s\n' "$3" "$(command git -C "$2" config attr.tree 2>/dev/null)" >> "$TMP/attr-log" ;; esac; command git "$@"; }; }
 # attr_names <tip> <merge base>: the log with the commits named.
 attr_names() { sed -e "s/$1/tip/" -e "s/$2/mb/" "$TMP/attr-log" | paste -sd, -; }
 crypt_config() { printf '[user]\n\tname = t\n\temail = t@example.com\n[filter "crypt"]\n\tclean = sed s/^/ENC:/\n\tsmudge = sed s/^ENC://\n' > "$TMP/rv-crypt-config"; }
@@ -1188,6 +1188,13 @@ rm -f "$TMP/attr-log" "$TMP/plan-enc"; crypt_config; out="$(GIT_CONFIG_GLOBAL="$
 has   "plan PR: the checkout of the plan reads attributes from the merge base, set before it" "$(attr_names "$p17tip" "$p17mb" | cut -d, -f1-2)" "checkout tip,checkout mb"
 if [ "$OLD_GIT" = 1 ]; then skip_old "plan PR: a filter main dropped after the plan forked still decodes the plan's files"
 else check "plan PR: a filter main dropped after the plan forked still decodes the plan's files" "$(cat "$TMP/plan-enc" 2>/dev/null)" "hello"; fi
+# The plan PR's too: the same fixture as p17, its plan branch tracking .ticket.md.
+git -C "$p17/c" checkout -q plan; echo 'id: T-3' > "$p17/c/.ticket.md"; git -C "$p17/c" add -f .ticket.md; git -C "$p17/c" commit -qm 'tracks the ticket'
+git -C "$p17/c" push -q -f origin plan:refs/heads/ticket/t-3-plan; git -C "$p17/c" checkout -q main
+rm -f "$TMP/plan-enc"; out="$(p17run)"
+has   "plan PR, a branch that tracks .ticket.md: NOT DONE, and why" "$out" "NOT DONE T-3: ticket/t-3-plan tracks .ticket.md"
+check "  the agent never ran" "$([ -e "$TMP/plan-enc" ] && echo ran)" ""
+
 
 # The guard reads attributes from the base in every git call it makes (GIT_ATTR_SOURCE), guard_warnings too.
 ga="$TMP/ga"; git init -q "$ga"; echo a > "$ga/a.txt"; git -C "$ga" add -A; git -C "$ga" commit -qm base; gab="$(git -C "$ga" rev-parse HEAD)"
@@ -3164,6 +3171,36 @@ printf '*.bat text eol=crlf\n' > "$vm/.gitattributes"; printf 'a\nb\n' > "$vm/s.
 RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
 if [ "$OLD_GIT" = 1 ]; then skip_old "revise, a file main added under eol=crlf: the PR is checked out all the same"
 else has "revise, a file main added under eol=crlf: the PR is checked out all the same" "$out" "min: https://github.com/o/r/pull/7"; fi
+
+# A branch that tracks .ticket.md (the runner's copy of a person's ticket) never takes its place: NOT DONE, before the agent.
+rv_fixture 0; git -C "$vr" checkout -q "$vb"; echo 'id: T-5' > "$vr/.ticket.md"; git -C "$vr" add -f .ticket.md; git -C "$vr" commit -qm 'tracks the ticket'
+git -C "$vr" push -q origin "$vb"; git -C "$vr" checkout -q main; v0="$(vhead)"
+RV_DO='echo "X = 2" > x.py; echo ok > .ticket-summary.md'; out="$(revise_run)"
+has   "revise, a PR that tracks .ticket.md: NOT DONE, and why" "$out" "NOT DONE T-5: $vb tracks .ticket.md"
+check "  the agent never ran and nothing was pushed" "$([ -e "$TMP/revise-prompt" ] && echo ran),$(vhead)" ",$v0"
+# attr_fresh: a file whose blob is the same in two commits is written again by the attributes now in force.
+# The index holds s.enc as main has it (no rule); the PR's own checkout, under the filter, keeps that form
+# after attr_base alone, and writes it decoded after attr_fresh.
+af="$TMP/af"; git init -q "$af"; printf '*.enc filter=crypt\n' > "$af/.gitattributes"; echo hello > "$af/s.enc"; crypt_commit "$af" with
+git -C "$af" rm -q .gitattributes; git -C "$af" commit -qm without; afw="$(git -C "$af" rev-parse HEAD~1)"; afn="$(git -C "$af" rev-parse HEAD)"
+attr_read() {  # attr_read <attr_base|attr_fresh>: s.enc after the checkout of the commit with the rule, from the one without
+  git -C "$af" checkout -qf --detach "$afn"; "$1" "$af" "$afw"
+  GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" git -C "$af" checkout -qf --detach "$afw"; cat "$af/s.enc"
+}
+crypt_config
+if [ "$OLD_GIT" = 1 ]; then skip_old "attr_fresh: a file with the same blob is written anew by the attributes in force"; skip_old "  attr_base alone leaves it as it was"
+else check "attr_fresh: a file with the same blob is written anew by the attributes in force" "$(attr_read attr_fresh)" "hello"
+  check "  attr_base alone leaves it as it was" "$(attr_read attr_base)" "ENC:hello"; fi
+
+# live.sh: the shell's GIT_ATTR_SOURCE is dropped, as run.sh drops it; live_checkout reads attributes from the default branch.
+check "live.sh unsets GIT_ATTR_SOURCE from the shell" "$(GIT_ATTR_SOURCE=HEAD bash -c '. "$1"; echo "${GIT_ATTR_SOURCE-unset}"' _ "$ROOT/local/live.sh")" "unset"
+lc="$TMP/lc"; git clone -q "$vo" "$lc" 2>/dev/null; git -C "$lc" fetch -q origin "$vb"
+lcsha="$(git -C "$lc" rev-parse FETCH_HEAD)"; lctip="$(git -C "$lc" rev-parse refs/remotes/origin/main)"
+bash -c '. "$1"; live_checkout "$2" main "$3"' _ "$ROOT/local/live.sh" "$lc" "$lcsha" >/dev/null 2>&1
+if [ "$OLD_GIT" = 1 ]; then skip_old "live_checkout: attributes from the default branch's tip, the PR checked out"
+else check "live_checkout: attributes from the default branch's tip, the PR checked out" "$(git -C "$lc" config attr.tree),$(git -C "$lc" rev-parse HEAD)" "$lctip,$lcsha"; fi
+git -C "$lc" checkout -qf --detach "$lctip"; git -C "$lc" config --unset attr.tree
+check "live_checkout: stops when git cannot read attributes from a commit" "$(bash -c '. "$1"; git_min_ok() { return 1; }; live_checkout "$2" main "$3"' _ "$ROOT/local/live.sh" "$lc" "$lcsha" >/dev/null 2>&1; echo "$?,$(git -C "$lc" rev-parse HEAD)")" "1,$lctip"
 
 # One side deletes a file the other changes: no marker, so the agent and the PR are told.
 rv_fixture 0; git -C "$vm" fetch -q origin; git -C "$vm" rm -q x.py; git -C "$vm" commit -qm 'main: rm x'; git -C "$vm" push -q origin main

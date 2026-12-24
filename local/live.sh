@@ -51,11 +51,11 @@ live_comment() {
 }
 
 # live_checkout <work> <default branch> <sha>: the PR checked out, git reading .gitattributes from the default
-# branch (attr_base), never from the PR's files: set before the checkout writes them.
+# branch (attr_fresh), never from the PR's files: set before the checkout writes them.
 live_checkout() {
   git_min_ok || die "$(git_min_why)"
-  attr_base "$1" "$(git -C "$1" rev-parse "refs/remotes/origin/$2")"
-  git -C "$1" checkout -q --detach "$3"
+  attr_fresh "$1" "$(git -C "$1" rev-parse "refs/remotes/origin/$2")"
+  git -C "$1" checkout -qf --detach "$3"
 }
 
 main_live() {

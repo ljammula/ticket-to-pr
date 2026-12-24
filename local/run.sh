@@ -72,9 +72,6 @@ set -euo pipefail
 # The pre-push hook runs this with git's own variables set (GIT_DIR beats -C in a linked worktree): read, then off. --gate-only refuses a repository other than the one GIT_DIR named.
 tp_a=; [ -z "${GIT_DIR:-}" ] || tp_a="$(git rev-parse --absolute-git-dir)" || tp_a=
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_DIRECTORY
-# attr.tree (attr_base) is the only source of attributes: one from your shell would win over it.
-unset GIT_ATTR_SOURCE
-
 # shellcheck source=local/lib/box.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/box.sh"
 # shellcheck source=local/lib/guard.sh
@@ -868,7 +865,10 @@ plan_from_pr() {
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
   # The source is the base before the first command that writes the plan's files; the clone holds the
   # default branch's, which may differ, so the checkout overwrites (-f).
-  attr_base "$work" "$base"
+  if pr_tracks_ticket "$work" refs/tp/plan; then
+    end_run; ticket_end not-done "$tid: $pbranch tracks .ticket.md, the runner's copy of a ticket: a person has to take it out"; return 1
+  fi
+  attr_fresh "$work" "$base"
   git -C "$work" checkout -qf --detach refs/tp/plan || { end_run; ticket_end not-done "$tid: could not check out $pbranch"; return 1; }
   plan_in "$work" "$tid" "$pdir" || { end_run; ticket_end not-done "$tid: the plan on $pbranch is behind a link (see above)"; return 1; }
   pr_comments "$work" "$ppr" \
@@ -884,36 +884,42 @@ plan_from_pr() {
     ticket_end plan-waiting "$tid: $purl has no new comments and no $PLAN_LABEL label" "$purl"
     return 2
   else
-    session plan-revise "$(revise_prompt "$rel" "$pdir")" || return 1
-    take .ticket-plan-feedback.md "$run/feedback.md"; take .ticket-plan-files "$run/plan-files"
-    take .ticket-summary.md "$run/plan-summary.md"
-    [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
-    end_run
-    plan_only "$work" "$base" "$pdir" || { ticket_end not-done "$tid: plan revision refused. Work kept in $run"; return 1; }
-    plan_list "$run/plan-files" "$work/$pdir"
-    risky="$(plan_protected "$work/$pdir/$PLAN_LIST")"
-    if [ -n "$risky" ]; then ticket_end not-done "$(plan_protected_stop "$tid" "$risky" "$work/$pdir") (nothing pushed)"; return 1; fi
-    local revised=0
-    plan_out "$work" "$tid" "$pdir" || { ticket_end not-done "$tid: the revised plan could not be staged. Work kept in $run"; return 1; }
-    git -C "$work" diff --cached -a --no-ext-diff --no-textconv --no-color --no-renames "$base" > "$run/plan.diff"
-    if leak_stop "$run/plan.diff" "$run/plan-summary.md"; then return 1; fi
-    if ! git -C "$work" diff --cached --quiet; then
-      if ! { git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: plan revised" &&
-             git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log"; }; then
-        term_text < "$run/push.log" >&2 2>/dev/null; ticket_end not-done "$tid: could not push the revised plan. Work kept in $run"; return 1
-      fi
-      revised=1
-    fi
-    plan_cost "$saved" "$run"   # the revision's spend, for the build's (spend_seed)
-    { echo "<!-- ticket-to-pr seen=$seen -->"
-      if [ "$revised" = 1 ]; then echo "Plan revised from the comments since the last version."
-      else echo "Read the comments; the plan did not change."; fi
-      echo; [ ! -s "$run/plan-summary.md" ] || inert "$run/plan-summary.md"; } > "$run/comment.md"
-    (cd "$work" && gh pr comment "$ppr" --body-file "$run/comment.md" >/dev/null) \
-      || { ticket_end not-done "$tid: the plan is pushed but the comment failed; rerunning will read the same comments again"; return 1; }
-    ticket_end "plan-$([ "$revised" = 1 ] && echo revised || echo unchanged)" "$tid: $purl" "$purl"
-    return 2
+    plan_pr_revise
+    return
   fi
+}
+
+# plan_pr_revise: revise the plan in its PR from the comments; ends the run (returns 1, or 2 once it reported).
+plan_pr_revise() {
+  session plan-revise "$(revise_prompt "$rel" "$pdir")" || return 1
+  take .ticket-plan-feedback.md "$run/feedback.md"; take .ticket-plan-files "$run/plan-files"
+  take .ticket-summary.md "$run/plan-summary.md"
+  [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
+  end_run
+  plan_only "$work" "$base" "$pdir" || { ticket_end not-done "$tid: plan revision refused. Work kept in $run"; return 1; }
+  plan_list "$run/plan-files" "$work/$pdir"
+  risky="$(plan_protected "$work/$pdir/$PLAN_LIST")"
+  if [ -n "$risky" ]; then ticket_end not-done "$(plan_protected_stop "$tid" "$risky" "$work/$pdir") (nothing pushed)"; return 1; fi
+  local revised=0
+  plan_out "$work" "$tid" "$pdir" || { ticket_end not-done "$tid: the revised plan could not be staged. Work kept in $run"; return 1; }
+  git -C "$work" diff --cached -a --no-ext-diff --no-textconv --no-color --no-renames "$base" > "$run/plan.diff"
+  if leak_stop "$run/plan.diff" "$run/plan-summary.md"; then return 1; fi
+  if ! git -C "$work" diff --cached --quiet; then
+    if ! { git -C "$work" -c core.hooksPath=/dev/null commit -q --no-verify -m "$tid: plan revised" &&
+           git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$pbranch" 2>"$run/push.log"; }; then
+      term_text < "$run/push.log" >&2 2>/dev/null; ticket_end not-done "$tid: could not push the revised plan. Work kept in $run"; return 1
+    fi
+    revised=1
+  fi
+  plan_cost "$saved" "$run"   # the revision's spend, for the build's (spend_seed)
+  { echo "<!-- ticket-to-pr seen=$seen -->"
+    if [ "$revised" = 1 ]; then echo "Plan revised from the comments since the last version."
+    else echo "Read the comments; the plan did not change."; fi
+    echo; [ ! -s "$run/plan-summary.md" ] || inert "$run/plan-summary.md"; } > "$run/comment.md"
+  (cd "$work" && gh pr comment "$ppr" --body-file "$run/comment.md" >/dev/null) \
+    || { ticket_end not-done "$tid: the plan is pushed but the comment failed; rerunning will read the same comments again"; return 1; }
+  ticket_end "plan-$([ "$revised" = 1 ] && echo revised || echo unchanged)" "$tid: $purl" "$purl"
+  return 2
 }
 
 # plan_from_saved: the plan waiting in your checkout: build it (--approve), put it in a PR (--plan-pr),
