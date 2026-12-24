@@ -751,8 +751,18 @@ unset -f go box
 
 printf 'type: bug  # feature | bug | chore\n' > "$TMP/type.md"
 check "inline type comments cannot bypass bug proof" "$(RED_ON_BASE=block; red_verdict 'red (new API)' "$(ticket_type "$TMP/type.md")")" block
+printf 'type: Bug\n' > "$TMP/type.md"
+check "a ticket's type is read in any case" "$(ticket_type "$TMP/type.md")" bug
+check "Bug gets the bug rule: red (new API) blocks" "$(RED_ON_BASE=block; red_verdict 'red (new API)' "$(ticket_type "$TMP/type.md")")" block
+for t in 'type: "Bug"' "type: 'bug'" 'type: bug# c'; do
+  printf '%s\n' "$t" > "$TMP/type.md"; check "ticket_type reads [$t] as bug" "$(ticket_type "$TMP/type.md")" bug
+done
+printf 'type: DOCS\n' > "$TMP/type.md"
+check "DOCS is read as docs" "$(ticket_type "$TMP/type.md")" docs
 # red_verdict: what a red-on-base result means for the ticket, by mode and type.
 RED_ON_BASE=warn
+check "red_needed: a bug yes, a chore no" "$(red_needed bug && echo y; red_needed chore || echo n)" "y
+n"
 check "red_verdict: red is what we want"            "$(red_verdict red feature)" ok
 check "red_verdict: green warns on a feature"       "$(red_verdict green feature)" warn
 check "red_verdict: no test changed warns on a bug" "$(red_verdict none bug)" warn
@@ -2281,6 +2291,38 @@ check "a new commit runs the gate again" "$(bg_gates)" 1
 rm -rf "$TP_HOME/base-gate"; : > "$bg/log"
 bg_main 0 --gate-only "$bg/repo" >/dev/null
 check "--gate-only: runs the gate once and keeps no mark" "$(bg_gates),$(bg_marks)" "1,0"
+
+# A push from a linked worktree: the hook hands the runner GIT_DIR and GIT_WORK_TREE of that worktree. The
+# runner takes them off, and the repository is left as it was (not bare, HEAD where it was, no refs/tp/base).
+git -C "$bg/repo" worktree add -q -b wtb "$TMP/bg-wt" HEAD
+bg_state() { git -C "$bg/repo" config core.bare; git -C "$bg/repo" rev-parse HEAD; git -C "$bg/repo" for-each-ref refs/tp; git -C "$TMP/bg-wt" symbolic-ref HEAD; }
+bg_before="$(bg_state)"; : > "$bg/log"
+bg_wtgit="$(git -C "$TMP/bg-wt" rev-parse --absolute-git-dir)"
+# shellcheck disable=SC2031  # the earlier PATH change was in a subshell on purpose
+( cd "$TMP/bg-wt" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="$bg_wtgit" GIT_WORK_TREE="$TMP/bg-wt" "$ROOT/local/run.sh" --gate-only "$TMP/bg-wt" >"$bg/wt.out" 2>&1 )
+check "a push from a linked worktree: the runner ran the gate" "$(bg_gates)" 1
+check "a push from a linked worktree: the repository is as it was" "$(bg_state)" "$bg_before"
+git -C "$bg/repo" worktree remove --force "$TMP/bg-wt"; git -C "$bg/repo" branch -qD wtb
+
+# A person's own GIT_DIR naming another repository than the one found here: refused with the reason, and
+# neither repository is touched (no bare, no moved HEAD, no refs/tp/base).
+git init -q "$TMP/bg-other"; git -C "$TMP/bg-other" -c user.name=t -c user.email=t@t commit -q --allow-empty -m o
+bg_ostate() { git -C "$TMP/bg-other" config core.bare || true; git -C "$TMP/bg-other" rev-parse HEAD; git -C "$TMP/bg-other" for-each-ref; }
+bg_before="$(bg_state)$(bg_ostate)"; : > "$bg/log"
+for bg_gd in "$TMP/bg-other/.git|$bg/repo" "bg-other/.git|$TMP"; do
+  # shellcheck disable=SC2031
+  bg_out="$( cd "${bg_gd#*|}" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="${bg_gd%|*}" "$ROOT/local/run.sh" --gate-only "$bg/repo" 2>&1 || true )"
+  has "a GIT_DIR naming another repository (${bg_gd%|*}): refused with the reason" "$bg_out" "REFUSED: GIT_DIR names"
+done
+check "a GIT_DIR naming another repository: no gate ran, nothing changed" "$(bg_gates)|$(bg_state)$(bg_ostate)" "0|$bg_before"
+# The same repository named from elsewhere (GIT_DIR=<repo>/.git, started in another folder): judged, not refused.
+: > "$bg/log"
+# shellcheck disable=SC2031
+( cd "$TMP" && PATH="$bg/bin:$PATH" FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca" CLAUDE_CODE_OAUTH_TOKEN=x TP_EGRESS=off \
+    GIT_DIR="$bg/repo/.git" "$ROOT/local/run.sh" --gate-only "$bg/repo" >"$bg/same.out" 2>&1 )
+check "a GIT_DIR naming the repository given: the runner ran the gate" "$(bg_gates)" 1
 
 # A red base with the override: the gate is not run, a TP-NOTE says so, the ticket starts.
 rm -rf "$TP_HOME/base-gate"; : > "$bg/log"; out="$(bg_main 1 --agent claude --no-pr --no-base-gate "$bg/repo" backlog/T-1.md)"
