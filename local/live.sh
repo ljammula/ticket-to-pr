@@ -16,6 +16,10 @@ set -euo pipefail
 . "$HERE/lib/guard.sh"    # secret_in: no log with a key's value reaches the PR
 # shellcheck source=local/lib/prbody.sh
 . "$HERE/lib/prbody.sh"   # inert: the log in a fence nothing in it can close
+# shellcheck source=local/lib/doctor.sh
+. "$HERE/lib/doctor.sh"   # others_running: repo_memory restarts the VM only when no other run is going
+# shellcheck source=local/lib/config.sh
+. "$HERE/lib/config.sh"   # config_resolve: the box's settings from the files too (live_config)
 
 # live_keys: each key named in .ticket-to-pr/secrets, from the environment or the keychain, for the box
 # (env_args) and for the log check (SECRETS); main_live's locals.
@@ -58,6 +62,20 @@ live_checkout() {
   git -C "$1" checkout -qf --detach "$3"
 }
 
+# live_config <repo> <default branch> <dir>: the box's settings (TP_GATE_TIMEOUT, TP_BOX_MEMORY, TP_BOX_WAIT,
+# TP_BOX_CPUS) as a run resolves them, but the repo's files as the default branch has them, kept in <dir>: a PR
+# checked out here must not set its own. A limit, memory or wait that is empty in your shell is not set; empty
+# TP_BOX_CPUS is every core, as in a run.
+live_config() {
+  local f
+  mkdir -p "$3/.ticket-to-pr"
+  for f in config memory; do
+    ! git -C "$1" cat-file -e "origin/$2:.ticket-to-pr/$f" 2>/dev/null || git -C "$1" show "origin/$2:.ticket-to-pr/$f" > "$3/.ticket-to-pr/$f"
+  done
+  for f in TP_GATE_TIMEOUT TP_BOX_MEMORY TP_BOX_WAIT; do [ -n "${!f:-}" ] || unset "$f"; done
+  config_resolve "$3"
+}
+
 main_live() {
   local yes=0 comment=1
   while [ $# -gt 0 ]; do
@@ -96,12 +114,13 @@ main_live() {
   local env_args=() SECRETS=() SECRET_FROM=()
   live_keys
 
-  # Its own tool cache: the agent's box shares the repo's cache, so an agent could leave a binary or a built
-  # package there that would then run here, with keys, without being in the reviewed diff.
-  need_docker; repo_memory "$repo"; repo_cpus; repo_cache "$repo" tp-live-cache; ensure_image 0
   local stamp run work net=bridge proj="" status=0
   stamp="$(date +%Y%m%d-%H%M%S)"; run="$TP_HOME/runs/$stamp-live-pr$pr"; work="$run/work"
   mkdir -p "$run/home"; chmod 700 "$run"
+  live_config "$repo" "$default" "$run/origin-$default"
+  # Its own tool cache: the agent's box shares the repo's cache, so an agent could leave a binary or a built
+  # package there that would then run here, with keys, without being in the reviewed diff.
+  need_docker; repo_memory "$run/origin-$default"; repo_cpus; repo_cache "$repo" tp-live-cache; ensure_image 0
   # The box's settings (.ticket-to-pr/env, no secrets), as runs read them: from the default branch.
   if git -C "$repo" cat-file -e "origin/$default:.ticket-to-pr/env" 2>/dev/null; then
     git -C "$repo" show "origin/$default:.ticket-to-pr/env" > "$run/box.env"; env_args+=(--env-file "$run/box.env")
@@ -122,6 +141,7 @@ main_live() {
     net="$(compose_up "$run/compose.yml" "$proj" "$work")" \
       || { services_down "$run/compose.yml" "$proj"; die "the services in .ticket-to-pr/compose.yml were refused or did not start (see above)"; }
   fi
+  say "box: $BOX_MEMORY of memory, ${BOX_CPUS:-all} cores, $GATE_TIMEOUT seconds"
   exec 9>&2   # the terminal, where the wait for room in the VM is said (room_tty)
   box "tp-live-$stamp" "$work" "$run/home" "$net" "$GATE_TIMEOUT" "${env_args[@]}" -- \
     ./scripts/check-live.sh > "$run/live.log" 2>&1 || status=$?

@@ -80,7 +80,7 @@ review_case() {
     . "$KIT/local/run.sh"; set +e
     config_resolve ""   # the reviewer from your shell or ~/.config/ticket-to-pr/config, as a ticket gets it
     [ -n "$REVIEW_AGENT" ] || die "set TP_REVIEW_AGENT (and TP_REVIEW_MODEL)"
-    need_docker; ensure_image 0
+    need_docker; ensure_image 0 "$EGRESS"
     stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"; run="$TP_HOME/runs/$stamp-review-$label-$kase"; mkdir -p "$run"
     work="$cdir/repo" base="$(cat "$cdir/base")" tree="$(cat "$cdir/tree")" ticket="$cdir/ticket.md" gate_ok=1 red_v=ok net=bridge EGRESS_ENV=()
     CUR_STAMP="$stamp" CUR_RUN="$run" CUR_FINISH=0; trap run_cleanup EXIT

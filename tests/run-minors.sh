@@ -403,6 +403,41 @@ hasnt "  and not the value" "$out" "sk-live-0123456789abcdef"
 out="$(live 'assertion failed: 2 != 3')"
 has   "live.sh: no key in the log: its end is posted" "$out" "assertion failed: 2 != 3"
 check "  the comment starts with the runner's marker (claude.yml skips it)" "$(head -1 <<<"$out")" "<!-- ticket-to-pr live -->"
+# The box's settings from the repo's config file reach it, as they reach a run's (issue 213).
+lv_was="$(git -C "$lv" rev-parse HEAD)"
+printf 'TP_BOX_CPUS=2\nTP_BOX_MEMORY=5g\nTP_GATE_TIMEOUT=77\nTP_BOX_WAIT=off\n' > "$lv/.ticket-to-pr/config"
+git -C "$lv" add -A; git -C "$lv" commit -qm config; git -C "$lv" push -q origin main
+printf 'TP_BOX_CPUS=1\nTP_GATE_TIMEOUT=1\n' > "$lv/.ticket-to-pr/config"   # what a PR checked out here could hold
+# shellcheck disable=SC2030,SC2031  # the settings are this subshell's
+lv_box() {  # lv_box [<setting>=<value> in your shell]...: what live.sh says and the box it starts, in a VM of 8 GB and 8 cores
+  ( unset TP_BOX_CPUS TP_BOX_MEMORY TP_GATE_TIMEOUT TP_BOX_WAIT; export XDG_CONFIG_HOME="$TMP/no-config" DOCKER_HOST="unix:///x/.colima/ticket-to-pr/docker.sock"
+    for kv in "$@"; do export "${kv?}"; done
+    . "$ROOT/local/live.sh"; old_git_pass; set +e
+    need_docker() { :; }; ensure_image() { :; }; others_since() { :; }; colima() { echo "colima $*"; }
+    docker() { case "$*" in *NCPU*) echo 8 ;; *MemTotal*) echo 8589934592 ;; esac; }
+    # shellcheck disable=SC2329  # called by main_live
+    box() { echo "box: $BOX_CPUS $BOX_MEMORY $5 $ROOM_WAIT"; return 0; }
+    gh() { while [ $# -gt 0 ]; do [ "$1" != --body-file ] || cat "$2" >&3; shift; done; }
+    TP_HOME="$(mktemp -d "$TMP/lh.XXXXXX")" LIVE_KEY=sk-live-0123456789abcdef main_live --yes "$lv" 1 3>&1 2>&1 )
+}
+out="$(lv_box)"
+has   "live.sh: cores, memory, time limit and wait come from the default branch's config" "$out" "box: 2 5g 77 off"
+has   "  and it says what the box gets" "$out" "box: 5g of memory, 2 cores, 77 seconds"
+has   "  your shell wins" "$(lv_box TP_BOX_CPUS=3)" "box: 3 5g 77 off"
+has   "  one that is empty there is not set" "$(lv_box TP_GATE_TIMEOUT= TP_BOX_MEMORY= TP_BOX_WAIT=)" "box: 2 5g 77 off"
+has   "  but empty cores are every core" "$(lv_box TP_BOX_CPUS=)" "box:  5g 77 off"
+has   "  more cores than the VM has stop it" "$(lv_box TP_BOX_CPUS=9)" "TP_BOX_CPUS is 9, but the docker VM has 8 cores"
+# The old memory file: the default branch's too, never the checkout's; and with no other run going the VM grows for it.
+echo 12g > "$lv/.ticket-to-pr/memory"; echo '# none' > "$lv/.ticket-to-pr/config"; git -C "$lv" add -A; git -C "$lv" commit -qm memory; git -C "$lv" push -q origin main
+echo 2g > "$lv/.ticket-to-pr/memory"; out="$(lv_box)"
+has   "live.sh: the old memory file is the default branch's" "$out" "box:  12g 1800 on"
+has   "  and the VM is restarted for it" "$out" "restarting it bigger"
+git -C "$lv" rm -q -f .ticket-to-pr/memory
+echo 'TP_NOPE=1' > "$lv/.ticket-to-pr/config"; git -C "$lv" commit -qam broken; git -C "$lv" push -q origin main
+out="$(lv_box)"
+has   "live.sh: a config that does not read stops it, naming the default branch's file and line" "$out" "/origin-main/.ticket-to-pr/config line 1: 'TP_NOPE' is not a setting"
+hasnt "  with no box and no comment" "$out" "box:"
+git -C "$lv" reset -q --hard "$lv_was"; git -C "$lv" push -q -f origin main
 # review 9: the box with the keys gets the PR's history and the default branch's, never your other
 # branches (an old .env on one) or their objects.
 git -C "$lv" checkout -q -b private; echo 'KEY=old' > "$lv/.env"; git -C "$lv" add -f .env; git -C "$lv" commit -qm env

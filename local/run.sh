@@ -1845,7 +1845,7 @@ main_gate_only() {
       echo "REFUSED: GIT_DIR names $tp_a, which is not the repository of the folder judged (${tp_b:-git found none there, see its message above}). Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
     fi
   fi
-  need_tools 0; need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  need_tools 0; need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild" "$EGRESS"
   exec 9>&2; BOX_WAIT=1; trap on_signal INT TERM HUP; gate_only "$repo"
 }
 
@@ -1954,7 +1954,7 @@ main() {
   agent_check
   review_check   # the reviewer's settings and sign-in (local/lib/review.sh), before any ticket
   preflight_step="Docker and image setup"
-  need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild"
+  need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild" "$EGRESS"
   trap - EXIT
   config_say   # what each setting is and where it came from
   run_tickets "$@"
