@@ -1337,6 +1337,15 @@ for st in go python node make; do
   sed -e "s|@TARGETS@|test|" -e "s|@STACK@||" "$ROOT/stacks/$st/check.sh" > "$gd/r/scripts/check.sh"; chmod +x "$gd/r/scripts/check.sh"
   gout="$(cd "$gd/r" && GIT_DIR="$gd/other/.git" ./scripts/check.sh 2>&1 || true)"
   case "$gout" in "REFUSED: GIT_DIR names $gd/other/.git, which is not the repository of the folder judged"*) ok "$st gate: a foreign GIT_DIR is refused";; *) fail "$st gate: a foreign GIT_DIR: $gout";; esac
+  # Started from the other folder: the gate judges the folder it sits in, not the one it is started from.
+  gout="$(cd "$gd/other" && GIT_DIR="$gd/other/.git" ../r/scripts/check.sh 2>&1 || true)"
+  case "$gout" in "REFUSED: GIT_DIR names $gd/other/.git, which is not the repository of the folder judged"*) ok "$st gate: a foreign GIT_DIR is refused, started from that repository too";; *) fail "$st gate: a foreign GIT_DIR, started from that repository: $gout";; esac
+  # Its own GIT_DIR passes: from another folder, and by a path without ./ with CDPATH set (cd would print the folder).
+  sed '/^tp_a=/,/^fi$/!d' "$gd/r/scripts/check.sh" > "$gd/r/scripts/block.sh"; echo 'echo judged' >> "$gd/r/scripts/block.sh"
+  gout="$(cd "$gd/other" && GIT_DIR="$gd/r/.git" bash ../r/scripts/block.sh 2>&1 || true)"
+  case "$gout" in judged) ok "$st gate: its own GIT_DIR passes from another folder";; *) fail "$st gate: its own GIT_DIR, from another folder: $gout";; esac
+  gout="$(cd "$gd/r" && CDPATH=. GIT_DIR="$gd/r/.git" bash scripts/block.sh 2>&1 || true)"
+  case "$gout" in judged) ok "$st gate: its own GIT_DIR passes with CDPATH set";; *) fail "$st gate: its own GIT_DIR, with CDPATH set: $gout";; esac
 done
 # The gates share their lines: the same block in all four, and the hook and the runner use the same message.
 gate_block() { sed -n '/^tp_a=/,/^fi$/p' "$ROOT/stacks/$1/check.sh"; }

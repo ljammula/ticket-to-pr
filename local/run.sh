@@ -1759,7 +1759,7 @@ main_gate_only() {
   [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
   if [ -n "$tp_a" ]; then
     local tp_b; tp_b="$(git -C "$repo" rev-parse --absolute-git-dir)" || tp_b=
-    if [ -z "$tp_b" ] || ! [ "$tp_a" -ef "$tp_b" ]; then
+    if ! [ "$tp_a" -ef "$tp_b" ]; then
       echo "REFUSED: GIT_DIR names $tp_a, which is not the repository of the folder judged (${tp_b:-git found none there, see its message above}). Push from a normal checkout, or run the checks by hand and push with --no-verify." >&2; exit 1
     fi
   fi
