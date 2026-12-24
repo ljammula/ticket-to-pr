@@ -15,6 +15,9 @@ BOX_MEMORY="${TP_BOX_MEMORY:-3g}"           # per box; also a setting of .ticket
 ROOM_WAIT="${TP_BOX_WAIT:-on}"              # on: a box waits until the VM has room for it (local/lib/room.py); off: starts at once
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # local/
 
+# attr.tree (attr_base) is the only source of attributes: one from your shell would win over it.
+unset GIT_ATTR_SOURCE
+
 say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
 
@@ -23,6 +26,16 @@ die() { say "error: $*"; exit 1; }
 # the files of a commit (checkout, read-tree), and again wherever the base moves; stops the run when it
 # cannot (the agent's file would be read).
 attr_base() { git -C "$1" config attr.tree "$2" || die "could not tell git to read .gitattributes from $2"; }
+# attr_fresh <work> <rev>: attr_base, then every file of the index removed, so the checkout or read-tree
+# that follows writes each file anew by the attributes now in force (git keeps a file whose blob is the
+# same, in the form an older rule gave it).
+attr_fresh() {
+  attr_base "$1" "$2"
+  git -C "$1" read-tree -u --reset "$(git -C "$1" hash-object -t tree /dev/null)" || die "could not clear the files of $1"
+}
+# pr_tracks_ticket <work> <ref>: succeeds when <ref> holds a .ticket.md, the runner's copy of a person's ticket,
+# under any spelling a Mac's disk takes for it (fold_name, as the guard compares names).
+pr_tracks_ticket() { [ -n "$(git -C "$1" -c core.quotePath=false ls-tree --name-only "$2" 2>/dev/null | fold_name | grep -x '\.ticket\.md' || true)" ]; }
 # term_text: stdin as text for the terminal: an agent's summary or a gate's log loses colour and
 # cursor codes (no_ansi's pattern, redbase.sh) and every control character but newline and tab, so it
 # cannot rewrite or hide what you read there; nor UTF-8's C1 controls (U+0080-009F, a terminal may
@@ -268,6 +281,7 @@ cache_drop() {
 # BOX_CACHE names the volume at /cache; empty, the box gets none. Sets BOX_OOM to 1 when the kernel
 # killed a process in the box for memory: a test killed so exits with its runner's code, not 137.
 BOX_OOM=0
+BOX_SECS=0   # how long the last box ran, without its wait for room (box_run)
 BOX_WAIT=0   # 1 where a signal trap takes the box down (run.sh): see box
 # Run in the box after the command: the box's count of such kills (cgroup v2, else v1) into $HOME.
 # shellcheck disable=SC2016  # expanded in the box, not here
@@ -307,10 +321,12 @@ repo_cpus() {
 # foreground, but under run.sh's signal trap (BOX_WAIT=1) in the background, where the shell waits and a
 # signal acts at once.
 box_run() {
-  local name="$1" bytes="$2" pid st=0; shift 2
+  local name="$1" bytes="$2" pid st=0 t0; shift 2
   room_wait "$name" "$bytes"
+  t0="$(date +%s)"
   if [ "${BOX_WAIT:-0}" = 1 ]; then "$@" & pid=$!; wait "$pid" || st=$?
   else "$@" || st=$?; fi
+  BOX_SECS=$(( $(date +%s) - t0 ))
   return "$st"
 }
 
