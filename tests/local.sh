@@ -1023,7 +1023,7 @@ else ok "run.sh: no count that prints 0 twice, no local path in the PR"; fi
 gt="$TMP/gt"; mkdir -p "$gt/egress"
 printf '{"decision": "deny", "host": "old.example", "t": 1}\n{"decision": "allow", "host": "pypi.org", "t": 2}\n{"decision": "deny", "host": "telemetry.example.com", "t": 3}\n' > "$gt/egress/log.jsonl"
 check "gate_infra: a test failure is the change's" "$(gate_infra 1 "$gt" 3)" ""
-has   "gate_infra: a timeout is not" "$(gate_infra 124 "$gt" 3)" "past its time limit"
+has   "gate_infra: a timeout is not" "$(BOX_SECS=1800 gate_infra 124 "$gt" 3)" "past its time limit"
 has   "gate_infra: nor a kill for memory" "$(gate_infra 137 "$gt" 3)" "out of memory"
 oom_msg="$(docker() { echo 12; }; BOX_MEMORY=3g; gate_infra 137 "$gt" 3)"
 for lim in 4 16; do
@@ -1050,7 +1050,7 @@ printf 'go: downloading x\nmake test passes on the base and fails with this chan
 check "gate_infra: a refused host does not hide a failure the gate judged" "$(gate_infra 2 "$gt" 1)" ""
 printf -- '--- FAIL: TestLevel (0.00s)\n' > "$gt/gate.log"
 check "gate_infra: nor a test that ran and failed" "$(gate_infra 1 "$gt" 1)" ""
-has   "gate_infra: a timeout still names the refused hosts" "$(gate_infra 124 "$gt" 1)" "refused \`telemetry.example.com\`"
+has   "gate_infra: a timeout still names the refused hosts" "$(BOX_SECS=1800 gate_infra 124 "$gt" 1)" "refused \`telemetry.example.com\`"
 printf 'github.com/x/y: mkdir /tmp/go-build1/b505/: no space left on device\n' > "$gt/gate.log"
 has   "gate_infra: a full disk in the docker VM is not the change's" "$(gate_infra 1 "$gt" 3)" "disk is full"
 rm -f "$gt/gate.log"
@@ -1220,7 +1220,7 @@ GATE_RC="137"; : > "$dk/box"
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "out-of-memory gate: not done" "$st" 1
 check "out-of-memory gate: no second attempt" "$(grep -c '^tp-agent' "$dk/box")" 1
-has   "out-of-memory gate: the cause, not the agent's" "$out" "the gate could not judge the change, not the agent's to fix (so no second attempt): it was killed (exit 137): out of memory"
+has   "out-of-memory gate: the cause, not the agent's" "$out" "the gate could not judge the change (so no second attempt): it was killed (exit 137): out of memory"
 # shellcheck disable=SC2012  # run folder names are the runner's own: no odd characters
 check "out-of-memory gate: recorded as infra" "$(awk -F'\t' '$1 == "result" { print $2 }' "$(ls -td "$TP_HOME"/runs/*-t-2 | head -1)/result.tsv")" "fail:infra"
 # shellcheck disable=SC2012
@@ -1232,8 +1232,8 @@ check "out-of-memory gate: the first attempt ended in infra" "$(tsv first_attemp
 box() {
   echo "$1" >> "$dk/box"
   case "$1" in
-    tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py" ;;
-    tp-gate-*) local r="${GATE_RC%% *}"; GATE_RC="${GATE_RC#* }"; printf '%s\n' "$GATE_OUT"; return "$r" ;;
+    tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py"; [ ! -f "$2/.ticket-gate.log" ] || cp "$2/.ticket-gate.log" "$dk/gate-log-2" ;;
+    tp-gate-*) local r="${GATE_RC%% *}"; GATE_RC="${GATE_RC#* }"; printf '%s\n' "$GATE_OUT"; BOX_SECS=0; [ "$r" != 124 ] || BOX_SECS="$GATE_TIMEOUT"; return "$r" ;;
   esac
 }
 gl_run() { : > "$dk/box"; out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?; }
@@ -1258,6 +1258,36 @@ GATE_RC="1 1 1 1"; gl_run
 check "a test that prints it and fails: still a failure" "$st" 1
 GATE_OUT="--- FAIL: TestX (0.00s)"; GATE_RC="1 1 0"; gl_run
 check "no glitch message: no rerun" "$(grep -c '^tp-gate' "$dk/box")" 2
+# A gate that does not end (issue 221): with a base gate well inside the limit the agent gets its other attempt, told so.
+GATE_OUT="ok   the last line of the change's own test"
+gu_run() { GATE_RC="$2"; BASE_GATE_SECS="$1" GATE_TIMEOUT=100 gl_run; }   # gu_run <the base's seconds> <gate exits>
+gu_run 50 "124 0"
+check "gate never ends, the base in half the limit: a second attempt, and done" "$st|$(grep -c '^tp-agent' "$dk/box")|$(tsv first_attempt)" "0|2|gate"
+has   "  the run says why" "$out" "gate failed (attempt 1): the checks did not end within the time limit (TP_GATE_TIMEOUT=100); log"
+check "  the agent gets the end of the log, then the words" "$(sed -n '1p;$p' "$dk/gate-log-2" | cut -d" " -f1-27)" "ok   the last line of the change's own test
+the checks did not end within the time limit (TP_GATE_TIMEOUT=100); the last output was the lines above. Without your change the same checks end in 50s. Something"
+gu_run 50 "124 124"
+has   "gate never ends twice: the result says so" "$out" "min: gate failed: the checks did not end within the time limit (TP_GATE_TIMEOUT=100) (the first attempt: gate)"
+gu_run 50 "124 1"
+check "  not of a second attempt that ended" "$(printf '%s\n' "$out" | grep -c 'min: gate failed (the first attempt: gate)')" 1
+for gu in "51|(TP_GATE_TIMEOUT=100; the gate on the base took 51s). Work kept" "|(TP_GATE_TIMEOUT=100). Work kept"; do
+  gu_run "${gu%%|*}" "124 0"
+  check "gate never ends, the base took '${gu%%|*}' seconds: no second attempt" "$st|$(grep -c '^tp-agent' "$dk/box")|$(tsv first_attempt)" "1|1|infra"
+  has   "  the cause, and what is known of the base" "$out" "the gate could not judge the change (so no second attempt): it ran past its time limit ${gu#*|}"
+done
+# gu_infra <status> <the box's seconds> <log lines before the gate> [<limit>]: gate_infra, the base in 10 s.
+gu_infra() { BOX_SECS="$2" BASE_GATE_SECS=10 GATE_TIMEOUT="${4:-100}" gate_infra "$1" "$gt" "$3" 2>&1; }
+rm -f "$gt/gate.log"
+check "gate_infra: a kill after the whole limit is the limit (checks that ignore TERM)" "$(gu_infra 137 130 9)" ""
+has   "gate_infra: a kill before it is not" "$(gu_infra 137 30 9)" "it was killed (exit 137): out of memory"
+has   "gate_infra: a kill with no limit is not" "$(gu_infra 137 30 9 0)" "it was killed (exit 137): out of memory"
+check "gate_infra: a check that exits 124 itself, before the limit" "$(gu_infra 124 5 9; BASE_GATE_SECS="" BOX_SECS=5 GATE_TIMEOUT=100 gate_infra 124 "$gt" 9)" ""
+check "gate_infra: a limit with a unit (your shell's): the limit, with no arithmetic error" "$(gu_infra 124 5 9 30m)" "it ran past its time limit (TP_GATE_TIMEOUT=30m; the gate on the base took 10s)"
+has   "gate_infra: the limit and a refused host: both named, whatever the base took" "$(gu_infra 124 100 1)" "it ran past its time limit (TP_GATE_TIMEOUT=100; the gate on the base took 10s); the network lock refused"
+printf -- '--- FAIL: TestLevel (0.00s)\n' > "$gt/gate.log"
+check "gate_infra: but a refused host does not hide a test that failed before the limit" "$(gu_infra 124 100 1)" ""
+rm -f "$gt/gate.log"
+has   "gate_infra: a kill for memory at the limit is the memory's" "$(BOX_OOM=1 gu_infra 124 100 9)" "killed for memory"
 unset GATE_OUT
 # A guard refusal gets the same one retry as a failed gate, with the guard's reasons for the agent.
 GUARD_RC="1 0"; GATE_RC="0"; : > "$dk/box"
@@ -2425,6 +2455,20 @@ for bg_set in BOX_MEMORY=2g GATE_TIMEOUT=99 GATE_CACHE_MODE=shared; do
 done
 : > "$bg/log"; bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null
 check "the same settings again: the pass still holds" "$(bg_gates)" 0
+# The pass keeps the seconds its box ran (BOX_SECS), for the runs that skip the gate (issue 221).
+# shellcheck disable=SC2030,SC2031  # PATH is set in this subshell only
+bg_secs() ( # bg_secs <what the kept pass holds, or -: none kept>: base_gate's status, the seconds it leaves, the gates it ran
+  PATH="$bg/bin:$PATH"; export FAKE_LOG="$bg/log" GATE_EXIT=0 TP_CA_DIR="$bg/ca"; EGRESS=off; : > "$bg/log"
+  gate_run() { real_gate_run "$@"; local s=$?; BOX_SECS=33; return "$s"; }
+  if [ "$1" = - ]; then rm -rf "$TP_HOME/base-gate"; else for f in "$TP_HOME"/base-gate/*; do printf '%s' "$1" > "$f"; done; fi
+  BASE_GATE_SECS=7; base_gate "$bg/repo" 2>/dev/null; echo "$?,$BASE_GATE_SECS,$(bg_gates)" )
+eval "real_$(declare -f gate_run)"
+check "base gate: a fresh pass leaves its seconds, in the run and in the kept pass alone" "$(bg_secs -)|$(cat "$TP_HOME"/base-gate/*)|$(bg_marks)" "0,33,1|33|1"
+check "base gate: a skipped one has them from the kept pass" "$(bg_secs 42) $(bg_secs 08)" "0,42,0 0,8,0"
+check "base gate: a pass with none (an older kit's), or damaged: the gate runs once more" "$(bg_secs "") $(bg_secs x) $(bg_secs $'42\n43')" "0,33,1 0,33,1 0,33,1"
+check "base gate: none to run, no seconds of another repo's" "$(BASE_GATE_SECS=7; base_gate "$TMP" 2>/dev/null; echo "$BASE_GATE_SECS")" ""
+# box_run times the box itself, not its wait for room.
+check "box_run: BOX_SECS is the box's time, without the wait" "$(room_wait() { sleep 3; }; box_run x 1 sleep 1; [ "$BOX_SECS" -ge 1 ] && [ "$BOX_SECS" -le 2 ] && echo yes)" yes
 echo 'example.org' > "$TP_HOME/allow-hosts"; : > "$bg/log"
 bg_main 1 --agent claude --no-pr "$bg/repo" backlog/T-1.md >/dev/null; rm -f "$TP_HOME/allow-hosts"
 check "a changed \$TP_HOME/allow-hosts runs the base gate again" "$(bg_gates)" 1
