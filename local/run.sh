@@ -1809,7 +1809,7 @@ main() {
   config_resolve "$repo"
   agent="$TP_AGENT"
   if [ "$gate" = 1 ]; then main_gate_only "$@"; return; fi
-  [ $# -ge 1 ] || [ "$REVISE_ALL" = 1 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr|--revise] [<repo-dir>] <ticket id or file>... | ticket-to-pr --revise-all [<repo-dir>] | ticket-to-pr --gate-only [<repo-dir>]"
+  [ "$REVISE_ALL$#" != 00 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr|--revise] [<repo-dir>] <ticket id or file>... | ticket-to-pr --revise-all [<repo-dir>] | ticket-to-pr --gate-only [<repo-dir>]"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
   [ "$REVISE" = 0 ] || [ "$PLAN_APPROVE$PLAN_TO_PR$open_pr$BEST_OF" = 0011 ] || die "--revise updates the ticket's open PR: it goes without --approve, --plan-pr, --no-pr and TP_BEST_OF"
   [ "$PLAN_TO_PR$open_pr" != 10 ] || die "--plan-pr opens a PR: drop --no-pr"
