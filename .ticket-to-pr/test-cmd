@@ -1,0 +1,1 @@
+bash -c 's=0; for f; do case "$f" in (*.sh) bash "$f" ;; (*.py) python3 "$f" ;; (*) echo "no runner for $f"; false ;; esac || s=1; done; exit "$s"' changed-tests

@@ -249,7 +249,7 @@ before sign-in checks, Docker and the base gate. A run interrupted by Ctrl-C, a 
 Use `status` to check liveness. A waiting plan is a successful handoff and can exit zero.
 
 ```bash
-ticket-to-pr history | jq 'select(.id == "T-001") | {run, state, base, gate_ok, red_on_base, commit, url}'
+ticket-to-pr history | jq 'select(.id == "T-001") | {run, state, base, gate_ok, red_on_base, red_proof, commit, url}'
 ```
 
 `clean` and `prune` archive status.tsv in `$TP_HOME/history/`. These local records include paths,
@@ -705,18 +705,26 @@ no `.git`. The refusal names each key; `live.sh` checks the same way.
 ### Red on base
 
 After the gate passes, the change's test files run against the base commit. They should fail there: a test that
-passes without the change does not test it. The result is one of:
+passes without the change does not test it. After a failure there, the same files run once more, on the change, and
+the runner matches the tests by name. The result is one of:
 
-- `red`: a changed test ran and failed (a Go test-level failure, a pytest failure in the JUnit report);
-- `red (new API)`: it fails to build or import only because of a name that the change's code adds, or a Go function or method whose signature it changes (in JS also "is not a function", a missing export, or a relative module the change adds);
+- `red`: a named test failed on the base and passes with the change. The PR and the run's record (`red_proof`) name it;
+- `red (new API)`: it fails to build or import only because of a name that the change's code adds, or a Go function or method whose signature it changes (in JS also "is not a function", a missing export, or a relative module the change adds), and a named test passes with the change;
 - `green`: it passes without the change (in every group). `TP_RED_ON_BASE=warn` (default) opens the PR with a warning at the
   top; `block` fails the ticket instead; `off` skips the step, and the PR says so at the top;
 - `unknown (why)`: a build, import or environment error that is not the change's new name, no runner, or none of
-  the changed tests ran (Go and pytest: each was skipped, or left out by a build tag). The PR names the gap. For tests that need a build tag or a service's address, give the command in `.ticket-to-pr/test-cmd`.
+  the changed tests ran (Go and pytest: each was skipped, or left out by a build tag), or no named test both failed on the base and passes with the change. The PR names the gap. For tests that need a build tag or a service's address, give the command in `.ticket-to-pr/test-cmd`.
 
 For bug and feature tickets, missing tests, unknown results and partial coverage warn by default.
 `TP_RED_ON_BASE=block` stops publication for these cases. For bugs this also applies when only a missing
 new API made the base fail. The run records gate success separately from this evidence.
+The names come from `go test -json`, pytest's JUnit report, the JSON reports of jest and vitest, TAP (asked of mocha and
+ava) and node:test's own output. Another JS runner, or react-scripts, names nothing the runner can read: `unknown`. A name
+that appears twice in a run, a skipped test and a run that timed out prove nothing. A repo's own `.ticket-to-pr/test-cmd`,
+always the base's, can use any of these, `go test -v`, or lines that start with `ok   name` and `FAIL name`; give a plain
+`go test` there `-json`, or its passing tests have no names. For lines of plain text the command must also exit 0 with the change.
+The agent writes these tests, so a match rules out weak and accidental evidence, not a test written to mislead: read it.
+
 Shell scripts under `tests/` count as changed suites. Without a trusted `.ticket-to-pr/test-cmd` on base,
 the runner names them as unsupported. It never hands them to pytest or npm by default.
 

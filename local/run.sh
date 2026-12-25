@@ -1238,6 +1238,16 @@ mem_prompt() {
 # ticket_type <ticket>: its type: line's word, lower case, without quotes or a comment (as plan_field).
 ticket_type() { field type "$1" | sed 's/[[:space:]]*#.*//' | tr -d "\"'" | awk '{print tolower($1)}'; }
 
+# red_change: after a red: the same tests on the change (red_confirm), from the same start as on the base:
+# the services anew, a cache and a home that the first run did not touch.
+red_change() {
+  local rc; rc="$(gate_cache "$stamp-red2")"; rm_tree "$run/redhead-home"
+  gate_cache_fresh "$GATE_CACHE" "$rc" >/dev/null 2>&1 || true
+  if svc up >/dev/null; then red="$(git_bare_ok; BOX_CACHE="$rc" red_confirm "$red" "$gitd" "$base" "$tree" "$run" "$net" "${gate_env[@]}")"
+  else red="unknown (the repo's services did not start again)"; fi
+  svc down || true; cache_drop "$rc"
+}
+
 # red_check: red on base (local/lib/redbase.sh): the change's tests, run on the base commit, must fail.
 red_check() {
   ttype="$(ticket_type "$ticket")"
@@ -1249,6 +1259,7 @@ red_check() {
     if svc up >/dev/null; then red="$(git_bare_ok; BOX_CACHE="$rc" red_on_base "$gitd" "$base" "$tree" "$run" "$net" "${gate_env[@]}")"
     else red="unknown (the repo's services did not start again)"; fi
     svc down || true; cache_drop "$rc"
+    case "$red" in red*) red_change ;; esac
     red_v="$(red_verdict "$red" "$ttype")"
     say "red on base: $red ($red_v)"
   fi
@@ -1263,9 +1274,9 @@ ticket_result() {
   # gate_logs: each gate attempt's log in the run folder, in order (gate.log is the last one's).
   printf 'ticket\t%s\nagent\t%s\nresult\t%s\nattempts\t%s\nfirst_attempt\t%s\nminutes\t%s\nred_on_base\t%s\nseconds\t%s\ngate_logs\t%s\n' \
     "$tid" "$agent" "$([ "$gate_ok" = 1 ] && echo "${red_v/ok/pass}" || echo "fail:$why")" "$attempt" "$first" "$mins" "${red:-n/a}" "$secs" "${glogs:-none}" > "$run/result.tsv"
-  { record_row base "$base"; record_row gate_ok "$gate_ok"; record_row red_policy "$RED_ON_BASE"; record_row red_needed "$(red_needed "$ttype" && echo yes || echo no)"; } >> "$run/result.tsv"
+  { red_proof_row "$run"; record_row base "$base"; record_row gate_ok "$gate_ok"; record_row red_policy "$RED_ON_BASE"; record_row red_needed "$(red_needed "$ttype" && echo yes || echo no)"; } >> "$run/result.tsv"
   if [ -f "$RUN_RECORD" ]; then
-    { record_row gate_ok "$gate_ok"; record_row red_on_base "${red:-n/a}"; record_row red_policy "$RED_ON_BASE"; } >> "$RUN_RECORD"
+    { record_row gate_ok "$gate_ok"; record_row red_on_base "${red:-n/a}"; red_proof_row "$run"; record_row red_policy "$RED_ON_BASE"; } >> "$RUN_RECORD"
   fi
   # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
   spend="$(spend_text "$run/cost.tsv")"
@@ -1432,7 +1443,7 @@ ticket_body() {
 $warn}"
   [ -z "${BASE_NOTE:-}" ] || warn="${warn:+$warn
 }Run note: $(code_span "$BASE_NOTE")"
-  [ -z "$red" ] || red_line=" Red on base: $red."
+  [ -z "$red" ] || red_line=" Red on base: $red.$(red_proof_text "$run" "$red" "$(git -C "$work" rev-parse --short HEAD)")"
   local net_line="" reach
   # The hosts by name, and the log by its place under TP_HOME: no path of this Mac in the PR.
   reach="$(net_hosts "$run/egress/summary.txt"); log: runs/$(basename "$run")/egress/summary.txt"

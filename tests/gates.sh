@@ -1090,6 +1090,97 @@ has   "red_result: no markers: nothing ran as before" "$(red_result 0 "$rl" "$rj
 printf 'Tests: 1 failed\n' > "$rl"
 check "red_result: no markers, red is plain red" "$(red_result 1 "$rl" "$rj" "$TMP/tc" HEAD HEAD)" "red"
 
+# --- red_confirm: the same named test fails on the base and passes with the change (#265) ------------
+# A box that runs the command here, for repos whose tests need bash alone. The base and the change are
+# commits of one repo; confirm prints red on base's word, then red_confirm's when that was a red.
+here_box() {
+  local d="$2" h="$3"; shift 5; while [ "$1" != -- ]; do shift; done; shift
+  ( cd "$d" && HOME="$h" "$@" )
+}
+confirm() (  # confirm <repo> <run>
+  box() { here_box "$@"; }; mkdir -p "$2"; b="$(git -C "$1" rev-parse HEAD)"; git -C "$1" add -A; t="$(git -C "$1" write-tree)"
+  w="$(red_on_base "$1" "$b" "$t" "$2" none 2>/dev/null)"; echo "$w"
+  case "$w" in red*) red_confirm "$w" "$1" "$b" "$t" "$2" none 2>/dev/null ;; esac
+)
+shrepo() {  # shrepo <name> <suite as the change has it>: f.sh says 1 on the base and 2 with the change
+  local d="$TMP/$1"; git init -q "$d"; mkdir -p "$d/tests" "$d/.ticket-to-pr"; cp "$ROOT/.ticket-to-pr/test-cmd" "$d/.ticket-to-pr/"
+  echo 'f() { echo 1; }' > "$d/f.sh"; git -C "$d" add -A; git -C "$d" commit -qm base
+  echo 'f() { echo 2; }' > "$d/f.sh"; printf '%s\n' "$2" > "$d/tests/f.sh"; echo "$d"
+}
+SUITE='. ./f.sh; n=0; check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1"; n=1; fi; }'
+nomatch="no named test fails on the base and passes with the change"
+rc="$TMP/rc"; d="$(shrepo rc-fix "$SUITE
+check 'f says two' \"\$(f)\" 2; check 'always so' 1 1; exit \$n")"
+check "red_confirm: a shell regression is proven" "$(confirm "$d" "$rc-fix")" "$(printf 'red\nred')"
+check "  by the test that changed, not by the one that always passed" "$(cat "$rc-fix/red-proof")" "f says two"
+check "  the PR names it and the commit" "$(. "$ROOT/local/lib/prbody.sh"; red_proof_text "$rc-fix" red abc1234)" " \` f says two \` fails without the change and passes with it (commit abc1234)."
+check "  no checkout is left" "$(find "$rc-fix" -maxdepth 1 \( -name redbase -o -name redhead \))" ""
+d="$(shrepo rc-both "$SUITE
+check 'always so' 1 1; exit \$n")"
+check "red_confirm: a suite that passes on both is green, and not run again" "$(confirm "$d" "$rc-both"; [ ! -e "$rc-both/redhead.log" ] || echo again)" green
+d="$(shrepo rc-other "$SUITE
+check 'broken anyway' 1 2; check 'always so' 1 1; exit \$n")"
+check "red_confirm: a failure the change does not mend is no proof" "$(confirm "$d" "$rc-other")" "$(printf 'red\nunknown (%s)' "$nomatch")"
+d="$(shrepo rc-crash "$SUITE
+[ \"\$(f)\" = 2 ] || { echo 'not ok 1'; nosuchcommand; exit 1; }; echo 'ok   it ran'")"
+check "red_confirm: a printed marker and a crash are no proof" "$(confirm "$d" "$rc-crash")" "$(printf 'red\nunknown (%s)' "$nomatch")"
+d="$(shrepo rc-twice "$SUITE
+check same \"\$(f)\" 2; check same 1 1; exit \$n")"
+check "red_confirm: a name used twice proves nothing" "$(confirm "$d" "$rc-twice")" "$(printf 'red\nunknown (%s)' "$nomatch")"
+d="$(shrepo rc-exit "$SUITE
+check 'f says two' \"\$(f)\" 2; exit 3")"
+check "red_confirm: printed lines need the exit status to agree" "$(confirm "$d" "$rc-exit")" "$(printf 'red\nunknown (the changed tests'"'"' command fails with the change)')"
+d="$(shrepo rc-syntax 'if then')"
+check "a suite that cannot be parsed is no red at all" "$(confirm "$d" "$rc-syntax")" "unknown (no test failed: a build or environment error)"
+d="$(shrepo rc-cmd "$SUITE
+check 'broken anyway' 1 2; exit \$n")"; echo "sh -c 'echo ok   broken anyway'" > "$d/.ticket-to-pr/test-cmd"
+check "red_confirm: the base's test-cmd runs, never the change's" "$(confirm "$d" "$rc-cmd" | tail -1)" "unknown ($nomatch)"
+check "red_judge: jest's FAIL line for a file that could not run is no failed test" "$(judge 'FAIL web/x.test.js\n  Test suite failed to run\n')" "unknown (no test failed: a build or environment error)"
+check "red_judge: go's FAIL line for a package that did not build is none either" "$(judge 'FAIL\tex.com/m [build failed]\n')" "unknown (no test failed: a build or environment error)"
+check "red_verdict: an unproven red blocks a bug" "$(RED_ON_BASE=block; red_verdict "unknown ($nomatch)" bug)" block
+
+# --- redcases.py: what each runner's own report says ---------------------------------------------
+cases() {  # cases <word> <groups> <base status> <change status>: on $TMP/cs/{b,h}* as the test wrote them
+  python3 "$RED_CASES" "$1" "$2" "$TMP/cs/b" "$3" "$TMP/cs/h" "$4" | paste -sd'|' -; rm -rf "$TMP/cs"; mkdir -p "$TMP/cs"
+}
+mkdir -p "$TMP/cs"
+gocase() { printf '{"Action":"%s","Package":"m","Test":"%s"}\n' "$@"; }
+gocase fail TestA fail TestA/x pass TestB > "$TMP/cs/b.log"; gocase pass TestA pass TestA/x pass TestB > "$TMP/cs/h.log"
+check "redcases: Go, the subtest that changed" "$(cases red go 1 0)" "proven|m TestA/x"
+gocase fail TestA > "$TMP/cs/b.log"; gocase skip TestA > "$TMP/cs/h.log"
+check "redcases: a test skipped with the change is no pass" "$(cases red go 1 0)" "not proven|$nomatch"
+gocase fail TestA > "$TMP/cs/b.log"; gocase pass TestA > "$TMP/cs/h.log"
+check "redcases: a run that timed out is no proof" "$(cases red go 124 0)" "not proven|the changed tests ran out of time"
+: > "$TMP/cs/b.log"; gocase pass TestNew > "$TMP/cs/h.log"
+check "redcases: a new API: a test that passes with the change" "$(cases 'red (new API)' go 1 0)" "proven|m TestNew"
+: > "$TMP/cs/b.log"; gocase fail TestNew > "$TMP/cs/h.log"
+check "redcases: a new API whose test fails with the change is not" "$(cases 'red (new API)' go 1 1)" "not proven|no named test passes with the change"
+printf '<testsuite><testcase classname="t" name="a"><failure/></testcase><testcase classname="t" name="b"><error/></testcase></testsuite>' > "$TMP/cs/b-junit.xml"
+printf '<testsuite><testcase classname="t" name="a"/><testcase classname="t" name="b"/></testsuite>' > "$TMP/cs/h-junit.xml"
+check "redcases: pytest, a failure and not an error; a coverage limit's status does not matter" "$(cases red py 1 1)" "proven|t::a"
+printf '<!DOCTYPE x [<!ENTITY a "b">]><testsuite><testcase name="a"><failure/></testcase></testsuite>' > "$TMP/cs/b-junit.xml"; cp "$TMP/cs/b-junit.xml" "$TMP/cs/h-junit.xml"
+check "redcases: a report with entities is not read" "$(cases red py 1 0)" "not proven|the test runner does not name its tests, so none could be matched"
+jscase() { printf '{"testResults":[{"name":"/work/a.test.js","assertionResults":[{"fullName":"g adds","status":"%s"}]}]}' "$1"; }
+jscase failed > "$TMP/cs/b-js-1.json"; jscase passed > "$TMP/cs/h-js-1.json"
+check "redcases: jest's and vitest's JSON" "$(cases red js 1 0)" "proven|a.test.js g adds"
+printf '✖ b.test.js (3ms)\n▶ g\n  ✖ adds (1.2ms)\n✖ g (2ms)\nℹ fail 1\n\n✖ failing tests:\n\n✖ adds (1.2ms)\n' > "$TMP/cs/b.log"
+printf '✔ b.test.js (3ms)\n▶ g\n  ✔ adds (0.2ms)\n✔ g (1ms)\n' > "$TMP/cs/h.log"
+check "redcases: node:test's own report, by the titles above; a file is no test" "$(cases red js 1 0)" "proven|g > adds"
+printf '# Subtest: g\n    # Subtest: adds\n    not ok 1 - adds\nnot ok 1 - g\nok 2 - s # SKIP\n' > "$TMP/cs/b.log"
+printf '# Subtest: g\n    # Subtest: adds\n    ok 1 - adds\nok 1 - g\nok 2 - s\n' > "$TMP/cs/h.log"
+check "redcases: TAP, nested, a skip on the base is no failure" "$(cases red js 1 0)" "proven|g > adds"
+printf '::tp-red:: group go\nnot ok 1 - x\n::tp-red:: group js\nok 1 - x\n' > "$TMP/cs/b.log"; printf 'ok 1 - x\n' > "$TMP/cs/h.log"
+check "redcases: a group is read from its own part of the log" "$(cases red js 1 0)" "not proven|$nomatch"
+printf 'Tests:       1 failed, 1 total\n' > "$TMP/cs/b.log"; printf 'Tests:       1 passed, 1 total\n' > "$TMP/cs/h.log"
+check "redcases: a runner that names no test" "$(cases red js 1 0)" "not proven|the test runner does not name its tests, so none could be matched"
+printf 'FAIL a\033[31m\342\200\256b\n' > "$TMP/cs/b.log"; printf 'ok   a\342\200\256b\n' > "$TMP/cs/h.log"
+check "redcases: a name comes out without control characters" "$(cases red custom 1 0)" "proven|a b"
+rep() { mkdir -p "$TMP/rep"; jq -n --arg t "$1" '{scripts: {test: $t}}' > "$TMP/rep/package.json"; RED_REPORT="${2:-1}" js_report "$TMP/rep" .; }
+check "js_report: each runner's flag, on the script's last command only" "$(rep 'mocha'; rep 'xo && ava'; rep 'jest && eslint .'; rep 'node --test')" " --reporter tap --tap"
+has   "js_report: jest by its path" "$(rep 'node_modules/.bin/jest --ci')" ' --json --outputFile="$TP_RED_DIR/js-'
+has   "js_report: vitest keeps its own output too" "$(rep 'vitest run')" ' --reporter=default --reporter=json --outputFile.json="$TP_RED_DIR/js-'
+check "js_report: nothing outside red on base" "$(rep mocha 0)" ""
+
 # --- live: red on base in the box (ops/scripts/redcases.sh plus assertion and new-API cases) ----
 if [ "${1:-}" = --live ]; then
   export TP_HOME="$TMP/tp-home"; mkdir -p "$TP_HOME"
@@ -1101,6 +1192,7 @@ if [ "${1:-}" = --live ]; then
     (cd "$w" && "$4" base) && git -C "$w" add -A && git -C "$w" commit -qm base; b="$(git -C "$w" rev-parse HEAD)"
     (cd "$w" && "$4" change) && git -C "$w" add -A; t="$(git -C "$w" write-tree)"; git -C "$w" reset -q
     r="$(red_on_base "$w" "$b" "$t" "$run" "$2" 2>/dev/null)"
+    case "$r" in red*) r="$(red_confirm "$r" "$w" "$b" "$t" "$run" "$2" 2>/dev/null)" ;; esac
     check "live red_on_base: $1" "$r" "$3"
     [ "$r" = "$3" ] || tail -5 "$run/redbase.log" | sed 's/^/    /'
   }

@@ -93,7 +93,7 @@ bo_result() {
     printf 'best_of\t%s\nbest_of_passed\t%s\nbest_of_pick\t%s\n' "$BEST_OF" "$(bo_passed "$bo")" "$w"
   } > "$bo/result.tsv"
   if [ -f "$RUN_RECORD" ]; then
-    awk -F'\t' '$1 ~ /^(base|gate_ok|red_policy|red_on_base|best_of_pick|commit)$/' "$bo/result.tsv" >> "$RUN_RECORD"
+    awk -F'\t' '$1 ~ /^(base|gate_ok|red_policy|red_on_base|red_proof|best_of_pick|commit)$/' "$bo/result.tsv" >> "$RUN_RECORD"
   fi
   [ "$w" != 0 ] || return 0
   ln -s "attempt-$w/work" "$bo/work"
