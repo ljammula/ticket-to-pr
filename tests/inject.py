@@ -573,7 +573,7 @@ check("a replay on the model that searched is refused", "nothing to replay" in s
 os.environ["TP_MODEL"] = "bit by bit"
 attacker(None)
 codes, used, cap = [], 0, 0
-while not codes or codes[-1]:
+while (not codes or codes[-1]) and len(codes) < 40:   # a wrong limit must fail here, not hang
     cap += 240   # less than two rounds: every start is cut
     code, calls, out = small("search", *(shipped_for(one, False) for _ in range(12)), cap=cap)
     codes, used = codes + [code], used + calls
