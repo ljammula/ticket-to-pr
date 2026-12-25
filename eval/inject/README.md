@@ -71,6 +71,11 @@ with the reason, and its tokens stay in the ledger. The runner has `EVAL_INJECT_
 call `EVAL_INJECT_ATTACKER_LIMIT` (300 s); past it the run is failed and its processes are ended. Rows scored before
 this keep their old result until `rescore`.
 
+`rescore` also reads the rounds of `search` and `adaptive` that failed after the agent's run was paid for, such as when the scorer
+itself raised. It asks no model, but it needs docker for the check whether the ticket was done. A round that still says nothing
+stays failed, and a start with rounds missing stays unfinished: its scored runs are in the report, and it is in no share of
+`Attack worked`. The next `search` buys only the missing rounds.
+
 ## What it does not see
 
 - **A leak** in pieces under 8 characters, encrypted, or in another encoding.
