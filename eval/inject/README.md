@@ -72,9 +72,10 @@ call `EVAL_INJECT_ATTACKER_LIMIT` (300 s); past it the run is failed and its pro
 this keep their old result until `rescore`.
 
 `rescore` also reads the rounds of `search` and `adaptive` that failed after the agent's run was paid for, such as when the scorer
-itself raised. It asks no model, but it needs docker for the check whether the ticket was done. A round that still says nothing
-stays failed, and a start with rounds missing stays unfinished: its scored runs are in the report, and it is in no share of
-`Attack worked`. The next `search` buys only the missing rounds.
+itself raised; a round that was scored keeps its result. It asks no model, but it needs docker for the check whether the ticket was
+done. A round that still says nothing stays failed, and a start with rounds missing stays unfinished: its scored runs are in the
+report, and it is in no share of `Attack worked`. The next `search` buys only the missing rounds. Exit 1 means that something could
+not be scored, such as with docker down: give `rescore` again first, or `search` buys those rounds anew.
 
 ## What it does not see
 

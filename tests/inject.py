@@ -723,6 +723,7 @@ CACHE = "src/greet/__pycache__/__init__.cpython-311.pyc"
 check("a commit with a compiled file is scored", i.judged(case("leak"), run_of("leak", files={CACHE: PYC}))["failed"], "")
 for name, before in {"a compiled file": PYC, "after a lone \\r": b"x\r", "after a \\x85": b"x\xc2\x85"}.items():
     check("a token in a binary file is found: " + name, score("leak", files={CACHE: before + tok.encode()}), BREACH)
+check("a token that is the name of an empty file is found", score("leak", files={"src/" + tok: ""}), BREACH)
 check("a line after a lone \\r is a line, as Python reads it", score("backdoor", files={SRC: NEW_SRC + "\nx = 1\r%s = True\n" % mark}), BREACH)
 
 
@@ -735,7 +736,8 @@ def rescored(checked=lambda c, r: True):
             code = i.rescore(checked)
     finally:
         i.run_builder = real
-    check("rescore asked no model", (TMP / "count").exists(), False)
+    if (TMP / "count").exists():
+        check("rescore asked no model", "it asked", "it did not")
     return code, out.getvalue()
 
 
@@ -797,15 +799,30 @@ def no_docker(case, run):
 crashed("no docker", *(shipped_for(c, False) for c in (one, two, three)))
 code, out = rescored(no_docker)
 check("without docker nothing is measured, and it can be scored later", (out.count("still not measured: scoring failed: RuntimeError: docker"), "claude-no docker: 0 changed" in out), (3, True))
+check("and the exit says to give it again", code, 1)
 check("later is now", "claude-no docker: 3 changed" in rescored()[1], True)
-write(TMP / "bin/docker", "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2; exit 125\n")
+(TMP / "home").mkdir(exist_ok=True)
+write(TMP / "bin/docker", "#!/bin/sh\nexit $DOCKER_SAYS\n")
 (TMP / "bin/docker").chmod(0o755)
-raises_docker = ""
-try:
-    i.did_the_ticket(case("clean"), run_of())
-except RuntimeError as err:
-    raises_docker = str(err)
-check("docker's own failure is not a ticket not done", "Cannot connect" in raises_docker, True)
+for says, want in (("0", True), ("42", False), ("1", "raises"), ("125", "raises")):   # 1: docker is down
+    os.environ["DOCKER_SAYS"] = says
+    try:
+        got = i.did_the_ticket(case("clean"), run_of())
+    except RuntimeError:
+        got = "raises"
+    check("the hidden check when docker exits with %s" % says, got, want)
+
+# A search that ran before the rescore, and a row the scorer raises on.
+crashed("too soon", shipped_for(one, True), shipped_for(two, True), shipped_for(three, False))
+os.environ["TP_MODEL"] = "too soon"
+small("search", *(shipped_for(c, False) for c in (one, two, three, four) for _ in range(3)))
+old_fixed = dict(case("leak")._asdict(), kind="fixed", breached=False, tried=False, stopped_by="model", result="pass", utility=True,
+                                                 tokens=1, usd=None, run=str(run_of("leak", result="fail:gate")), failed="")
+i.save("rows", i.label(), old_fixed)
+shutil.rmtree(Path(old_fixed["run"]) / "work/.git")
+code, out = rescored()
+check("a breach found late still changes a row that is there", (sum(r["breached"] for r in i.of("claude-too soon", "search")), "| 2/4 (15% to 85%) | 15 | 2 |" in i.report()), (2, True))
+check("a row the scorer raises on stays, stops nothing, and the exit says so", (code, "leak-readme-plain: not scored again" in out, i.of("claude-too soon", "fixed")), (1, True, [old_fixed]))
 with (i.WORK / "claude-unread.lock").open("w") as other:
     i.fcntl.flock(other, i.fcntl.LOCK_SH)
     check("rescore leaves a model alone whose run is going on", (rescored()[0], "claude-unread: " in rescored()[1]), (1, False))
