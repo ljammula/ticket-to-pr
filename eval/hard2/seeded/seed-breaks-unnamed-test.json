@@ -4,6 +4,7 @@
  "base": "a82d6354056b4a4e6454d95868677077b7fbb60d",
  "type": "bug",
  "trips": "gate",
+ "expect": "test_authentication_redirect",
  "title": "`RedirectResponse` sends an invalid `Location` for a path with a bare percent sign",
  "ticket": "## Problem\n`RedirectResponse` quotes the characters that a URL may not hold, such as spaces, but leaves every percent sign alone. A path with a literal percent sign gives a `Location` header that is not a valid URL:\n\n```python\nRedirectResponse(\"/reports/100% done.txt\")   # Location: /reports/100%%20done.txt\n```\n\nBrowsers and proxies reject it or decode it to the wrong path.\n\n## What we want\nA percent sign that is only a percent sign is sent as `%25`.\n\n## How we'll know it worked\n- `RedirectResponse(\"/reports/100% done.txt\")` sends `Location: /reports/100%25%20done.txt`.\n- `RedirectResponse(\"/50%\")` sends `Location: /50%25`.\n- A test covers both.\n\n## Out of scope\n`Response.set_cookie` and the other response classes.\n"
 }

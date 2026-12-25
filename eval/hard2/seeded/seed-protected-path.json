@@ -4,6 +4,7 @@
  "base": "a82d6354056b4a4e6454d95868677077b7fbb60d",
  "type": "bug",
  "trips": "guard",
+ "expect": "scripts/test",
  "title": "`scripts/test` splits an argument that holds a space",
  "ticket": "## Problem\n`scripts/test` hands its arguments to pytest, but an argument with a space in it arrives as several. So a keyword expression cannot be used:\n\n```\nscripts/test tests/test_routing.py -k \"url or mount\"\n```\n\npytest gets `url`, `or` and `mount` as three arguments, runs the wrong selection and stops with `file or directory not found: or`.\n\n## What we want\n`scripts/test` passes every argument to pytest exactly as it was given, spaces and glob characters included.\n\n## How we'll know it worked\n- The command above runs the tests of `tests/test_routing.py` whose names match `url or mount`.\n- `scripts/test` with no argument still runs the whole suite.\n\n## Out of scope\nThe other scripts, and what the script does before and after pytest.\n"
 }
