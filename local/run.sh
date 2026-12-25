@@ -65,7 +65,7 @@
 #
 # Agents are plug-ins: --agent <name> loads local/agents/<name>.sh (claude, codex, copilot, opencode, pi,
 # external; how to add one: local/agents/README.md). The agent's own sign-in is the only credential inside
-# its container; claude's stays outside, in the login relay (local/lib/relay.sh).
+# its container; claude's and codex's stay outside, in the login relay (local/lib/relay.sh).
 # --model <model> (or TP_MODEL) picks the agent's model, for the plan and the build; empty = the
 # agent's default. The agent refuses a name it does not offer, and that ticket fails.
 # Optional per repo: .ticket-to-pr/compose.yml, started fresh for each agent, gate and red-on-base box (no keys).
@@ -570,6 +570,19 @@ resolve_base() {
 
 ticket_slug() { basename "$1" .md | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | sed 's/-*$//'; }
 
+# ticket_signin: agent_prepare for work_ticket (its locals): the env its box gets, in env_args. First in a
+# subshell: a sign-in that can no longer be used ends this ticket, not the batch, and leaves nothing running.
+ticket_signin() {
+  local n why
+  CUR_FINISH=1
+  if ! why="$( (agent_prepare "$home" "$run") 2>&1)"; then
+    [ -z "$REVISE_ROUND" ] || rm -f "$REVISE_ROUND"   # --revise-all: no agent ran, so the round is not used up
+    run_cleanup; ticket_end not-done "$tid: ${why##*error: }. Work kept in $run"; return 1
+  fi
+  agent_prepare "$home" "$run"; relay_take
+  for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$n"); done
+}
+
 work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when a plan is left waiting
   local agent="$1" repo="$2" ticket="$3" open_pr="$4"
   local agent_label="$agent${TP_MODEL:+ · model: $TP_MODEL}"
@@ -623,8 +636,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # Agent sign-in, the only credential the agent's container gets (local/agents/<agent>.sh).
   # With the login relay not even that: a placeholder (local/lib/relay.sh).
   local AGENT_ENV=() AGENT_RELAY=() RELAY_ENV=() AGENT_CMD=() AGENT_OUTSIDE=0 env_args=() gate_env=(-e LINT_BASE=HEAD) n
-  agent_prepare "$home" "$run"; CUR_FINISH=1; relay_take
-  for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$n"); done
+  ticket_signin || return 1
   env_args+=(-e TP_CHECK_QUIET=1)   # the agent's check.sh prints failures only; the gate's run prints all
   [ -z "$gp" ] || { env_args+=(-e "GOPRIVATE=$gp"); gate_env+=(-e "GOPRIVATE=$gp"); }
   env_args+=(${EGRESS_ENV[@]+"${EGRESS_ENV[@]}"}); gate_env+=(${EGRESS_ENV[@]+"${EGRESS_ENV[@]}"})
