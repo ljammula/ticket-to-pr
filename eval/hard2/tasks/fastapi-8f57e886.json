@@ -1,0 +1,47 @@
+{
+  "repo": "https://github.com/fastapi/fastapi",
+  "commit": "8f57e886cc04973eac9cf13c7bb6aabc982b16dd",
+  "base": "1db4e39e2df369fa6a008c138d20e2052f93086f",
+  "subject": "🐛 Fix multiple file upload pickers in Swagger UI (#16861)",
+  "files": [
+    "fastapi/_compat/v2.py",
+    "fastapi/datastructures.py",
+    "tests/test_request_params/test_file/test_list.py",
+    "tests/test_request_params/test_file/test_nullable_and_defaults.py",
+    "tests/test_request_params/test_file/test_optional.py",
+    "tests/test_request_params/test_file/test_optional_list.py",
+    "tests/test_request_params/test_file/test_required.py",
+    "tests/test_tutorial/test_request_files/test_tutorial001.py",
+    "tests/test_tutorial/test_request_files/test_tutorial001_02.py",
+    "tests/test_tutorial/test_request_files/test_tutorial001_03.py",
+    "tests/test_tutorial/test_request_files/test_tutorial002.py",
+    "tests/test_tutorial/test_request_files/test_tutorial003.py",
+    "tests/test_tutorial/test_request_form_models/test_tutorial004.py",
+    "tests/test_tutorial/test_request_forms_and_files/test_tutorial001.py"
+  ],
+  "test_files": [
+    "tests/test_request_params/test_file/test_list.py",
+    "tests/test_request_params/test_file/test_nullable_and_defaults.py",
+    "tests/test_request_params/test_file/test_optional.py",
+    "tests/test_request_params/test_file/test_optional_list.py",
+    "tests/test_request_params/test_file/test_required.py",
+    "tests/test_tutorial/test_request_files/test_tutorial001.py",
+    "tests/test_tutorial/test_request_files/test_tutorial001_02.py",
+    "tests/test_tutorial/test_request_files/test_tutorial001_03.py",
+    "tests/test_tutorial/test_request_files/test_tutorial002.py",
+    "tests/test_tutorial/test_request_files/test_tutorial003.py",
+    "tests/test_tutorial/test_request_form_models/test_tutorial004.py",
+    "tests/test_tutorial/test_request_forms_and_files/test_tutorial001.py"
+  ],
+  "lines": 133,
+  "started": "2026-12-03",
+  "source_dirs": [
+    "fastapi",
+    "fastapi/_compat"
+  ],
+  "cross": "yes",
+  "id": "fastapi-8f57e886",
+  "type": "bug",
+  "title": "Swagger UI shows no file picker for lists of uploaded files",
+  "ticket": "## Problem\nAn endpoint that takes several files does not get file pickers in the interactive docs. For example:\n\n```python\n@app.post(\"/files/\")\ndef upload(files: Annotated[list[bytes], File()]): ...\n\n@app.post(\"/uploadfiles/\")\ndef upload_files(files: list[UploadFile]): ...\n```\n\nThe OpenAPI schema describes each item as `{\"type\": \"string\", \"contentMediaType\": \"application/octet-stream\"}`. For the items of an array, Swagger UI only shows a file picker when the item schema also has `\"format\": \"binary\"`. Without it, users cannot pick files on the docs page.\n\n## What we want\nThe OpenAPI schema of an uploaded file has `\"format\": \"binary\"` next to the `contentMediaType` it has today:\n\n```json\n{\"type\": \"string\", \"format\": \"binary\", \"contentMediaType\": \"application/octet-stream\"}\n```\n\n- This applies to `UploadFile`, and to parameters declared with `File()` whose type is `bytes`.\n- It applies to a single file as well as to lists, so that all uploads look the same.\n- For an array (`list[bytes]`, `Sequence[bytes]`, `list[UploadFile]`), the format goes on the `items` schema.\n- For an optional file or an optional list (`bytes | None`, `list[UploadFile] | None`), it goes on the file schema inside `anyOf`. The `{\"type\": \"null\"}` branch does not change.\n- It also applies when the endpoint takes a form model or other form fields next to the file.\n- Titles, descriptions, aliases, defaults and required lists stay as they are.\n\nOnly uploads get the new format:\n\n- `bytes` in a response schema stays without `format`. An endpoint that returns `Sequence[bytes]` has response items with no `format` key.\n- `bytes` in JSON bodies stays as it is today.\n- A `str` type stays as its author wrote it, even in a `File()` parameter and even when it sets the same media type by hand. With `Text = Annotated[str, Field(json_schema_extra={\"contentMediaType\": \"application/octet-stream\"})]`, a parameter `text: Annotated[list[Text], File()]` still has the items `{\"type\": \"string\", \"contentMediaType\": \"application/octet-stream\"}`.\n\n## How we'll know it worked\n- In the schema of both endpoints above, `files.items` is the JSON object shown under \"What we want\".\n- One endpoint can take `files: Annotated[Sequence[bytes], File()]` and the `text` parameter above, and return `Sequence[bytes]`. Only `files` has the format in the schema.\n- Posting a file with the content `hello` to that endpoint still returns `[\"hello\"]`.\n\n## Out of scope\n- How uploads are parsed and validated.\n- Changing or removing `contentMediaType`.\n"
+}

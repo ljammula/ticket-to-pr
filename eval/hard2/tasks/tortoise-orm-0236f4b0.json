@@ -1,0 +1,27 @@
+{
+  "repo": "https://github.com/tortoise/tortoise-orm",
+  "commit": "0236f4b0d5bc6f7b94d9e8c6485f5080dbb7236b",
+  "base": "08d4f64f871ca10d17fef86475f256134d630c0c",
+  "subject": "fix(queryset): keep join and related column aliases within 63 bytes (#2459)",
+  "files": [
+    "CHANGELOG.rst",
+    "tests/test_long_join_aliases.py",
+    "tortoise/backends/base/executor.py",
+    "tortoise/query_utils.py",
+    "tortoise/queryset.py"
+  ],
+  "test_files": [
+    "tests/test_long_join_aliases.py"
+  ],
+  "lines": 353,
+  "started": "2026-12-17",
+  "source_dirs": [
+    "tortoise",
+    "tortoise/backends/base"
+  ],
+  "cross": "yes",
+  "id": "tortoise-orm-0236f4b0",
+  "type": "bug",
+  "title": "Long relation names break `select_related` and `only` on PostgreSQL (63-byte identifiers)",
+  "ticket": "## Problem\nPostgreSQL cuts every identifier to 63 bytes. Tortoise builds aliases that can be longer:\n- a joined table gets `<table>__<relation>`, and this grows with each nested relation;\n- a selected column of a related model gets `<table alias>.<column>`.\n\nWith long names, the column keys that come back are not the ones Tortoise asked for. For example, `select_related(\"parent\")` on the table `excessively_long_one_to_one_child_model_name` asks for `excessively_long_one_to_one_child_model_name__parent.this_is_some_long_column_name`. The key comes back cut, so the related object is loaded without its `this_is_some_long_column_name`. Two joins whose aliases share the first 63 bytes also clash with each other.\n\n## What we want\n- In the SQL of a queryset, no table alias or column alias made for a relation is longer than 63 bytes in UTF-8. This holds on every database, not only on PostgreSQL.\n- Aliases that already fit stay exactly as they are now, such as `long_alias_chapter__book_model_relation_with_long_name`.\n- Longer aliases are shortened in a stable way. Two different long names get two different short names, even if they start with the same 63 bytes.\n- `select_related(...)` and `.only(...)` fill the related objects with all the right values under the right field names, also for nested relations and long column names.\n- If a relation is given to `select_related` and is also the start of a deeper one (`\"book\"` and `\"book__author\"`), its columns are selected once. Today they are in the `SELECT` twice.\n\nPlease also make the rule available for reuse in `tortoise.query_utils`:\n- `MAX_IDENTIFIER_BYTES`, which is `63`;\n- `truncate_identifier(identifier)`, which returns the string to use. A name of up to 63 bytes comes back unchanged. A longer one comes back as at most 63 bytes, and two different long names must not end up the same just because they start alike. The limit counts bytes, not characters, and a multi-byte character is never cut in half: `\"é\" * 40` is 80 bytes and must give valid text of at most 63 bytes.\n\n## How we'll know it worked\nWith column keys cut to 63 bytes, as PostgreSQL does:\n- `Chapter.filter(...).select_related(\"book_model_relation_with_long_name\", \"book_model_relation_with_long_name__author_model_relation_with_long_name\")` returns the chapter with its book and author. All their fields are set, including the book's foreign key value. Every quoted name in `.sql()` is at most 63 bytes.\n- `.only(\"title\", \"book_model_relation_with_long_name__author_model_relation_with_long_name__this_is_some_long_column_name\")` returns both values.\n- Filtering on, and `select_related` of, two relations named `shared_long_association_prefix_exceeding_limit_one` and `..._two` gives each its own object.\n\n## Out of scope\nLong names of real tables and columns in the models.\n"
+}

@@ -1,0 +1,30 @@
+{
+  "repo": "https://github.com/casbin/casbin",
+  "commit": "2b1576f97eb95dcd117f9e0f4172d262e4e7cb6c",
+  "base": "7b6a3905bcffef93fc52afc95eae4ef0bfab0d10",
+  "subject": "feat: add the review effect for rules that allow a request only after approval",
+  "files": [
+    "effector/default_effector.go",
+    "effector/effector.go",
+    "enforcer.go",
+    "evidence.go",
+    "log/types.go",
+    "matcher_index.go",
+    "review_test.go"
+  ],
+  "test_files": [
+    "review_test.go"
+  ],
+  "lines": 250,
+  "started": "2026-12-15",
+  "source_dirs": [
+    "",
+    "effector",
+    "log"
+  ],
+  "cross": "yes",
+  "id": "casbin-2b1576f9",
+  "type": "feature",
+  "title": "Add a \"review\" effect for rules that allow a request only after approval",
+  "ticket": "## Problem\nSome requests should be neither allowed nor denied straight away: a person has to approve them first. A policy cannot say this today. The `eft` field of a rule knows only `allow` and `deny`. A rule with any other value, such as `review`, is ignored. The caller then gets a plain \"no\" and cannot tell \"never\" from \"ask for approval\". With the effect `!some(where (p.eft == deny))` it is worse: the request is simply allowed.\n\n## What we want\n**A new `eft` value, `review`.** A rule with `eft` set to `review` means that the request is allowed only after approval.\n\n**A decision in the evidence.** `Evidence`, the result of `EnforceWithEvidence`, gets a field `Decision` of a new string type `casbin.Decision`, with three constants:\n\n- `DecisionAllow`, value `\"allow\"`\n- `DecisionDeny`, value `\"deny\"`\n- `DecisionReview`, value `\"review\"`\n\n`Allowed` is true only when `Decision` is `DecisionAllow`. `Enforce` and its variants still return a bool, and it is false for a request that needs review.\n\n**How `review` combines with other rules.** Only rules that match the request count:\n\n| Policy effect | Decision |\n|---|---|\n| `some(where (p.eft == allow))` | allow if there is an allow rule, else review if there is a review rule, else deny |\n| `some(where (p.eft == allow)) && !some(where (p.eft == deny))` | deny if there is a deny rule, else allow if there is an allow rule, else review if there is a review rule, else deny |\n| `!some(where (p.eft == deny))` | deny if there is a deny rule, else review if there is a review rule, else allow |\n| `priority(p.eft) \\|\\| deny` and `subjectPriority(p.eft) \\|\\| deny` | the first rule with `allow`, `deny` or `review` decides, and it is deny if there is none |\n\nWhen a review rule decides, `Explain` holds that rule, the first one if several match, just as it does for allow and deny rules today.\n\n**Logs.** `log.LogEntry` gets a string field `Decision` with the same three values for enforce events. When enforcement is switched off with `EnableEnforce(false)`, the decision is allow.\n\n## How we'll know it worked\nThe policy is `p = sub, obj, act, eft`, and each request is to read `data1`.\n\n- With the second effect in the table, `alice` has a review rule, `bob` a review rule and then an allow rule, `carol` a review rule and then a deny rule, and `dave` has none. The decisions are review, allow, deny, deny. `Explain` holds the review rule for `alice`, the allow rule for `bob` and the deny rule for `carol`.\n- With `some(where (p.eft == allow))`, `alice` gets review, `bob` allow and `dave` deny.\n- With `!some(where (p.eft == deny))`, `alice` gets review, `carol` deny and `dave` allow.\n- With `priority(p.eft) || deny`, a review rule before an allow rule gives review, and an allow rule before a review rule gives allow.\n- In every case `Enforce` returns the same value as `Allowed`.\n\n## Out of scope\nStoring or handling the approvals. Casbin only reports that one is needed.\n"
+}

@@ -1,0 +1,27 @@
+{
+  "repo": "https://github.com/graphql-python/graphql-core",
+  "commit": "584d898c4c7910f230a5747e28812b8728655b91",
+  "base": "f9a7ac64c06fb7957005199e6153ad1c16496c70",
+  "subject": "fix: rename max_tokens to max_lexical_tokens",
+  "files": [
+    "src/graphql/graphql.py",
+    "src/graphql/language/parser.py",
+    "tests/language/test_parser.py",
+    "tests/test_graphql.py"
+  ],
+  "test_files": [
+    "tests/language/test_parser.py",
+    "tests/test_graphql.py"
+  ],
+  "lines": 253,
+  "started": "2026-11-06",
+  "source_dirs": [
+    "src/graphql",
+    "src/graphql/language"
+  ],
+  "cross": "yes",
+  "id": "graphql-core-584d898c",
+  "type": "feature",
+  "title": "Add a `max_lexical_tokens` parser limit that does not count comments",
+  "ticket": "## Problem\n`max_tokens` limits how much work a document can make for the parser. Since comments also count towards it, the limit is hard to pick: a short query with a long comment block on top is refused, while the same query without the comments is fine. The reference implementation in JavaScript has moved to a limit that counts lexical tokens only, and we should offer the same option.\n\nComments are read by the lexer and then skipped, so a server may still want the old limit as well. Both have to work, also at the same time.\n\n## What we want\nA new keyword option `max_lexical_tokens` (an `int`, or `None` for no limit, which is the default):\n\n- in `parse`, `parse_value`, `parse_const_value`, `parse_type` and `parse_schema_coordinate`\n- in `graphql` and `graphql_sync`, which pass it on to the parser\n\nIt counts the tokens of the document as `max_tokens` does, but leaves out comments. When the document has more tokens than allowed, parsing stops at the first token over the limit with a `GraphQLSyntaxError`. The text is the same as today, with the limit that was broken: `Syntax Error: Document contains more than 2 tokens. Parsing aborted.` The position of the error is the start of that token.\n\n`max_tokens` stays, with the behaviour that it has today, and still counts comments. Its documentation should call it deprecated in favour of `max_lexical_tokens`. It gives no warning at run time.\n\n**Both limits together.** Each limit applies on its own, whichever is lower. The message names the limit that was broken.\n\n`token_count` of a parsed document does not change: it includes the comments, whatever limits are set.\n\nNew parameters go after the existing ones, so that calls with positional arguments keep working.\n\n## How we'll know it worked\n- `parse(\"{ foo }\", max_lexical_tokens=3)` works, and with 2 it fails with `Document contains more than 2 tokens. Parsing aborted.`\n- `parse(\"# one\\n{ # two\\n foo } # three\", max_lexical_tokens=3)` works, and its `token_count` is 6. With 2 it fails, and the error's `positions` are `[19]`, the closing brace.\n- A document of 1000 comment lines and then `{ foo }` parses with `max_lexical_tokens=3`.\n- `parse(\"{ foo }\", max_lexical_tokens=3, max_tokens=2)` and `parse(\"{ foo }\", max_lexical_tokens=2, max_tokens=3)` both fail with `more than 2 tokens`.\n- `parse(\"{ # comment\\n foo }\", max_lexical_tokens=3, max_tokens=4)` works. With `max_tokens=3` it fails with `more than 3 tokens`.\n- `parse_value(\"[]\", max_lexical_tokens=2)` works and with 1 it fails. The same goes for the other parse functions.\n- `graphql(schema, \"{ a }\", max_lexical_tokens=2)` returns a result with that syntax error and with `data` set to `None`.\n\n## Out of scope\nA separate limit for comments.\n"
+}

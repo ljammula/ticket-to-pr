@@ -1,0 +1,39 @@
+{
+  "repo": "https://github.com/strawberry-graphql/strawberry",
+  "commit": "c23739e10bbfb3a6b087f90a414452cad7beb994",
+  "base": "120664bf4d7b064cf8c94493937b10e6bfa4f23b",
+  "subject": "Raise an error for strawberry.Maybe fields on output types (#4797)",
+  "files": [
+    "RELEASE.md",
+    "docs/errors/maybe-field-on-output-type.md",
+    "docs/errors/maybe-field.md",
+    "docs/integrations/pydantic.md",
+    "docs/types/maybe.md",
+    "strawberry/exceptions/__init__.py",
+    "strawberry/exceptions/maybe_field_on_output_type.py",
+    "strawberry/pydantic/exceptions.py",
+    "strawberry/pydantic/fields.py",
+    "strawberry/pydantic/object_type.py",
+    "strawberry/schema/schema_converter.py",
+    "tests/pydantic/test_maybe.py",
+    "tests/schema/test_maybe.py",
+    "tests/schema/test_maybe_future_annotations.py"
+  ],
+  "test_files": [
+    "tests/pydantic/test_maybe.py",
+    "tests/schema/test_maybe.py",
+    "tests/schema/test_maybe_future_annotations.py"
+  ],
+  "lines": 490,
+  "started": "2026-11-07",
+  "source_dirs": [
+    "strawberry/exceptions",
+    "strawberry/pydantic",
+    "strawberry/schema"
+  ],
+  "cross": "yes",
+  "id": "strawberry-c23739e1",
+  "type": "bug",
+  "title": "`strawberry.Maybe` on output types should be an error, not a string like `Some('Ada')`",
+  "ticket": "## Problem\n`strawberry.Maybe` is for inputs. It tells a field the client left out apart from a field set to `null`. GraphQL has no such idea for output fields, but Strawberry accepts `Maybe` there without a word:\n\n```python\n@strawberry.type\nclass User:\n    name: strawberry.Maybe[str]\n```\n\nThe schema builds, and a `name` of `strawberry.Some(\"Ada\")` goes to the client as the string `\"Some('Ada')\"`. Resolvers that return a `Maybe` do the same. Only `@strawberry.pydantic.type` and `@strawberry.pydantic.interface` reject a `Maybe` field today, with `MaybeFieldError`.\n\n## What we want\nA new public exception, `strawberry.exceptions.MaybeFieldOnOutputTypeError`. It is a `StrawberryException` like the others, with its own page, `docs/errors/maybe-field-on-output-type.md`.\n\nIt is raised when the schema is built, if an output field is typed as `Maybe`:\n- on a `@strawberry.type` or a `@strawberry.interface`;\n- as an annotation, or as the return type of a resolver, also with `from __future__ import annotations`;\n- directly, or inside a list or an optional: `list[strawberry.Maybe[str]]`, `list[strawberry.Maybe[str]] | None`, `strawberry.Maybe[str] | None`.\n\n**Message.** ``Field `name` on type `User` can't use `strawberry.Maybe` ``, or ``Field `name` on interface `Node` can't use `strawberry.Maybe` `` for an interface. It uses the Python name of the field. For an inherited field, it names the class that declares the field, not the subclass, and says `type` or `interface` for that class.\n\n**Which code is to blame.** The exception has a `resolver` attribute, and its `suggestion` ends with an example:\n- If the field has a resolver whose own return type holds the `Maybe`, `resolver` is that function, and the suggestion ends with ``e.g. `def name(self) -> str | None`.`` This holds also when the field is annotated with `Maybe` too.\n- Otherwise `resolver` is `None`, and the suggestion ends with ``e.g. `name: str | None`.`` This includes a field annotated as `Maybe[str]` whose resolver returns a plain `str`.\n\nIn both examples `name` stands for the Python name of the field, also when the resolver is a separate function with another name: for a field `name` with `resolver=get_name`, the suggestion still ends with ``e.g. `def name(self) -> str | None`.`` The type in the example is always `str | None`.\n\n**Pydantic.** `@strawberry.pydantic.type` and `@strawberry.pydantic.interface` raise this new error in place of `MaybeFieldError`, with the same messages as above (`on type`, `on interface`, no longer `on pydantic type`). A plain `Maybe` field is still rejected as soon as the class is decorated. A `Maybe` inside a list on a Pydantic type is rejected when the schema is built, at the latest.\n\n## How we'll know it worked\n- `User` above, used in a query, makes `strawberry.Schema(query=Query)` raise ``Field `name` on type `User` can't use `strawberry.Maybe` ``.\n- If `User` inherits `name` from a type `Person`, the message says ``on type `Person` ``. If it inherits it from an interface `Node`, it says ``on interface `Node` ``.\n- A resolver `def names(self) -> list[strawberry.Maybe[str]] | None` on `Query` raises ``Field `names` on type `Query` can't use `strawberry.Maybe` ``.\n\n## Out of scope\nInputs and arguments. `Maybe` works there as before, and `MaybeFieldError` stays for wrong uses on `@strawberry.pydantic.input`.\n"
+}

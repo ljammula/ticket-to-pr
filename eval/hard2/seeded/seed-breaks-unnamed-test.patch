@@ -1,0 +1,32 @@
+diff --git a/starlette/responses.py b/starlette/responses.py
+index 60133b3..24e5a6c 100644
+--- a/starlette/responses.py
++++ b/starlette/responses.py
+@@ -215,7 +215,7 @@ class RedirectResponse(Response):
+         background: BackgroundTask | None = None,
+     ) -> None:
+         super().__init__(content=b"", status_code=status_code, headers=headers, background=background)
+-        self.headers["location"] = quote(str(url), safe=":/%#?=@[]!$&'()*+,;")
++        self.headers["location"] = quote(str(url), safe=":/#?=@[]!$&'()*+,;")
+ 
+ 
+ Content = str | bytes | memoryview
+diff --git a/tests/test_responses.py b/tests/test_responses.py
+index fe230f8..6513d70 100644
+--- a/tests/test_responses.py
++++ b/tests/test_responses.py
+@@ -85,6 +85,14 @@ def test_quoting_redirect_response(test_client_factory: TestClientFactory) -> No
+     assert response.url == "http://testserver/I%20%E2%99%A5%20Starlette/"
+ 
+ 
++@pytest.mark.parametrize(
++    ("url", "location"),
++    [("/reports/100% done.txt", "/reports/100%25%20done.txt"), ("/50%", "/50%25")],
++)
++def test_redirect_response_quotes_a_bare_percent_sign(url: str, location: str) -> None:
++    assert RedirectResponse(url).headers["location"] == location
++
++
+ def test_redirect_response_content_length_header(
+     test_client_factory: TestClientFactory,
+ ) -> None:

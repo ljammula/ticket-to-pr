@@ -1,0 +1,31 @@
+{
+  "repo": "https://github.com/fastapi/fastapi",
+  "commit": "deddb98ff24b5123941711ccd0612137c3638d5a",
+  "base": "db70c3c1a3369c2a0ae26ceb92239abaf305e17b",
+  "subject": "✨ Support `@contextmanager` and `@asynccontextmanager` dependencies (#16904)",
+  "files": [
+    "docs/en/docs/tutorial/dependencies/dependencies-with-yield.md",
+    "docs_src/dependencies/tutorial010b.py",
+    "docs_src/dependencies/tutorial010b_non_an.py",
+    "fastapi/.agents/skills/fastapi/SKILL.md",
+    "fastapi/.agents/skills/fastapi/references/dependencies.md",
+    "fastapi/dependencies/utils.py",
+    "tests/test_dependency_context_manager_factories.py",
+    "tests/test_tutorial/test_dependencies/test_tutorial010b.py"
+  ],
+  "test_files": [
+    "tests/test_dependency_context_manager_factories.py",
+    "tests/test_tutorial/test_dependencies/test_tutorial010b.py"
+  ],
+  "lines": 276,
+  "started": "2026-12-11",
+  "source_dirs": [
+    "docs_src/dependencies",
+    "fastapi/dependencies"
+  ],
+  "cross": "yes",
+  "id": "fastapi-deddb98f",
+  "type": "feature",
+  "title": "Accept functions decorated with `@contextmanager` and `@asynccontextmanager` in `Depends()`",
+  "ticket": "## Problem\nI have a function with `yield` that I use in normal code with `with` or `async with`, so it is decorated with `@contextlib.contextmanager` or `@contextlib.asynccontextmanager`. I cannot pass that same function to `Depends()`. The request fails with `TypeError: '_GeneratorContextManager' object is not an iterator`, or `'_AsyncGeneratorContextManager' object is not an async iterator` for the async one. I have to keep two copies, one decorated and one not. The docs say not to use the decorators at all.\n\n## What we want\nA function decorated with either decorator works in `Depends()` just like the same function without the decorator:\n\n- FastAPI enters the context manager, injects the value it yields, and runs the code after `yield` when the scope of the dependency ends.\n- Its parameters are resolved as usual: query parameters, and sub-dependencies that may be decorated too.\n- `scope=\"function\"`, the default request scope and `scope=\"lifespan\"` all work. With `lifespan`, it is opened once at startup, shared by all requests, and closed at shutdown. Each new start of the app opens a new one.\n- It works as a value in `app.dependency_overrides`, also when the overridden dependency is an ordinary function used with `scope=\"lifespan\"`.\n- If the endpoint raises, the same exception object is raised at the `yield`, in the reverse order of entering. An exception that the dependency raises again reaches the caller.\n\nDependencies that work today keep injecting the values they inject today.\n\n## Documentation\nThe page on dependencies with `yield` should explain this and drop the advice against the decorators. It needs a runnable example in two versions, `docs_src/dependencies/tutorial010b.py` (with `Annotated`) and `docs_src/dependencies/tutorial010b_non_an.py` (without). Both define `app` and do this:\n\n- They import the name `AsyncClient` from `httpx2`.\n- An `@asynccontextmanager` dependency with `scope=\"lifespan\"` opens one client with `AsyncClient(base_url=\"https://api.github.com\")` and closes it at shutdown.\n- `GET /release` uses that client to get `/repos/fastapi/fastapi/releases/latest`, and returns the `tag_name` from the JSON answer as its response.\n\n## How we'll know it worked\n- A `@contextmanager` dependency `open_sync(name: str)` has the default scope. An `@asynccontextmanager` dependency `open_async` depends on it and is used with `scope=\"function\"`. `GET /?name=one` injects both values, and the order is: enter sync, enter async, exit async, background tasks, exit sync. A second request does the same again.\n- With `dependencies=[Depends(open_sync), Depends(open_async)]` and an endpoint that raises `ValueError`, the async one sees the error first, then the sync one. Both see the same object.\n- With a decorated lifespan override, two requests in one run of the app get the same resource. It is closed after shutdown, and the next run gets a new one.\n- In both examples, two calls to `/release` use a single client. It is still open between them and closed once the app has shut down.\n"
+}

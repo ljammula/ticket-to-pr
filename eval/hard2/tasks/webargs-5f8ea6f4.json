@@ -1,0 +1,26 @@
+{
+  "repo": "https://github.com/marshmallow-code/webargs",
+  "commit": "5f8ea6f4b7f4892989b25618b4e0b02d62d1aec3",
+  "base": "d01ea5b49049cd5914afb5f3a8aca011aa5b6dae",
+  "subject": "Improve falcon parser: support async form data",
+  "files": [
+    "src/webargs/core.py",
+    "src/webargs/falconparser.py",
+    "tests/apps/falcon_app.py",
+    "tests/test_falconparser.py"
+  ],
+  "test_files": [
+    "tests/test_falconparser.py"
+  ],
+  "lines": 61,
+  "started": "2026-11-14",
+  "source_dirs": [
+    "src/webargs",
+    "tests/apps"
+  ],
+  "cross": "yes",
+  "id": "webargs-5f8ea6f4",
+  "type": "bug",
+  "title": "FalconParser: the `form` location does not work in async Falcon apps",
+  "ticket": "## Problem\n`FalconParser` can be used in an async Falcon app (`falcon.asgi.App`) through `parser.async_parse` or an `async def` method with `use_args`. This works for `location=\"query\"`, but not for `location=\"form\"`:\n\n```python\nclass Hello:\n    async def on_post(self, req, resp):\n        args = await parser.async_parse(\n            {\"name\": fields.Str(load_default=\"World\")}, req, location=\"form\"\n        )\n        resp.text = json.dumps(args)\n\napp = falcon.asgi.App()\napp.add_route(\"/hello\", Hello())\n```\n\nA POST to `/hello` with the content type `application/x-www-form-urlencoded` and the body `name=Fred` fails with an error. In an async app, Falcon's `req.get_media()` gives back an awaitable and not the form data. The parser does not expect that, and handles the awaitable as if it were the form.\n\n## What we want\n- `parser.async_parse(..., location=\"form\")` reads and parses URL-encoded form data in an async Falcon app.\n- The `use_args` and `use_kwargs` decorators on `async def` methods work with `location=\"form\"` too.\n- The parsed values follow the same rules as in a sync app:\n  - A list field gets a list, also when the form holds a single value. With `{\"name\": fields.List(fields.Str())}`, the body `name=Fred` gives `{\"name\": [\"Fred\"]}`.\n  - Validation errors are reported in the same way, under the `form` key.\n  - A request without a form content type counts as having no form data, so defaults apply.\n- Sync apps (`falcon.App` with `parser.parse`) work as before.\n\n## How we'll know it worked\n- With the app above, a POST to `/hello` with the body `name=Fred` and the header `Content-Type: application/x-www-form-urlencoded` returns `{\"name\": \"Fred\"}`.\n- The same request to a sync app returns the same JSON, as it does today.\n- The `query` location in async apps still works.\n\n## Out of scope\n- Multipart forms and file uploads.\n- Calling the sync `parser.parse` from an async app.\n- The `json` location in async apps.\n"
+}

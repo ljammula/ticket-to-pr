@@ -1,0 +1,34 @@
+{
+  "repo": "https://github.com/casbin/casbin",
+  "commit": "a357acb2b90c28092a797ab776247e6148b7a19d",
+  "base": "2b1576f97eb95dcd117f9e0f4172d262e4e7cb6c",
+  "subject": "feat: add store versions so that an enforcer can make sure it has loaded a policy change",
+  "files": [
+    "enforcer.go",
+    "enforcer_context.go",
+    "enforcer_context_synced.go",
+    "enforcer_interface.go",
+    "enforcer_synced.go",
+    "evidence.go",
+    "log/types.go",
+    "persist/adapter_versioned.go",
+    "store_version.go",
+    "store_version_test.go",
+    "util_log.go"
+  ],
+  "test_files": [
+    "store_version_test.go"
+  ],
+  "lines": 336,
+  "started": "2026-12-15",
+  "source_dirs": [
+    "",
+    "log",
+    "persist"
+  ],
+  "cross": "yes",
+  "id": "casbin-a357acb2",
+  "type": "feature",
+  "title": "Let a caller make sure that an enforcer has loaded a given policy change",
+  "ticket": "## Problem\nSeveral enforcers can share one policy storage. When one of them changes the policy, the others keep deciding from the rules they loaded earlier, until they reload. For example, enforcer A removes a role from `alice`, and enforcer B still allows her.\n\nA caller cannot tell whether B has the change. `GetPolicyVersion` does not help, because that counter is local to each enforcer. The only safe choice today is to call `LoadPolicy` before every important request, even when nothing changed.\n\n## What we want\n**Versioned adapters.** An adapter can offer a store version: a number that grows with every policy change in the storage and is the same for everyone who reads it. This is an optional interface, `persist.VersionedAdapter`. It is `persist.Adapter` plus one method, `GetStoreVersion() (uint64, error)`. Adapters without this method keep working as they do now.\n\n**New enforcer methods**, also part of `IEnforcer`:\n\n- `GetStoreVersion() uint64` returns the store version that the loaded policy includes. It is set by loading the policy, full or filtered. It is `0` when the version is not known, for example with an adapter that is not versioned. A change made through this enforcer does not move it.\n- `GetLatestStoreVersion() (uint64, error)` asks the adapter for its current store version.\n- `EnsureStoreVersion(minVersion uint64) error` makes sure that the loaded policy includes every change up to `minVersion`. If the loaded version is already high enough, it returns `nil` and does not reload. Otherwise it reloads the policy.\n\n**New errors** in the `casbin` package, to be checked with `errors.Is`:\n\n- `ErrStoreVersionUnsupported`: the adapter is not versioned. `GetLatestStoreVersion` returns it, and so does `EnsureStoreVersion` when it would have to reload.\n- `ErrStoreVersionTooOld`: `EnsureStoreVersion` reloaded the policy, but the storage is still older than `minVersion`.\n\n**Audit.** `Evidence`, the result of `EnforceWithEvidence`, gets a field `StoreVersion uint64`: the value of `GetStoreVersion` when the decision was made. `log.LogEntry` gets the same field.\n\nAll of this works for `Enforcer`, `SyncedEnforcer` and the context enforcers.\n\n## How we'll know it worked\nTwo `SyncedEnforcer`s, `a` and `b`, share a versioned adapter whose store version is 7. The rules allow `alice` to read `data2` through the role `data2_admin`.\n\n- After creation, `GetStoreVersion()` is 7 on both.\n- `a.DeleteRoleForUser(\"alice\", \"data2_admin\")` moves the storage to version 8. `a.GetLatestStoreVersion()` returns 8, and `a.GetStoreVersion()` is still 7.\n- `b` still allows `alice` to read `data2`. After `b.EnsureStoreVersion(8)`, `b.EnforceWithEvidence(\"alice\", \"data2\", \"read\")` gives `Allowed` false and `StoreVersion` 8.\n- A second `b.EnsureStoreVersion(8)` returns `nil`, and `b.GetPolicyVersion()` stays the same.\n- `b.EnsureStoreVersion(9)` returns `ErrStoreVersionTooOld`.\n- For an enforcer that reads its policy from a CSV file, `EnsureStoreVersion(1)` and `GetLatestStoreVersion()` both return `ErrStoreVersionUnsupported`.\n\n## Out of scope\nAdding a store version to the adapters in this repository.\n"
+}

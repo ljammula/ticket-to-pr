@@ -1,0 +1,40 @@
+{
+  "repo": "https://github.com/Pylons/pyramid",
+  "commit": "4a891bc64119f04ef9d0edc5597a8248a3aba981",
+  "base": "b81e5bb4302817417d1bfeda901a54fa1187bb06",
+  "subject": "raise specific exceptions for unconfigured features used at runtime",
+  "files": [
+    "CHANGES.rst",
+    "docs/api/exceptions.rst",
+    "docs/api/request.rst",
+    "src/pyramid/config/views.py",
+    "src/pyramid/csrf.py",
+    "src/pyramid/exceptions.py",
+    "src/pyramid/renderers.py",
+    "src/pyramid/request.py",
+    "src/pyramid/url.py",
+    "tests/test_config/test_views.py",
+    "tests/test_exceptions.py",
+    "tests/test_renderers.py",
+    "tests/test_request.py",
+    "tests/test_url.py"
+  ],
+  "test_files": [
+    "tests/test_config/test_views.py",
+    "tests/test_exceptions.py",
+    "tests/test_renderers.py",
+    "tests/test_request.py",
+    "tests/test_url.py"
+  ],
+  "lines": 309,
+  "started": "2026-12-03",
+  "source_dirs": [
+    "src/pyramid",
+    "src/pyramid/config"
+  ],
+  "cross": "yes",
+  "id": "pyramid-4a891bc6",
+  "type": "feature",
+  "title": "Raise specific exceptions when an app uses a feature it never configured",
+  "ticket": "## Problem\nSome features only work after they are set up: sessions, routes, static views and renderers. When an application uses one that it never set up, Pyramid raises a plain Python error at runtime:\n\n- `request.session` without a session factory raises `AttributeError`\n- `request.route_url('home')` for an unknown route raises `KeyError`\n- `request.static_url('pkg:static/x.css')` without a matching static view raises `ValueError`\n- rendering with an unknown renderer raises `ValueError`\n\nThese types are too general. An exception view or an `except` clause cannot tell a missing setup step from any other `KeyError` or `ValueError`, and it has to read the message to learn which name was missing. The documentation of `request.session` even promises a `ConfigurationError`, which is not what happens.\n\n## What we want\nFour new exceptions in `pyramid.exceptions`. Each is a subclass of `ConfigurationError` and also of the error that is raised today, so existing `except` clauses keep working.\n\n| Exception | Also a | Created with | Attribute |\n|---|---|---|---|\n| `MissingSessionFactoryError` | `AttributeError` | the message | none |\n| `MissingRouteError` | `KeyError` | the route name | `route_name` |\n| `MissingStaticViewError` | `ValueError` | the requested path | `path` |\n| `MissingRendererFactoryError` | `ValueError` | the renderer type | `renderer_type` |\n\n- **Sessions.** `MissingSessionFactoryError` is raised by `request.session`, and so also by the CSRF storage policies that keep their token in the session. `hasattr(request, 'session')` is still false without a session factory.\n- **Routes.** `MissingRouteError` is raised when a URL is generated for a route name that does not exist.\n- **Static views.** `MissingStaticViewError` is raised when no static view matches the asset, whether no static view was ever added or the ones that exist do not match. `path` is the path that was looked up. For a relative path given to `static_url`, that is the full asset specification: `static/foo.css` used in the package `myapp` gives `myapp:static/foo.css`.\n- **Renderers.** `MissingRendererFactoryError` is raised when no factory is registered for the renderer. `renderer_type` is what was looked up: `.jinja2` for `index.jinja2`, or `foo` for a renderer named `foo`.\n\n**Messages do not change.** The last three build their message from the one value they are created with. `str()` of each exception is exactly what `str()` of the old error was:\n\n- `MissingRouteError('home')` gives `'No such route named home'`, with the quotes that `str()` adds for every `KeyError`\n- `MissingStaticViewError('pkg:static/x.css')` gives `No static URL definition matching pkg:static/x.css`\n- `MissingRendererFactoryError('.jinja2')` gives `No such renderer factory .jinja2`\n\n**Pickling works.** After `pickle.loads(pickle.dumps(exc))`, each exception has the same type, the same `str()` and the same attribute value.\n\n## How we'll know it worked\n- An exception view for `ConfigurationError` catches all four cases.\n- Code that catches `AttributeError`, `KeyError` or `ValueError` there today still catches them.\n- The missing name can be read from the attribute, without parsing the message.\n"
+}

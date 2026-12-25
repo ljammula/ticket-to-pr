@@ -1,0 +1,37 @@
+{
+  "repo": "https://github.com/authlib/joserfc",
+  "commit": "1170d32c88e848a28faab07095b4f2218eba88fb",
+  "base": "e65b3796d33f2a7ab84c28133b1da2748894b35e",
+  "subject": "fix: raise DecodeError for protected headers that are not JSON objects",
+  "files": [
+    "src/joserfc/_rfc7515/compact.py",
+    "src/joserfc/_rfc7515/json.py",
+    "src/joserfc/_rfc7516/compact.py",
+    "src/joserfc/_rfc7516/json.py",
+    "src/joserfc/_rfc7797/json.py",
+    "src/joserfc/registry.py",
+    "tests/jwe/test_compact.py",
+    "tests/jwe/test_json.py",
+    "tests/jws/test_compact.py",
+    "tests/jws/test_json.py"
+  ],
+  "test_files": [
+    "tests/jwe/test_compact.py",
+    "tests/jwe/test_json.py",
+    "tests/jws/test_compact.py",
+    "tests/jws/test_json.py"
+  ],
+  "lines": 98,
+  "started": "2026-12-10",
+  "source_dirs": [
+    "src/joserfc",
+    "src/joserfc/_rfc7515",
+    "src/joserfc/_rfc7516",
+    "src/joserfc/_rfc7797"
+  ],
+  "cross": "yes",
+  "id": "joserfc-1170d32c",
+  "type": "bug",
+  "title": "Malformed protected headers raise TypeError and other Python errors instead of DecodeError",
+  "ticket": "## Problem\nThe protected header of a JWS or JWE must be a JSON object, encoded as base64url. A token comes from outside, so it can hold anything there. joserfc has `DecodeError` for tokens that cannot be decoded, but some bad protected headers raise a plain Python error instead. An application that catches `JoseError` around its token check then fails with a server error, and anyone can cause that by sending a bad token.\n\n**Compact serialization.** A header that is not valid base64url or not valid JSON already raises `DecodeError`. A header that is valid JSON but not an object can get through:\n\n- `jws.deserialize_compact` with the header `[\"alg\"]` or `\"alg\"` (a JSON array or a JSON string) raises `TypeError`\n- `jwe.decrypt_compact` with the header `[\"alg\", \"enc\"]` or `\"alg enc\"` raises `TypeError`\n- `jwt.decode` has the same problem\n\n**JSON serialization.** Here even simple mistakes are not handled. In `jws.deserialize_json` and `jwe.decrypt_json`:\n\n- a `protected` value that is not valid base64url raises `binascii.Error`\n- a `protected` value that decodes to broken JSON, such as `{`, raises `json.JSONDecodeError`\n- a `protected` value that decodes to `[\"alg\"]` or `1` raises some other Python error\n\n## What we want\nWhenever the protected header of a token cannot be decoded to a JSON object, reading the token raises `joserfc.errors.DecodeError`. This covers:\n\n- a value that is not valid base64url\n- a value that is not valid JSON, for example `{`\n- valid JSON that is not an object: an array, a string, a number, and so on\n\nIt holds everywhere a token is read:\n\n- `jws.deserialize_compact`, `jwe.decrypt_compact` and `jwt.decode`\n- `jws.deserialize_json` and `jwe.decrypt_json`, for both the flattened and the general form. In the general form of a JWS, each entry in `signatures` has its own `protected` value.\n- JWS with an unencoded payload (RFC 7797)\n\nThe wording of the error message is up to you.\n\nA header that is a JSON object but lacks a member keeps its error: `MissingAlgorithmError` without `alg`, and `MissingEncryptionError` for a compact JWE without `enc`. The size limits for headers stay as they are.\n\n## How we'll know it worked\n- A compact JWS whose first part is the base64url form of `[\"alg\"]`, `\"alg\"` or `1` raises `DecodeError`.\n- A compact JWE whose first part is the base64url form of `[\"alg\", \"enc\"]`, `\"alg enc\"` or `1` raises `DecodeError`.\n- Take a valid JSON token, JWS or JWE, flattened or general, and replace `protected` with the base64url form of `[\"enc\"]`, `[\"alg\"]`, `1` or `{`. Reading it raises `DecodeError`.\n- Valid tokens are read as before.\n"
+}
