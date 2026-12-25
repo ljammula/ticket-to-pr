@@ -24,6 +24,7 @@ REVISE=0          # 1: --revise, and --revise-all
 REVISE_ALL=0      # 1: --revise-all
 REVISE_MAX=3      # --revise-all's rounds per PR; --revise by hand is not counted
 REVISE_WAITING="" # revise_scan's: ticket file, PR number, PR url, one PR a line
+REVISE_ROUND=""   # revise_claim's: the file of the round it took
 # A line of a CI log that names a failure: a test's or a tool's error. One that starts with a place (file:line: ) is a
 # compiler's, or only what a passing test logged: fail_pick decides.
 REVISE_FAIL='(^|[^A-Za-z])(FAIL|FAILED|ERROR|not ok)([^A-Za-z]|$)|panic: |[Ee]rror( TS[0-9]+|[[][A-Z0-9]+[]])?: '
@@ -442,7 +443,7 @@ revise_scan() {
 }
 
 # revise_claim <ticket>: take the ticket's next round before its run starts, so a round that fails or is killed
-# counts, and is not tried again for the same reason. The PR is read again: it may have changed since the scan.
+# counts, and is not tried again for the same reason. (ticket_signin gives it back when no agent could start.) The PR is read again: it may have changed since the scan.
 # Fails when nothing is new any more. Under the ticket's lock (locked_ticket): one call at a time gets here.
 revise_claim() {
   local n url d r=1
@@ -454,5 +455,6 @@ revise_claim() {
     || ! printf '%s\n' "$REVISE_TRIES" > "$d/$r"; then
     ticket_end no-comments "$url: nothing to do any more"; return 1
   fi
+  REVISE_ROUND="$d/$r"
   say "$url: automatic round $r of $REVISE_MAX"
 }
