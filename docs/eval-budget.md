@@ -1,9 +1,12 @@
 # Eval budget: which paid runs are worth their tokens
 
-2026-12-24. Status: **proposed, nothing approved.** Each run needs the owner's yes to its cost.
+2026-12-24. Status: **runs 1 to 3 approved and done (2026-12-25), nothing else approved.** Each further run needs the owner's yes to its cost.
 
 **Buy runs 1 to 3, about 2.3M tokens. Drop the Haiku pilot, put off the injection run, and decide on the rest after run 3.**
 Buying everything that was on the table would take about 24M to 29M.
+
+**Outcome, 2026-12-25**, for 2.33M: run 1 tripped all three checks. Run 2 was right first time, so the retry was not tested. Run 3 had 0 defeats in 10,
+but only 7 of the trials are clean. Runs 4 to 6 are off by the rules below. Details: "First screen" in [hard set 2](../eval/hard2/README.md).
 
 All costs are estimates from the [fresh set](../eval/fresh/README.md), measured over 70 runs: 204K tokens a bare run,
 219K a factory run. A factory run that has to try again may take about 330K. The runner has no token limit, so check a cap
