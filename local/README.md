@@ -861,7 +861,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_REVIEW` | file, by size | `on` | `off`: no review for that size, when `TP_REVIEW_AGENT` is set |
 | `TP_REVIEW_BLOCK` | file | `high` | `off`: findings only go in the PR; `strict`: a review that did not finish stops the ticket too |
 | `TP_REVIEW_FIX` | file, by size | easy 0, medium 1, hard 2 | fix rounds after a blocking review (0 to 3) |
-| `TP_REVIEW_FENCE` | file | `warn` | a fix round that changes a file no finding names: `warn` (the re-check and the PR get its name), `file` (the ticket stops), `lines` (it stops, also past `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
+| `TP_REVIEW_FENCE` | file | `warn` | a fix round that changes a file no blocking finding names: `warn` (the re-check and the PR get its name), `file` (the ticket stops), `lines` (it stops, also past `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
 | `TP_REVIEW_TIMEOUT` | file | `900` | seconds for the review |
 | `TP_AGENT_TIMEOUT` | file | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate, and for `live.sh`; also the longest one command of the `claude` agent may run |

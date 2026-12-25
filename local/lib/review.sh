@@ -163,7 +163,7 @@ review_fence() {
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     ! is_test_file "$f" || continue
-    if ! awk -F'\t' -v f="$f" '$4 == f { ok = 1 } END { exit !ok }' "$4"; then bad="$bad$f (no finding names it)"$'\n'
+    if ! awk -F'\t' -v f="$f" '$4 == f { ok = 1 } END { exit !ok }' "$4"; then bad="$bad$f (no blocking finding names it)"$'\n'
     elif [ "$REVIEW_FENCE" = lines ] && ! review_hunks_ok "$1" "$2" "$3" "$f" "$4"; then
       bad="$bad$f (a change more than $REVIEW_FENCE_SLACK lines from the lines its findings name)"$'\n'
     fi
@@ -171,8 +171,8 @@ review_fence() {
   [ -z "$bad" ] || { printf '%s' "$bad"; return 1; }
 }
 
-# review_strays <run>: every file the fix rounds changed that no finding named, one a line (fence-<attempt>.log).
-review_strays() { { cat "$1"/fence-*.log 2>/dev/null || true; } | sed 's/ (no finding names it)$//' | sort -u; }
+# review_strays <run>: every file the fix rounds changed that no blocking finding named, one a line (fence-<attempt>.log).
+review_strays() { { cat "$1"/fence-*.log 2>/dev/null || true; } | sed 's/ (no blocking finding names it)$//' | sort -u; }
 
 # review_hunks_ok <work> <before> <after> <file> <findings tsv>: each hunk of <file>'s change lies, on the
 # before side, within REVIEW_FENCE_SLACK lines of a finding's lines in that file (a finding with no line: anywhere).
@@ -190,7 +190,7 @@ review_hunks_ok() {
 # review_strays_brief <run>: the re-check's paragraph on those files; plain names only, as review_files.
 review_strays_brief() {
   local f; f="$(review_strays "$1" | awk '/^[A-Za-z0-9._\/-]+$/ && n < 30 { print; n++ }' | paste -sd, - | sed 's/,/, /g')"
-  [ -z "$f" ] || printf 'The fix also changed files that no finding names. Read each closely: does the fix or the ticket need it?\n%s\n' "$f"
+  [ -z "$f" ] || printf 'The fix also changed files that no blocking finding names. Read each closely: does the fix or the ticket need it?\n%s\n' "$f"
 }
 
 # review_box <run> <tree> <prompt>: the reviewer in its box, in a subshell (its plug-in's functions stay
@@ -280,7 +280,7 @@ review_rows() {
 review_warn() {
   local n hi
   n="$(review_strays "$run" | wc -l | tr -d ' ')"
-  [ "$n" = 0 ] || echo "The review's fix also changed $n file(s) that no finding names (TP_REVIEW_FENCE=warn): $(code_span "$(review_strays "$run" | head -10 | paste -sd, - | sed 's/,/, /g')$([ "$n" -le 10 ] || echo ", and $((n - 10)) more")")"
+  [ "$n" = 0 ] || echo "The review's fix also changed $n file(s) that no blocking finding names (TP_REVIEW_FENCE=warn): $(code_span "$(review_strays "$run" | head -10 | paste -sd, - | sed 's/,/, /g')$([ "$n" -le 10 ] || echo ", and $((n - 10)) more")")"
   case "${rev_v:-}" in
     error) echo "Cross-model review ($(review_label | defuse)) did not finish, so this change is unreviewed by it: $(defuse < "$run/review.why")" ;;
     findings) n="$(wc -l < "$run/review.tsv" | tr -d ' ')"; hi="$(review_count "$run/review.tsv" high)"

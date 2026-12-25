@@ -1162,7 +1162,7 @@ review_fix() {
     [ "$gate_ok" = 1 ] || { say "fix round $round: the $why stopped it"; return 0; }
     red_check
     ticket_review
-    # A file no finding names goes on only because the re-check reads it: a re-check that did not finish read nothing.
+    # A file no blocking finding names goes on only because the re-check reads it: a re-check that did not finish read nothing.
     if [ "$rev_v" = error ] && [ -n "$(review_strays "$run")" ]; then
       gate_ok=0 why="fence"; say "fix round $round: the re-check did not read the files its findings do not name, so the fence stops it"
     fi
