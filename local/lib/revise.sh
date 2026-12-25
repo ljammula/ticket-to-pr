@@ -443,7 +443,7 @@ revise_scan() {
 }
 
 # revise_claim <ticket>: take the ticket's next round before its run starts, so a round that fails or is killed
-# counts, and is not tried again for the same reason. The PR is read again: it may have changed since the scan.
+# counts, and is not tried again for the same reason. (ticket_signin gives it back when no agent could start.) The PR is read again: it may have changed since the scan.
 # Fails when nothing is new any more. Under the ticket's lock (locked_ticket): one call at a time gets here.
 revise_claim() {
   local n url d r=1

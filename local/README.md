@@ -217,7 +217,7 @@ PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 */15 * * * * cd ~/src/my-repo && ~/.local/bin/ticket-to-pr --revise-all >> ~/.cache/ticket-to-pr/revise-all.log 2>&1
 ```
 
-- **At most 3 rounds a PR.** A round counts when it starts, so one that fails or is killed counts too. After 3 it says so
+- **At most 3 rounds a PR.** A round counts when it starts, so one that fails or is killed counts too (not one whose agent never started because its sign-in had ended). After 3 it says so
   and leaves the PR to you; `--revise` by hand still works and is not counted. The count is on this machine, in
   `~/.cache/ticket-to-pr/revise/` (`clean` and `prune` leave it): run it from one machine only.
 - **Nothing is tried twice.** A comment, or a job that fails the same way (the same lines name a failure; numbers, times and ids aside), gets one
