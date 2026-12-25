@@ -147,6 +147,8 @@ or the failure. A waiting plan comes to you in the chat; answer "go", "Q1 B, the
  (no sign-in)            everything else: refused
 ```
 
+- **Your Claude token stays out of the box:** a [login relay](local/README.md#the-login-relay) adds it to the model calls outside.
+  Codex and Copilot still get their sign-in in their box.
 - Every connection is logged; the PR sums it up. A host on your machine or network only from your own
   `$TP_HOME/allow-hosts`.
 - **Red on base:** after the gate, the change's tests must fail on the base commit, or the PR carries a warning.

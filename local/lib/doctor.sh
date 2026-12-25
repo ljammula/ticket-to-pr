@@ -675,8 +675,9 @@ doctor_network() {
   fi
   # The agent's hosts come from its agent_prepare, run here on throwaway folders.
   mkdir -p "$tmp/home"
-  agent_list="$( (AGENT_OUTSIDE=0; load_agent "$2" && agent_prepare "$tmp/home" "$tmp" &&
-    if [ "$AGENT_OUTSIDE" = 1 ]; then echo "no lock: it works outside the box, on this machine"; else egress_list "$tmp/allow-hosts" agent; fi) 2>/dev/null | paste -sd' ' -)"
+  agent_list="$( (AGENT_OUTSIDE=0; AGENT_RELAY=(); load_agent "$2" && agent_prepare "$tmp/home" "$tmp" && relay_take &&
+    if [ "$AGENT_OUTSIDE" = 1 ]; then echo "no lock: it works outside the box, on this machine"
+    else egress_list "$tmp/allow-hosts" agent; ! relay_on || echo "and ${AGENT_RELAY[0]} through the login relay, which holds its sign-in"; fi) 2>/dev/null | paste -sd' ' -)"
   gate_list="$(egress_list "$tmp/allow-hosts" gate | paste -sd' ' -)"
   good "network lock: each box reaches only these hosts (port 443 unless an entry names one)"
   hint "agent ($2): ${agent_list:-could not read its hosts}"
@@ -764,7 +765,7 @@ doctor_leftovers() {
   l="$(leftovers)"
   if [ -z "$l" ]; then good "no leftovers of earlier runs in Docker"; return 0; fi
   warn "left in Docker by runs that ended without cleaning up: $(printf '%s\n' "$l" | grep -c '^container tp-egress-') egress proxies, $(printf '%s\n' "$l" | grep -c '^container ') containers in all, $(printf '%s\n' "$l" | grep -c '^network ') networks (each a /16 of Docker's address pools: new runs fail when they run out), $(printf '%s\n' "$l" | grep -c '^volume ') volumes"
-  hint "ticket-to-pr clean (or by hand: docker rm -f \$(docker ps -aq -f name=tp-egress-); docker network prune)"
+  hint "ticket-to-pr clean (or by hand: docker rm -f \$(docker ps -aq -f name=tp-egress- -f name=tp-relay-); docker network prune)"
 }
 
 # doctor_services <repo> <local kit or empty>: the box's services and environment, and where runs

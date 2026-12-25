@@ -313,7 +313,7 @@ review block: high (default)
 
 Which settings the files take, and which depend on the ticket's size (`<KEY>_EASY`, `_MEDIUM`, `_HARD`), is in
 the one table under [Settings](#settings). Each value is a plain word (letters, digits, `. _ : / -`); anything
-else stops the run, naming the line. What loosens the box (`TP_EGRESS`,
+else stops the run, naming the line. What loosens the box (`TP_EGRESS`, `TP_LOGIN_RELAY`,
 `TP_UPSTREAM_PROXY`, the caches, `TP_PR_READY`, `TP_IMAGE`, `TP_CA_DIR`, `TP_HOME`) stays a shell setting on your
 machine: a committed file must not switch off the lock for everyone who runs the repo. Never put a secret in
 either file: the repo's may be committed, and the agent's box can read it. The agent cannot change the repo's
@@ -593,12 +593,14 @@ no sign-in either.
 +-------------------------------+
 | the ticket's clone            |      your keys, /Users, host environment
 | a throwaway .git (no tokens)  |      the clone's git directory
-| the agent's own sign-in       |      the docker socket
+| a placeholder for the sign-in*|      the docker socket
 | services from compose.yml     |      Go and Git credentials
 +---------------+---------------+
                 | network: an internal Docker network; the only way out is
                 v          the egress proxy, which allows a short list of hosts
 ```
+
+\* With `claude`: the [login relay](#the-login-relay) holds the real one. The other agents' own sign-in is still in the agent's box.
 
 Keys reach a container only through `live.sh`, after you read the diff. The clone's git directory is kept in the
 run folder, outside the work folder the box and the repo's services see; the work folder holds only a gitfile,
@@ -617,7 +619,7 @@ run programs cannot get out either; a service with `network_mode: host` stops th
 
 | Phase | Allowed hosts (port 443 only) |
 |---|---|
-| agent | package registries, `.ticket-to-pr/allow-hosts`, the agent's own API (`AGENT_HOSTS` in its file) |
+| agent | package registries, `.ticket-to-pr/allow-hosts`, the agent's own API (`AGENT_HOSTS` in its file; `claude`'s only through [the login relay](#the-login-relay)) |
 | gate | package registries, `.ticket-to-pr/allow-hosts` |
 
 Both phases, and eval scoring's gate, also get your own `$TP_HOME/allow-hosts`, its private `host:port` entries
@@ -647,18 +649,36 @@ lists the hosts reached and refused, and `agent-logs` holds the log. Loopback st
 there), so anything listening on the runner's loopback is in reach. The gate job is not locked yet: it runs the
 change's tests with an open network, but with no token and no sign-in.
 
-What the lock does not stop: the agent's own sign-in (its token or `auth.json`) is in the agent box, so code the
+What the lock does not stop: but for `claude` ([the login relay](#the-login-relay)), the agent's own sign-in (its token or `auth.json`) is in the agent box, so code the
 agent runs there (its tests, a package's install hooks) could send it, or the code, out through an allowed host
 that accepts uploads: a package registry (npm, PyPI, `storage.googleapis.com` are multi-tenant), `api.github.com`
 for Copilot, or the model API itself. The lock narrows where it can go and logs every host; it does not make that
-impossible. The fix is a proxy that adds the credential on the way out, so the box never holds it (planned).
-Until then the review and the log are the check, and each agent's sign-in should be the narrowest it offers.
+impossible. Without the relay the review and the log are the check, and each agent's sign-in should be the narrowest it offers.
 One leak the runner does stop: before it commits and before it pushes, it looks for the agent's own credentials
 (what its plug-in's `agent_secrets` prints, and any value of 12 characters or more passed into the box under a
 name ending `_KEY`, `_TOKEN` or `_SECRET`) in the change's diff, the agent's summary and the PR body. A match
 stops the ticket (`result` `fail:secret`, no retry, nothing pushed) and tells you to revoke that credential; the
 value is never printed or logged. It matches the literal value only: an encoded (base64, hex, URL-escaped),
 split or otherwise transformed copy passes, so it catches mistakes, not an agent that hides one.
+
+### The login relay
+
+With `claude`, the token never enters the box. For each agent session the runner starts a small container
+(`tp-relay-<run>`, `local/egress/relay.py`) on the box's network and gives the box a placeholder made for that
+session and the relay's address (`ANTHROPIC_BASE_URL`). The relay puts the real token on `POST /v1/messages` and
+`/v1/messages/count_tokens`, sends them to `api.anthropic.com` alone (certificate checked, through
+`TP_UPSTREAM_PROXY` when set) and refuses everything else; it is gone before the gate runs. The box can no longer
+reach `api.anthropic.com` itself (unless an allow-hosts file lists it), so code in it cannot use that host with a key of its own either. A reviewer
+(`TP_REVIEW_AGENT=claude`) gets a relay of its own. The run's network log and the PR count its calls.
+
+- **What is left:** while the session runs, code in the box can call the model through the relay, on your subscription,
+  and what it sends there leaves the box, as anything the agent reads does. The relay does not read the calls: one may ask
+  for the API's own web tools, which reach hosts the lock and its log do not see (so could a call with the token). It cannot take the token with it.
+- **What changes for Claude Code:** with an API address of its own it does not fetch an organization's managed settings and
+  limits, and it leaves out some beta features and part of its prompt caching. WebFetch leaves the choice of hosts to the network lock.
+- **Not yet:** `codex` and `copilot` still get their sign-in in the box, and so does the agent on Actions.
+- **Off:** `TP_LOGIN_RELAY=off` in your shell puts the token in the box as before; so does `TP_EGRESS=off`.
+- **Prove it:** `bash tests/egress-live.sh` calls the real API through it with a made-up token.
 
 ### Services
 
@@ -832,7 +852,8 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_BASE_GATE` | shell | `on` | `off`: skip the base gate, as `--no-base-gate` does (for a red default branch; see Base gate above) |
 | `TP_PR_READY` | shell | off | `1`: open PRs ready for review, not as drafts; only for a repo whose CI holds no secrets ([CI and drafts](#ci-and-drafts)) |
 | `TP_EGRESS` | shell | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
-| `TP_UPSTREAM_PROXY` | shell | none | `host:port` of a corporate proxy the egress proxy goes through |
+| `TP_LOGIN_RELAY` | shell | `on` | `off`: `claude`'s token goes in its box again (see [The login relay](#the-login-relay)) |
+| `TP_UPSTREAM_PROXY` | shell | none | `host:port` of a corporate proxy the egress proxy and the login relay go through |
 | `TP_AGENT_CACHE` | shell | `run` | the agent box's cache: `run`, the run's own volume, dropped at its end; `shared`, one volume per repo (`tp-cache-<repo>-<hash>`) for its runs: faster, but each agent then runs what earlier tickets' agents in that repo left in it (a hostile ticket could plant code there) |
 | `TP_GATE_CACHE` | shell | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume per repo (`tp-gate-cache-<repo>-<hash>`) for its runs: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |
 | `TP_CA_DIR` | shell | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |

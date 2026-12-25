@@ -3010,6 +3010,36 @@ out="$(review_ticket high)"; r="$(rrun)"
 has   "review output holding its own sign-in: none of it is used" "$out" "its output held its own credential"
 has   "  done, with the PR saying it is unreviewed" "$(cat "$r/body.md")" "did not finish, so this change is unreviewed by it"
 hasnt "  the secret is nowhere in the body" "$(cat "$r/body.md")" "SECRETSECRETSECRET"
+# The login relay (local/lib/relay.sh) through a whole ticket: up for the builder's session alone, its sign-in in no
+# box; gone before the gate; and not taken over by a reviewer whose plug-in has none.
+# shellcheck disable=SC2329  # called by work_ticket
+relay_ticket() (
+  agent_check() { :; }; agent_finish() { :; }; agent_command() { AGENT_CMD=(true); }
+  agent_prepare() { AGENT_ENV=(FAKE_LOGIN OTHER=1); AGENT_HOSTS=(api.build.example); AGENT_RELAY=(api.build.example FAKE_LOGIN FAKE_URL "POST /v1"); }
+  review_agent_load() { [ -n "${REV_SAME:-}" ] || agent_prepare() { AGENT_ENV=(REVIEW_LOGIN); AGENT_HOSTS=(api.review.example); }; }
+  egress_up() { mkdir -p "$1/egress"; : > "$1/egress/log.jsonl"; printf net; }
+  docker() {
+    case "$1 $*" in "run "*" tp-relay-"*) echo relay-up >> "$TMP/rl"; return "${RELAY_RC:-0}" ;; "rm "*" tp-relay-"*) echo relay-down >> "$TMP/rl" ;; "logs "*) echo listening ;; esac
+  }
+  box() {
+    local kind="${1#tp-}" run a said=""; run="${2%/*}"
+    for a in "$@"; do case "$a" in FAKE_LOGIN=tp-placeholder-*) said="$said placeholder" ;; FAKE_URL=*|FAKE_LOGIN*|REVIEW_LOGIN|*real-login*) said="$said $a" ;; esac; done
+    echo "${kind%%-*}:$said $(grep -o 'api\..*' "$run/egress/allow" | paste -sd, -)" >> "$TMP/rl"
+    [ "${kind%%-*}" != agent ] || { echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py"; }
+  }
+  export FAKE_LOGIN=real-login; : > "$TMP/rl"
+  EGRESS=on PLAN_APPROVE=0 PLAN_TO_PR=0 REVIEW_AGENT=fake; work_ticket ext "$rw" "$rw/backlog/T-4.md" 0 2>&1
+)
+relay_ticket > /dev/null
+check "login relay: the builder's session only, a placeholder in its box; the gate and another agent's review without it" \
+  "$(uniq "$TMP/rl" | sed 's/ *$//' | grep -v '^red:' | paste -sd'|' -)" \
+  "relay-down|relay-up|agent: placeholder FAKE_URL=http://tp-relay:3129|relay-down|gate:|review: REVIEW_LOGIN api.review.example|relay-down"
+REV_SAME=1 relay_ticket > /dev/null
+check "login relay: a reviewer that has one gets its own, and no sign-in" "$(uniq "$TMP/rl" | sed 's/ *$//' | tail -4 | paste -sd'|' -)" \
+  "relay-down|relay-up|review: placeholder FAKE_URL=http://tp-relay:3129|relay-down"
+out="$(RELAY_RC=1 relay_ticket)"
+has   "login relay: it does not start: not done, and no agent ran" "$out|$(grep -c '^agent' "$TMP/rl")" "NOT DONE T-4: no login relay for the agent (agent-1). Work kept in"
+check "  no agent ran without it" "$(grep -c '^agent' "$TMP/rl")" 0
 REVIEW_OUT=""
 out="$(PLANT=1 review_ticket strict)"; r="$(rrun)"
 has   "review strict: no output (the change's own .ticket-review.json is not taken) stops the ticket" "$out" "did not finish (TP_REVIEW_BLOCK=strict)"

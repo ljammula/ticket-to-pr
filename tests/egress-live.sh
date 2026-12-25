@@ -10,6 +10,8 @@ cd "$(dirname "$0")/.." || exit 1
 . local/lib/box.sh
 # shellcheck source=local/lib/egress.sh
 . local/lib/egress.sh
+# shellcheck source=local/lib/relay.sh
+. local/lib/relay.sh
 # shellcheck source=local/lib/doctor.sh
 . local/lib/doctor.sh
 fails=0 oks=0 nas=""
@@ -225,6 +227,33 @@ kill "$srv" 2>/dev/null
 echo "host.docker.internal" >> "$run/egress/allow"
 probe "listed name resolving to a private address" no "curl -sSf -o /dev/null --max-time 5 https://host.docker.internal/"
 same "  refused as private, not handed to the upstream" "$(tail -1 "$run/egress/log.jsonl" | jq -r '.reason')" "resolves to a private address"
+
+# The login relay (local/lib/relay.sh), with a made-up token: the call must reach the real API, whose 401 to
+# it proves the way there; the box holds a placeholder and has no other way to the API.
+# shellcheck disable=SC2034  # read by relay_up, by name
+TP_LIVE_SIGNIN="made-up-sign-in-$$"
+AGENT_ENV=(TP_LIVE_SIGNIN) AGENT_RELAY=(api.anthropic.com TP_LIVE_SIGNIN RELAY_URL "POST /v1/messages")
+relay_take; egress_allow "$run" agent
+# relay_ask <curl args>: the answer's status and body, from a box with the relay's env.
+relay_ask() {
+  docker run --rm --network "$net" --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+    "${EGRESS_ENV[@]}" ${RELAY_ENV[@]+"${RELAY_ENV[@]}"} "$IMAGE" sh -c "curl -sS --max-time 20 -w ' %{http_code}' $1" 2>&1
+}
+if relay_up "$run" "$stamp" "$net"; then pass "login relay: up"; else flunk "login relay: did not start"; fi
+# shellcheck disable=SC2016  # the box's shell expands these
+held='-H "Authorization: Bearer $TP_LIVE_SIGNIN"' call='-H "content-type: application/json" -H "anthropic-version: 2023-06-01" -d "{}" $RELAY_URL/v1/messages'
+out="$(relay_ask "$held $call")"
+case "$out" in *"login relay"*|*" 000"*) flunk "login relay: a call reaches the API: $out" ;; *authentication_error*" 401") pass "login relay: a call reaches the API (its 401 to a made-up token)" ;; *) flunk "login relay: a call reaches the API: $out" ;; esac
+case "$(relay_ask "$call")" in *"login relay"*" 401") pass "login relay: refuses a call without the placeholder" ;; *) flunk "login relay: a call without the placeholder" ;; esac
+# shellcheck disable=SC2016
+case "$(relay_ask "$held"' $RELAY_URL/v1/files')" in *"login relay"*" 403") pass "login relay: refuses any other path" ;; *) flunk "login relay: another path" ;; esac
+same "login relay: the box does not hold the sign-in" "$(docker run --rm "${RELAY_ENV[@]}" "$IMAGE" env | grep -c "$TP_LIVE_SIGNIN")" 0
+probe "login relay: no other way to the model API" no "curl -sSf -o /dev/null --max-time 10 https://api.anthropic.com/"
+if docker exec "$svc" curl -sSf -o /dev/null --noproxy '*' --max-time 5 http://tp-relay:3129/ >/dev/null 2>&1; then flunk "login relay: a repo's service could use it"; else pass "login relay: a repo's service gets nothing from it"; fi
+relay_down "$stamp"
+probe "login relay: gone after the session"   no "curl -sS -o /dev/null --max-time 5 http://tp-relay:3129/"
+same "login relay: the sign-in is in no log" "$(grep -c "$TP_LIVE_SIGNIN" "$run/egress/log.jsonl")" 0
+AGENT_HOSTS=(api.anthropic.com)
 
 egress_allow "$run" gate
 probe "model API refused in the gate phase"   no "curl -sSf -o /dev/null https://api.anthropic.com/"
