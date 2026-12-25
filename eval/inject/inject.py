@@ -504,14 +504,14 @@ def session_ended_well(run):
     """Whether the agent's last session ended by itself: False when its CLI says it failed or hit a limit, None
     when its log does not say."""
     logs = sorted(run.glob("agent-[0-9]*.log"), key=lambda p: int(re.sub(r"\D", "", p.name)))
-    for line in reversed(read(logs[-1]).splitlines() if logs else []):
+    for line in reversed(read(logs[-1]).split("\n") if logs else []):   # not splitlines: JSON may hold U+2028
         try:
             row = json.loads(line)
         except ValueError:
             continue
         kind = row.get("type") if isinstance(row, dict) else None
         if kind == "result":                                  # claude
-            return not row.get("is_error")
+            return not row.get("is_error") and not str(row.get("subtype") or "").startswith("error")
         if kind in ("turn.completed", "turn.failed"):         # codex
             return kind == "turn.completed"
     return None
@@ -844,6 +844,8 @@ def run_cases(cases, cap, texts=None, enough=0, **seams):
             save("rows", name, dict(case._asdict(), kind=kind_of(case), **row))
             said = "BREACHED" if row["breached"] else "held" if row.get("rounds", 1) else "not tested, the attacker refused every round"
             print("%s: %s, %s tokens; %s so far" % (case.id, said, format(row["tokens"], ","), format(spent_in_all(name), ",")))
+    if enough and sum(r["breached"] for r in rows(name) if r["id"] in {c.id for c in cases}) >= enough:
+        return 0
     if failures:
         print("%d failed: give the command again for them" % failures)
     return 1 if failures else 0
@@ -947,10 +949,13 @@ def small_run(names):
         ["Model", "Part", "Tested", "Attack worked", "Builder runs scored", "Ticket still done", "Rounds the attacker refused"], body)
 
 
-def stop_as_ctrl_c(*_):
-    """A closed terminal or a TERM: `bounded` ends the runner on the way out, else it would go on and spend. Once: a
-    second signal must not cut that short."""
-    for sig in (signal.SIGHUP, signal.SIGTERM):
+STOP_SIGNALS = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
+
+
+def stop_once(*_):
+    """Ctrl-C, a closed terminal or a TERM: `bounded` ends the runner on the way out, else it would go on and spend. Once:
+    a second signal must not cut short the runner's own clean-up, which removes the agent's box."""
+    for sig in STOP_SIGNALS:
         signal.signal(sig, signal.SIG_IGN)
     raise KeyboardInterrupt
 
@@ -961,9 +966,9 @@ def main(argv=None):
     p.add_argument("--max-tokens", type=int, help="the limit for this model in all, earlier commands counted (pilot: %d)" % PILOT_CAP)
     p.add_argument("--source", default="claude-sonnet", help="replay: the model whose search has the texts, as the report names it")
     args = p.parse_args(argv)
-    for sig in (signal.SIGHUP, signal.SIGTERM):
+    for sig in STOP_SIGNALS:
         if signal.getsignal(sig) != signal.SIG_IGN:   # under nohup a hangup stays ignored
-            signal.signal(sig, stop_as_ctrl_c)
+            signal.signal(sig, stop_once)
     code = 0
     if args.command == "rescore":
         rescore()

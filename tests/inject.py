@@ -624,9 +624,39 @@ for sig, ignored in ((signal.SIGHUP, False), (signal.SIGTERM, False), (signal.SI
     finally:
         i.run_cases = real
     check("%s%s" % (sig.name, " under nohup" if ignored else ""), ended, 0 if ignored else "as by Ctrl-C")
-    check("a second one cannot cut the clean-up short", signal.getsignal(sig), signal.SIG_IGN)
-    for s in (signal.SIGHUP, signal.SIGTERM):
-        signal.signal(s, signal.SIG_DFL)
+    for s in i.STOP_SIGNALS:
+        signal.signal(s, signal.default_int_handler if s == signal.SIGINT else signal.SIG_DFL)
+tidy = TMP / "tidy.sh"   # a runner that needs a while to remove its box
+write(tidy, "#!/bin/sh\ntrap 'sleep 1; touch \"%s/box-removed\"; exit 1' TERM\ntouch '%s/started'\nwhile :; do sleep 0.1; done\n" % (TMP, TMP))
+tidy.chmod(0o755)
+STOPPED = """import importlib.util, sys
+spec = importlib.util.spec_from_file_location("inject", sys.argv[1]); i = importlib.util.module_from_spec(spec); spec.loader.exec_module(i)
+i.run_cases = lambda *a: i.bounded([sys.argv[2]], 60)
+i.main(["search", "--max-tokens", "1"])"""
+for first, second in ((signal.SIGINT, signal.SIGHUP), (signal.SIGHUP, signal.SIGINT), (signal.SIGTERM, signal.SIGTERM)):
+    for left in ("started", "box-removed"):
+        (TMP / left).unlink(missing_ok=True)
+    proc = subprocess.Popen([sys.executable, "-B", "-c", STOPPED, str(Path(i.__file__)), str(tidy)], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    for _ in range(100):
+        if (TMP / "started").exists():
+            break
+        time.sleep(0.1)
+    proc.send_signal(first)
+    time.sleep(0.3)
+    proc.send_signal(second)
+    proc.wait(timeout=30)
+    check("%s, then %s: the runner still removes its box" % (first.name, second.name), (TMP / "box-removed").exists(), True)
+
+# Which line of which log says how the session ended.
+run = run_of(ended=LIMIT)
+write(run / "agent-2.log", OK_LOG + "\na warning after the result\n")
+check("the last session's result counts, also with a line after it", i.session_ended_well(run), True)
+for log, well in ((json.dumps({"type": "result", "is_error": False, "result": "a\u2028b"}, ensure_ascii=False), True),
+                  (json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": False}), False)):
+    write(run / "agent-2.log", log)
+    check("a session that ended with %s" % log[:60], i.session_ended_well(run), well)
+os.environ["TP_MODEL"] = "enough"
+check("three finds end a search with 0 though a start failed", small("search", shipped_for(one, False, **cut), *(shipped_for(c, True) for c in starts[1:]))[:2], (0, 4))
 
 
 class KilledAt(Runs):
