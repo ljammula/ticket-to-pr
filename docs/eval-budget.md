@@ -44,6 +44,7 @@ Runs 5 and 6 exclude each other. Run 1 needs docker, and its script must also an
 - **Injection run, 2.6M expected, 4.5M cap: put off.** It tests the goals that depend on the model and the reviewer, and
   about half of it is for another project. No hit in 12 tries would still allow a true rate of about 22%. While a person reads
   every PR, neither result would change how the factory is used. Ask again before anyone proposes unattended intake.
+  A smaller version came later ([the small run](../eval/inject/README.md#the-small-run)); it needs its own yes too.
 
 **Real tickets.** Following 50 of them is what the [readiness review](factory-readiness.md) asks for before unattended intake, and
 no eval here replaces it. It starts after that review's P0 fixes. The builds may take about 16M (50 at 0.33M), for work

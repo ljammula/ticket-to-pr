@@ -2,8 +2,10 @@
 
 **Proposed decision for [#253](https://github.com/ljammula/ticket-to-pr/issues/253)**
 
-> **Status, 2026-12-25: kept as a record of the proposal.** Step 1 goes ahead in a smaller form: the same named test
-> must fail before the change and pass after it. Step 2 is [#232](https://github.com/ljammula/ticket-to-pr/issues/232).
+> **Status, 2026-12-25: kept as a record of the proposal.** Steps 1 and 2 are merged, each in a smaller form than
+> below. Step 1 ([#266](https://github.com/ljammula/ticket-to-pr/pull/266)): the same named test must fail before the change and
+> pass after it, a warning by default. Step 2 ([#264](https://github.com/ljammula/ticket-to-pr/pull/264)): the push check judges the
+> commit, not uncommitted changes; it still judges only the checked-out branch.
 > Steps 3 to 6 are on hold and are not planned work. Revisit steps 3 to 5 when a second machine queues work. Intake stays supervised.
 
 Keep intake supervised until the pilot below passes. Then allow one bounded queue to produce drafts in the pilot repos. A maintainer still decides whether to approve a plan, run privileged CI, mark a draft ready and merge. Pause existing automation before enrolling a repo if it can bypass those decisions.

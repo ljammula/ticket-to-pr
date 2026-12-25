@@ -26,9 +26,10 @@ does this itself. To export another:
 mkdir -p ~/.cache/ticket-to-pr/ca && security find-certificate -a -c "<the root's name>" -p > ~/.cache/ticket-to-pr/ca/proxy-root.crt
 ```
 
-Optional repo files (`.ticket-to-pr/compose.yml`, `env`, `memory`, `plan-paths`, `secrets`, and
-`scripts/check-live.sh`) are described in
-[INSTALL.md](../INSTALL.md#2-make-scriptschecksh-the-repos-real-gate). The agent cannot change them.
+Optional repo files: `.ticket-to-pr/compose.yml`, `env`, `plan-paths`, `secrets` and `scripts/check-live.sh`
+([INSTALL.md step 2](../INSTALL.md#2-make-scriptschecksh-the-repos-real-gate)), `flaky-tests`
+([step 3](../INSTALL.md#3-prove-the-gate-passes)), `config` ([Settings files](#settings-files)), `allow-hosts`
+([The network lock](#the-network-lock)) and `test-cmd` ([Red on base](#red-on-base)). The agent cannot change them.
 
 **What `get.sh --local` does on a Mac.** It installs docker-compose, jq and gh if missing, and writes
 `~/.docker/config.json` if you have none, so docker finds Homebrew's compose (with one, it prints the line to
@@ -47,7 +48,9 @@ of the repo uses the main checkout's); `--commit` puts it in the repo to share, 
 | Need | Note |
 |---|---|
 | Docker 26 or later, with the compose plugin | reachable without sudo: your user in the `docker` group |
-| jq, git, gh, curl | `gh auth login` before runs that open PRs |
+| git 2.43 or later | an older one stops the run: it cannot read `.gitattributes` from the base commit |
+| python3 | a run that opens PRs locks its ticket with it; without it the ticket ends `NOT DONE` |
+| jq, gh, curl | `gh auth login` before runs that open PRs |
 
 There is no keychain the runner reads: keep agent tokens in your environment ([sign
 in](../README.md#sign-in-an-agent-once-per-mac)). Behind a corporate proxy set `TP_UPSTREAM_PROXY=host:port`, and
@@ -152,8 +155,9 @@ write to the repo becomes `status: draft` and the command stops: read it, and se
 from someone else's text (a discussion, a forwarded report) counts as yours: read it first. In the PR the issue's text is quoted as plain text, by this runner only:
 Actions puts a committed ticket's "How we'll know it worked" in the PR as it is. The file is not committed; commit it if your repo keeps its tickets.
 
-A run needs `jq`, and `gh` (signed in) unless
-`--no-pr` (`--issue` always needs it): it stops at the start without them. `ticket-to-pr doctor` checks the Mac and the repo,
+A run needs git 2.43 or later, `jq`, and `gh` (signed in) unless
+`--no-pr` (`--issue` always needs it): it stops at the start without them. Unless `--no-pr`, it needs `python3` too, for the
+[ticket's lock](#retry-after-an-interruption); `doctor` does not check for it. `ticket-to-pr doctor` checks the Mac and the repo,
 and the agent and reviewer a run there would use (from the same flags, shell and [settings files](#settings-files)),
 and changes nothing, except renewing a Copilot app sign-in that has expired. The command `ticket-to-pr` is put in `~/.local/bin` by `get.sh --local`. From any folder: `~/.ticket-to-pr/local/run.sh [options] /path/to/repo T-001`.
 
@@ -668,7 +672,7 @@ split or otherwise transformed copy passes, so it catches mistakes, not an agent
 
 ### The login relay
 
-With `claude`, the token never enters the box. For each agent session the runner starts a small container
+With `claude` and `codex`, the sign-in never enters the box. This is how it works for `claude`; Codex's differences are below. For each agent session the runner starts a small container
 (`tp-relay-<run>`, `local/egress/relay.py`) on the box's network and gives the box a placeholder made for that
 session and the relay's address (`ANTHROPIC_BASE_URL`). The relay puts the real token on `POST /v1/messages` and
 `/v1/messages/count_tokens`, sends them to `api.anthropic.com` alone (certificate checked, through
@@ -898,4 +902,4 @@ more than about 2 per GB of box memory, and fails when the limit is above the VM
 repo's dependencies again: on uber-go/zap about 490 MB and 85 s per gate run, against 5 s with a warm cache.
 `TP_GATE_CACHE=shared` (and `TP_AGENT_CACHE=shared` for the agent) buys that time back, but then each run
 trusts whatever earlier runs' tests or agents left in the volume: one hostile ticket can plant code that later
-tickets, in any repo, run. Keep `run` unless every ticket and repo on this Mac is trusted.
+tickets in that repo run (each repo has its own volume). Keep `run` unless you trust every ticket in the repo.
