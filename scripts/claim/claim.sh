@@ -368,17 +368,18 @@ Claim-Id: $id"
   say "CLAIMED $names as $who (claim id $id)"
 }
 # check_out: the branch, here when this folder is free for it, else as a worktree the caller makes. One session at a
-# time in a folder (mkdir): the second would otherwise move the first one's branch away under it.
+# time in a folder: the second would otherwise move the first one's branch away under it. The lock is a file made only
+# when it is not there (set -C), not a folder: Ubuntu 26.04's mkdir can succeed for two callers at once.
 check_out() {
   local b="claim/$work" cur here=0 lock why="this folder has other work"
   git branch --no-track "$b" "$commit" >/dev/null 2>&1 && git config "branch.$b.remote" origin && git config "branch.$b.merge" "refs/heads/$b"
   lock="$(git rev-parse --git-dir)/claim-checkout"
-  if mkdir "$lock" 2>/dev/null; then
+  if (set -C; : > "$lock") 2>/dev/null; then
     cur="$(git symbolic-ref -q --short HEAD)"
     if { [ "$cur" = "$default" ] || { [ -z "$cur" ] && git merge-base --is-ancestor HEAD "$base"; }; } &&
       [ -z "$(git status --porcelain --untracked-files=no)" ] && git switch -q "$b" 2>/dev/null; then here=1; fi
-    rmdir "$lock"
-  else why="another session is switching this folder's branch (if none is: rmdir $lock)"; fi
+    rm -f "$lock"
+  else why="another session is switching this folder's branch (if none is: rm -r $lock)"; fi
   if [ "$here" = 1 ]; then say "branch: $b, checked out here"
   else say "branch: $b, not checked out: $why. Use: git worktree add $(printf '%q' "$top-$work") $b"; fi
 }
