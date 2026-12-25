@@ -1607,7 +1607,18 @@ gate_base() {
   echo "$mb|where it left origin/$default ($(git -C "$repo" rev-parse --short "$mb"))"
 }
 
-# Run the gate on a repo's working tree exactly as a ticket's gate runs: in a box with no keys, on a
+# gate_only_tree <repo> <scratch index>: the tree --gate-only judges: the working tree's, or in a push
+# (TP_PUSH, the pre-push hook) the commit's: work that is not committed is not pushed, and a repair in it
+# would hide the commit's failure.
+gate_only_tree() {
+  [ -n "${TP_PUSH:-}" ] || { worktree_tree "$1" "$2"; return; }
+  [ -z "$(git -C "$1" status --porcelain --untracked-files=normal)" ] || say "note: judging the commit: uncommitted changes are not pushed"
+  git -C "$1" cat-file -e HEAD:scripts/check.sh 2>/dev/null || [ -n "$(repo_kit "$1")" ] \
+    || { say "scripts/check.sh is not in the commit pushed: commit it, or push with --no-verify"; return 1; }
+  git -C "$1" rev-parse -q --verify 'HEAD^{tree}'
+}
+
+# Run the gate on a repo's working tree (in a push: on its commit, gate_only_tree) exactly as a ticket's gate runs: in a box with no keys, on a
 # fresh checkout of what a commit of the working tree would hold (never what git ignores, such as a
 # .env or a .venv), with the services from .ticket-to-pr/compose.yml. Used when installing the kit.
 gate_only() {  # gate_only <repo>
@@ -1627,8 +1638,8 @@ gate_only() {  # gate_only <repo>
   case "$gb" in "!"*) gb="${gb#!}; to compare with something: git remote rename <remote> origin, git fetch --unshallow, or push with --no-verify after a look"; GATE_LINT_BASE=tp-no-base ;; esac
   # The working tree's own new objects come with it: a gate that needs a tag, or that a stray branch
   # would satisfy, fails here as it would for a ticket.
-  { tree="$(worktree_tree "$repo" "$run/index")" && gate_tree "$repo" "$run" "$base" HEAD "$tree"; } \
-    || { say "GATE NOT RUN: could not copy the working tree of $repo"; return 1; }
+  { tree="$(gate_only_tree "$repo" "$run/index")" && gate_tree "$repo" "$run" "$base" HEAD "$tree"; } \
+    || { say "GATE NOT RUN: could not copy what $repo holds"; return 1; }
   gate_run "$run" "$stamp" "$repo" "$base" HEAD "$tree" || status=$?
   [ ! -f "$run/gate-not-run" ] || { say "GATE NOT RUN: $(cat "$run/gate-not-run")"; return 1; }
   gate_show "$run"

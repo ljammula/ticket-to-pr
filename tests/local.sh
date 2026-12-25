@@ -3624,7 +3624,8 @@ check "pr_tracks_ticket: a folder of that name, or nothing" "$(pr_tracks_ticket 
 af="$TMP/af"; git init -q "$af"; printf '*.enc filter=crypt\n' > "$af/.gitattributes"; echo hello > "$af/s.enc"; crypt_commit "$af" with
 git -C "$af" rm -q .gitattributes; git -C "$af" commit -qm without; afw="$(git -C "$af" rev-parse HEAD~1)"; afn="$(git -C "$af" rev-parse HEAD)"
 attr_read() {  # attr_read <attr_base|attr_fresh>: s.enc after the checkout of the commit with the rule, from the one without
-  git -C "$af" checkout -qf --detach "$afn"; echo ENC:hello > "$af/s.enc"; touch -t 202001010000 "$af/s.enc"; git -C "$af" update-index --refresh
+  # Removed first, so that the checkout writes it: on a slow machine the index would keep the decoded file's size, and the refresh say so.
+  rm -f "$af/s.enc"; git -C "$af" checkout -qf --detach "$afn"; echo ENC:hello > "$af/s.enc"; touch -t 202001010000 "$af/s.enc"; git -C "$af" update-index --refresh
   "$1" "$af" "$afw"
   GIT_CONFIG_GLOBAL="$TMP/rv-crypt-config" git -C "$af" checkout -qf --detach "$afw"; cat "$af/s.enc"
 }

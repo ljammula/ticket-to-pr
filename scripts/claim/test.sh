@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do case "$1" in
   -f|-F) [ "$method" = PATCH ] || method=POST; fields="$(jq -c --arg k "${2%%=*}" --arg v "${2#*=}" '.[$k] = $v' <<< "$fields")"; shift 2 ;;
   *) path="$1"; shift ;; esac; done
 out() { jq -r "$jqf"; }
-lock() { until mkdir "$FAKE/lock" 2>/dev/null; do sleep 0.05; done; }
+lock() { until (set -C; : > "$FAKE/lock") 2>/dev/null; do sleep 0.05; done; }
 p="${path%%\?*}"; q="${path#"$p"}"
 case "$method $p" in
   "GET repos/o/r") echo '{"id":1}' | out ;;
@@ -41,7 +41,7 @@ case "$method $p" in
   "GET repos/o/r/pulls/"*/files) echo '[{"filename":"a.go"},{"filename":"b.go"}]' | out ;;
   "POST repos/o/r/issues") [ ! -e "$FAKE/noissue" ] || exit 1; lock
     jq --argjson f "$fields" '. + [{number: (([.[].number] | max // 0) + 1), state: "open", title: $f.title}]' "$FAKE/issues" > "$FAKE/i2" && mv "$FAKE/i2" "$FAKE/issues"
-    jq '.[-1]' "$FAKE/issues" > "$FAKE/one.$$"; rmdir "$FAKE/lock"; echo "issue $fields" >> "$FAKE/log"; sleep "${ISSUE_SLEEP:-0}"; out < "$FAKE/one.$$" ;;
+    jq '.[-1]' "$FAKE/issues" > "$FAKE/one.$$"; rm -f "$FAKE/lock"; echo "issue $fields" >> "$FAKE/log"; sleep "${ISSUE_SLEEP:-0}"; out < "$FAKE/one.$$" ;;
   "POST repos/o/r/pulls") [ ! -e "$FAKE/nopr" ] || exit 1; echo "pr $fields" >> "$FAKE/log"
     jq --argjson f "$fields" '. + [{number: 900, state: "open", title: $f.title, body: $f.body, head: {ref: $f.head, repo: {full_name: "o/r"}}, base: {repo: {full_name: "o/r"}}}]' "$FAKE/pulls" > "$FAKE/p2" && mv "$FAKE/p2" "$FAKE/pulls"
     echo '{"html_url":"https://github.com/o/r/pull/900"}' | out ;;

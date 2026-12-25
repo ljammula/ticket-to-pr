@@ -37,7 +37,7 @@ git() { env git -c core.quotePath=false "$@"; }   # env, not command: bash 3.2 e
 COVERAGE_MIN="${COVERAGE_MIN:-0}"   # optional floor on total unit coverage; the real check is that every criterion has a test
 # The change's base: LINT_BASE (the runner sets HEAD: in its box the change is not committed), else
 # where HEAD left the default branch. With no base, lint and format judge the whole repo.
-LINT_BASE="${LINT_BASE:-$(git rev-parse -q --verify origin/HEAD >/dev/null && echo origin/HEAD || echo origin/main)}"
+LINT_BASE="${LINT_BASE:-$(git rev-parse -q --verify refs/remotes/origin/HEAD >/dev/null && echo refs/remotes/origin/HEAD || echo refs/remotes/origin/main)}"
 base="$(git merge-base "$LINT_BASE" HEAD 2>/dev/null || true)"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 

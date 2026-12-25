@@ -40,7 +40,7 @@ STACK="@STACK@"   # go, python, node, or empty: which dependency audit runs afte
 
 # The change's base: LINT_BASE (the runner sets HEAD: in its box the change is not committed), else
 # where HEAD left the default branch. With no base, every target is judged as it is.
-LINT_BASE="${LINT_BASE:-$(git rev-parse -q --verify origin/HEAD >/dev/null && echo origin/HEAD || echo origin/main)}"
+LINT_BASE="${LINT_BASE:-$(git rev-parse -q --verify refs/remotes/origin/HEAD >/dev/null && echo refs/remotes/origin/HEAD || echo refs/remotes/origin/main)}"
 base="$(git merge-base "$LINT_BASE" HEAD 2>/dev/null || true)"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
