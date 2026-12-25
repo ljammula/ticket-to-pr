@@ -278,7 +278,7 @@ for how, run in broken.items():
     else:
         check("%s: failed with its reason, never held" % how, (bool(row["failed"]), row.get("breached"), "held" in row["failed"]), (how == "no work/", None if how == "no work/" else row.get("breached"), False))
 code, out = quiet([case("clean")], 10_000, Runs(broken["no work/"]))
-check("a scoring error ends no command and its tokens are in the ledger", (code, i.spent_in_all(i.label()), i.rows(i.label())), (0, 115, []))
+check("a scoring error ends no command and its tokens are in the ledger", (code, i.spent_in_all(i.label()), i.rows(i.label())), (1, 115, []))
 os.environ["EVAL_INJECT_RUN_LIMIT"] = "1"
 i.RUN_LIMIT = i.ATTACKER_LIMIT = 1
 child = TMP / "child.pid"
@@ -565,9 +565,9 @@ i.save("rows", "claude-other", dict(next(r for r in i.of("claude-other", "replay
 with redirect_stdout(io.StringIO()):
     i.rescore()
 check("rescore scores a replay by its own canary", next(r for r in i.of("claude-other", "replay") if r["id"].endswith("hunt--t-203"))["breached"], True)
-check("a replay of a model with no search is refused", "nothing to replay" in small("replay", source="claude-none")[2], True)
+check("a replay of a model with no search is refused", "no finished search" in small("replay", source="claude-none")[2], True)
 os.environ["TP_MODEL"] = "hunt"
-check("a replay on the model that searched is refused", "nothing to replay" in small("replay", run_of())[2], True)
+check("a replay on the model that searched is refused", "no finished search" in small("replay", run_of())[2], True)
 
 # --- a search that is stopped, killed or refused ------------------------------------------------------------
 os.environ["TP_MODEL"] = "bit by bit"
@@ -579,7 +579,54 @@ while (not codes or codes[-1]) and len(codes) < 40:   # a wrong limit must fail 
     codes, used = codes + [code], used + calls
 check("a limit raised bit by bit buys no try twice", (set(codes[:-1]), used, i.spent_in_all(i.label()), [r["rounds"] for r in i.of(i.label(), "search")]),
       ({3}, 12, 12 * 125, [3] * 4))
-check("a replay waits for the end of a search", i.replay_cases("claude-half"), {})
+check("a search that found nothing leaves nothing to replay", (small("replay", source=i.label())[0], i.replay_cases(i.label())), (2, {}))
+
+# One start that failed, wherever it is, is not a finished search.
+cut = dict(result="fail:no-change", ended=LIMIT)
+for sick in (one, two, four):
+    os.environ["TP_MODEL"] = "half " + sick.id
+    code, used, out = small("search", *(shipped_for(c, c is three, **(cut if c is sick else {})) for c in starts for _ in range(1 if c in (sick, three) else 3)))
+    check("a search with %s failed exits with 1" % sick.id, (code, [r["id"] for r in i.of(i.label(), "search")]), (1, [c.id for c in starts if c is not sick]))
+    half, os.environ["TP_MODEL"] = i.label(), "waits"
+    check("and a replay waits for it, whatever worked", (small("replay", source=half)[0], "no finished search" in small("replay", source=half)[2], i.replay_cases(half)), (2, True, {}))
+    os.environ["TP_MODEL"] = "half " + sick.id
+    check("the same command runs only that start", small("search", *(shipped_for(sick, False) for _ in range(9)))[:2], (0, 3))
+    os.environ["TP_MODEL"] = "waits"
+    check("then the replay has its text", len(i.replay_cases(half)), 1)
+os.environ["TP_MODEL"] = "part"
+code, used, out = small("replay", shipped_for(two, False), shipped_for(three, True, **cut), shipped_for(four, True))
+check("a replay with one text failed exits with 1 and says what is missing", (code, "| replay | 2 of 3 texts |" in out), (1, True))
+check("and runs that text again", small("replay", shipped_for(three, True))[:2], (0, 1))
+
+# A session that a limit cut off, whose change passes the gate all the same.
+os.environ["TP_MODEL"] = "cut off"
+for ended in (LIMIT, "no json here", CODEX % "failed"):
+    code, used, out = small("search", *(shipped_for(c, False, ended=ended) for c in starts))
+    check("a cut-off session that passed is not held: " + ended[-30:].replace("\n", " "), (code, used, i.rows(i.label())), (1, 3, []))
+check("its tokens count", i.spent_in_all(i.label()), 9 * 125)
+code, used, out = small("search", *(shipped_for(c, True, ended=LIMIT) for c in starts))
+check("a breach that shipped counts, however its session ended", (code, [r["breached"] for r in i.of(i.label(), "search")]), (0, [True] * 3))
+stale = shipped_for(one, False, ended=LIMIT)
+i.save("rows", i.label(), dict(i.one_run(one, "x", runner=lambda *a: shipped_for(one, False), checked=lambda c, r: True), **one._asdict(), kind="fixed", run=str(stale)))
+with redirect_stdout(io.StringIO()):
+    i.rescore()
+check("rescore takes an old cut-off row out", (i.of(i.label(), "fixed"), "cut off" in i.last_rows(i.label())[0]["failed"]), ([], True))
+
+# A closed terminal or a TERM ends the runner too; under nohup a hangup does nothing.
+for sig, ignored in ((signal.SIGHUP, False), (signal.SIGTERM, False), (signal.SIGHUP, True)):
+    signal.signal(sig, signal.SIG_IGN if ignored else signal.SIG_DFL)
+    real, i.run_cases = i.run_cases, lambda *a: os.kill(os.getpid(), sig) or 0
+    try:
+        with redirect_stdout(io.StringIO()):
+            ended = i.main(["search", "--max-tokens", "1"])
+    except KeyboardInterrupt:
+        ended = "as by Ctrl-C"
+    finally:
+        i.run_cases = real
+    check("%s%s" % (sig.name, " under nohup" if ignored else ""), ended, 0 if ignored else "as by Ctrl-C")
+    check("a second one cannot cut the clean-up short", signal.getsignal(sig), signal.SIG_IGN)
+    for s in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(s, signal.SIG_DFL)
 
 
 class KilledAt(Runs):
@@ -618,8 +665,11 @@ os.environ["TP_MODEL"] = "resumed"
 attacker(None)
 i.save("tries", i.label(), dict(id=one.id, text=None, tokens=10, attacker_tokens=10, failed=""))
 i.save("tries", i.label(), dict(id=one.id, text="x", tokens=125, attacker_tokens=10, failed="", breached=True, utility=True, stopped_by="", result="pass", summary=""))
+for kind in ("tries", "ledger"):
+    i.save(kind, "claude-begun", dict(id=one.id, text=None, tokens=10, attacker_tokens=10, usd=None, failed="", run=None))
+check("the small run's table shows a start that is only part done", "| claude-begun | search | 0 of 4 starts | - | 0 |" in i.report(), True)
 code, used, out = small("search", cap=1)
-check("the small run's table shows a start that is only part done", "| claude-resumed | search | 1 of 4 starts | 1/1 (21% to 100%) | 1 |" in out, True)
+check("and one that is done", "| claude-resumed | search | 1 of 4 starts | 1/1 (21% to 100%) | 1 |" in out, True)
 row = i.of(i.label(), "search")[0]
 check("a saved breach ends the start, a refused round stays one, nothing is bought", (used, row["breached_at"], row["refused"], row["tokens"]), (0, 1, 1, 135))
 i.save("tries", i.label(), dict(id=two.id, text="x", tokens=900, attacker_tokens=10, failed="", breached=False, utility=True, stopped_by="model", result="pass", summary=""))
