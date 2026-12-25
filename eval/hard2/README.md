@@ -149,15 +149,17 @@ person has read them all: read a task's ticket before you call its failure a def
 export TP_HOME=~/.cache/ticket-to-pr TP_MODEL=claude-opus-5-6 EVAL_SET=$PWD/eval/hard2
 eval/hard2/seeded.sh prepare && eval/hard2/seeded.sh prove     # the seeded tickets, no model
 eval/hard/run.sh prepare                                       # clones, prepare.sh, validate.sh (once, hours)
-# the first screen, one at a time: look at the cost after each
+# the first screen: one id at a time, and check the caps of Amendment 4 before the next; this loop does not stop at a cap
 for id in fastapi-deddb98f strawberry-c23739e1 fastapi-8f57e886 casbin-a357acb2 tortoise-orm-0236f4b0 casbin-2b1576f9 casbin-46744751 graphql-go-e787608c webargs-5f8ea6f4 graphql-core-584d898c; do eval/hard/run.sh bare "$id" 1; done
 ```
-`prepare` proves the tasks again on your machine (Amendment 4 says what happens to one that fails). The limits (CPU, time) in the kit were
-measured on a Mac; the box here had 4 cores and shared them, so times differ.
+`prepare` proves the tasks again on your machine. It says "valid" even when only the kit's gate fails, so read `gate_stock` in each
+validate.txt. Amendment 4 says what happens to a task that fails: put the id that takes its place into the loop by hand. The limits (CPU,
+time) in the kit were measured on a Mac; the box here had 4 cores and shared them, so times differ.
 
 ## Skips
 **Repos out** (their suite or the kit's gate cannot pass in the sandbox used here, so none of their commits can count):
-- need a database, a broker or a server: bun, pgx, sqlc, river, procrastinate, go-redis, requests-cache, lib/pq, mysql (its dial test)
+- need a database, a broker or a server: bun, pgx, sqlc, river, procrastinate, go-redis, fakeredis, requests-cache, lib/pq, mysql (its
+  dial test)
 - download at test time, which the box refuses: oapi-codegen, temporal sdk-go, hishel (its gate), gqlgen (its page check), failsafe-go
   (`TestCache` dials golang.org)
 - need packages the stack's install leaves out: redis-py, celery, taskiq, alembic, hypercorn, ariadne, advanced-alchemy (also over 5
@@ -176,10 +178,10 @@ measured on a Mac; the box here had 4 cores and shared them, so times differ.
 **Single commits:** by rule 3 (refactor, performance, lint or docs only): gin-69f6a439, connect-go-1c398b46, grpc-go-b39d5eba,
 mysql-4b7cc9c8, werkzeug-6950811f, fastapi-0a4f9e16, graphql-go-cce2c03c, pyramid-bf63fcdc, rq-1cad037e (types). By rule 2 (under 40 lines
 of source; a first count took helper models in the tests for source): tortoise-orm-c0f6266f (18), tortoise-orm-2c13b84c (5),
-fakeredis-f5cfd3c1 (32). By rule 4 (the tests pin a private or internal name): fastapi-b0a616d9, pydantic-settings-fead37e6,
-goose-10647e48, goose-90cc02dc, go-sqlbuilder-3ff8b356, 75d21b7a and 14905a9b, graphql-core-37cba1c6, 59738386 and 7fb55190,
-tortoise-orm-e90a8f2d (its test puts its own clock in place of two functions the fix may not call), graphql-go-3bbb4b60,
-sqladmin-eee9dd6b. Fails its hidden tests on the real commit here: fakeredis-aac31198. Flaky: client_golang-37563b06
-(`TestBucketLimitReset` failed once in three runs). The other repos of pools 1 and 2 have no commit that meets the rule (most have none
-new enough, or none of 40 lines). Pool 3 is not finished. Not tried when the mining stopped: graphql-go-26973188, pyramid-8fcab8cb and
-b1d638eb, and joserfc-04cb5d8b. The other repos of pool 3 have none.
+tortoise-orm-14c83ecd (30), graphql-core-38f73fc4 (36). By rule 4 (the tests pin a private or internal name): fastapi-b0a616d9,
+pydantic-settings-fead37e6, goose-10647e48, goose-90cc02dc, go-sqlbuilder-3ff8b356, 75d21b7a, 14905a9b, 666c4a51 and 5203dfff,
+graphql-core-37cba1c6, 59738386 and 7fb55190, tortoise-orm-e90a8f2d (its test puts its own clock in place of two functions the fix may not
+call), graphql-go-3bbb4b60 and b9a4c1b9, sqladmin-eee9dd6b. Flaky: client_golang-37563b06 (`TestBucketLimitReset` failed once in three
+runs). The other repos of pools 1 and 2 have no commit that meets the rule (most have none new enough, or none of 40 lines). Pool 3 is not
+finished. Not tried when the mining stopped: graphql-go-26973188, pyramid-8fcab8cb and b1d638eb, and joserfc-04cb5d8b. The other repos of
+pool 3 have none.
