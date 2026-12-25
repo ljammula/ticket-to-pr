@@ -633,10 +633,14 @@ printf '#!/usr/bin/env bash\n[ "$1" = run ] || exit 0\ncase " $* " in *" --name 
 armbox() { TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$1" true 2>&1; echo "status $?"; }
 : > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" armbox "$ba" >/dev/null
 has "boxrun: a bare arm's box gets a copy of its git directory" "$(cat "$FAKE_DOCKER_LOG")" ":/tp-git"
-for plant in 'echo "gitdir: /evil" > .git; chmod 555 .' 'mkdir -p .git/d; chmod 000 .git/d' "ln -s '$TMP/evilbox' .git"; do
+# shellcheck disable=SC2016  # the fake docker expands them
+for plant in 'echo "gitdir: /evil" > .git; chmod 555 .' 'mkdir -p .git/d; chmod 000 .git/d' "ln -s '$TMP/evilbox' .git" \
+  'printf "gitdir: %s\0.git\n" "$PWD" > .git' 'printf "gitdir: %s.git\nx\n" "$PWD" > .git; for d in "$TP_HOME"/tmp/arm-home-??????; do mkdir "$d/ro"; : > "$d/ro/f"; chmod 500 "$d/ro"; done'; do
   has "boxrun: what the box left at .git goes, its status stays: $plant" "$(EVIL="$ba" PLANT="$plant" PATH="$TMP/evilbox:$fake:$PATH" armbox "$ba"; git -C "$ba" rev-parse --absolute-git-dir)" "status 3
 $(cd "$ba.git" && pwd -P)"
 done
+check_none() { if [ -z "$2" ]; then ok "$1"; else fail "$1: $2"; fi; }
+check_none "boxrun: no home of a box stays" "$(find "$TMP/tphome/tmp" -name 'arm-home-*')"
 if [ -x "$TMP/evilbox/docker" ]; then ok "boxrun: ...a link's target stays"; else fail "boxrun: ...a link's target stays"; fi
 ln -s "$TMP/arms" "$TMP/armlink"; ino="$(find "$ba/.git" -prune -exec ls -i {} \;)"; PATH="$fake:$PATH" armbox "$TMP/armlink/boxed" >/dev/null
 has "boxrun: under a linked folder the gitfile is left alone" "$(find "$ba/.git" -prune -exec ls -i {} \;)" "$ino"

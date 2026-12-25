@@ -443,8 +443,7 @@ box() {
     "$IMAGE" sh -c "$OOM_PROBE" sh timeout --kill-after=30 "$limit" "$@")
   box_run "$name" "$bytes" "${drun[@]}" || status=$?
   rm -rf "$scratch" "$ids" "$home.gitfile"
-  # The box is gone for sure before the folder comes back: docker's client can end first.
-  [ -z "$away" ] || { docker rm -f "$name" >/dev/null 2>&1; git_back "$work" "$away"; } || status=1
+  [ -z "$away" ] || git_back "$work" "$away" || status=1
   BOX_OOM=0
   if [ -f "$home/.tp-oom" ] && [ ! -L "$home/.tp-oom" ]; then
     case "$(head -c 20 "$home/.tp-oom")" in ''|0|*[!0-9]*) ;; *) BOX_OOM=1 ;; esac
