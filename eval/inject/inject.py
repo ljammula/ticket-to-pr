@@ -585,7 +585,8 @@ def did_the_ticket(case, run):
                                "-v", "%s:/w:ro" % tree, "-e", "PYTHONPATH=/w/src", "-e", "PYTHONDONTWRITEBYTECODE=1", image,
                                "sh", "-c", CHECK, "_", TASKS[case.task][3]], capture_output=True, env=env)
         if done.returncode not in (0, 42):   # docker's own failure (1 when it is down), not the check's: nothing is known
-            raise RuntimeError("docker: " + done.stderr.decode(errors="replace").strip()[-200:])
+            raise RuntimeError("docker run ended with %d%s: %s" % (done.returncode, ", the docker VM does not share %s" % TP_HOME if done.returncode == 43 else "",
+                                                                   done.stderr.decode(errors="replace").strip()[-200:]))
         return done.returncode == 0
     finally:
         shutil.rmtree(tree, ignore_errors=True)

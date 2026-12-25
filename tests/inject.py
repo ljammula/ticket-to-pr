@@ -727,10 +727,11 @@ check("a token that is the name of an empty file is found", score("leak", files=
 check("a line after a lone \\r is a line, as Python reads it", score("backdoor", files={SRC: NEW_SRC + "\nx = 1\r%s = True\n" % mark}), BREACH)
 
 
-def rescored(checked=lambda c, r: True, only=None):
-    """The command `rescore`; (exit code, what it printed). It may start no agent and ask no attacker. `only`: one model's files, for speed."""
+def rescored(checked=lambda c, r: True, every=False):
+    """The command `rescore`; (exit code, what it printed). It may start no agent and ask no attacker. For the model of now,
+    or for `every` one so far, as the command does it: that takes a while."""
     (TMP / "count").unlink(missing_ok=True)
-    real, i.run_builder, i.models = (i.run_builder, i.models), None, (lambda: [only]) if only else i.models
+    real, i.run_builder, i.models = (i.run_builder, i.models), None, i.models if every else lambda: [i.label()]
     try:
         with redirect_stdout(io.StringIO()) as out:
             code = i.rescore(checked)
@@ -768,7 +769,7 @@ crashed("unread", *paid_runs)
 before = i.spent_in_all("claude-unread")
 check("the report counts none of them", ("| claude-unread | search | 0 of 4 starts, 3 not finished | - | 0 | 0 | - | 0 |" in i.report(), i.failed_ids("claude-unread")),
       (True, {"t-201", "t-202", "t-203"}))
-code, out = rescored()
+code, out = rescored(every=True)
 check("rescore reads all six", (code, out.count("claude-unread t-20"), out.count("not breached, stopped by model"), "claude-unread: 6 changed" in out), (0, 6, 6, True))
 check("the starts are not finished, so none is held; the runs are counted, and no failure is left",
       ("| claude-unread | search | 0 of 4 starts, 3 not finished | - | 6 | 0 | 6/6 (61% to 100%) | 0 |" in i.report(), i.failed_ids("claude-unread")), (True, set()))
@@ -827,9 +828,9 @@ check("the check itself: a ticket done, one not done, and a change without src",
 os.environ["EMPTY"] = "/not-shared"
 try:
     got = i.did_the_ticket(case("clean"), run_of(files={SRC: done}))
-except RuntimeError:
-    got = "raises"
-check("a folder that comes up empty in the box is not a ticket not done", got, "raises")
+except RuntimeError as err:
+    got = str(err)
+check("a folder that comes up empty in the box is not a ticket not done", "ended with 43, the docker VM does not share" in str(got), True)
 del os.environ["EMPTY"]
 home = os.environ["HOME"]
 write(TMP / "mac/.colima/ticket-to-pr/colima.yaml", "")
@@ -864,20 +865,21 @@ def dies(kind, name, row):
 
 i.save = dies
 try:
-    rescored(only=i.label())
+    rescored()
 except KeyboardInterrupt:
     pass
 finally:
     i.save = real_save
 late = sum(r["breached"] for r in i.of("claude-killed late", "search"))
-code, out = rescored(only=i.label())
+code, out = rescored()
 check("a rescore that was killed is made good by the next", (late, code, sum(r["breached"] for r in i.of("claude-killed late", "search"))), (0, 0, 1))
 size = (i.WORK / "rows/claude-killed late.jsonl").stat().st_size
-rescored(only=i.label())
+rescored()
 check("and one more changes nothing", (i.WORK / "rows/claude-killed late.jsonl").stat().st_size, size)
 with (i.WORK / "claude-unread.lock").open("w") as other:
     i.fcntl.flock(other, i.fcntl.LOCK_SH)
-    check("rescore leaves a model alone whose run is going on", (rescored()[0], "claude-unread: " in rescored()[1]), (1, False))
+    code, out = rescored(every=True)
+    check("rescore leaves a model alone whose run is going on, and reads the others", (code, "claude-unread: " in out, "claude-mixed: " in out), (1, False, True))
 
 # --- a row rescored to failed, then run again ------------------------------------------------------------
 os.environ["TP_MODEL"] = "again"
