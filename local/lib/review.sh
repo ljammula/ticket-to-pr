@@ -184,6 +184,7 @@ review_box() {
   rm -f "$run/review.json" "$run/review.status"   # an earlier round's: never read as this one's
   ( set +e
     local rh="$run/review/home" rs="$run/review/state" ast=0 env_args=() AGENT_RELAY=() RELAY_ENV=() n
+    local AGENT_TIMEOUT="$REVIEW_TIMEOUT"   # how long its sign-in must last (codex.sh)
     review_agent_load && agent_check || exit 1
     mkdir -p "$rh" "$rs"; chmod 700 "$run/review"
     agent_prepare "$rh" "$rs" || exit 1

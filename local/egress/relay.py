@@ -97,7 +97,8 @@ class Relay(http.server.BaseHTTPRequestHandler):
                 if v:
                     up.putheader(k, v)
             for k, v in self.headers.items():
-                if not {k.lower(), k.lower().replace("_", "-")} & (DROP | own) and not k.lower().startswith(("proxy-", "x-forwarded-")):
+                n = k.lower().replace("_", "-")   # some servers read the two as one
+                if not {k.lower(), n} & (DROP | own) and not n.startswith(("proxy-", "x-forwarded-")):
                     up.putheader(k, " ".join(v.split()))
             up.endheaders()
             left = size

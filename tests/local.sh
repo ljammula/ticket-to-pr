@@ -3033,7 +3033,7 @@ hasnt "  the secret is nowhere in the body" "$(cat "$r/body.md")" "SECRETSECRETS
 # shellcheck disable=SC2329  # called by work_ticket
 relay_ticket() (
   agent_check() { :; }; agent_finish() { :; }; agent_command() { AGENT_CMD=(true); }
-  agent_prepare() { AGENT_ENV=(FAKE_LOGIN OTHER=1); AGENT_HOSTS=(api.build.example); AGENT_RELAY=(api.build.example FAKE_LOGIN FAKE_URL "POST /v1"); }
+  agent_prepare() { [ -z "${SIGNIN_ENDED:-}" ] || die "the sign-in ended: sign in again"; AGENT_ENV=(FAKE_LOGIN OTHER=1); AGENT_HOSTS=(api.build.example); AGENT_RELAY=(api.build.example FAKE_LOGIN FAKE_URL "POST /v1"); }
   review_agent_load() { [ -n "${REV_SAME:-}" ] || agent_prepare() { AGENT_ENV=(REVIEW_LOGIN); AGENT_HOSTS=(api.review.example); }; }
   egress_up() { mkdir -p "$1/egress"; : > "$1/egress/log.jsonl"; printf net; }
   docker() {
@@ -3046,7 +3046,7 @@ relay_ticket() (
     [ "${kind%%-*}" != agent ] || { echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py"; }
   }
   export FAKE_LOGIN=real-login; : > "$TMP/rl"
-  EGRESS=on PLAN_APPROVE=0 PLAN_TO_PR=0 REVIEW_AGENT=fake; work_ticket ext "$rw" "$rw/backlog/T-4.md" 0 2>&1
+  EGRESS=on PLAN_APPROVE=0 PLAN_TO_PR=0 REVIEW_AGENT=fake; work_ticket ext "$rw" "$rw/backlog/T-4.md" 0 2>&1 || echo "back in the batch"
 )
 relay_ticket > /dev/null
 check "login relay: the builder's session only, a placeholder in its box; the gate and another agent's review without it" \
@@ -3058,6 +3058,11 @@ check "login relay: a reviewer that has one gets its own, and no sign-in" "$(uni
 out="$(RELAY_RC=1 relay_ticket)"
 has   "login relay: it does not start: not done, and no agent ran" "$out|$(grep -c '^agent' "$TMP/rl")" "NOT DONE T-4: no login relay for the agent (agent-1). Work kept in"
 check "  no agent ran without it" "$(grep -c '^agent' "$TMP/rl")" 0
+# A sign-in that can no longer be used (codex's token, between two tickets of a batch) ends that ticket, not the runner.
+out="$(SIGNIN_ENDED=1 relay_ticket)"
+check "sign-in: one that ended stops its ticket, says why, and the batch goes on" \
+  "$(printf '%s\n' "$out" | sed -n 's/\(NOT DONE T-4: the sign-in ended: sign in again\)\. Work kept in .*/\1/p' | paste -sd, -),$(grep -c '^agent' "$TMP/rl"),$(tail -1 <<<"$out")" \
+  "NOT DONE T-4: the sign-in ended: sign in again,0,back in the batch"
 REVIEW_OUT=""
 out="$(PLANT=1 review_ticket strict)"; r="$(rrun)"
 has   "review strict: no output (the change's own .ticket-review.json is not taken) stops the ticket" "$out" "did not finish (TP_REVIEW_BLOCK=strict)"

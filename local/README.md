@@ -683,9 +683,11 @@ reach `api.anthropic.com` itself (unless an allow-hosts file lists it), so code 
   limits, and it leaves out some beta features and part of its prompt caching. WebFetch leaves the choice of hosts to the network lock.
 - **Codex:** the relay reads `~/.codex/auth.json` on this Mac at each ticket. A ChatGPT sign-in's access token goes on
   `POST /backend-api/codex/responses` at `chatgpt.com`, with its account id, which the box cannot choose; an API key on
-  `POST /v1/responses` at `api.openai.com`. The refresh token is never used, so the access token must last the ticket (it lasts
-  10 days): when it cannot, the run stops first and says to run `codex login`. Codex is pointed at the relay by its own
+  `POST /v1/responses` at `api.openai.com`. The refresh token is never used, so the access token must still last
+  about a ticket (three sessions of `TP_AGENT_TIMEOUT`; it lasts 10 days): when it does not, the run, or that ticket of a batch, stops before the agent
+  starts and says to run `codex login`. Codex is pointed at the relay by its own
   settings (`-c model_provider=...`). That way it has no web search tool, and without `--model` it takes its version's default model, not your account's.
+  Its look-ups at start (a plugin list at `chatgpt.com`) are refused and logged; the work goes on.
 - **Not yet:** `copilot` still gets its sign-in in the box, and so does the agent on Actions.
 - **Off:** `TP_LOGIN_RELAY=off` in your shell puts the sign-in in the box as before; so does `TP_EGRESS=off`.
 - **Prove it:** `bash tests/egress-live.sh` calls the real API through it with a made-up token.

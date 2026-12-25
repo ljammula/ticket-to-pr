@@ -57,7 +57,7 @@ def raw(text):
     out = s.recv(65536).decode("latin-1"); s.close()
     return int(out.split(" ")[1])
 
-st, body, a = ask(path="/v1/messages?beta=true", x_api_key="own", Cookie="c", Proxy_Authorization="p", X_Hop="h", Connection="x-hop", anthropic_beta="b1")
+st, body, a = ask(path="/v1/messages?beta=true", x_api_key="own", Cookie="c", Proxy_Authorization="p", X_Forwarded_For="f", X_Hop="h", Connection="x-hop", anthropic_beta="b1")
 path, got, sent = seen.pop()
 check("a listed call goes through, its query and body kept", (st, body, path, sent), (200, b"ok", "/v1/messages?beta=true", b"{}"))
 check("it carries the credential, for the API's host", (got["authorization"], got["host"]), (f"Bearer {SECRET}", "api.example.com"))
@@ -65,7 +65,7 @@ check("the placeholder and the box's own credentials do not go on",
       sorted(k for k, v in got.items() if KEY in v or k in ("x-api-key", "cookie", "proxy-authorization", "x-hop")), [])
 check("the agent's other headers do", got["anthropic-beta"], "b1")
 check("a header the relay sets is there, one with no value is not", (got.get("the-account"), "the-none" in got), ("acct-1", False))
-for name in ("the-account", "THE-ACCOUNT", "The_Account", "the-none"):
+for name in ("the-account", "THE-ACCOUNT", "The_Account", "the-none", "proxy_authorization", "X_Forwarded_For"):
     ask(**{name.replace("-", "_") if "_" not in name else name: "other"}); raw(f"POST /v1/messages HTTP/1.1\r\nAuthorization: Bearer {KEY}\r\n{name}: other\r\nContent-Length: 0\r\n\r\n")
     check(f"the box's own {name} is dropped", ["other" in x[1].values() for x in seen], [False, False]); seen.clear()
 check("the API's cookies do not come back", a.getheader("Set-Cookie"), None)
@@ -164,7 +164,7 @@ check("claude: the token is not among what the box gets, by name or value", ("CL
 check("claude: the box gets a placeholder and the relay's address", ("CLAUDE_CODE_OAUTH_TOKEN=tp-placeholder-" in out, "ANTHROPIC_BASE_URL=http://tp-relay:3129" in out), (True, True))
 check("claude: the box may reach no model host itself", "\nhosts \n" in out, True)
 check("claude: the rest of its settings stay", "BASH_DEFAULT_TIMEOUT_MS=60000" in out, True)
-check("the relay gets the credential, on no command line", (open(f"{d}/given").read(), SECRET in did, "-e RELAY_SECRET -e" in did), (SECRET, False, True))
+check("the relay gets the credential, on no command line", (open(f"{d}/given").read(), SECRET in did, "-e RELAY_SECRET -e RELAY_HEADERS -e" in did), (SECRET, False, True))
 run = " ".join(did.split("docker run ")[1].split("docker network")[0].split())
 check("the relay's container: its host, calls and placeholder, no privileges, an end of its own",
       [w for w in ("--rm --name tp-relay-S --network bridge", "--cap-drop ALL", "--security-opt no-new-privileges", "--memory 256m", "-e RELAY_HOST=api.anthropic.com ",
@@ -213,15 +213,15 @@ signin(access, key="sk-both-0123456789", auth_mode="chatgpt"); sh(codex)
 check("codex: auth_mode says which sign-in counts, as for Codex", open(f"{d}/given").read(), access)
 for more in ({}, {"auth_mode": "apikey"}):
     signin(access, key="sk-key-0123456789", **more); st, out, did = sh(codex)
-    check(f"codex: an API key {more}: its own host and call, no account", (open(f"{d}/given").read(), open(f"{d}/headers").read(), "-e RELAY_HOST=api.openai.com -e RELAY_ALLOW=POST /v1/responses -e" in " ".join(did.split()),
-          'base_url="http://tp-relay:3129/v1"' in out, "sk-key" in out + did), ("sk-key-0123456789", "", True, True, False))
+    check(f"codex: an API key {more}: its own host and call, no account", (open(f"{d}/given").read(), open(f"{d}/headers").read().split("\n"), "-e RELAY_HOST=api.openai.com -e RELAY_ALLOW=POST /v1/responses -e" in " ".join(did.split()),
+          'base_url="http://tp-relay:3129/v1"' in out, "sk-key" in out + did), ("sk-key-0123456789", ["OpenAI-Organization: ", "OpenAI-Project: ", ""], True, True, False))
 def verdict(**env):
     st, out, _ = sh('AGENT_TIMEOUT=${T:-3600}; . local/agents/codex.sh; agent_check && echo ready', **env); return (st, out.strip())
 def refused(why): return (1, f"error: {why}: run codex login")
 late = refused("the Codex sign-in on this Mac has expired, or ends before a ticket could")
 signin(jwt(-60)); check("codex: an expired sign-in stops the run before any ticket", verdict(), late)
 check("  not without the relay: Codex renews it in the box", verdict(TP_LOGIN_RELAY="off"), (0, "ready"))
-signin(jwt(11000)); check("codex: so does one that ends within a ticket", (verdict(), verdict(T="600"), verdict(T="30m")), (late, (0, "ready"), late))
+signin(jwt(11000)); check("codex: so does one that ends within a ticket", (verdict(), verdict(T="600"), verdict(T="0600"), verdict(T="08"), verdict(T="30m")), (late, *[(0, "ready")] * 3, late))
 signin("opaque-token-0123456789"); check("codex: a token that does not say when it ends is taken as it is", verdict(), (0, "ready"))
 nothing = refused("no token or API key in ~/.codex/auth.json")
 got = []

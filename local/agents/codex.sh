@@ -18,7 +18,8 @@ codex_relay() {
   local f="$HOME/.codex/auth.json" exp t="${AGENT_TIMEOUT:-3600}"
   if [ "$(jq -r '.auth_mode // (if (.OPENAI_API_KEY // "") != "" then "apikey" else "chatgpt" end)' "$f" 2>/dev/null)" = apikey ]; then
     CODEX_LOGIN="$(jq -r '.OPENAI_API_KEY // empty' "$f")"
-    AGENT_RELAY=(api.openai.com CODEX_LOGIN "" "POST /v1/responses")
+    CODEX_ACCOUNT=""   # the key's own organization and project, not one the box names
+    AGENT_RELAY=(api.openai.com CODEX_LOGIN "" "POST /v1/responses" "OpenAI-Organization: CODEX_ACCOUNT" "OpenAI-Project: CODEX_ACCOUNT")
   else
     CODEX_LOGIN="$(jq -r '.tokens.access_token // empty' "$f" 2>/dev/null || true)"
     CODEX_ACCOUNT="$(jq -r '.tokens.account_id // empty' "$f" 2>/dev/null || true)"
@@ -29,7 +30,7 @@ codex_relay() {
   # The token says when it ends (a JWT's exp); an API key, or a token that does not say, is taken as it is.
   exp="$(printf '%s' "$CODEX_LOGIN" | jq -R -r 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .exp | numbers | floor' 2>/dev/null)" || exp=""
   case "$t" in *[!0-9]*) t=3600 ;; esac
-  [ -z "$exp" ] || [ "$exp" -gt $(( $(date +%s) + 3 * t + 900 )) ] ||
+  [ -z "$exp" ] || [ "$exp" -gt $(( $(date +%s) + 3 * 10#$t + 900 )) ] ||
     die "the Codex sign-in on this Mac has expired, or ends before a ticket could: run codex login"
 }
 
