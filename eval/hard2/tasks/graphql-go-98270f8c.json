@@ -1,0 +1,30 @@
+{
+  "repo": "https://github.com/graph-gophers/graphql-go",
+  "commit": "98270f8c4012bc3f60f4f37c8c83ab52ccef8537",
+  "base": "b62cb3e19e7dbe223adef8a94decf8d0a0a61559",
+  "subject": "fix(internal/schema): disallow variables in directive args",
+  "files": [
+    "internal/common/directive.go",
+    "internal/common/values.go",
+    "internal/query/query.go",
+    "internal/query/query_test.go",
+    "internal/schema/schema.go",
+    "internal/schema/schema_test.go"
+  ],
+  "test_files": [
+    "internal/query/query_test.go",
+    "internal/schema/schema_test.go"
+  ],
+  "lines": 95,
+  "started": "2026-11-25",
+  "source_dirs": [
+    "internal/common",
+    "internal/query",
+    "internal/schema"
+  ],
+  "cross": "yes",
+  "id": "graphql-go-98270f8c",
+  "type": "bug",
+  "title": "Reject variables in directive arguments where only constants are allowed",
+  "ticket": "## Problem\nA variable such as `$var` has a value only while an operation runs. A schema has no variables, so the arguments of a directive in a schema must be constants. The GraphQL specification says the same about directives on the variable definitions of a query. This library parses a variable in both places as if it were fine.\n\n**In a schema**, what happens next depends on the type of the argument. Take this schema:\n\n```graphql\ndirective @test(arg: String) on OBJECT\ntype Query @test(arg: $var) { hello: String! }\n```\n\nIt fails only later, when the value is compared with the type, with a message about an invalid value for type `String`. If `arg` has a custom scalar type, there is no error at all, and the schema is accepted with a variable that can never have a value.\n\n**In a query**, the parser accepts a variable in a directive on a variable definition:\n\n```graphql\nquery Q($v: String @test(arg: $other)) { field }\n```\n\nA default value in the same place is already handled well: `query Q($v: String = $other)` gives the syntax error `syntax error: variable not allowed`.\n\n## What we want\nThe same syntax error, with the message `syntax error: variable not allowed`, for a variable in a directive argument in these places. Like other syntax errors, it matches `errors.ErrSyntax` with `errors.Is`.\n\n- **Anywhere in a schema**: on types of every kind, fields, arguments, input fields, enum values, the schema definition and `extend schema`.\n- **On a variable definition in a query**, as in the example above.\n\nIt does not matter how deep the variable is. `@test(arg: [$var])` and `@test(arg: {value: $var})` give the same error as `@test(arg: $var)`.\n\n**What stays allowed:**\n\n- Constants in a schema, also nested ones such as `@test(arg: {values: [\"literal\"]})`.\n- Variables in all other places of a query: in field arguments, and in directives on operations, fields, fragment spreads, inline fragments and fragment definitions. For example, `field @include(if: $v)`, `query Q($v: Boolean!) @test(arg: $v) { field }` and `field @test(arg: {values: [$v]})` still parse.\n\n## How we'll know it worked\n- The schema above fails with `syntax error: variable not allowed`, whatever the type of `arg` is.\n- So do `hello: String! @test(arg: $var)`, `hello(name: String @test(arg: $var)): String` and `extend schema @test(arg: $var)`.\n- The query above fails with the same message.\n- Queries that use variables in the places that stay allowed work as before.\n"
+}

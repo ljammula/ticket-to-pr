@@ -1,0 +1,27 @@
+{
+  "repo": "https://github.com/casbin/casbin",
+  "commit": "4674475116653994baf12e4d6efa9cd54a8b293d",
+  "base": "bd0cb2d6a5147e09b62edadd41c6e8206d61e5bf",
+  "subject": "feat: add fieldIn, fieldSubset and fieldMatch constraints on policy field values",
+  "files": [
+    "constraint_test.go",
+    "enforcer_context.go",
+    "internal_api.go",
+    "model/constraint.go",
+    "transaction.go"
+  ],
+  "test_files": [
+    "constraint_test.go"
+  ],
+  "lines": 296,
+  "started": "2026-12-15",
+  "source_dirs": [
+    "",
+    "model"
+  ],
+  "cross": "yes",
+  "id": "casbin-46744751",
+  "type": "feature",
+  "title": "Add constraints on the values of policy fields",
+  "ticket": "## Problem\n`[constraint_definition]` in a model can only limit roles (`sod`, `sodMax`, `roleMax`, `rolePre`). There is no way to limit what a policy field may hold. If a rule must have a purpose from a fixed list, a typo such as `navigatoin` goes into the policy without an error, and the rule never matches. Constraints also need a `[role_definition]` section today, so a model without roles cannot use them at all.\n\n## What we want\nThree new constraints on a field of a policy type, written as `p.purpose` or `p2.purpose`:\n\n- `fieldIn(p.purpose, [\"navigation\", \"diagnostics\"])`: the value is one of the list. Upper and lower case matter.\n- `fieldSubset(p.fields, [\"speed\", \"battery\", \"location\"])`: the value is a comma-separated list, and each item is one of the list. Spaces around an item do not matter, and an empty value is fine.\n- `fieldMatch(p.obj, \"vehicle/[a-z_]+\")`: the whole value matches the regular expression.\n\n**When rules change.** Every way to add or update policy rules checks the new rules: one rule or many, a filtered update, the `Ctx` methods, and adds and updates in a transaction. If a new rule breaks a constraint, the call returns an error and nothing changes, in the policy or in the storage. The error is a `*errors.ConstraintViolationError`, returned as it is and not wrapped, like for role constraints today. Its `ConstraintName` is the key of the constraint in the model, such as `c2`.\n\n**When a model is loaded.** Loading, for example with `model.NewModelFromString`, returns an error if a field constraint\n\n- names a field that the policy type does not have,\n- names a policy type that the model does not define, or\n- has a regular expression that does not compile.\n\n**Existing rules.** `ValidateConstraints` on the model also checks the rules that are already in it against the field constraints.\n\n**Roles.** Field constraints work in a model without `[role_definition]`. Role constraints still need that section: a model without it that has a `sod` constraint, alone or next to field constraints, still fails to load.\n\n## How we'll know it worked\nA model without roles has `p = sub, obj, act, purpose, fields, approval` and these constraints:\n\n```ini\n[constraint_definition]\nc = fieldIn(p.purpose, [\"navigation\", \"diagnostics\"])\nc2 = fieldIn(p.approval, [\"true\", \"false\"])\nc3 = fieldSubset(p.fields, [\"speed\", \"battery\", \"location\"])\nc4 = fieldMatch(p.obj, \"vehicle/[a-z_]+\")\n```\n\n- `AddPolicy(\"alice\", \"vehicle/trip\", \"read\", \"navigation\", \"speed, location\", \"false\")` works.\n- The same rule with purpose `advertising` breaks `c`, with approval `False` breaks `c2`, with fields `speed, contacts` breaks `c3`, and with object `vehicle/Trip!` breaks `c4`.\n- `UpdatePolicy` from the valid rule to one with purpose `advertising` returns an error, and the policy still holds only the valid rule.\n- The model does not load with `p.reason` or `p2.purpose` in `c`, or with `\"vehicle/[a-z\"` in `c4`.\n\n## Out of scope\nChecking rules while `LoadPolicy` reads them from an adapter.\n"
+}

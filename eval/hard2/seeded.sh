@@ -42,7 +42,7 @@ prove() {
   while kill -0 "$pid" 2>/dev/null; do
     run="$(comm -13 <(echo "$before") <(find "$TP_HOME/runs" -maxdepth 1 -name "*-$id" 2>/dev/null | sort) | tail -1)"
     if [ -n "$run" ] && [ -f "$run/work/.ticket-prompt.md" ]; then
-      ! patch -d "$run/work" -p1 -s < "$HARD/seeded/$id.patch" || applied=yes
+      ! patch -d "$run/work" -p1 -s -f < "$HARD/seeded/$id.patch" || applied=yes
       sleep 2; touch "$run/work/.ticket-done"; break   # the box removes an old .ticket-done just after it writes the prompt
     fi
     sleep 2

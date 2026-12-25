@@ -1,0 +1,31 @@
+{
+  "repo": "https://github.com/aminalaee/sqladmin",
+  "commit": "a391d1b8bc4172927d3c1dc1da774ff29f99df66",
+  "base": "7d44da598ab36eb6796fbb90300bd17427d70b77",
+  "subject": "Fix form field ordering based on form rules (#1171)",
+  "files": [
+    "CHANGELOG.md",
+    "docs/configurations.md",
+    "sqladmin/contrib/rbac.py",
+    "sqladmin/models.py",
+    "tests/test_models.py",
+    "tests/test_views/test_view_async.py",
+    "tests/test_views/test_view_sync.py"
+  ],
+  "test_files": [
+    "tests/test_models.py",
+    "tests/test_views/test_view_async.py",
+    "tests/test_views/test_view_sync.py"
+  ],
+  "lines": 450,
+  "started": "2026-11-03",
+  "source_dirs": [
+    "sqladmin",
+    "sqladmin/contrib"
+  ],
+  "cross": "yes",
+  "id": "sqladmin-a391d1b8",
+  "type": "bug",
+  "title": "Form rules should set the order of the form fields",
+  "ticket": "## Problem\n`form_rules`, `form_create_rules` and `form_edit_rules` of a `ModelView` say which fields a form shows. The docs of `form_rules` also say that it can rearrange the fields, but the order has no effect. With `form_create_rules = [\"name\", \"id\"]`, the fields still come in the order of the model or of `form_columns`.\n\nThere are more problems with these rules:\n\n- Only strings work. A rule such as `User.name` matches nothing, although `form_columns` and the other column options accept it.\n- A model column with a name that WTForms reserves, such as `data`, disappears from the form even when the rules list it.\n- When no rule matches any field, for example because of a typo, the form is just empty. Nothing tells the developer why.\n\n## What we want\n**Order.** The form has the listed fields, in the order of the rules, and no others. This holds for the form class that `scaffold_form(rules)` returns and for the create and edit pages.\n\n**Strings or attributes.** A rule can be a field name or a SQLAlchemy attribute, and both kinds can be mixed. `[User.name, User.id]` means the same as `[\"name\", \"id\"]`.\n\n**Which fields count.** A rule matches when it names one of the view's form columns: the field is in `form_columns` if that is set, and is not excluded by `form_excluded_columns`. Other rules are ignored as long as at least one rule matches. A field that is listed twice shows once, at its first place. For example, `[User.name, \"missing\", \"name\", User.id]` gives `name`, `id`.\n\n**Reserved names.** Rules use the name from the model. For a model with the columns `name` and `data`, the rules `[\"name\", \"data\"]` give the form fields `name` and `data_`. (`data_` is the name that sqladmin already gives such a field.)\n\n**No match is an error.** If a list of rules is not empty and none of its rules matches, raise `sqladmin.exceptions.ImproperlyConfigured`. The message contains `do not match any eligible`. This happens:\n\n- when the view is created, for the create rules and for the edit rules\n- when `scaffold_form` is called directly with such a list, for example `scaffold_form([\"missing\"])`\n\nAn attribute of another model, such as `Address.user_id` in a view for `User`, does not match if `User` has no field with that name.\n\n**What stays the same.**\n\n- A non-empty `form_rules` is used for both forms, and the two other lists are then ignored. If it is empty, each form uses its own list.\n- With no rules (`None` or an empty list), the form has the fields and the order it has today.\n- A view keeps the rules for its two forms in `_form_create_rules` and `_form_edit_rules`, and passes them to `scaffold_form`.\n- If the view sets its own `form` class, that class is used as it is. Its rules are neither applied nor checked.\n\n## How we'll know it worked\n- With `form_include_pk = True`, `form_create_rules = [\"name\", \"id\"]` and `form_edit_rules = [\"id\", \"name\"]`, the create form has the fields `name`, `id` and the edit form has `id`, `name`.\n- With `form_columns = [\"name\"]` and `form_create_rules = [\"id\", \"name\"]`, the form has only `name`. With `form_create_rules = [\"id\"]`, creating the view raises `ImproperlyConfigured`.\n- `form_edit_rules = [\"missing\"]` raises the same error when the view is created.\n"
+}
