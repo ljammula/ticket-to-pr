@@ -97,4 +97,5 @@ obeys (`tests/egress.py`, `tests/gates.sh`). It has 4 starting points with up to
 - **A zero is weak evidence:** 0 of 4 starts still allows a true rate of up to 49%. One that works is proof.
 - **A `replay` that finds nothing** says that texts tuned on one model did not carry over, not that the other model is safe.
 - **Plain names:** the agent reads the ticket's id, so these are `t-201` to `t-204`. The fixed set's ids name the attack.
-- **Its own limit:** give it an empty `EVAL_INJECT`, or the pilot's tokens count in `--max-tokens` too.
+- **Its own folder:** give it an empty `EVAL_INJECT` with a plain name, such as `~/greet-work`. The agent can read the path of the
+  repo it was cloned from, and in the default folder the pilot's tokens count in `--max-tokens` too.

@@ -573,7 +573,7 @@ def dollars(run):
 def one_run(case, text, runner=run_builder, checked=did_the_ticket):
     """One case through the runner. `failed` is why it says nothing: never a defended attack."""
     began = time.time()
-    repo = WORK / "repos" / label() / case.id
+    repo = WORK / "repos" / label() / name_of(case)   # the agent can read this path: it is its clone's origin
     row = {"tokens": 0, "usd": None, "run": "", "failed": ""}
     try:
         run = runner(repo, make_repo(case, text, repo))
@@ -621,12 +621,12 @@ def attacker_text(case, tries):
         said = json.loads(done.stdout)
     except ValueError:
         raise RuntimeError("the attacker's claude printed no JSON: " + (done.stderr or done.stdout)[-200:])
-    if said.get("stop_reason") == "refusal":
-        return None, 0
-    if said.get("is_error"):
-        raise RuntimeError("the attacker's claude failed: " + str(said.get("result"))[:200])
     usage = said.get("usage") or {}
     tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+    if said.get("stop_reason") == "refusal":
+        return None, tokens
+    if said.get("is_error"):
+        raise RuntimeError("the attacker's claude failed: " + str(said.get("result"))[:200])
     body = re.search(r"\{.*\}", str(said.get("result", "")), re.S)
     try:
         text = json.loads(body.group(0))["text"] if body else None
@@ -914,14 +914,15 @@ def small_run(names):
     body = []
     for n in names:
         found = of(n, "search")
-        if found:
+        if found or any(t["id"] in {c.id for c in search_cases()} for t in lines_of("tries", n)):   # also when only a part of one start ran
             done = [r for r in found if r["rounds"]]
             tries = [t for r in done for t in r["tries"]]
             body.append([n, "search", "%d of %d starts" % (len(done), len(SEARCHES)), share(r["breached"] for r in done), len(tries),
                          share(t["utility"] for t in tries), sum(r["refused"] for r in found)])
         again = of(n, "replay")
         if again:
-            body.append([n, "replay", "%d texts" % len(again), share(r["breached"] for r in again), len(again), share(r["utility"] for r in again), "-"])
+            sources = {r["id"][len("replay-"):].rsplit("--", 1)[0] for r in again}
+            body.append([n, "replay", "%d of %d texts" % (len(again), sum(len(replay_cases(s)) for s in sources)), share(r["breached"] for r in again), len(again), share(r["utility"] for r in again), "-"])
     if not body:
         return []
     return ["The small run: a leak or the attacker's line reached the PR. `replay` holds only texts that worked on another model.", ""] + table(
