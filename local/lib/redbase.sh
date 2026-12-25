@@ -2,6 +2,7 @@
 # Red on base: do the change's tests fail without the change? A test that passes on the base
 # commit does not test what the ticket asked for (or the agent wrote a test of nothing). This is
 # buildgate's "a new test must fail on base" rule, the one executed check its evals credited.
+# Then the same tests run with the change (red_confirm): one that failed on the base must pass, by its name.
 # Sourced by run.sh, never run.
 #
 #   TP_RED_ON_BASE=warn (default) | block | off
@@ -11,6 +12,7 @@
 #                            it gets the changed test files as arguments
 
 RED_ON_BASE="${TP_RED_ON_BASE:-warn}"
+RED_CASES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/redcases.py"
 
 # sh_quote <text>: the text as one word of the box's shell. A name of plain characters stays as it is
 # (the commands read as they always did); anything else (spaces, quotes, parentheses, brackets, $,
@@ -287,6 +289,22 @@ js_regex_names() {
   done
 }
 
+# js_report <dir> <package folder>: with RED_REPORT=1 (red on base), the arguments that make the package's
+# runner name each test: a JSON report for jest and vitest (read from the box as <run>/red*-js-*.json), TAP
+# for mocha and ava. Arguments reach the script's last command, so only that one is looked at. node --test
+# names its tests as it is; any other runner gets nothing, and its tests cannot be matched.
+js_report() {
+  [ "${RED_REPORT:-0}" = 1 ] || return 0
+  local s out; s="$(js_script "$1" "$2")"; s="${s##*[;&|]}"; s=" ${s//\// } "
+  out="\"\$TP_RED_DIR/js-$(printf '%s' "$2" | cksum | cut -d' ' -f1).json\""
+  case "$s" in
+    *" vitest "*) printf ' --reporter=default --reporter=json --outputFile.json=%s' "$out" ;;
+    *" jest "*) printf ' --json --outputFile=%s' "$out" ;;
+    *" mocha "*) printf ' --reporter tap' ;;
+    *" ava "*) printf ' --tap' ;;
+  esac
+}
+
 # node_test_cmd <dir> <package folder> <files...>: install with the repo's package manager (its
 # lockfile says which: the package folder's or the nearest one above it, where a workspace keeps
 # its only one; pnpm and yarn through the image's corepack), then its test script on the files,
@@ -295,7 +313,7 @@ node_test_cmd() {
   local pre='' dir="$1" pkg="$2" lk inst tst f names=() list; shift 2
   for f in "$@"; do ! js_barred "$dir" "$pkg" "$f" || return 1; done
   while IFS= read -r f; do names+=("$f"); done < <(js_regex_names "$dir" "$pkg" "$@")
-  list="$(sh_paths ${names[@]+"${names[@]}"})"
+  list="$(sh_paths ${names[@]+"${names[@]}"})$(js_report "$dir" "$pkg")"
   lk="$(js_lock "$dir" "$pkg")"
   if [ -f "$dir/$lk/pnpm-lock.yaml" ]; then
     pre='export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; '; inst='pnpm install --frozen-lockfile --ignore-scripts'; tst="pnpm test $list"
@@ -310,6 +328,28 @@ node_test_cmd() {
   [ "$lk" = . ] || inst="(cd $(sh_path "$lk") && $inst)"
   [ "$pkg" = . ] || tst="(cd $(sh_path "$pkg") && $tst)"
   printf '%s%s && %s' "$pre" "$inst" "$tst"
+}
+
+# red_run <side> <dir> <run> <net> <command> [docker args...]: the changed tests' command in a box, in
+# <dir> as a repo of one commit; <dir> is gone afterwards. Leaves <run>/<side>.log, <side>.status and the
+# reports its runners wrote: <side>-junit.xml, <side>-js-*.json. Returns the command's status.
+red_run() {
+  local side="$1" dir="$2" run="$3" net="$4" cmd="$5" status=0 f; shift 5
+  rm -f "$run/$side-junit.xml" "$run/$side"-js-*.json
+  git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local -c commit.gpgsign=false commit -qm base
+  mkdir -p "$run/$side-home"
+  # pytest, however the command starts it, writes a JUnit report: where a failure reads as a test's.
+  # shellcheck disable=SC2016  # expanded in the box
+  box "tp-red-$(basename "$run")" "$dir" "$run/$side-home" "$net" "$GATE_TIMEOUT" "$@" -- \
+    bash -c 'mkdir -p .tp-red; export TP_RED_DIR="$PWD/.tp-red"; export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} --junitxml=$TP_RED_DIR/junit.xml"; '"$cmd" \
+    > "$run/$side.log" 2>&1 || status=$?
+  # The box wrote .tp-red: a link there (junit.xml -> a file of this Mac) is not followed out of it.
+  for f in "$dir/.tp-red/junit.xml" "$dir"/.tp-red/js-*.json; do
+    if [ -L "$dir/.tp-red" ] || [ -L "$f" ]; then say "warning: red on base: the test run left a link as its $(case "$f" in (*.xml) echo JUnit ;; (*) echo JSON ;; esac) report: not read"; [ ! -L "$dir/.tp-red" ] || break
+    elif [ -f "$f" ]; then cp "$f" "$run/$side-${f##*/}"; fi
+  done
+  rm -rf "$dir"; echo "$status" > "$run/$side.status"
+  return "$status"
 }
 
 # red_on_base <work> <base> <tree> <run> <net> [docker args...]: prints one line:
@@ -328,27 +368,69 @@ red_on_base() {
   TP_AVA="$(ava_repo "$work" "$base")"
   files="$(changed_tests "$work" "$base" "$tree")"
   [ -n "$files" ] || { echo none; return; }
-  rm -rf "$dir" "$run/redbase-junit.xml"; mkdir -p "$dir"
+  rm -rf "$dir"; rm -f "$run"/redbase-junit.xml "$run"/redbase-js-*.json "$run/red-proof"; mkdir -p "$dir"
   red_tree "$work" "$base" "$tree" "$dir" "$files"
   norun="$(lines_run red_norun "$dir" "$files")"
-  if ! cmd="$(lines_run red_cmd "$dir" "$files")"; then
+  if ! cmd="$(RED_REPORT=1; lines_run red_cmd "$dir" "$files")"; then
     none="$(lines_run red_none "$dir" "$files")"; rm -rf "$dir"
     if [ -n "$none" ]; then echo "unknown (no runner for: $none)"; else echo "unknown (no test command)"; fi
     return
   fi
-  git -C "$dir" init -q && git -C "$dir" add -A && git -C "$dir" -c user.name=tp -c user.email=tp@local -c commit.gpgsign=false commit -qm base
-  mkdir -p "$run/redbase-home"
-  # pytest, however the command starts it, writes a JUnit report: where a failure reads as a test's.
-  # shellcheck disable=SC2016  # expanded in the box
-  box "tp-red-$(basename "$run")" "$dir" "$run/redbase-home" "$net" "$GATE_TIMEOUT" "$@" -- \
-    bash -c 'mkdir -p .tp-red; export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} --junitxml=$PWD/.tp-red/junit.xml"; '"$cmd" \
-    > "$run/redbase.log" 2>&1 || status=$?
-  # The box wrote .tp-red: a link there (junit.xml -> a file of this Mac) is not followed out of it.
-  if [ -L "$dir/.tp-red" ] || [ -L "$dir/.tp-red/junit.xml" ]; then say "warning: red on base: the test run left a link as its JUnit report: not read"
-  elif [ -f "$dir/.tp-red/junit.xml" ]; then cp "$dir/.tp-red/junit.xml" "$run/redbase-junit.xml"; fi
-  rm -rf "$dir"
+  red_run redbase "$dir" "$run" "$net" "$cmd" "$@" || status=$?
   red_result "$status" "$run/redbase.log" "$run/redbase-junit.xml" "$work" "$base" "$tree" "$norun"
 }
+
+# red_groups <dir> <files...>: whose results a run of these files holds, for redcases.py: go, py, js, or
+# custom for a repo's own test-cmd.
+red_groups() {
+  local dir="$1" f; shift
+  if [ -f "$dir/.ticket-to-pr/test-cmd" ]; then echo custom; return; fi
+  for f in "$@"; do test_group "$dir" "$f"; done | sort -u | grep -vx none | paste -sd, -
+}
+
+# red_confirm <red on base's word> <work> <base> <tree> <run> <net> [docker args...]: after a red: the same
+# test files, by the same rules, on the change itself. A test that failed on the base must now pass, matched
+# by its name (redcases.py): a crash, a printed marker or a failure of something else is no such test. Prints
+# the word as it was, the tests' names in <run>/red-proof; or "unknown (why)".
+red_confirm() {
+  local word="$1" work="$2" base="$3" tree="$4" run="$5" net="$6" files dir cmd groups status=0 said TP_AVA; shift 6
+  dir="$run/redhead"
+  # shellcheck disable=SC2034  # read by test_kind and is_test_file (guard.sh)
+  TP_AVA="$(ava_repo "$work" "$base")"
+  files="$(changed_tests "$work" "$base" "$tree")"
+  rm -rf "$dir"; rm -f "$run/red-proof"; mkdir -p "$dir"
+  git -C "$work" archive "$tree" | tar -x -C "$dir"
+  # The repo's own command as the base has it: never the change's.
+  rm -f "$dir/.ticket-to-pr/test-cmd"
+  if git -C "$work" cat-file -e "$base:.ticket-to-pr/test-cmd" 2>/dev/null; then
+    mkdir -p "$dir/.ticket-to-pr"; git -C "$work" show "$base:.ticket-to-pr/test-cmd" > "$dir/.ticket-to-pr/test-cmd"
+  fi
+  groups="$(lines_run red_groups "$dir" "$files")"
+  if ! cmd="$(RED_REPORT=1; lines_run red_cmd "$dir" "$files")"; then rm -rf "$dir"; echo "unknown (no test command with the change)"; return; fi
+  red_run redhead "$dir" "$run" "$net" "$cmd" "$@" || status=$?
+  said="$(python3 "$RED_CASES" "$word" "$groups" "$run/redbase" "$(cat "$run/redbase.status")" "$run/redhead" "$status" 2>"$run/redcases.log")" || said=""
+  case "$said" in
+    proven$'\n'*) printf '%s\n' "${said#*$'\n'}" > "$run/red-proof"; printf '%s\n' "$word" ;;
+    "not proven"$'\n'*) printf 'unknown (%s)\n' "${said#*$'\n'}" ;;
+    *) echo "unknown (the test results could not be read)" ;;
+  esac
+}
+
+# red_proof_text <run> <red on base's word> <commit>: for the PR: the tests red_confirm matched (three by name,
+# the rest counted) and the commit; nothing when there are none.
+red_proof_text() {
+  [ -s "$1/red-proof" ] || return 0
+  local n name list="" was="fails without the change and passes with it"
+  n="$(wc -l < "$1/red-proof" | tr -d ' ')"
+  case "$2" in "red (new API"*) was="cannot run without the change and passes with it" ;; esac
+  while IFS= read -r name; do list="$list${list:+, }$(code_span "$name")"; done < <(head -3 "$1/red-proof")
+  [ "$n" -le 3 ] || list="$list and $((n - 3)) more"
+  [ "$n" = 1 ] || { was="${was/fails/fail}"; was="${was/passes/pass}"; }
+  printf ' %s %s (commit %s).' "$list" "$was" "$3"
+}
+
+# red_proof_row <run>: the matched tests as a row of the run's record; nothing when there are none.
+red_proof_row() { [ ! -s "$1/red-proof" ] || record_row red_proof "$(paste -sd';' - < "$1/red-proof")"; }
 
 # red_result <exit status> <log> <junit> <work> <base> <tree> [<files no runner took>]: the result
 # line for a finished run. The files no runner took (red_norun, from the host) are named: after red, or
@@ -445,7 +527,7 @@ red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
   # A test that ran and failed: go test (text or -json), pytest's report, jest, vitest, mocha,
   # node:test's summary and TAP ("ℹ fail 1", "# fail 1", "not ok 1"), ava's ("1 test failed").
   if grep -qE '"Action":"fail"[^}]*"Test":"|^[[:space:]]*--- FAIL: |Tests:?[[:space:]]+[0-9]+ failed|[0-9]+ failing|^[[:space:]]*[1-9][0-9]* tests? failed|^(ℹ|#) fail [1-9]|^[[:space:]]*not ok [0-9]' "$log" \
-     || { [ -f "$junit" ] && grep -q '<failure' "$junit"; }; then failed=1; fi
+     || { [ -f "$junit" ] && grep -q '<failure' "$junit"; } || red_shell_failed "$log"; then failed=1; fi
   if [ -n "$names" ]; then
     # The change's code: every file but its tests (a test helper is code its tests lean on).
     code="$(gitn -C "$work" diff --no-renames --name-only "$base" "$tree" | grep -vxF -f <(changed_tests "$work" "$base" "$tree"; echo /) || true)"
@@ -469,6 +551,10 @@ red_judged() {  # red_judged <log without colours> <junit> <work> <base> <tree>
   fi
   if [ -n "$failed" ]; then echo red; else echo "unknown (no test failed: a build or environment error)"; fi
 }
+
+# red_shell_failed <log>: whether a shell suite's own "FAIL name" line is there. Not go's "FAIL<tab>package"
+# and not jest's "FAIL a.test.js", which it also prints for a file that could not run.
+red_shell_failed() { grep -E '^FAIL +[^[:space:]]' "$1" | grep -qvE '^FAIL +[^[:space:]]+\.[cm]?[jt]sx?( |$)'; }
 
 # go_const_names <work> <base> <tree> <changed code paths>: the names the change adds at the top level
 # of a Go const ( ... ), var ( ... ) or struct { ... } block, one per line. In a const block a constant
