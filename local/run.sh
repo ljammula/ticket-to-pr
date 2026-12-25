@@ -576,6 +576,7 @@ ticket_signin() {
   local n why
   CUR_FINISH=1
   if ! why="$( (agent_prepare "$home" "$run") 2>&1)"; then
+    [ -z "$REVISE_ROUND" ] || rm -f "$REVISE_ROUND"   # --revise-all: no agent ran, so the round is not used up
     run_cleanup; ticket_end not-done "$tid: ${why##*error: }. Work kept in $run"; return 1
   fi
   agent_prepare "$home" "$run"; relay_take

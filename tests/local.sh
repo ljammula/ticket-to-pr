@@ -3424,7 +3424,7 @@ revise_rundir() { comm -13 "$TMP/revise-before" <(rv_runs) | tail -1; }
 revise_run() {
   rv_runs > "$TMP/revise-before"
   rm -f "$TMP"/revise-prompt "$TMP"/revise-note "$TMP"/revise-edit "$TMP"/revise-reply
-  ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }
+  ( agent_check() { :; }; agent_prepare() { [ -z "${SIGNIN_ENDED:-}" ] || die "the sign-in ended"; AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }
     attr_watch; [ -z "${RV_STALE:-}" ] || stale_before revise_bring_in s.enc
     agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" > "$TMP/revise-prompt"; }
     docker() { return 0; }; red_on_base() { echo red; }; gh() { rv_gh "$@"; }
@@ -3908,7 +3908,10 @@ has   "--revise-all: a remote that cannot be reached takes no round" "$(mv "$vo"
 check "  none" "$(rounds)" 0
 # Two PRs wait: each gets its round. Only your own PRs are asked for.
 printf 'id: T-6\ntitle: six\nstatus: ready\nplan: skip\n' > "$vr/backlog/T-6.md"; : > "$TMP/rv-list"
-out="$(RV_CHECKS="[$A]" RV_PRS="$(jq -c '. + [.[0] | .number = 8 | .url |= sub("7$"; "8") | .headRefName |= sub("t-5"; "t-6")]' <<< "$RV_PRS")" revise_run --all)"
+two="$(jq -c '. + [.[0] | .number = 8 | .url |= sub("7$"; "8") | .headRefName |= sub("t-5"; "t-6")]' <<< "$RV_PRS")"
+out="$(SIGNIN_ENDED=1 RV_CHECKS="[$A]" RV_PRS="$two" revise_run --all)"
+check "--revise-all: a sign-in that ended uses up no round: no agent ran" "$(grep -c 'NOT DONE T-[56]: the sign-in ended' <<< "$out"),$(rounds)" "2,0"
+out="$(RV_CHECKS="[$A]" RV_PRS="$two" revise_run --all)"
 check "--revise-all, two PRs: a round each" "$(grep -c 'automatic round 1 of 3' <<< "$out"),$(rounds)" "2,2"
 has   "  it asks for your PRs only" "$(head -1 "$TMP/rv-list")" "--author @me"
 rm -rf "$TP_HOME/revise" "$vr/backlog/T-6.md"

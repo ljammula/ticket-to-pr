@@ -5,7 +5,8 @@ an agent, so adding one takes one file here and one install line in `../Dockerfi
 
 ## The contract
 
-An agent file defines four functions, called in this order once per ticket:
+An agent file defines four functions, called in this order once per ticket (`agent_prepare` twice: first as a trial, in a
+subshell, where a `die` ends that ticket with its reason and the batch goes on):
 
 | Function | Runs | Must |
 |---|---|---|
