@@ -1,6 +1,6 @@
 # Can ticket-to-pr run unattended?
 
-See the [rollout proposal](factory-rollout.md) for what goes ahead (steps 1 and 2) and what is on hold (the rest).
+See the [rollout proposal](factory-rollout.md) for what is merged (steps 1 and 2, in a smaller form) and what is on hold (the rest).
 
 **Verdict — use it for supervised draft PRs. Hold unattended queue operation.** A maintainer who knows the repo can get real work merged and ask for revisions without leaving the PR. The weak point is knowing when to walk away. An operator can see a successful result with inconclusive tests, lose sight of work after a failed start, or spend another build figuring out whether to retry. Fix those before adding more autonomy.
 
@@ -42,7 +42,7 @@ Use `TP_RED_ON_BASE=block` where inconclusive evidence should stop publication.
 
 ### P0 — Protect the developer's checkout
 
-[Go base_tree](../stacks/go/check.sh#L157) clones the base and checks it out with git -C. With a linked worktree's absolute GIT_DIR inherited from a hook, that checkout can target the developer's own HEAD. In a disposable two-commit repo I ran the current function with mirroring stubbed and GIT_DIR exported. Git status changed from a clean trial branch to detached HEAD with a modified file. This isolates the checkout step. [T-129](../backlog/T-129-hook-in-a-worktree.md) already tracks the full push scenario.
+[Go base_tree](../stacks/go/check.sh#L157) clones the base and checks it out with git -C. With a linked worktree's absolute GIT_DIR inherited from a hook, that checkout can target the developer's own HEAD. In a disposable two-commit repo I ran the current function with mirroring stubbed and GIT_DIR exported. Git status changed from a clean trial branch to detached HEAD with a modified file. This isolates the checkout step. T-129 (fixed in [#197](https://github.com/ljammula/ticket-to-pr/pull/197)) already tracks the full push scenario.
 
 **Close when** real local pushes from main and linked worktrees preserve branch, HEAD, index and file contents on pass and failure, and the comparison tree contains the expected base. Test every installed hook that switches repos. Verify update reaches existing unedited gates and flags edited copies.
 

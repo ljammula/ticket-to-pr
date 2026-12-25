@@ -8,11 +8,12 @@ Write a ticket in markdown. An agent plans it, builds it and opens a draft PR. Y
 | ticket-to-pr T-001         | ---> | fresh clone, then plan (waits)     |
 | PLAN READY: read it, then  | <--- |   v                                |
 | ticket-to-pr --approve     | ---> | container: the agent               |
-|                            |      |   no keys, only its own sign-in    |
+|                            |      |   no keys; sign-in kept outside*   |
 | (Claude, Codex or Copilot  |      |   v                                |
 |  can run this for you)     |      | guard --> gate (no keys, 1 retry)  |
 | DONE: PR link              | <--- | push + PR --------------> GitHub PR --> you review
 +----------------------------+      +------------------------------------+
+* Claude and Codex. Copilot's own sign-in is in its box.
 ```
 
 ![A real run on a sample Go repo, 20x faster: the plan waits for you, then --approve builds it and the gate passes](docs/demo/demo.gif)
@@ -35,7 +36,7 @@ gh auth login        # runs that open PRs need it
 
 - Leave out `--local` for GitHub Actions. `--local --commit` puts the kit in the repo to share.
 - **Mac:** installs what is missing (colima, docker, docker-compose, jq, gh). Details: [Set up](local/README.md#set-up).
-- **Linux:** installs nothing. Bring your own: [On Linux](local/README.md#on-linux).
+- **Linux:** installs nothing. Bring your own docker, git 2.43 or later, python3, jq, gh: [On Linux](local/README.md#on-linux).
 
 Then:
 
@@ -123,6 +124,8 @@ Medium and hard tickets are planned first, on the Mac only; easy ones skip the p
 | `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | Edit the plan files, then `ticket-to-pr --approve <id>`. |
 | `PLANNED` (plan in a draft PR, via `--plan-pr`) | Add the `plan-approved` label, then `ticket-to-pr <id>`. |
 | `DONE` | Review the draft PR. Changes: comment on it, then `ticket-to-pr --revise <id>`. Else mark it ready, merge. |
+| `ALREADY BUILT` | The ticket has an open PR, which the line links. Review it, or `ticket-to-pr --revise <id>`. |
+| `NO CHANGE`, `NEEDS HUMAN` | No PR: the agent changed nothing. Read its answer or question, printed below the line. |
 | `NOT DONE` | Read the reason and the run folder it names. Fix the ticket, rerun. |
 
 Each waiting plan's folder has a `REVIEW.md` with these steps. The folder is gitignored: a PR carries code, never
@@ -151,7 +154,8 @@ or the failure. A waiting plan comes to you in the chat; answer "go", "Q1 B, the
   Copilot still gets its sign-in in its box.
 - Every connection is logged; the PR sums it up. A host on your machine or network only from your own
   `$TP_HOME/allow-hosts`.
-- **Red on base:** after the gate, the change's tests must fail on the base commit, or the PR carries a warning.
+- **Red on base:** after the gate, the change's tests must fail on the base commit, and one that did must pass with the change, matched by name; if not, the PR
+  carries a warning ([what counts](local/README.md#red-on-base)).
 - **Services:** `.ticket-to-pr/compose.yml` can start what tests need (a database), locked in like the boxes:
   [rules](local/README.md#services).
 - **Prove it** on your machine: `bash ~/.ticket-to-pr/tests/egress-live.sh`. The last line must start `0 failed`.
@@ -161,7 +165,8 @@ Details: [What the agent can reach](local/README.md#what-the-agent-can-reach).
 **Worth it on your repos?** `eval/` mines tasks from a repo's history and scores the runner against a bare agent
 on hidden tests: [eval/README.md](eval/README.md). Five hard multi-file tickets with their results so far (best of N,
 reproduce first: 4 of 5 on Dec 19, starlette still missed) are in [eval/hard/README.md](eval/hard/README.md); two
-reviewers on ten planted and clean changes, and on four real misses, in [eval/review/](eval/review/README.md). Six small tickets with a local Qwen4
+reviewers on ten planted and clean changes, and on four real misses, in [eval/review/](eval/review/README.md). On 35 fresh tasks (Dec 24) the runner passed 34 and
+the bare agent 35, too close to call: [eval/fresh/](eval/fresh/README.md). Six small tickets with a local Qwen4
 against Haiku 5.5 (Dec 20: 6 of 6 against 5 of 6), in [eval/medium/README.md](eval/medium/README.md).
 
 ## Limits

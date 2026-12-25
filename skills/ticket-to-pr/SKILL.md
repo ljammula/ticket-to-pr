@@ -42,8 +42,8 @@ that work yourself skips those checks.
 
 ## Report
 
-The command exits 0 only when every ticket ended `DONE` (or a plan is waiting); any `NOT DONE` makes
-it exit non-zero. `doctor` exits 1 only for a ❌, never for a ⚠️. For numbers (minutes, cost, review
+The command exits 0 when every ticket ended `DONE`, `ANSWERED` or `ALREADY BUILT`, or its plan waits; `NOT DONE`, `NO CHANGE`,
+`NEEDS HUMAN` and `NO COMMENTS` make it exit non-zero. `doctor` exits 1 only for a ❌, never for a ⚠️. For numbers (minutes, cost, review
 findings) read `result.tsv` in the run folder the output names, not the prose.
 
 Read the last lines of the output. Reply with one line per ticket, then what the user can do:
@@ -53,8 +53,9 @@ Read the last lines of the output. Reply with one line per ticket, then what the
 | `DONE` | The PR link, and that it is a draft: after reading it they mark it ready (`gh pr ready <n>` or its Ready for review button). A draft holds back only CI jobs that check for one (`github.event.pull_request.draft == false`, as the kit's workflows do): the repo's own `pull_request` jobs without that check, and `on: push` jobs with no branch filter, run the agent's code as soon as its `ticket/<slug>-<agent>-<stamp>` branch is pushed. `(ready for review)` instead when `TP_PR_READY=1`. Reviewing and merging it is theirs. |
 | `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | The plan, in the chat: see [Review a plan](#review-a-plan). |
 | `PLANNED`, or a `PLAN` line with a PR link (`PLAN WAITING`, `PLAN REVISED`, `PLAN UNCHANGED`) | A draft PR holds the plan for a coworker: the link. Comments there revise it on the next run; the `plan-approved` label builds it. |
-| `ALREADY BUILT` | The plan PR's ticket was built; merging or closing that PR lets it run again. |
-| `NEEDS HUMAN` | The agent stopped without a change and asks a person to decide; no PR. Show the reason printed under the line, and ask whether to change the ticket and rerun. |
+| `ALREADY BUILT` | Nothing was built: the ticket has an open PR, or the run finished opening the PR of an interrupted one. The link. To change that PR they comment on it and ask for a revision; merging or closing it lets the ticket run again. |
+| `NO CHANGE` | The agent changed no file; no PR. Show the summary printed under the line: it may be the answer to a question. |
+| `NEEDS HUMAN` | The agent stopped without a change and asks a person to decide; no PR. Show the reason printed under the line, and ask whether to change the ticket and rerun. When it says `Recovered <PR link>` instead, a PR is open: give the link, and have them compare the saved plan with it before any other build. |
 | `NOT DONE` | The reason, and the run folder it names. For a failed gate, show the end of `gate.log` there. Ask whether to change the ticket and rerun, or leave it. |
 | `INTERRUPTED` | The run was stopped (Ctrl-C, a closed terminal or `kill`) before this ticket ended. Ask whether to run it again. |
 | `BASE GATE FAILED` | No ticket ran: the gate already fails on the default branch, before any change (the base or the box, not a ticket). Show the end of the `gate.log` it names. If the user's ticket is the one that makes the base pass, offer to rerun it with `--no-base-gate`, and say its PR will note the skip; otherwise the base gets fixed first. Never add the flag to other tickets on your own. |

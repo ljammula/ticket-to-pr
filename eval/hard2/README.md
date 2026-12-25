@@ -184,7 +184,8 @@ attempt, so this is not a pass rate of the factory. A gate stops at its first fa
 - **casbin, all three:** the repo's `.golangci.yml` has a value that the kit's golangci-lint does not accept, so lint cannot start, on the parent
   either. The go gate excuses such an old failure. The make gate, which casbin uses, does not, and it refuses the project's own three fixes too.
   An agent cannot fix it, because the guard protects `.golangci.yml`. `gate_stock` passes because on an untouched parent the gate only
-  counts lint issues, so `validate.sh` does not see it.
+  counts lint issues, so `validate.sh` does not see it. Fixed since in
+  [#272](https://github.com/ljammula/ticket-to-pr/pull/272): the make gate excuses it too. These trials were not run again.
 - **fastapi, both:** the gate runs mypy on the tests too, with the repo's own strict setting. The repo's lint script runs mypy only on `fastapi/`.
   Nearly all the errors are missing annotations, which an agent that sees the message can add.
 - **graphql-go:** the guard refuses a `return` added to an existing test. Here it only skips a comparison where an error is expected.
