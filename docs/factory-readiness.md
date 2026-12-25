@@ -1,6 +1,6 @@
 # Can ticket-to-pr run unattended?
 
-See the [rollout plan](factory-rollout.md) for proposed changes, owners and the decision to expand beyond supervision.
+See the [rollout proposal](factory-rollout.md) for what goes ahead (steps 1 and 2) and what is on hold (the rest).
 
 **Verdict — use it for supervised draft PRs. Hold unattended queue operation.** A maintainer who knows the repo can get real work merged and ask for revisions without leaving the PR. The weak point is knowing when to walk away. An operator can see a successful result with inconclusive tests, lose sight of work after a failed start, or spend another build figuring out whether to retry. Fix those before adding more autonomy.
 

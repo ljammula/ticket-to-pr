@@ -2,6 +2,10 @@
 
 **Proposed decision for [#253](https://github.com/ljammula/ticket-to-pr/issues/253)**
 
+> **Status, 2026-12-25: kept as a record of the proposal.** Step 1 goes ahead in a smaller form: the same named test
+> must fail before the change and pass after it. Step 2 is [#232](https://github.com/ljammula/ticket-to-pr/issues/232).
+> Steps 3 to 6 are on hold and are not planned work. Revisit steps 3 to 5 when a second machine queues work. Intake stays supervised.
+
 Keep intake supervised until the pilot below passes. Then allow one bounded queue to produce drafts in the pilot repos. A maintainer still decides whether to approve a plan, run privileged CI, mark a draft ready and merge. Pause existing automation before enrolling a repo if it can bypass those decisions.
 
 The [readiness review](factory-readiness.md) explains why a merge rate alone cannot answer this question. This plan proposes six independently reviewable changes. Start steps 1–3 in parallel. Run step 3 before enabling new policies. Steps 4 and 5 share the same ownership and budget records. Complete all five before the pilot.
