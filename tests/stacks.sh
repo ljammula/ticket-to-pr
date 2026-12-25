@@ -1239,6 +1239,10 @@ for lst in go make; do
   lcase "lint that cannot run here or on the base is an old failure" 0 "OLD FAILURE, NOT JUDGED: golangci-lint cannot run in module . (exit 3)" 3 3
   lcase "lint that cannot run here but runs on the base fails"       1 "lint now" 3 0
   lcase "  ... also when the base has lint issues of its own"        1 "lint now" 3 1
+  lcase "  ... also when the base fails in another way (a timeout)"     1 "lint now" 3 4
+  lcase "no golangci-lint here or on the base fails"                 1 "lint now" 127 127
+  lcase "golangci-lint killed here and on the base fails"            1 "lint now" 137 137
+  lcase "the base itself, no golangci-lint: fails"                   1 "lint now" 127 0 isbase
   lcase "the base itself, lint that cannot run: an old failure"      0 "OLD FAILURE, NOT JUDGED" 3 0 isbase
 done
 lfn() { sed -n '/^lint_new()/,/^}/p' "$ROOT/stacks/$1/check.sh"; }

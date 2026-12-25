@@ -567,19 +567,19 @@ in_mods() {  # in_mods <command...>: run it in each judged Go module; fails if i
 }
 # lint_new <module>: golangci-lint on the issues new since the base. When it cannot run at all
 # (exit above 1: most often a config this golangci-lint cannot load, like a v1 config under v2) and
-# cannot run on the base either, that is an old failure, not this change's: noted, not judged.
+# fails the same way on the base, that is an old failure, not this change's: noted, not judged.
 # The same function is in stacks/go/check.sh: change both (tests/stacks.sh compares them).
 lint_new() {
   local m="$1" st=0 wst=0
-  (cd "$m" && golangci-lint run ${base:+--new-from-rev="$base"} ./...) || st=$?
-  [ "$st" -gt 1 ] || return "$st"
+  (cd "$m" && golangci-lint run --allow-parallel-runners ${base:+--new-from-rev="$base"} ./...) || st=$?   # another run's lock is not a failure
+  [ "$st" -gt 1 ] && [ "$st" -lt 124 ] || return "$st"   # 124 and up: timed out, not found or killed, never a config
   [ -n "$base" ] || return "$st"
   if ! is_base; then
     base_tree && [ -f "$tmp/base/$m/go.mod" ] || return "$st"   # a module new with the change: judged
-    (cd "$tmp/base/$m" && golangci-lint run ./...) > /dev/null 2>&1 || wst=$?
-    [ "$wst" -gt 1 ] || return "$st"
+    (cd "$tmp/base/$m" && golangci-lint run --allow-parallel-runners ./...) > /dev/null 2>&1 || wst=$?
+    [ "$wst" = "$st" ] || return "$st"
   fi
-  note "OLD FAILURE, NOT JUDGED: golangci-lint cannot run in module $m (exit $st), on the base too (most often a lint config this golangci-lint cannot load). Lint judged nothing in this module; fix it in its own ticket."
+  note "OLD FAILURE, NOT JUDGED: golangci-lint cannot run in module $m (exit $st), on the base too (most often a lint config this golangci-lint cannot load). It judged nothing in this module; fix it in its own ticket."
 }
 # lint_mods: lint_new in each judged Go module; fails if it fails in any.
 lint_mods() {
@@ -931,7 +931,7 @@ case " $stand_in " in *" lint "*)
     step "lint report (stands in for the red lint target; nothing changed since the base: counted, not judged)"; lint_report
   else case "$STACK" in
     go) step "gofmt and golangci-lint (changed code, new issues only; stand in for the red lint target)"
-        note "the stack's own lint (gofmt, golangci-lint on new issues) ran instead of the red lint target"
+        note "the stack's own lint (gofmt, golangci-lint on new issues) stands in for the red lint target; a module where golangci-lint cannot run is named below"
         gofmt_new
         lint_mods ;;
     python) step "ruff (issues new in the changed files; stands in for the red lint target)"
