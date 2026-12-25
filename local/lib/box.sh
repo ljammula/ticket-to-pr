@@ -380,12 +380,16 @@ git_away() {
   fi
   say "could not move $1/.git out of the box's reach (another box on that folder, or one that was cut off, may hold it: $2): no box"; return 1
 }
-# git_back <work> <away>: the real folder back in place of whatever the box left there. rm -rf takes a link itself, never its target.
-git_back() {
+# git_drop <work>: whatever a box left at <work>/.git goes. rm -rf takes a link itself, never its target.
+git_drop() {
   chmod u+rwx "$1" 2>/dev/null
   [ -L "$1/.git" ] || find "$1/.git" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null
   rm -rf "$1/.git" 2>/dev/null
-  [ ! -e "$1/.git" ] && [ ! -L "$1/.git" ] && mv "$2" "$1/.git" && return 0
+  [ ! -e "$1/.git" ] && [ ! -L "$1/.git" ]
+}
+# git_back <work> <away>: the real folder back in its place.
+git_back() {
+  git_drop "$1" && mv "$2" "$1/.git" && return 0
   say "could not put $1/.git back: it is in $2"; return 1
 }
 
@@ -439,7 +443,8 @@ box() {
     "$IMAGE" sh -c "$OOM_PROBE" sh timeout --kill-after=30 "$limit" "$@")
   box_run "$name" "$bytes" "${drun[@]}" || status=$?
   rm -rf "$scratch" "$ids" "$home.gitfile"
-  [ -z "$away" ] || git_back "$work" "$away" || status=1
+  # The box is gone for sure before the folder comes back: docker's client can end first.
+  [ -z "$away" ] || { docker rm -f "$name" >/dev/null 2>&1; git_back "$work" "$away"; } || status=1
   BOX_OOM=0
   if [ -f "$home/.tp-oom" ] && [ ! -L "$home/.tp-oom" ]; then
     case "$(head -c 20 "$home/.tp-oom")" in ''|0|*[!0-9]*) ;; *) BOX_OOM=1 ;; esac

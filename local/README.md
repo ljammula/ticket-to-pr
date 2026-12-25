@@ -371,7 +371,8 @@ at `/WORK` too, read-only. The answer is for `/work` alone: a tool run from the 
 
 **The real `.git`.** A box gets a throwaway copy of the git directory; the real one is never inside the folder it sees. A ticket's is kept
 beside the work folder. Every other checkout's (the gate's, `--gate-only`, a review, `live.sh`) waits beside the box's home (`<home>.away`) and is back when the box
-ends. A box that was cut off, such as by Ctrl-C, leaves it there.
+ends. A box that was cut off, such as by Ctrl-C, leaves it there, and the next box on that checkout refuses to start. On a Mac a box can still change the
+one-line `.git` file that points to a ticket's git directory; the runner writes it again after each box, before its own git reads it.
 
 **Temp files and git glitches.** `/work`, the home and `/tp-git` are folders of the Mac, and under Colima git there now and then
 cannot read an object it has just written (`loose object ... is corrupt`, `... is not a valid object`). So every box gets

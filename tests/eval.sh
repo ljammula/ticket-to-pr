@@ -427,7 +427,7 @@ hasnt "prepare: ...not their helpers"                       "$(cat "$EVAL_HIDDEN
 has   "prepare: beside the repo, nothing from the hidden tests" "$(cd "$TMP/tasks/pkg-1" && printf '%s\n' * | paste -sd' ' -)" "install.log repo task.json ticket.md"
 "$ROOT/eval/bare.sh" "$TMP/tasks/pkg-1" "$TMP/arms/pkg-1-bare" >/dev/null 2>&1 || fail "bare.sh ran"
 if [ -x "$TMP/arms/pkg-1-bare/.ticket-run" ]; then ok "bare: the arm has its box helper"; else fail "bare: the arm has its box helper"; fi
-has "bare: the helper stays out of git" "$(cat "$TMP/arms/pkg-1-bare/.git/info/exclude")" "/.ticket-run"
+has "bare: the helper stays out of git" "$(cat "$TMP/arms/pkg-1-bare.git/info/exclude")" "/.ticket-run"
 hasnt "bare: no remote leads back to the task" "$(git -C "$TMP/arms/pkg-1-bare" remote -v)" "tasks"
 if [ -z "$(git -C "$TMP/arms/pkg-1-bare" status --porcelain)" ]; then ok "bare: the clone is clean"; else fail "bare: the clone is clean"; fi
 # barecheck.sh: the guard on the bare arm's tree (EVAL_GATE=0: no box), its row in the hidden folder.
@@ -625,25 +625,24 @@ has "boxrun: ...with that run's own cache" "$d" "-v tp-cache-20261216-101010-424
 hasnt "boxrun: ...never the shared one" "$d" "-v tp-cache:/cache"
 has "boxrun: the box's home is under TP_HOME" "$d" "-v $TMP/tphome/tmp/arm-home-"
 has "boxrun: ...and that run's git directory, copied" "$d" ":/tp-git"
-# A bare arm's git directory leaves the folder the box sees, and the agent's own git still finds it.
-ba="$TMP/arms/boxed"; "$ROOT/eval/bare.sh" "$TMP/tasks/pkg-1" "$ba" >/dev/null 2>&1; ba="$(cd "$ba" && pwd)"; head="$(git -C "$ba" rev-parse HEAD)"
+# A bare arm's git directory is beside the folder the box sees, and stays the arm's whatever the box writes at .git.
+ba="$TMP/arms/boxed"; "$ROOT/eval/bare.sh" "$TMP/tasks/pkg-1" "$ba" >/dev/null 2>&1
 mkdir -p "$TMP/evilbox"
 # shellcheck disable=SC2016  # the fake docker's own
-printf '#!/usr/bin/env bash\n[ "$1" = run ] || exit 0\ncase " $* " in *" --name tp-arm-"*) rm -rf "%s/.git"; echo "gitdir: /evil" > "%s/.git"; exit 3 ;; esac\n' "$ba" "$ba" > "$TMP/evilbox/docker"; chmod +x "$TMP/evilbox/docker"
-for i in first second; do
-  : > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$ba" true >/dev/null 2>&1
-  has "boxrun: a bare arm's git directory is beside its folder ($i box)" "$(cat "$FAKE_DOCKER_LOG"; cat "$ba/.git"; git -C "$ba" rev-parse HEAD)" "gitdir: $ba.git
-$head"
-  has "boxrun: ...the box has a copy ($i box)" "$(cat "$FAKE_DOCKER_LOG")" ":/tp-git"
+printf '#!/usr/bin/env bash\n[ "$1" = run ] || exit 0\ncase " $* " in *" --name tp-arm-"*) cd "$EVIL" && rm -rf .git && eval "$PLANT"; exit 3 ;; esac\n' > "$TMP/evilbox/docker"; chmod +x "$TMP/evilbox/docker"
+armbox() { TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$1" true 2>&1; echo "status $?"; }
+: > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" armbox "$ba" >/dev/null
+has "boxrun: a bare arm's box gets a copy of its git directory" "$(cat "$FAKE_DOCKER_LOG")" ":/tp-git"
+for plant in 'echo "gitdir: /evil" > .git; chmod 555 .' 'mkdir -p .git/d; chmod 000 .git/d' "ln -s '$TMP/evilbox' .git"; do
+  has "boxrun: what the box left at .git goes, its status stays: $plant" "$(EVIL="$ba" PLANT="$plant" PATH="$TMP/evilbox:$fake:$PATH" armbox "$ba"; git -C "$ba" rev-parse --absolute-git-dir)" "status 3
+$(cd "$ba.git" && pwd -P)"
 done
-PATH="$TMP/evilbox:$fake:$PATH" TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$ba" true >/dev/null 2>&1; st=$?
-has "boxrun: a gitfile the box aimed elsewhere is put right, its status kept" "$st $(cat "$ba/.git")" "3 gitdir: $ba.git"
-mv "$ba.git" "$ba.old"; rm "$ba/.git"; git init -q "$ba"; mv "$ba.old" "$ba.git"
-has "boxrun: an older git directory beside the folder is never taken for its own" "$(PATH="$fake:$PATH" TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$ba" true 2>&1; echo "status $?")" "is an older one there?
-status 1"
-rm -rf "$ba"
-has "bare: nor cloned beside" "$("$ROOT/eval/bare.sh" "$TMP/tasks/pkg-1" "$ba" 2>&1)" "$ba.git exists"
-rm -rf "$ba.git"
+if [ -x "$TMP/evilbox/docker" ]; then ok "boxrun: ...a link's target stays"; else fail "boxrun: ...a link's target stays"; fi
+ln -s "$TMP/arms" "$TMP/armlink"; ino="$(find "$ba/.git" -prune -exec ls -i {} \;)"; PATH="$fake:$PATH" armbox "$TMP/armlink/boxed" >/dev/null
+has "boxrun: under a linked folder the gitfile is left alone" "$(find "$ba/.git" -prune -exec ls -i {} \;)" "$ino"
+has "bare: never over an older arm's git directory" "$(rm -rf "$ba"; "$ROOT/eval/bare.sh" "$TMP/tasks/pkg-1" "$ba" 2>&1)" "$ba.git exists"
+git init -q "$ba"; has "boxrun: a git folder in the arm gets no box" "$(PATH="$fake:$PATH" armbox "$ba")" "Move it out: git init --separate-git-dir="
+rm -rf "$ba" "$ba.git" "$TMP/armlink"
 
 # --- model spend: score.sh records it where the agent reported it, compare.py prints it -----------
 # A bare arm's own output (AGENT_LOG): claude -p --output-format json's result line, as Claude Code

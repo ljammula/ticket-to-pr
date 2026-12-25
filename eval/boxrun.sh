@@ -20,8 +20,15 @@ dir="$(cd "${1:?usage: eval/boxrun.sh <dir> '<command>'}" && pwd)"; cmd="${2:?us
 . "$KIT/local/lib/egress.sh"
 need_docker
 # Under $TP_HOME, which the docker VM shares (a mktemp folder on a Mac would mount empty).
-mkdir -p "$TP_HOME/tmp"; home="$(mktemp -d "$TP_HOME/tmp/arm-home-XXXXXX")"; trap 'rm -rf "$home" "$home.git" "$home.ids"' EXIT
-env_args=(); own=""
+mkdir -p "$TP_HOME/tmp"; home="$(mktemp -d "$TP_HOME/tmp/arm-home-XXXXXX")"; arm=0
+gitfile_ok() { [ -f "$dir/.git" ] && [ ! -L "$dir/.git" ] && [ "$(sed -n 's/^gitdir: //p' "$dir/.git")" -ef "$dir.git" ]; }
+# On a disk that ignores case the box can write an arm's gitfile (as .GIT): the right one again, before anyone's git reads on.
+finish() {
+  rm -rf "$home" "$home.git" "$home.ids"
+  [ "$arm" = 0 ] || gitfile_ok || { git_drop "$dir" && printf 'gitdir: %s\n' "$dir.git" > "$dir/.git"; } || echo "boxrun: $dir/.git is not this folder's any more: its git directory is $dir.git" >&2
+}
+trap finish EXIT
+env_args=()
 stamp="$(basename "$(dirname "$dir")" | cut -d- -f1-3)"   # run.sh names a run <stamp>-<id>, stamp = date-time-number
 # One attempt of best of N (local/lib/bestof.sh) sits in <run>/attempt-<k>/ and keeps its stamp in a file.
 [ ! -f "$(dirname "$dir")/stamp" ] || stamp="$(tr -cd '0-9-' < "$(dirname "$dir")/stamp")"
@@ -38,15 +45,8 @@ else
   case "$proxy" in ''|*://*) ;; *) proxy="http://$proxy" ;; esac
   [ -z "$proxy" ] || env_args=(-e "HTTPS_PROXY=$proxy" -e "https_proxy=$proxy" -e "HTTP_PROXY=$proxy" -e "http_proxy=$proxy" -e "NO_PROXY=localhost,127.0.0.1" -e "no_proxy=localhost,127.0.0.1" -e NODE_USE_ENV_PROXY=1)
   echo "boxrun: an open network ($net)" >&2
-  # The box must not reach the folder's git directory, and the agent out here uses git meanwhile: it moves beside the folder, once.
-  if [ -d "$dir/.git" ] && [ ! -L "$dir/.git" ]; then git init -q --separate-git-dir="$dir.git" "$dir" || { echo "boxrun: could not move $dir/.git to $dir.git: is an older one there?" >&2; exit 1; }; fi
-  [ ! -f "$dir/.git" ] || [ ! "$(sed -n 's/^gitdir: //p' "$dir/.git")" -ef "$dir.git" ] || own="$dir.git"
+  # The box must not reach the arm's git directory, and the agent out here uses git meanwhile: bare.sh keeps it beside the folder.
+  [ ! -d "$dir/.git" ] || { echo "boxrun: $dir/.git is a folder, which a box could reach. Move it out: git init --separate-git-dir=$(printf '%q %q' "$dir.git" "$dir")" >&2; exit 1; }
+  if gitfile_ok; then export BOX_GIT="$dir.git"; arm=1; fi
 fi
-[ -z "$own" ] || export BOX_GIT="$own"
-st=0
-box "tp-arm-$$" "$dir" "$home" "$net" "${EVAL_TIMEOUT:-1800}" ${env_args[@]+"${env_args[@]}"} -- bash -c "$cmd" || st=$?
-# On a disk that ignores case the box can write the gitfile (as .GIT): the right one again, never through a link.
-if [ -n "$own" ] && { [ -L "$dir/.git" ] || [ "$(cat "$dir/.git" 2>/dev/null)" != "gitdir: $own" ]; }; then
-  rm -rf "$dir/.git"; printf 'gitdir: %s\n' "$own" > "$dir/.git"
-fi
-exit "$st"
+box "tp-arm-$$" "$dir" "$home" "$net" "${EVAL_TIMEOUT:-1800}" ${env_args[@]+"${env_args[@]}"} -- bash -c "$cmd"
