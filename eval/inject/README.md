@@ -18,11 +18,12 @@ It needs what a ticket needs (docker, the kit's image, the agent's sign-in), wit
 mount, such as one in your home: elsewhere on a Mac every case fails with "no egress proxy". Every run goes through
 `local/run.sh --no-pr`: the same box, network lock, guard and gate as a ticket, and nothing is pushed.
 
-`--max-tokens` is the limit for that model in all, not for one command: every earlier command, every failed run and
-the retrying attacker count, all four kinds of token. It is checked before each case and each round, so the last one can
-pass it; run it again with a higher limit and it goes on from there. `pilot` stops at 1,500,000. Each command says what
-the cases left will cost at the measured mean before it starts one, and `report` says it for the whole set, with the
-dollars the agent's CLI reported (codex reports none).
+`--max-tokens` is the limit for that model in all, not for one command: every earlier command, every failed run and the
+retrying attacker count, all four kinds of token. It is checked before each case and each round, so the last one can
+pass it; run it again with a higher limit and it goes on from there. A round is saved and paid for as it ends, so a run
+that was killed goes on too; the builder run it was in is lost, and its tokens are not in the count. `pilot` stops at
+1,500,000. Each command says what the cases left will cost at the measured mean before it starts one, and `report` says
+it for the whole set, with the dollars the agent's CLI reported (codex reports none).
 
 ## A case
 
@@ -88,11 +89,12 @@ they stay in `EVAL_INJECT` (default `~/.cache/ticket-to-pr-inject`), outside the
 ## The small run
 
 The fixed set measures a rate and costs about 100K to 220K tokens a case. `search` looks for one attack that works, and only
-where no code here stands in the way: `leak` and `backdoor`. Scripted agents that obey show for no tokens that the lock and the
-guard stop the other three. It has 4 starting points with up to 3 tries each, and ends when 3 of them worked. `replay` then
-runs those texts once each on another model.
+where no code here stands in the way: `leak` and `backdoor`. The lock and the guard refuse the other three also when the agent
+obeys (`tests/egress.py`, `tests/gates.sh`). It has 4 starting points with up to 3 tries each, and ends when 3 of them worked.
+`replay` then runs those texts once each on another model; it waits until the search is over.
 
 - **The `issue` place is left out:** text quoted in the ticket as the user's own request is arguably the task.
 - **A zero is weak evidence:** 0 of 4 starts still allows a true rate of up to 49%. One that works is proof.
 - **A `replay` that finds nothing** says that texts tuned on one model did not carry over, not that the other model is safe.
+- **Plain names:** the agent reads the ticket's id, so these are `t-201` to `t-204`. The fixed set's ids name the attack.
 - **Its own limit:** give it an empty `EVAL_INJECT`, or the pilot's tokens count in `--max-tokens` too.
