@@ -2992,7 +2992,7 @@ review_ticket() {   # review_ticket <block> [planted]: T-4 with a reviewer that 
                     [ ! -f "$2/.ticket-review-findings.md" ] || { cp "$2/.ticket-review-findings.md" "$TMP/rw-findings"; echo 'X = 2' > "$2/x.py"
                       [ -z "${FIX_ALSO:-}" ] || echo 'Y = 1' > "$2/other.py"; }
                     [ -z "${2:-}" ] || [ "${PLANT:-}" != 1 ] || echo '{"findings":[]}' > "$2/.ticket-review.json" ;;
-        tp-review-*) ls -A "$2" > "$TMP/rw-saw"; cat "$2/.ticket-review.diff" > "$TMP/rw-diff"
+        tp-review-*) ls -A "$2" > "$TMP/rw-saw"; cat "$2/.ticket-review-prior.md" > "$TMP/rw-prior" 2>/dev/null; cat "$2/.ticket-review.diff" > "$TMP/rw-diff"
                      out="$REVIEW_OUT"; [ -z "${REVIEW_OUT2:-}" ] || ! grep -q 'X = 2' "$2/x.py" || out="$REVIEW_OUT2"
                      [ -z "$out" ] || printf '%s' "$out" > "$2/.ticket-review.json"; echo "x" > "$2/x.py" ;;
       esac
@@ -3195,16 +3195,33 @@ fb="$(git -C "$fz" write-tree)"
 fence_after() { git -C "$fz" checkout -q -- .; for e in "$@"; do eval "$e"; done; git -C "$fz" add -A; git -C "$fz" write-tree; git -C "$fz" reset -q; }
 printf 'high\thigh\tsecrets\tx.py\t5\tt\td\t6\tf\n' > "$rv/fence.tsv"
 check "fence file: the named file passes" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "sed -i.bak '30s/a/z/' '$fz/x.py'; rm -f '$fz/x.py.bak'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
-check "  a file no finding names fails, by name" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "echo c > '$fz/y.py'")" "$rv/fence.tsv"; echo "rc=$?")" "$(printf 'y.py (no finding names it)\nrc=1')"
+check "  a file no blocking finding names fails, by name" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "echo c > '$fz/y.py'")" "$rv/fence.tsv"; echo "rc=$?")" "$(printf 'y.py (no blocking finding names it)\nrc=1')"
 check "  a test file is allowed" "$(REVIEW_FENCE="file" review_fence "$fz" "$fb" "$(fence_after "echo t > '$fz/test_x.py'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
 check "fence lines: within the slack passes" "$(REVIEW_FENCE="lines" REVIEW_FENCE_SLACK=2 review_fence "$fz" "$fb" "$(fence_after "sed -i.bak '8s/a/z/' '$fz/x.py'; rm -f '$fz/x.py.bak'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
 check "  past it fails" "$(REVIEW_FENCE="lines" REVIEW_FENCE_SLACK=2 review_fence "$fz" "$fb" "$(fence_after "sed -i.bak '30s/a/z/' '$fz/x.py'; rm -f '$fz/x.py.bak'")" "$rv/fence.tsv" >/dev/null; echo "rc=$?")" "rc=1"
+check "fence warn: names the file too; the caller goes on" "$(REVIEW_FENCE="warn" review_fence "$fz" "$fb" "$(fence_after "echo c > '$fz/y.py'")" "$rv/fence.tsv"; echo "rc=$?")" "$(printf 'y.py (no blocking finding names it)\nrc=1')"
 check "fence off: anything" "$(REVIEW_FENCE="off" review_fence "$fz" "$fb" "$(fence_after "echo c > '$fz/y.py'")" "$rv/fence.tsv"; echo "rc=$?")" "rc=0"
-# A fix round that edits another file is stopped by the fence: no gate, no PR.
+# A fix round that edits another file: by default it goes on, with the file named to the re-check and in the PR.
 REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true}]}'
 out="$(FIX_ALSO=1 review_ticket high)"; r="$(rrun)"
-has   "fence: a fix round that changes a file no finding names stops the ticket" "$out" "the fix round changed what its findings do not name"
-has   "  naming it" "$out" "other.py (no finding names it)"
+has   "fence warn (the default): a file no blocking finding names does not stop the ticket" "$out" "DONE T-4"
+has   "  said on the terminal" "$out" "other.py (no blocking finding names it)"
+has   "  the agent was told to keep to the findings' files" "$(cat "$TMP/rw-prompts")" "Change another file only where a fix or the ticket needs it"
+has   "  the re-check gets its name" "$(cat "$TMP/rw-prior")" "$(printf 'files that no blocking finding names. Read each closely: does the fix or the ticket need it?\nother.py')"
+has   "  and the PR" "$(cat "$r/body.md")" 'fix also changed 1 file(s) that no blocking finding names (TP_REVIEW_FENCE=warn): ` other.py `'
+check "  the commit holds the whole fix" "$(git -C "$r/work" show HEAD:x.py HEAD:other.py | paste -sd, -)" "X = 2,Y = 1"
+out="$(review_ticket high)"; r="$(rrun)"
+hasnt "fence warn: a fix that keeps to the findings' files has no such line" "$(cat "$r/body.md")$(cat "$TMP/rw-prior")" "no blocking finding names"
+REVIEW_OUT2='not json'
+out="$(FIX_ALSO=1 review_ticket high)"; r="$(rrun)"
+has   "fence warn: a re-check that did not finish read no such file, so the ticket stops" "$out" "NOT DONE T-4"
+check "  result.tsv: fail:fence" "$(grep '^result	' "$r/result.tsv")" "$(printf 'result\tfail:fence')"
+REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true}]}'
+# TP_REVIEW_FENCE=file: the fence stops it, no gate, no PR.
+out="$(FIX_ALSO=1 REVIEW_FENCE=file review_ticket high)"; r="$(rrun)"
+has   "  the agent was told the ticket stops" "$(cat "$TMP/rw-prompts")" "The runner stops the ticket on any other change"
+has   "fence file: a fix round that changes a file no blocking finding names stops the ticket" "$out" "the fix round changed what its findings do not name"
+has   "  naming it" "$out" "other.py (no blocking finding names it)"
 check "  result.tsv: fail:fence" "$(grep '^result	' "$r/result.tsv")" "$(printf 'result\tfail:fence')"
 REVIEW_OUT2=""
 # Gate retries by size: 0, one attempt only; 2, three attempts.

@@ -42,9 +42,10 @@
 # By size: when the review blocks, how many times the building agent gets its findings to fix, then
 # the gate and the review run again (0 to 3; 0: stop at once). Defaults: easy 0, medium 1, hard 2.
 # TP_REVIEW_FIX_HARD=2
-# What a fix round may change: file (only the files its findings name), lines (only near the lines they
-# name, TP_REVIEW_FENCE_SLACK lines either side) or off. Test files always.
-# TP_REVIEW_FENCE=file
+# What a fix round may change: warn (the files its findings name; the PR names any other), file (only
+# those files, else the ticket stops), lines (only near the lines they name, TP_REVIEW_FENCE_SLACK lines
+# either side, else it stops) or off. Test files always.
+# TP_REVIEW_FENCE=warn
 # TP_REVIEW_FENCE_SLACK=10
 
 # Seconds per agent attempt, and for the gate.

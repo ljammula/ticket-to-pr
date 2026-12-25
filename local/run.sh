@@ -1129,10 +1129,10 @@ attempt_check() {
     [ -z "$mem" ] || mem_failed "$mem" "$(mem_guard_checks "$retry")" "$work" "$base" "$tid" "$attempt" guard "$run" || true
     return 1
   fi
-  # A fix round's change (review_fix): only what its findings name (local/lib/review.sh, TP_REVIEW_FENCE).
-  if [ -n "${FENCE_FROM:-}" ] && ! review_fence "$work" "$FENCE_FROM" "$tree" "$run/review-prior.tsv" > "$run/fence.log"; then
-    why="fence"; say "the fix round changed what its findings do not name (TP_REVIEW_FENCE=$REVIEW_FENCE):"; term_text < "$run/fence.log" | sed 's/^/  /' >&2
-    return 0
+  # A fix round's change (review_fix): what its findings do not name (local/lib/review.sh, TP_REVIEW_FENCE).
+  if [ -n "${FENCE_FROM:-}" ] && ! review_fence "$work" "$FENCE_FROM" "$tree" "$run/review-prior.tsv" > "$run/fence-$attempt.log"; then
+    say "the fix round changed what its findings do not name (TP_REVIEW_FENCE=$REVIEW_FENCE):"; term_text < "$run/fence-$attempt.log" | sed 's/^/  /' >&2
+    [ "$REVIEW_FENCE" = warn ] || { why="fence"; return 0; }
   fi
   gate_attempt
   repro_verify   # the answer key as written, on the change (local/lib/repro.sh, TP_REPRO)
@@ -1141,8 +1141,8 @@ attempt_check() {
 
 # review_fix: the review's fix rounds (local/lib/review.sh; TP_REVIEW_FIX, by the ticket's size):
 # while the review blocks and rounds are left, the agent gets the blocking findings, structured, in
-# .ticket-review-findings.md and one more session on the same change. Then the guard, the fence (only
-# the files or lines those findings name, TP_REVIEW_FENCE), the full gate (no retry), red on base, and
+# .ticket-review-findings.md and one more session on the same change. Then the guard, the fence (what
+# those findings do not name: said, or a stop; TP_REVIEW_FENCE), the full gate (no retry), red on base, and
 # the review again as a re-check: each earlier finding closed or still open, and anything new. A round
 # the guard, fence or gate stops ends the ticket there. Fails as session does.
 review_fix() {
@@ -1162,6 +1162,10 @@ review_fix() {
     [ "$gate_ok" = 1 ] || { say "fix round $round: the $why stopped it"; return 0; }
     red_check
     ticket_review
+    # A file no blocking finding names goes on only because the re-check reads it: a re-check that did not finish read nothing.
+    if [ "$rev_v" = error ] && [ -n "$(review_strays "$run")" ]; then
+      gate_ok=0 why="fence"; say "fix round $round: the re-check did not read the files its findings do not name, so the fence stops it"
+    fi
   done
 }
 

@@ -37,7 +37,7 @@ CONFIG=(
   "TP_REVIEW_MODEL||review model|"
   "TP_REVIEW_BLOCK|high|review block|"
   "TP_REVIEW_TIMEOUT|900|review timeout|"
-  "TP_REVIEW_FENCE|file|review fix fence|"
+  "TP_REVIEW_FENCE|warn|review fix fence|"
   "TP_REVIEW_FENCE_SLACK|10|review fence slack|"
   "TP_PLAN|review|plan||easy=skip medium=review hard=review"
   "TP_REVIEW|on|review||easy=on medium=on hard=on"
