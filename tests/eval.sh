@@ -633,6 +633,7 @@ printf '#!/usr/bin/env bash\n[ "$1" = run ] || exit 0\ncase " $* " in *" --name 
 armbox() { TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$1" true 2>&1; echo "status $?"; }
 : > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" armbox "$ba" >/dev/null
 has "boxrun: a bare arm's box gets a copy of its git directory" "$(cat "$FAKE_DOCKER_LOG")" ":/tp-git"
+has "boxrun: ...and is removed before the arm's gitfile is looked at (a signal ends boxrun alone)" "$(tail -1 "$FAKE_DOCKER_LOG")" "rm -f tp-arm-"
 # shellcheck disable=SC2016  # the fake docker expands them
 for plant in 'echo "gitdir: /evil" > .git; chmod 555 .' 'mkdir -p .git/d; chmod 000 .git/d' "ln -s '$TMP/evilbox' .git" \
   'printf "gitdir: %s\0.git\n" "$PWD" > .git' 'printf "gitdir: %s.git\nx\n" "$PWD" > .git; for d in "$TP_HOME"/tmp/arm-home-??????; do mkdir "$d/ro"; : > "$d/ro/f"; chmod 500 "$d/ro"; done'; do
