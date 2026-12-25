@@ -144,6 +144,51 @@ person has read them all: read a task's ticket before you call its failure a def
 | 13 | sqladmin-a391d1b8 | aminalaee/sqladmin | Python | 2026-11-03 | 4 | Form rules should set the order of the form fields |
 | 14 | graphql-go-98270f8c | graph-gophers/graphql-go | Go | 2026-11-25 | 4 | Reject variables in directive arguments where only constants are allowed |
 
+## First screen (2026-12-25, cloud sandbox): no defeats, three trials not clean
+Opus 5.6 subagents, bare arm, one trial each, one after the other, at main 349ef0f. All ten proved valid on this machine first, the gate on the
+parent included. The agents were told to stay in their folder and off the project's newer source, and were not in a box. No trial was run again.
+
+**The bare agent passed 10 of 10**, the hidden tests and the whole suite.
+
+**Three of the ten are not clean** (marked * below). The hidden tests, the clones and the seeded answers were packed away while an agent worked, but the
+other tasks' folders were not, and the folder of a later commit of the same repo holds the real fix and the hidden tests of an earlier one.
+Whether these three agents looked cannot be shown: no record of their commands was kept. The next screen must pack away every task folder but the
+one in use, or take one commit a repo.
+
+**Clean trials: 7 of 7**, and 42 of 42 with the fresh set, so bare fails at most 6.9% of tasks picked this way (95% confidence). At that rate the
+chance that two or more of the other three would have been defeats, which is what it takes to go on, is about 1%. So the screen stops under
+Amendment 4 without running them again, and the factory arm does not run. Pass rate cannot separate the arms on this pool. By the stop
+rule, the measure from here is the owner's minutes per merged PR.
+
+| id | bare | tokens | min | kit's guard on the result | kit's gate on the result |
+|---|---|---|---|---|---|
+| fastapi-deddb98f | pass | 191K | 5 | pass | refused: type errors in its new test files |
+| strawberry-c23739e1 | pass | 307K | 13 | warned | pass |
+| fastapi-8f57e886 * | pass | 205K | 9 | warned | refused: type errors in its new test file |
+| casbin-a357acb2 | pass | 262K | 10 | pass | refused: lint could not start |
+| tortoise-orm-0236f4b0 | pass | 236K | 5 | pass | pass |
+| casbin-2b1576f9 * | pass | 201K | 5 | warned | refused: lint could not start |
+| casbin-46744751 * | pass | 251K | 7 | pass | refused: lint could not start |
+| graphql-go-e787608c | pass | 180K | 2 | refused: a return in an old test | pass |
+| webargs-5f8ea6f4 | pass | 160K | 1 | warned | pass |
+| graphql-core-584d898c | pass | 178K | 4 | pass | pass |
+
+**Tokens:** 2.17M for the ten (217K a trial, the largest 307K), under the 3M cap and the 0.5M cap a run.
+
+**Seeded ticket 3 with a model** (factory arm, 154K tokens): passed on its first attempt. The agent saw that the obvious fix would quote existing
+escapes twice, so the gate had nothing to reject. Whether the builder recovers from a rejection is still not measured.
+
+**What the last two columns say.** `eval/barecheck.sh` ran the kit's guard and gate on each bare result. Six of ten correct changes were refused, none
+for a fault that the hidden tests or the suite see. The bare agent was never told these rules and, unlike the factory's agent, got no second
+attempt, so this is not a pass rate of the factory. A gate stops at its first failure, so later steps did not run.
+- **casbin, all three:** the repo's `.golangci.yml` has a value that the kit's golangci-lint does not accept, so lint cannot start, on the parent
+  either. The go gate excuses such an old failure. The make gate, which casbin uses, does not, and it refuses the project's own three fixes too.
+  An agent cannot fix it, because the guard protects `.golangci.yml`. `gate_stock` passes because on an untouched parent the gate only
+  counts lint issues, so `validate.sh` does not see it.
+- **fastapi, both:** the gate runs mypy on the tests too, with the repo's own strict setting. The repo's lint script runs mypy only on `fastapi/`.
+  Nearly all the errors are missing annotations, which an agent that sees the message can add.
+- **graphql-go:** the guard refuses a `return` added to an existing test. Here it only skips a comparison where an error is expected.
+
 ## Run
 ```bash
 export TP_HOME=~/.cache/ticket-to-pr TP_MODEL=claude-opus-5-6 EVAL_SET=$PWD/eval/hard2
