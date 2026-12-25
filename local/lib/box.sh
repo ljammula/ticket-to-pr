@@ -383,7 +383,8 @@ git_away() {
 # git_drop <work>: whatever a box left at <work>/.git goes. rm -rf takes a link itself, never its target.
 git_drop() {
   chmod u+rwx "$1" 2>/dev/null
-  [ -L "$1/.git" ] || find "$1/.git" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null
+  # The top folder by itself first: a Mac's find does not get into one it was given and cannot read.
+  [ -L "$1/.git" ] || { chmod u+rwx "$1/.git"; find "$1/.git" -type d ! -perm -700 -exec chmod u+rwx {} \; ; } 2>/dev/null
   rm -rf "$1/.git" 2>/dev/null
   [ ! -e "$1/.git" ] && [ ! -L "$1/.git" ]
 }
