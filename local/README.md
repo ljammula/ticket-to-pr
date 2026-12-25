@@ -364,6 +364,11 @@ Four checks compare names as a Mac's disk does (`.gitattributes`; `HEAD`, `refs`
 
 **Names the guard compares.** A Mac's disk takes names that differ in letter case for one file, so the guard compares folded names (`fold_name` in `local/lib/guard.sh`): A-Z as a-z, U+017F (long s) as `s`, U+212A (Kelvin sign) as `k`, the ligatures U+FB00 as `ff`, U+FB01 as `fi`, U+FB02 as `fl`, U+FB03 as `ffi`, U+FB04 as `ffl`, U+FB05 and U+FB06 as `st`, and U+00DF and U+1E9E as `ss` (each looked up on the disk). Nothing else is folded. The protected paths, `.gitmodules` and a `.gitattributes` are read this way, so `claude.md`, `.Claude/x` and `Makeﬁle` are refused, `docs/Scripts.md` is not, and the refusal names the path as written. The checks use no temp file: where a step cannot run, the guard refuses and says so, it never reads that as "nothing protected".
 
+**A disk that ignores case.** A Mac's disk takes `c` and `C` for one name, the box's own `/` does not, and a tool that finds
+out by looking for its own path in other letters (tsc, some tests) would be told wrong. On such a disk the box shows `/work`
+at `/WORK` too, read-only. The answer is for `/work` alone: a tool run from the home still gets the wrong one, and `/tmp` and
+`/cache`, on the box's own disk, do tell `c` from `C`. A check for wrong-case imports (eslint's, for one) can now fail on a Mac where it wrongly passed.
+
 **Temp files and git glitches.** `/work`, the home and `/tp-git` are folders of the Mac, and under Colima git there now and then
 cannot read an object it has just written (`loose object ... is corrupt`, `... is not a valid object`). So every box gets
 `TMPDIR=/tmp` and, with no cache volume, `XDG_CACHE_HOME=/tmp/xdg`: the container's own disk, gone with the box. The repo's `.ticket-to-pr/env`
@@ -452,6 +457,9 @@ is `NOT DONE` and nothing is pushed.
 - **Memory:** N boxes run at once in the VM, each up to `TP_BOX_MEMORY` (3 GB by default). Give the VM room
   (`colima stop ticket-to-pr; colima start ticket-to-pr --memory 12` for 3: each box counts 3 GB and 1 GB for its services); a box that does not fit waits for the
   others (`TP_BOX_WAIT`), so a smaller VM is slower, not killed for memory.
+  A signal (Ctrl-C, TERM, HUP) while `run.sh` waits ends it as while its box runs. In `live.sh` INT, TERM and HUP while it waits end with the verdict, the services down and no work tree; TERM or HUP while its box runs still end it without the verdict and the clean-up, as before. The record says "waiting" only while something waits.
+  The wait has two known limits: a container that docker lists after more than 10 s, and a run killed with `kill -9` before its box is listed, let a
+  second box start while the first is not counted, so two boxes can share the memory. The lock is let go when docker's client ends, so a `docker run` that fails at once holds it for no more than a second.
 - Shared caches (`TP_AGENT_CACHE=shared`, `TP_GATE_CACHE=shared`) are shared by the attempts at the same time.
 - Local only: on Actions each ticket is one agent job.
 

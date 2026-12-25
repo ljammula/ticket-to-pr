@@ -1505,6 +1505,25 @@ has   "box: TMPDIR on the container's disk" "$(cat "$dk/run-args")" "TMPDIR=/tmp
 has   "box: XDG_CACHE_HOME there too without a cache volume" "$(cat "$dk/run-args")" "XDG_CACHE_HOME=/tmp/xdg"
 has   "box: HOME is still the mount" "$(cat "$dk/run-args")" "$bw/run/home:/home/agent"
 check "box: no volume for either path" "$(grep -c -e ':/tmp' "$dk/run-args")" 0
+# A disk that ignores case (a Mac's): /WORK is there too, read-only, its .git masked. A link in capitals stands in for one.
+cw="$bw/run"; mkdir "$cw/twin"; if [ -e "$cw/TWIN" ]; then same=yes; else same=no; fi; rmdir "$cw/twin"
+check "ignores_case: as this disk is" "$(ignores_case "$cw/work" && echo yes || echo no)" "$same"
+check "box: /WORK only on a disk that ignores case" "$(grep -c -e ':/WORK' "$dk/run-args")" "$([ "$same" = no ] && echo 0 || echo 2)"
+[ "$same" = yes ] || ln -s work "$cw/WORK"
+BOX_GIT="$cw/git" realbox tp-x "$cw/work" "$cw/home" none 10 -- true
+check "box: a disk that ignores case is told so at /WORK, .git masked by the gitfile" "$(grep -e ':/WORK' "$dk/run-args")" "$cw/work:/WORK:ro
+$cw/home.gitfile:/WORK/.git:ro"
+mv "$cw/work/.git" "$cw/gitfile.away"
+BOX_GIT="$cw/git" realbox tp-x "$cw/work" "$cw/home" none 10 -- true
+check "box: no .git there, none mounted at /WORK (docker could not make it on a read-only folder: no box)" "$(grep -e ':/WORK' "$dk/run-args")" "$cw/work:/WORK:ro"
+mv "$cw/gitfile.away" "$cw/work/.git"
+mkdir "$cw/2024"; check "ignores_case: a name without letters tells nothing" "$(ignores_case "$cw/2024" && echo yes || echo no)" no; rmdir "$cw/2024"
+[ "$same" = yes ] || { rm "$cw/WORK"; ln -s src "$bw/SRC"; }
+: > "$cw/home.gitfile"; realbox tp-x "$bw/src" "$cw/home" none 10 -- true 2>/dev/null
+check "box: and without BOX_GIT by the scratch copy" "$(grep -e ':/WORK' "$dk/run-args")" "$bw/src:/WORK:ro
+$cw/home.git:/WORK/.git:ro"
+[ "$same" = yes ] || rm "$bw/SRC"
+BOX_GIT="$cw/git" realbox tp-x "$cw/work" "$cw/home" none 10 -- true
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e TMPDIR=/x -- true
 check "box: -e TMPDIR wins" "$(grep -c '^TMPDIR=' "$dk/run-args"):$(grep -c '^TMPDIR=/x$' "$dk/run-args")" "1:1"
 BOX_CPUS=4 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -- true
@@ -1580,6 +1599,24 @@ rbox() {
 }
 nstarts() { wc -l < "$rm/state/starts" | tr -d ' '; }
 G6=6442450944
+# room_release takes the file room.py made; a signal while waiting lets go and leaves no trap behind.
+rh="$TMP/room-rel"; mkdir -p "$rh"; : > "$rh/box.lock.tp-rel"; : > "$rh/box.lock.tp-other"
+TP_HOME="$rh" room_release tp-rel
+check "room_release: removes its box's file and no other" "$(find "$rh" -type f | sed "s#.*/##")" "box.lock.tp-other"
+TP_HOME="$rh" room_release tp-none; check "room_release: no file is no failure" "$?" 0
+check "room_release: box_run lets go once the box ends" "$(room_wait() { ROOM_HELD=1; }; room_release() { echo "released $1"; }; box_run x 1 true)" "released x"
+check "room_release: not when the wait did not hold the lock" "$(room_wait() { :; }; room_release() { echo released; }; box_run x 1 true)" ""
+# A signal while room_wait waits (BOX_WAIT=0): 130, and the lock's file is let go.
+rs="$TMP/room-sig"; mkdir -p "$rs"
+sig_wait() { python3() { : > "$rs/started"; exec sleep 30; }; room_release() { echo "$1" > "$rs/released"; }; room_clear() { :; }; room_wait tp-sig 1073741824 2>/dev/null; echo $? > "$rs/status"; }
+ROOM_WAIT=on TP_HOME="$rs" BOX_WAIT=0 sig_wait &
+rsp=$!
+until [ -e "$rs/started" ]; do sleep 0.1; done
+kill -TERM "$rsp"; wait "$rsp" 2>/dev/null || true
+check "room_release: a signal while waiting ends with 130 and lets go" "$(cat "$rs/status" 2>/dev/null)|$(cat "$rs/released" 2>/dev/null)" "130|tp-sig"
+room_reset 8; : > "$rm/state/end-tp-trap"
+check "room_wait: no trap is left behind" "$( (BOX_WAIT=0; rbox trap 3g; trap -p INT TERM HUP) )" ""
+check "room_tty: a descriptor with other than digits makes no file" "$( (TP_TTY_FD=foo; cd "$TMP" && room_tty >/dev/null; [ -e foo ] && echo made) )" ""
 room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-a"
 rbox a 6g & pa=$!
 sleep 1; check "room: 6 GB beside a running 6 GB box in a 7 GB VM does not start" "$(nstarts)" 0
@@ -1615,6 +1652,15 @@ room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-k"
 ( TP_WAIT_RECORD="$rec"; rbox k 6g ) & pk=$!; sleep 0.8
 has "room: an attempt's wait shows in its run's status" "$(st_out)" "waiting for room in the VM: 7 of the VM's 7 GB are in use"
 : > "$rm/state/boxes"; await 5 "$pk"; rm -rf "$sh/runs/10-w"
+# A room.py killed with kill -9 cannot clear its row: the box starts, and the record says "waiting" no more.
+room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-s"; st_run 11-w T-9; rec9="$sh/runs/11-w/status.tsv"
+( TP_WAIT_RECORD="$rec9"; rbox s 6g ) & ps9=$!
+for ((i = 0; i < 100; i++)); do grep -q 'in use' "$rec9" && break; sleep 0.1; done
+has "room: a run that waits is shown" "$(st_out)" "waiting for room in the VM"
+pkill -9 -f "lib/room.py tp-s" || true; await 10 "$ps9"
+check "room: room.py killed with kill -9: the box starts" "$(cat "$rm/state/starts")" "tp-s"
+check "room: and the record says waiting no more" "$(st_out | grep -c 'waiting for room')" 0
+rm -rf "$sh/runs/11-w"
 # Where the wait itself fails, the box starts, and it says so.
 mkdir -p "$rm/py"; printf '#!/bin/sh\necho boom >&2\nexit 2\n' > "$rm/py/python3"; chmod +x "$rm/py/python3"
 room_reset 7; echo "$G6" > "$rm/state/boxes"; : > "$rm/state/end-tp-n"
@@ -3990,10 +4036,53 @@ mutant "the records of an interrupted run" run.sh $'  records_interrupted\n' "" 
 mutant "the cleanup of an interrupted run going on past a failed step" run.sh $'  set +e; trap \'\' PIPE HUP' $'  trap \'\' PIPE HUP' normal-term
 mutant "the publishing lock in publish_claim" lib/publish.sh 'publish_slot "$slug" && publish_clear' 'publish_clear' normal-spelled
 
+# bo_attempt (local/lib/bestof.sh) hands an attempt its run's record and the terminal's descriptor 7: the attempt's
+# run.sh here is a stub that prints what it got. A copy of bestof.sh with one of the three additions removed must differ.
+boa="$TMP/boa"; mkdir -p "$boa/kit"
+printf '#!/bin/sh\necho "record=$TP_WAIT_RECORD fd=$TP_TTY_FD"\necho terminal >&7\n' > "$boa/kit/run.sh"; chmod +x "$boa/kit/run.sh"
+bo_case() {  # bo_case [<bestof.sh>]: what the attempt saw, and what reached the terminal
+  local f="${1:-$ROOT/local/lib/bestof.sh}"; rm -rf "${boa:?}/run"; mkdir -p "$boa/run"
+  # shellcheck source=/dev/null
+  ( . "$f"; HERE="$boa/kit"; PLAN_APPROVE=0; BASE_GATE=x; exec 9> "$boa/run/term"; bo_attempt "$boa/run" 1 claude repo t.md )
+  echo "$(cat "$boa/run/attempt-1.log")|$(cat "$boa/run/term")|$(cat "$boa/run/attempt-1.status")"
+}
+want="record=$boa/run/status.tsv fd=7|terminal|0"
+check "bo_attempt: the run's record, descriptor 7 and the terminal reach the attempt" "$(bo_case)" "$want"
+bo_mutant() {  # bo_mutant <what> <text to remove>
+  local d="$TMP/bom-$((mut_n += 1))"; mkdir -p "$d"
+  python3 -I -c 'import sys
+s = open(sys.argv[1]).read()
+if sys.argv[3] not in s: sys.exit(1)
+open(sys.argv[2], "w").write(s.replace(sys.argv[3], "", 1))' "$ROOT/local/lib/bestof.sh" "$d/bestof.sh" "$2" || { fail "mutant: $1: the text to remove is not in bestof.sh"; return; }
+  if [ "$(bo_case "$d/bestof.sh")" != "$want" ]; then ok "without $1: the test fails"; else fail "without $1: the test still passes"; fi
+}
+mut_n=0
+bo_mutant "TP_WAIT_RECORD in bo_attempt" 'TP_WAIT_RECORD="$1/status.tsv" '
+bo_mutant "TP_TTY_FD in bo_attempt" 'TP_TTY_FD=7 '
+bo_mutant "descriptor 7 in bo_attempt" '7>&"$tty"'
+
 # The wait for room itself (local/lib/room.py), against a stub docker, with a limit on every wait.
 out="$(python3 "$ROOT/tests/room.py" 2>&1)"; st=$?
 check "room.py: tests/room.py passes" "$st" 0
 [ "$st" = 0 ] || printf '%s\n' "$out" | grep -v '^ok'
+
+# The same tests against a copy of room.py with one safeguard removed: each must fail.
+room_mutant() {  # room_mutant <what> <old text> <new text>
+  local d="$TMP/rmut-$((mut_n += 1))"; mkdir -p "$d"
+  python3 -I -c 'import sys
+s = open(sys.argv[1]).read()
+if sys.argv[3] not in s: sys.exit(1)
+open(sys.argv[2], "w").write(s.replace(sys.argv[3], sys.argv[4], 1))' "$ROOT/local/lib/room.py" "$d/room.py" "$2" "$3" || { fail "mutant: $1: the text is not in room.py"; return; }
+  if ROOM_PY="$d/room.py" python3 "$ROOT/tests/room.py" >/dev/null 2>&1; then fail "without $1: tests/room.py still passes"; else ok "without $1: tests/room.py fails"; fi
+}
+room_mutant "the handler for OSError" 'except OSError as e:' 'except KeyError as e:'
+room_mutant "the marker check in hold" 'if not os.path.exists(done):' 'if False:'
+room_mutant "the time limit of docker in hold" 'limit=1)' 'limit=100)'
+room_mutant "the time limit's kill in docker" 'if time.monotonic() > end or not alive(pid):' 'if not alive(pid):'
+room_mutant "the three tries" 'TRIES = 3 ' 'TRIES = 1 '
+room_mutant "the removal of the file by its holder" $'finally:\n            take_marker(done)' $'finally:\n            pass'
+room_mutant "the file made once the lock is held" '        open(done, "w").close()' '        pass'
+room_mutant "the parent check while waiting" 'if PARENT is not None and os.getppid() != PARENT:' 'if False:'
 
 TP_END=1
 echo
