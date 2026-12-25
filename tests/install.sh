@@ -394,6 +394,7 @@ has "hook: takes off git's own variables" "$body" "unset GIT_DIR GIT_WORK_TREE G
 has "hook: refuses a push that names another repository" "$body" "REFUSED: GIT_DIR names"
 # shellcheck disable=SC2016  # $OUT expands in the fake script, not here
 printf '#!/bin/sh\necho mac > "$OUT"\n' > "$d/scripts/check.sh"; chmod +x "$d/scripts/check.sh"
+git -C "$d" add -A; git -C "$d" commit -qm 'the fake gate'   # not committed, it would not be what is pushed
 mkdir -p "$TMP/bin" "$TMP/nobin"
 # shellcheck disable=SC2016  # $OUT expands in the fake script, not here
 printf '#!/bin/sh\necho box > "$OUT"\n' > "$TMP/bin/ticket-to-pr"; chmod +x "$TMP/bin/ticket-to-pr"
@@ -892,18 +893,22 @@ pp_repo() {
   git init -q --bare "$TMP/$n-origin.git"; git -C "$TMP/$n-origin.git" symbolic-ref HEAD "refs/heads/$PP_DEF"; git -C "$d" remote add origin "$TMP/$n-origin.git"; git -C "$d" push -q --no-verify origin "$PP_DEF" >/dev/null 2>&1
   git -C "$d" remote set-head origin -a >/dev/null 2>&1; echo "$d"
 }
-# pp_push <repo> with|without: the hook's answer, 0 or refused
+# pp_push <repo> with|without: the hook's answer, 0 or refused (by the failing test, not by a hook that broke)
 pp_push() {
   local d="$1" hook path="$TMP/nobin:/usr/bin:/bin"
   hook="$(git -C "$d" rev-parse --git-path hooks)"; case "$hook" in /*) ;; *) hook="$d/$hook" ;; esac
   [ "$2" = without ] || path="$TMP/runner:$path"
-  (cd "$d" && PATH="$path" TP_HOME="$TMP/tp-home" sh "$hook/pre-push" </dev/null >"$TMP/pp.log" 2>&1 && echo 0 || echo refused)
+  (cd "$d" && PATH="$path" TP_HOME="$TMP/tp-home" sh "$hook/pre-push" </dev/null >"$TMP/pp.log" 2>&1) && { echo 0; return; }
+  if grep -q 'not ok 1 - old' "$TMP/pp.log"; then echo refused; else echo "refused, not by the test: $(tail -3 "$TMP/pp.log")"; fi
 }
+# pp_state <repo>: its commit, staged and unstaged work, new files and worktrees.
+pp_state() { git -C "$1" rev-parse HEAD; git -C "$1" diff --cached; git -C "$1" diff; git -C "$1" status --porcelain; git -C "$1" worktree list --porcelain; }
 pp_case() {  # pp_case <name> <want> <setup function>
-  local mode d
+  local mode d was
   for mode in without with; do
-    d="$(pp_repo "pp-$3-$mode-$PP_DEF")"; "$3" "$d" >/dev/null 2>&1
+    d="$(pp_repo "pp-$3-$mode-$PP_DEF")"; "$3" "$d" >/dev/null 2>&1; was="$(pp_state "$d")"
     check "hook $mode the runner: $1${PP_DEF:+ ($PP_DEF)}" "$(pp_push "$d" "$mode")" "$2"
+    check "hook $mode the runner: $1: the checkout is as it was" "$(pp_state "$d")" "$was"
   done
 }
 pp_branch()   { git -C "$1" checkout -q -b feat; fail_t "$1"; git -C "$1" commit -qam 'a failing test'; }
@@ -924,7 +929,24 @@ pp_oldfail() {  # the default branch has the failure too; the branch adds an unr
   fail_t "$1"; git -C "$1" commit -qam 'broken on main'; git -C "$1" push -q --no-verify origin "$PP_DEF"
   git -C "$1" checkout -q -b feat2; echo x > "$1/other"; git -C "$1" add other; git -C "$1" commit -qm other
 }
+# What is not committed is not pushed: it neither hides a committed failure nor counts as one.
+pp_repair()   { pp_branch "$1"; printf 'exit 0\n' > "$1/t.sh"; }
+pp_staged()   { pp_repair "$1"; git -C "$1" add t.sh; }
+pp_defrepair() { pp_default "$1"; printf 'exit 0\n' > "$1/t.sh"; }
+pp_forgot() {  # the commit needs a file that was never added
+  git -C "$1" checkout -q -b feat; printf '[ -f new ] || { echo "not ok 1 - old"; exit 1; }\n' > "$1/t.sh"
+  git -C "$1" commit -qam 'needs new'; echo x > "$1/new"; git -C "$1" config status.showUntrackedFiles no
+}
+pp_wip()      { git -C "$1" checkout -q -b feat; echo x > "$1/other"; git -C "$1" add other; git -C "$1" commit -qm good; fail_t "$1"; }
+# A local tag called origin/<default> at HEAD is not origin's branch.
+pp_tag()      { pp_branch "$1"; git -C "$1" tag "origin/$PP_DEF"; }
 pp_table() {
+pp_case "a repair that is not committed"               refused pp_repair
+pp_case "a repair that is only staged"                 refused pp_staged
+pp_case "the same on the default branch"               refused pp_defrepair
+pp_case "a new file the commit needs, not added"       refused pp_forgot
+pp_case "a good commit, a failure not committed"       0       pp_wip
+pp_case "a local tag named as origin's branch"         refused pp_tag
 pp_case "a failing test committed on a branch"         refused pp_branch
 pp_case "committed on the default branch itself"       refused pp_default
 pp_case "a detached HEAD"                              refused pp_detached
@@ -937,6 +959,20 @@ pp_case "a single-branch clone, an old failure"        0       pp_single
 }
 # The whole table once with a default branch that is not called main (the gate's own guess).
 PP_DEF=main; pp_table; PP_DEF=trunk; pp_table
+# A real push from a linked worktree (git sets GIT_DIR there), its repair not committed.
+PP_DEF=main; d="$(pp_repo pp-linked)"; git -C "$d" worktree add -q -b feat "$d-wt" >/dev/null 2>&1; fail_t "$d-wt"; git -C "$d-wt" commit -qam failing; printf 'exit 0\n' > "$d-wt/t.sh"
+was="$(pp_state "$d-wt")"
+for mode in without with; do
+  path="$TMP/nobin:/usr/bin:/bin"; [ "$mode" = without ] || path="$TMP/runner:$path"
+  out="$(cd "$d-wt" && PATH="$path" git push -q origin feat 2>&1)"; st=$?
+  check "hook $mode the runner: a real push from a linked worktree, the repair not committed: refused" "$st $(grep -c 'not ok 1 - old' <<<"$out" | sed 's/^[1-9].*/named/')" "1 named"
+  check "hook $mode the runner: ... the worktree and the list of worktrees as they were" "$(pp_state "$d-wt")" "$was"
+done
+# A gate that was never committed is not in the push: said, not run from the folder.
+d="$(pp_repo pp-nogate)"; git -C "$d" rm -q --cached scripts/check.sh; git -C "$d" commit -qm 'no gate'
+for mode in without with; do
+  pp_push "$d" "$mode" >/dev/null; has "hook $mode the runner: scripts/check.sh is not committed: said" "$(cat "$TMP/pp.log")" "scripts/check.sh is not in the commit pushed"
+done
 PP_DEF=main; d="$(pp_repo pp-note)"; pp_branch "$d" >/dev/null 2>&1; git -C "$d" checkout -q main
 hook="$(git -C "$d" rev-parse --git-path hooks)"; case "$hook" in /*) ;; *) hook="$d/$hook" ;; esac
 note="$(cd "$d" && PATH="$TMP/nobin:/usr/bin:/bin" sh "$hook/pre-push" 2>&1 <<<"refs/heads/feat $(git rev-parse feat) refs/heads/feat 0000000000000000000000000000000000000000")"

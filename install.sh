@@ -663,8 +663,21 @@ if [ -z "$tp_d" ] || ! git rev-parse -q --verify "refs/remotes/origin/$tp_d" >/d
 fi
 [ -z "$tp_d" ] || git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch -q origin "+refs/heads/$tp_d:refs/remotes/origin/$tp_d" 2>/dev/null || true
 # The gate looks for origin/main unless told: name the branch the hook knows, unless the person has chosen.
-if [ -z "${LINT_BASE:-}" ] && [ -n "$tp_d" ] && git rev-parse -q --verify "refs/remotes/origin/$tp_d" >/dev/null 2>&1; then LINT_BASE="origin/$tp_d"; export LINT_BASE; fi
-exec ./scripts/check.sh
+if [ -z "${LINT_BASE:-}" ] && [ -n "$tp_d" ] && git rev-parse -q --verify "refs/remotes/origin/$tp_d" >/dev/null 2>&1; then LINT_BASE="refs/remotes/origin/$tp_d"; export LINT_BASE; fi
+# Nothing uncommitted (new files included): this folder is what is pushed.
+if [ -z "$tp_h" ] || [ -z "$(git status --porcelain --untracked-files=normal 2>&1)" ]; then exec ./scripts/check.sh; fi
+# Else the commit is judged in a worktree of its own, removed after: a repair that is not committed would hide its failure.
+if ! git cat-file -e "$tp_h:scripts/check.sh" 2>/dev/null; then
+  echo "REFUSED: scripts/check.sh is not in the commit pushed ($tp_h). Commit it, or push with --no-verify." >&2; exit 1
+fi
+tp_w="$(mktemp -d "${TMPDIR:-/tmp}/tp-push.XXXXXX")" || exit 1
+trap 'git worktree remove --force "$tp_w/repo" >/dev/null 2>&1; rm -rf "$tp_w"; git worktree prune' EXIT
+trap 'exit 1' HUP INT TERM
+git -c core.hooksPath=/dev/null worktree add -q --detach "$tp_w/repo" "$tp_h" >&2 || { echo "REFUSED: could not check out $tp_h to judge it. Commit or stash your changes, or push with --no-verify." >&2; exit 1; }
+echo "Judging the commit $tp_h in a clean copy: uncommitted changes are not pushed."
+(cd "$tp_w/repo" && ./scripts/check.sh) && exit 0
+echo "The gate failed on the commit $tp_h, without your uncommitted changes and the files git ignores. Commit the fix; if it needs an ignored file, stash your changes and push again." >&2
+exit 1
 HOOK
     chmod +x "$hooks/pre-push"; echo "added     pre-push hook (runs the gate in the box with ticket-to-pr, else scripts/check.sh)"
   fi
