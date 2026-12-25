@@ -770,9 +770,11 @@ builder's own checks, and that a weaker one helps little, so pick a capable mode
 change, with only the blocking findings, structured, in `.ticket-review-findings.md` (file, lines, problem,
 expected fix), and the prompt treats them as data. Then:
 
-1. the guard, and the **fence**: the round may change only the files those findings name (`TP_REVIEW_FENCE=file`,
-   the default), or only within `TP_REVIEW_FENCE_SLACK` lines (10) of the lines they name (`lines`), or anything
-   (`off`); test files always. Anything else stops the ticket (`fail:fence`), naming what it changed;
+1. the guard, and the **fence** (`TP_REVIEW_FENCE`), which the prompt tells the agent about. `warn` (the default):
+   keep to the files those findings name; any other file it changes is named to the reviewer for the re-check and at the
+   top of the PR, and the ticket stops (`fail:fence`) only when that re-check does not finish. `file` stops the ticket
+   on any other file, `lines` also on a change more than `TP_REVIEW_FENCE_SLACK` lines (10) from the lines they name,
+   and `off` checks nothing. Test files are always allowed;
 2. the full gate (no retry) and red on base, for regressions;
 3. the review again, as a **re-check**: it says for each earlier finding, by number, whether the change closes it,
    and reports anything new. A finding it does not mark closed comes back as `Still open:` and still blocks.
@@ -859,7 +861,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_REVIEW` | file, by size | `on` | `off`: no review for that size, when `TP_REVIEW_AGENT` is set |
 | `TP_REVIEW_BLOCK` | file | `high` | `off`: findings only go in the PR; `strict`: a review that did not finish stops the ticket too |
 | `TP_REVIEW_FIX` | file, by size | easy 0, medium 1, hard 2 | fix rounds after a blocking review (0 to 3) |
-| `TP_REVIEW_FENCE` | file | `file` | what a fix round may change: `file`, `lines` (within `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
+| `TP_REVIEW_FENCE` | file | `warn` | a fix round that changes a file no finding names: `warn` (the re-check and the PR get its name), `file` (the ticket stops), `lines` (it stops, also past `TP_REVIEW_FENCE_SLACK`, 10, lines of a finding) or `off` |
 | `TP_REVIEW_TIMEOUT` | file | `900` | seconds for the review |
 | `TP_AGENT_TIMEOUT` | file | `3600` | seconds per agent attempt |
 | `TP_GATE_TIMEOUT` | file | `1800` | seconds for the gate, and for `live.sh`; also the longest one command of the `claude` agent may run |
