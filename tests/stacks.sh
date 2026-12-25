@@ -1213,8 +1213,8 @@ if [ "${1:-}" = --live ]; then
   gate "Node: a mocha test the base passes, skipped, fails"  1 "test/add.test.js > add adds negatives: is skipped" node mo_skip
 fi
 
-# lint_new (go): golangci-lint that cannot run at all (exit 3, a config it cannot load) is an old
-# failure only when it cannot run on the base either. A stub golangci-lint exits STUB_NOW in the
+# lint_new (go, and make's stand-in lint): golangci-lint that cannot run at all (exit 3, a config it cannot load)
+# is an old failure only when it cannot run on the base either. A stub golangci-lint exits STUB_NOW in the
 # checkout and STUB_BASE in the base copy.
 mkdir -p "$TMP/stubgl"; cat > "$TMP/stubgl/golangci-lint" <<'SH'
 #!/bin/sh
@@ -1229,16 +1229,34 @@ lcase() {  # lcase <what> <want status> <text> <exit now> <exit on the base> [is
   out="$(cd "$d" && PATH="$TMP/stubgl:$PATH" STUB_NOW="$4" STUB_BASE="$5" bash -c \
     'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^is_base()/p" -e "/^lint_new()/,/^}/p" "$1")"
      base="$(git rev-parse HEAD)"; tmp="$PWD.tmp"; base_tree() { mkdir -p "$tmp/base" && cp go.mod "$tmp/base/"; }
-     lint_new .' _ "$ROOT/stacks/go/check.sh" 2>&1)"; got=$?
-  if { [ "$got" = 0 ] && [ "$2" = 0 ]; } || { [ "$got" != 0 ] && [ "$2" = 1 ]; }; then case "$out" in *"$3"*) ok "lint (go): $1" ;; *) fail "lint (go): $1: no text: $3"; printf '%s\n' "$out" | tail -5 | sed 's/^/    /' ;; esac
-  else fail "lint (go): $1: status $got"; printf '%s\n' "$out" | tail -5 | sed 's/^/    /'; fi
+     lint_new .' _ "$ROOT/stacks/$lst/check.sh" 2>&1)"; got=$?
+  if { [ "$got" = 0 ] && [ "$2" = 0 ]; } || { [ "$got" != 0 ] && [ "$2" = 1 ]; }; then case "$out" in *"$3"*) ok "lint ($lst): $1" ;; *) fail "lint ($lst): $1: no text: $3"; printf '%s\n' "$out" | tail -5 | sed 's/^/    /' ;; esac
+  else fail "lint ($lst): $1: status $got"; printf '%s\n' "$out" | tail -5 | sed 's/^/    /'; fi
 }
-lcase "new issues fail the gate"                                   1 "lint now" 1 0
-lcase "a clean change passes"                                      0 "lint now" 0 0
-lcase "lint that cannot run here or on the base is an old failure" 0 "OLD FAILURE, NOT JUDGED: golangci-lint cannot run in module . (exit 3)" 3 3
-lcase "lint that cannot run here but runs on the base fails"       1 "lint now" 3 0
-lcase "  ... also when the base has lint issues of its own"        1 "lint now" 3 1
-lcase "the base itself, lint that cannot run: an old failure"      0 "OLD FAILURE, NOT JUDGED" 3 0 isbase
+for lst in go make; do
+  lcase "new issues fail the gate"                                   1 "lint now" 1 0
+  lcase "a clean change passes"                                      0 "lint now" 0 0
+  lcase "lint that cannot run here or on the base is an old failure" 0 "OLD FAILURE, NOT JUDGED: golangci-lint cannot run in module . (exit 3)" 3 3
+  lcase "lint that cannot run here but runs on the base fails"       1 "lint now" 3 0
+  lcase "  ... also when the base has lint issues of its own"        1 "lint now" 3 1
+  lcase "the base itself, lint that cannot run: an old failure"      0 "OLD FAILURE, NOT JUDGED" 3 0 isbase
+done
+lfn() { sed -n '/^lint_new()/,/^}/p' "$ROOT/stacks/$1/check.sh"; }
+if [ -n "$(lfn go)" ] && [ "$(lfn go)" = "$(lfn make)" ]; then ok "lint_new is the same in the go and the make gate"; else fail "lint_new is the same in the go and the make gate"; fi
+# lint_mods (make): every module is judged; one with new issues fails the gate though a later one's lint cannot run.
+lmods() {  # lmods <what> <exit in a> <exit in b> <want rc> <want text>: the modules a and b, whose lint cannot run on the base
+  local out
+  out="$(A="$2" B="$3" bash -c 'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^lint_new()/,/^}/p" -e "/^lint_mods()/,/^}/p" "$1")"
+    base=x; cd "$2"; tmp="$2/lm.tmp"; mkdir -p a b "$tmp/base/a" "$tmp/base/b"; touch "$tmp/base/a/go.mod" "$tmp/base/b/go.mod"
+    is_base() { false; }; base_tree() { true; }; has_go() { true; }; go_modules() { printf "a\nb\n"; }
+    golangci-lint() { case "$PWD" in *.tmp/base/*) return 3 ;; */a) return "$A" ;; *) return "$B" ;; esac; }
+    lint_mods' _ "$ROOT/stacks/make/check.sh" "$TMP/stubgl" 2>&1; echo "rc=$?")"
+  case "$out" in *"$5"*"rc=$4") ok "lint_mods: $1" ;; *) fail "lint_mods: $1"; printf '%s\n' "$out" | tail -6 | sed 's/^/    /' ;; esac
+}
+lmods "new issues in one module fail, though the next one's lint cannot run" 1 3 1 "in module b (exit 3)"
+lmods "new issues in the last module fail"                                   3 1 1 "in module a (exit 3)"
+lmods "lint that cannot run in either, nor on the base, passes"              3 3 0 "in module b (exit 3)"
+if grep -q '^ *lint_mods ;;$' "$ROOT/stacks/make/check.sh"; then ok "make's stand-in lint is lint_mods"; else fail "make's stand-in lint is lint_mods"; fi
 
 # --- pre-push from a worktree: git sets GIT_DIR (absolute in a linked worktree, and it beats -C), and the
 # gate's copy of the base must not check out the person's own worktree. A real push, a local remote.

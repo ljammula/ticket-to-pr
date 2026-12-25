@@ -211,6 +211,7 @@ compared() {
 # lint_new <module>: golangci-lint on the issues new since the base. When it cannot run at all
 # (exit above 1: most often a config this golangci-lint cannot load, like a v1 config under v2) and
 # cannot run on the base either, that is an old failure, not this change's: noted, not judged.
+# The same function is in stacks/make/check.sh: change both (tests/stacks.sh compares them).
 lint_new() {
   local m="$1" st=0 wst=0
   (cd "$m" && golangci-lint run ${base:+--new-from-rev="$base"} ./...) || st=$?

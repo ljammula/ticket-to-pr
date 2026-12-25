@@ -565,6 +565,28 @@ in_mods() {  # in_mods <command...>: run it in each judged Go module; fails if i
   while IFS= read -r m; do { [ -n "$m" ] && has_go "$m"; } || continue; echo "-- module $m"; (cd "$m" && "$@") || st=$?; done <<< "$(go_modules)"
   return "$st"
 }
+# lint_new <module>: golangci-lint on the issues new since the base. When it cannot run at all
+# (exit above 1: most often a config this golangci-lint cannot load, like a v1 config under v2) and
+# cannot run on the base either, that is an old failure, not this change's: noted, not judged.
+# The same function is in stacks/go/check.sh: change both (tests/stacks.sh compares them).
+lint_new() {
+  local m="$1" st=0 wst=0
+  (cd "$m" && golangci-lint run ${base:+--new-from-rev="$base"} ./...) || st=$?
+  [ "$st" -gt 1 ] || return "$st"
+  [ -n "$base" ] || return "$st"
+  if ! is_base; then
+    base_tree && [ -f "$tmp/base/$m/go.mod" ] || return "$st"   # a module new with the change: judged
+    (cd "$tmp/base/$m" && golangci-lint run ./...) > /dev/null 2>&1 || wst=$?
+    [ "$wst" -gt 1 ] || return "$st"
+  fi
+  note "OLD FAILURE, NOT JUDGED: golangci-lint cannot run in module $m (exit $st), on the base too (most often a lint config this golangci-lint cannot load). Lint judged nothing in this module; fix it in its own ticket."
+}
+# lint_mods: lint_new in each judged Go module; fails if it fails in any.
+lint_mods() {
+  local m st=0
+  while IFS= read -r m; do { [ -n "$m" ] && has_go "$m"; } || continue; echo "-- module $m"; lint_new "$m" || st=$?; done <<< "$(go_modules)"
+  return "$st"
+}
 # gofmt_new: changed Go files that are not gofmt -s clean, unless the base had them unclean too.
 gofmt_new() {
   local f bad="" old=""
@@ -911,7 +933,7 @@ case " $stand_in " in *" lint "*)
     go) step "gofmt and golangci-lint (changed code, new issues only; stand in for the red lint target)"
         note "the stack's own lint (gofmt, golangci-lint on new issues) ran instead of the red lint target"
         gofmt_new
-        in_mods golangci-lint run ${base:+--new-from-rev="$base"} ./... ;;
+        lint_mods ;;
     python) step "ruff (issues new in the changed files; stands in for the red lint target)"
         note "the stack's own lint (ruff on new issues in the changed files) ran instead of the red lint target"; ruff_new ;;
     *) step "lint"; note "no stand-in lint for stack '${STACK:-none}': nothing lints this change until the red target passes on the default branch" ;;
