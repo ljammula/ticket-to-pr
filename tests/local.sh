@@ -1523,6 +1523,24 @@ mkdir "$cw/2024"; check "ignores_case: a name without letters tells nothing" "$(
 check "box: and without BOX_GIT by the scratch copy" "$(grep -e ':/WORK' "$dk/run-args")" "$bw/src:/WORK:ro
 $cw/home.git:/WORK/.git:ro"
 [ "$same" = yes ] || rm "$bw/SRC"
+# Without BOX_GIT the real git folder is not in the folder the box sees: on a Mac's disk a box gets past the mount at .git.
+hb="$TMP/hidebox"; mkdir -p "$hb/home"; git init -q "$hb/work"; git -C "$hb/work" commit -q --allow-empty -m a
+git -C "$hb/work" remote add origin https://me:MADE-UP-TOKEN@example.invalid/o/r.git; cp "$hb/work/.git/config" "$hb/config"
+# hidebox <what the box does>: a real box, docker stubbed to do that in the shared folder itself, past any mount.
+hidebox() { ( docker() { [ "$1" = run ] || return 0; grep -rqs MADE-UP "$hb/work" && echo "token in reach"; cat "$hb/home.git/HEAD"; (cd "$hb/work" && eval "$plant"); }
+  plant="$1"; real_box tp-x "$hb/work" "$hb/home" none 10 -- true 2>&1 ); }
+hidden() { check "box: the real git folder is back: $1" "$(cmp "$hb/config" "$hb/work/.git/config" 2>&1; git -C "$hb/work" log --format=%s; cd "$hb" && echo *)" "a
+config home work"; }
+check "box: no token in the folder it sees, its copy is a repository" "$(hidebox true)" "$(cat "$hb/work/.git/HEAD")"
+hidden "after a plain box"
+hidebox 'echo "[core] fsmonitor = evil" > .git/config; mkdir .git/d; chmod 000 .git/d .git' >/dev/null; hidden "the box wrote in its place"
+hidebox "rmdir .git; ln -s '$hb/home' .git; chmod 500 ." >/dev/null; hidden "the box left a link"
+check "box: ...the link's target stays" "$([ -d "$hb/home" ] && echo there)" there
+hidebox 'rmdir .git; echo "gitdir: /evil" > .git; return 3' >/dev/null; check "box: the command's status stays" "$?" 3; hidden "the box left a gitfile"
+mkdir "$hb/home.away"; : > "$hb/home.away/HEAD"
+has "box: never over a git folder that a cut-off box left aside" "$(hidebox true; echo "status $?")" "no box
+status 1"
+rm -r "$hb/home.away"; hidden "after that refusal"
 BOX_GIT="$cw/git" realbox tp-x "$cw/work" "$cw/home" none 10 -- true
 BOX_GIT="$bw/run/git" realbox tp-x "$bw/run/work" "$bw/run/home" none 10 -e TMPDIR=/x -- true
 check "box: -e TMPDIR wins" "$(grep -c '^TMPDIR=' "$dk/run-args"):$(grep -c '^TMPDIR=/x$' "$dk/run-args")" "1:1"

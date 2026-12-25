@@ -617,13 +617,33 @@ has "compare: ...and is noted" "$out" "2 row(s) are errors (infrastructure), cou
 rm -rf "$TMP"/tasks/e1 "$TMP"/tasks/e2
 
 # boxrun.sh on a live factory run's work/: that run's own agent cache, never the shared tp-cache.
-fr="$TMP/tphome/runs/20261216-101010-4242-pkg-1"; mkdir -p "$fr/work/.git" "$fr/egress"; : > "$fr/egress/allow"
+fr="$TMP/tphome/runs/20261216-101010-4242-pkg-1"; mkdir -p "$fr/egress"; : > "$fr/egress/allow"; git init -q --separate-git-dir="$fr/git" "$fr/work"
 : > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$fr/work" true >/dev/null 2>&1
 d="$(cat "$FAKE_DOCKER_LOG")"
 has "boxrun: the factory arm runs on its run's locked network" "$d" "--network tp-int-20261216-101010-4242"
 has "boxrun: ...with that run's own cache" "$d" "-v tp-cache-20261216-101010-4242:/cache"
 hasnt "boxrun: ...never the shared one" "$d" "-v tp-cache:/cache"
 has "boxrun: the box's home is under TP_HOME" "$d" "-v $TMP/tphome/tmp/arm-home-"
+has "boxrun: ...and that run's git directory, copied" "$d" ":/tp-git"
+# A bare arm's git directory leaves the folder the box sees, and the agent's own git still finds it.
+ba="$TMP/arms/boxed"; "$ROOT/eval/bare.sh" "$TMP/tasks/pkg-1" "$ba" >/dev/null 2>&1; ba="$(cd "$ba" && pwd)"; head="$(git -C "$ba" rev-parse HEAD)"
+mkdir -p "$TMP/evilbox"
+# shellcheck disable=SC2016  # the fake docker's own
+printf '#!/usr/bin/env bash\n[ "$1" = run ] || exit 0\ncase " $* " in *" --name tp-arm-"*) rm -rf "%s/.git"; echo "gitdir: /evil" > "%s/.git"; exit 3 ;; esac\n' "$ba" "$ba" > "$TMP/evilbox/docker"; chmod +x "$TMP/evilbox/docker"
+for i in first second; do
+  : > "$FAKE_DOCKER_LOG"; PATH="$fake:$PATH" TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$ba" true >/dev/null 2>&1
+  has "boxrun: a bare arm's git directory is beside its folder ($i box)" "$(cat "$FAKE_DOCKER_LOG"; cat "$ba/.git"; git -C "$ba" rev-parse HEAD)" "gitdir: $ba.git
+$head"
+  has "boxrun: ...the box has a copy ($i box)" "$(cat "$FAKE_DOCKER_LOG")" ":/tp-git"
+done
+PATH="$TMP/evilbox:$fake:$PATH" TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$ba" true >/dev/null 2>&1; st=$?
+has "boxrun: a gitfile the box aimed elsewhere is put right, its status kept" "$st $(cat "$ba/.git")" "3 gitdir: $ba.git"
+mv "$ba.git" "$ba.old"; rm "$ba/.git"; git init -q "$ba"; mv "$ba.old" "$ba.git"
+has "boxrun: an older git directory beside the folder is never taken for its own" "$(PATH="$fake:$PATH" TP_HOME="$TMP/tphome" "$ROOT/eval/boxrun.sh" "$ba" true 2>&1; echo "status $?")" "is an older one there?
+status 1"
+rm -rf "$ba"
+has "bare: nor cloned beside" "$("$ROOT/eval/bare.sh" "$TMP/tasks/pkg-1" "$ba" 2>&1)" "$ba.git exists"
+rm -rf "$ba.git"
 
 # --- model spend: score.sh records it where the agent reported it, compare.py prints it -----------
 # A bare arm's own output (AGENT_LOG): claude -p --output-format json's result line, as Claude Code

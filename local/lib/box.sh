@@ -315,8 +315,9 @@ ignores_case() {
 # a throwaway copy, so nothing the box does to git reaches this Mac's git. A ticket's clone keeps its
 # git directory outside <workdir>, named by BOX_GIT (never read from <workdir>'s .git, which a service
 # may have rewritten to aim anywhere): the copy is mounted at /tp-git, with a read-only gitfile pointing
-# there over /work/.git. Without BOX_GIT, <workdir>/.git must be a folder. The copy's remote URLs lose
-# any user:token@.
+# there over /work/.git. Without BOX_GIT, <workdir>/.git must be a folder: it waits at <home>.away, outside <workdir>, while
+# the box runs, and git_back returns it. A mask over it would not do: on a Mac's disk .GIT gets past it, and the box can make
+# the shared folder drop it. The copy's remote URLs lose any user:token@.
 # Where the disk under <workdir> ignores case (a Mac's), /WORK shows it too, read-only: a program that asks which kind
 # it is on by looking for its own path in capitals (stylelint's tests; tsc) would else be told the Linux root's kind.
 # BOX_CACHE names the volume at /cache; empty, the box gets none. Sets BOX_OOM to 1 when the kernel
@@ -371,15 +372,34 @@ box_run() {
   return "$st"
 }
 
+# git_away <work> <away>: <work>/.git moved to <away>, an empty folder in its place. Never over an earlier <away>, which may be the only copy.
+git_away() {
+  if [ -f "$1/.git/HEAD" ] && [ ! -e "$2" ] && mv "$1/.git" "$2"; then
+    [ ! -f "$2/HEAD" ] || { mkdir "$1/.git"; return; }
+    rmdir "$2"   # another box was first by a moment: this was its empty folder
+  fi
+  say "could not move $1/.git out of the box's reach (another box on that folder, or one that was cut off, may hold it: $2): no box"; return 1
+}
+# git_back <work> <away>: the real folder back in place of whatever the box left there. rm -rf takes a link itself, never its target.
+git_back() {
+  chmod u+rwx "$1" 2>/dev/null
+  [ -L "$1/.git" ] || find "$1/.git" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null
+  rm -rf "$1/.git" 2>/dev/null
+  [ ! -e "$1/.git" ] && [ ! -L "$1/.git" ] && mv "$2" "$1/.git" && return 0
+  say "could not put $1/.git back: it is in $2"; return 1
+}
+
 box() {
   local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
-  local scratch="$home.git" ids="$home.ids" gd="${BOX_GIT:-$work/.git}" mask="$home.git" gitm
+  local scratch="$home.git" ids="$home.ids" gd="${BOX_GIT:-}" mask="$home.git" gitm away=""
   rm -rf "$scratch" "$home.gitfile"
   if [ -n "${BOX_GIT:-}" ]; then
     mask="$home.gitfile"; printf 'gitdir: /tp-git\n' > "$mask"
     gitm=(-v "$scratch:/tp-git" -v "$mask:/work/.git:ro")
-  elif [ -d "$gd" ] && [ ! -L "$gd" ]; then gitm=(-v "$scratch:/work/.git")
-  else say "$gd is not a folder (a link or a gitfile): no box"; return 1; fi
+  elif [ -d "$work/.git" ] && [ ! -L "$work/.git" ]; then
+    away="$home.away"; git_away "$work" "$away" || return 1
+    gd="$away"; gitm=(-v "$scratch:/work/.git")
+  else say "$work/.git is not a folder (a link or a gitfile): no box"; return 1; fi
   if ignores_case "$work"; then   # its .git is masked there too
     gitm+=(-v "$work:/WORK:ro"); [ ! -e "$work/.git" ] || gitm+=(-v "$mask:/WORK/.git:ro")
   fi
@@ -419,6 +439,7 @@ box() {
     "$IMAGE" sh -c "$OOM_PROBE" sh timeout --kill-after=30 "$limit" "$@")
   box_run "$name" "$bytes" "${drun[@]}" || status=$?
   rm -rf "$scratch" "$ids" "$home.gitfile"
+  [ -z "$away" ] || git_back "$work" "$away" || status=1
   BOX_OOM=0
   if [ -f "$home/.tp-oom" ] && [ ! -L "$home/.tp-oom" ]; then
     case "$(head -c 20 "$home/.tp-oom")" in ''|0|*[!0-9]*) ;; *) BOX_OOM=1 ;; esac

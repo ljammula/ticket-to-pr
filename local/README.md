@@ -369,6 +369,10 @@ out by looking for its own path in other letters (tsc, some tests) would be told
 at `/WORK` too, read-only. The answer is for `/work` alone: a tool run from the home still gets the wrong one, and `/tmp` and
 `/cache`, on the box's own disk, do tell `c` from `C`. A check for wrong-case imports (eslint's, for one) can now fail on a Mac where it wrongly passed.
 
+**The real `.git`.** A box gets a throwaway copy of the git directory; the real one is never inside the folder it sees. A ticket's is kept
+beside the work folder. Every other checkout's (the gate's, `--gate-only`, a review, `live.sh`) waits beside the box's home (`<home>.away`) and is back when the box
+ends. A box that was cut off, such as by Ctrl-C, leaves it there.
+
 **Temp files and git glitches.** `/work`, the home and `/tp-git` are folders of the Mac, and under Colima git there now and then
 cannot read an object it has just written (`loose object ... is corrupt`, `... is not a valid object`). So every box gets
 `TMPDIR=/tmp` and, with no cache volume, `XDG_CACHE_HOME=/tmp/xdg`: the container's own disk, gone with the box. The repo's `.ticket-to-pr/env`

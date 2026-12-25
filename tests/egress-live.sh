@@ -100,12 +100,15 @@ same "compose: a build is refused, nothing started" "$?:$(docker ps -aq --filter
 # (/work/.GIT), which on a Mac's case-insensitive disk is the real folder, past the copy mounted at
 # .git. On Linux this passes trivially; on a Mac it is the real test.
 gwk="$run/gitwork"; git init -q "$gwk"; mkdir -p "$run/githome"
+git -C "$gwk" remote add origin https://me:MADE-UP-TOKEN@example.invalid/o/r.git
 # shellcheck disable=SC2016  # the box's shell expands it
 out="$(BOX_CACHE="" box "tp-gitcase-$stamp" "$gwk" "$run/githome" none 120 -- sh -c \
-  'echo x > /work/.git/tp-probe && echo copy-writable; for v in .GIT .Git .gIT; do echo x > /work/$v/tp-probe 2>/dev/null && echo "wrote $v"; done; true' 2>&1)"
+  'echo x > /work/.git/tp-probe && echo copy-writable; for r in /work /WORK; do for v in .git .giT .gIt .gIT .Git .GiT .GIt .GIT; do
+     grep -q MADE-UP $r/$v/config 2>/dev/null && echo "read $r/$v"; { echo x > $r/$v/tp-probe; } 2>/dev/null; done; done; true' 2>&1)"
 same "box: the copy at /work/.git is there (the control)" "$(printf '%s\n' "$out" | grep -c copy-writable)" 1
+same "box: no spelling of .git reads the token in the real remote address" "$(printf '%s\n' "$out" | grep '^read ')" ""
 same "box: /work/.GIT and other case variants do not reach the real git dir" \
-  "$(find "$gwk/.git" -maxdepth 1 -name tp-probe | wc -l | tr -d ' ')" 0
+  "$(find "$gwk/.git" -maxdepth 1 -name tp-probe | wc -l | tr -d ' '):$(git -C "$gwk" config remote.origin.url)" 0:https://me:MADE-UP-TOKEN@example.invalid/o/r.git
 net="$(egress_up "$run" "$stamp")" || { echo "proxy did not start"; exit 1; }
 # The service's first act is to try this machine and the internet: no route from the moment it starts.
 cat > "$run/compose.yml" <<YML
