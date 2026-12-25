@@ -353,7 +353,7 @@ gate judged (a test that ran and failed, a check that passes on the base and fai
 is the change's. Nor does a memory kill excuse a test that ran and failed. Each gate attempt's log is kept (`gate-1.log`, `gate-2.log`; `gate.log` is the last one's). Each run's `result.tsv` records `first_attempt` (what stopped the first attempt: `guard`,
 `gate`, `infra`, `needs-human`, or `pass`), its time in `minutes` (rounded up) and in `seconds`, and `gate_logs`. It also records model spend where the agent's CLI reports it (`cost_usd`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_sessions` as "k of n" sessions reported, else `not reported`); `cost.tsv` holds one row per agent session (plan, build attempts) and the PR's details section has one "Model spend" line. A plan you reviewed was made in an earlier run: its sessions (and its revisions') are kept in the plan folder's `cost.tsv` and start the build's, marked `saved:`, so the ticket's figures cover its planning; each build session of that plan is added there too, so a build that ends `NOT DONE` and is run again still counts every attempt; the run's last line counts only the sessions it ran. A session with no figures says why: stopped at its time limit or killed before the CLI printed them (`ended`), a CLI that printed none (`no`), or an agent whose plug-in reads none, such as `external` (`none`: not recorded). It is bookkeeping only: there is no spend limit, and the box writes the figures, so treat them as the agent's own report. Ctrl-C, a closed terminal or `kill` stops a
 run cleanly: its containers, network, services and cache volumes go, the agent's sign-in is removed from the
-box's home (nothing the box wrote is ever copied back to this Mac: if Codex refreshed its sign-in inside the
+box's home (nothing the box wrote is ever copied back to this Mac: if Codex, run without the login relay, refreshed its sign-in inside the
 box, the run says so, and `codex login` signs this Mac in again), and the work folder stays. A nested `.git` the
 box left in the work folder (where your `git status` would run its config) is removed after each box, even from a
 folder it made read-only; if one cannot be removed, the ticket stops, nothing is pushed, and the work folder goes.
@@ -605,7 +605,7 @@ no sign-in either.
                 v          the egress proxy, which allows a short list of hosts
 ```
 
-\* With `claude`: the [login relay](#the-login-relay) holds the real one. The other agents' own sign-in is still in the agent's box.
+\* With `claude` and `codex`: the [login relay](#the-login-relay) holds the real one. The other agents' own sign-in is still in the agent's box.
 
 Keys reach a container only through `live.sh`, after you read the diff. The clone's git directory is kept in the
 run folder, outside the work folder the box and the repo's services see; the work folder holds only a gitfile,
@@ -624,7 +624,7 @@ run programs cannot get out either; a service with `network_mode: host` stops th
 
 | Phase | Allowed hosts (port 443 only) |
 |---|---|
-| agent | package registries, `.ticket-to-pr/allow-hosts`, the agent's own API (`AGENT_HOSTS` in its file; `claude`'s only through [the login relay](#the-login-relay)) |
+| agent | package registries, `.ticket-to-pr/allow-hosts`, the agent's own API (`AGENT_HOSTS` in its file; `claude`'s and `codex`'s only through [the login relay](#the-login-relay)) |
 | gate | package registries, `.ticket-to-pr/allow-hosts` |
 
 Both phases, and eval scoring's gate, also get your own `$TP_HOME/allow-hosts`, its private `host:port` entries
@@ -654,7 +654,7 @@ lists the hosts reached and refused, and `agent-logs` holds the log. Loopback st
 there), so anything listening on the runner's loopback is in reach. The gate job is not locked yet: it runs the
 change's tests with an open network, but with no token and no sign-in.
 
-What the lock does not stop: but for `claude` ([the login relay](#the-login-relay)), the agent's own sign-in (its token or `auth.json`) is in the agent box, so code the
+What the lock does not stop: but for `claude` and `codex` ([the login relay](#the-login-relay)), the agent's own sign-in (its token) is in the agent box, so code the
 agent runs there (its tests, a package's install hooks) could send it, or the code, out through an allowed host
 that accepts uploads: a package registry (npm, PyPI, `storage.googleapis.com` are multi-tenant), `api.github.com`
 for Copilot, or the model API itself. The lock narrows where it can go and logs every host; it does not make that
@@ -681,8 +681,13 @@ reach `api.anthropic.com` itself (unless an allow-hosts file lists it), so code 
   for the API's own web tools, which reach hosts the lock and its log do not see (so could a call with the token). It cannot take the token with it.
 - **What changes for Claude Code:** with an API address of its own it does not fetch an organization's managed settings and
   limits, and it leaves out some beta features and part of its prompt caching. WebFetch leaves the choice of hosts to the network lock.
-- **Not yet:** `codex` and `copilot` still get their sign-in in the box, and so does the agent on Actions.
-- **Off:** `TP_LOGIN_RELAY=off` in your shell puts the token in the box as before; so does `TP_EGRESS=off`.
+- **Codex:** the relay reads `~/.codex/auth.json` on this Mac at each ticket. A ChatGPT sign-in's access token goes on
+  `POST /backend-api/codex/responses` at `chatgpt.com`, with its account id, which the box cannot choose; an API key on
+  `POST /v1/responses` at `api.openai.com`. The refresh token is never used, so the access token must last the ticket (it lasts
+  10 days): when it cannot, the run stops first and says to run `codex login`. Codex is pointed at the relay by its own
+  settings (`-c model_provider=...`). That way it has no web search tool, and without `--model` it takes its version's default model, not your account's.
+- **Not yet:** `copilot` still gets its sign-in in the box, and so does the agent on Actions.
+- **Off:** `TP_LOGIN_RELAY=off` in your shell puts the sign-in in the box as before; so does `TP_EGRESS=off`.
 - **Prove it:** `bash tests/egress-live.sh` calls the real API through it with a made-up token.
 
 ### Services
@@ -857,7 +862,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_BASE_GATE` | shell | `on` | `off`: skip the base gate, as `--no-base-gate` does (for a red default branch; see Base gate above) |
 | `TP_PR_READY` | shell | off | `1`: open PRs ready for review, not as drafts; only for a repo whose CI holds no secrets ([CI and drafts](#ci-and-drafts)) |
 | `TP_EGRESS` | shell | `on` | `off`: the box's network is open again (see [The network lock](#the-network-lock)) |
-| `TP_LOGIN_RELAY` | shell | `on` | `off`: `claude`'s token goes in its box again (see [The login relay](#the-login-relay)) |
+| `TP_LOGIN_RELAY` | shell | `on` | `off`: `claude`'s token and `codex`'s `auth.json` go in the box again (see [The login relay](#the-login-relay)) |
 | `TP_UPSTREAM_PROXY` | shell | none | `host:port` of a corporate proxy the egress proxy and the login relay go through |
 | `TP_AGENT_CACHE` | shell | `run` | the agent box's cache: `run`, the run's own volume, dropped at its end; `shared`, one volume per repo (`tp-cache-<repo>-<hash>`) for its runs: faster, but each agent then runs what earlier tickets' agents in that repo left in it (a hostile ticket could plant code there) |
 | `TP_GATE_CACHE` | shell | `run` | the gate's cache: `run`, a fresh volume for each gate run and for red on base, dropped after it; `shared`, one volume per repo (`tp-gate-cache-<repo>-<hash>`) for its runs: faster, but each gate then trusts what earlier gates' tests left in it. Never an agent's |

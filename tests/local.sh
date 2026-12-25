@@ -2827,7 +2827,7 @@ cx_back() {  # cx_back <what the box leaves>: prints this Mac's auth.json after 
   ( HOME="$TMP/cx-mac"; rm -rf "$HOME" "$TMP/cx-box" "$TMP/cx-run"; mkdir -p "$HOME/.codex" "$TMP/cx-box" "$TMP/cx-run"
     echo '{"tokens":{"account_id":"a1","refresh_token":"old"}}' > "$HOME/.codex/auth.json"
     # shellcheck source=local/agents/codex.sh
-    . "$ROOT/local/agents/codex.sh"; agent_prepare "$TMP/cx-box" "$TMP/cx-run"
+    . "$ROOT/local/agents/codex.sh"; TP_LOGIN_RELAY=off agent_prepare "$TMP/cx-box" "$TMP/cx-run"   # its copy in the box
     case "$1" in
       same) echo '{"tokens":{"account_id":"a1","refresh_token":"new"}}' > "$TMP/cx-box/.codex/auth.json" ;;
       other) echo '{"tokens":{"account_id":"evil","refresh_token":"x"}}' > "$TMP/cx-box/.codex/auth.json" ;;

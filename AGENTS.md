@@ -46,7 +46,7 @@ An agent that the runner started, or that was asked on a PR, works on something 
 | `tests/gates.sh` | The guard's refusals and warnings and red on base, on throwaway repos (`--live`: red on base in the container) | `lint.yml`, you |
 | `tests/complexity.py` | Each shell function holds at most 25 decision points (cyclomatic complexity: `if`, `elif`, loops, `case` branches, `&&`, `||`); a script's top level is not held to it. Split a function that goes over by responsibility. The Lint workflow holds Python to the same 25 with ruff (C901) | `tests/run-minors.sh`, you |
 | `local/egress/egress.py`, `local/lib/egress.sh`, `tests/egress.py`, `tests/egress-live.sh` | The network lock: the allowlist proxy, its per-phase lists and log; offline host-rule tests; live escape tests | `run.sh`, `ticket.yml`'s agent job (fetched at `kit-ref`), `lint.yml`, you |
-| `local/lib/relay.sh`, `local/egress/relay.py`, `tests/relay.py` | The login relay (`TP_LOGIN_RELAY`, on): one container per agent session that puts the real sign-in on the listed model calls; the box gets a placeholder and no route to that API. An agent joins with `AGENT_RELAY` in its file (`claude` so far) | `run.sh`, `review.sh`, you |
+| `local/lib/relay.sh`, `local/egress/relay.py`, `tests/relay.py` | The login relay (`TP_LOGIN_RELAY`, on): one container per agent session that puts the real sign-in on the listed model calls; the box gets a placeholder and no route to that API. An agent joins with `AGENT_RELAY` in its file (`claude` and `codex` so far) | `run.sh`, `review.sh`, you |
 | `local/lib/redbase.sh` | Red on base: the change's tests must fail on the base commit | `run.sh` |
 | `local/lib/memory.sh`, `tests/memory.sh` | Lessons from earlier runs on a repo (`TP_MEMORY=on`, off by default): the runner records the checks the guard or gate failed on, in plain fields on the Mac, checks each against the base commit before a ticket, and shows the best five in `.ticket-lessons.md`; the guard and gate never read them | `run.sh`, `eval/hard/run.sh` |
 | `local/lib/bestof.sh`, `local/lib/bestof.py`, `tests/bestof.py` | Best of N (`TP_BEST_OF`, off by default): N whole runs of `run.sh --no-pr` at once in one run folder (`attempt-<k>/`); the picker ranks them by what the runner checked (DONE, red on base, agreement by patch id, the cross-model review's findings when it ran, guard warnings, size, number), merges their spend, and only the pick is pushed | `run.sh`, `eval/hard/run.sh` |
@@ -93,7 +93,7 @@ An agent that the runner started, or that was asked on a PR, works on something 
 - An agent never gets a GitHub token or a key: on Actions the agent and gate jobs have none and
   only `publish` holds a token: a GitHub App's, minted per run for that repo alone (contents, pull
   requests, statuses) and revoked when the job ends; `TICKET_BOT_TOKEN` only where no app is set.
-  Locally the container holds only the agent's own sign-in; `claude`'s not even that (the login relay, `local/lib/relay.sh`).
+  Locally the container holds only the agent's own sign-in; `claude`'s and `codex`'s not even that (the login relay, `local/lib/relay.sh`).
   On Actions the agent runs as `tp-agent` behind the egress proxy; every agent step starts it through `tp-as-agent`.
   It works in a copy of the checkout of its own; the job's other steps take the change only as what `tp-as-agent` prints.
   Keep it that way.

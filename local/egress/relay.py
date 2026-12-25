@@ -11,6 +11,8 @@ change ever meets it.
   RELAY_ALLOW      what may be asked, one "<METHOD> <path>" a line, matched whole
   RELAY_KEY        the placeholder, made for this session
   RELAY_SECRET     the credential
+  RELAY_HEADERS    headers it sets itself, one "<name>: <value>" a line; the box's own of that name is
+                   dropped, and with no value none is sent
   UPSTREAM_PROXY   host:port of a corporate proxy to go through
   LOG_FILE         one JSON line per request (host, status, bytes; no header, no body), in the egress log's form
 
@@ -23,6 +25,7 @@ HOST = os.environ.get("RELAY_HOST", "")
 ALLOW = {tuple(l.split(" ", 1)) for l in os.environ.get("RELAY_ALLOW", "").splitlines() if " " in l}
 KEY = os.environ.get("RELAY_KEY", "")
 SECRET = os.environ.get("RELAY_SECRET", "")
+HEADERS = [l.partition(": ")[::2] for l in os.environ.get("RELAY_HEADERS", "").splitlines() if l]
 UPSTREAM = os.environ.get("UPSTREAM_PROXY", "")
 LOG_FILE = os.environ.get("LOG_FILE", "/egress/log.jsonl")
 PORT = int(os.environ.get("PORT", "3129"))
@@ -31,7 +34,7 @@ STRANGER = 30  # the same, until a connection has shown the placeholder
 PER_PEER = 64  # connections at once from one container: a service on the network cannot use up the threads
 # Never passed on: the box's credentials, and what belongs to one connection (RFC 9110, 7.6.1).
 DROP = {"host", "authorization", "x-api-key", "cookie", "content-length", "connection", "keep-alive", "te",
-        "trailer", "transfer-encoding", "upgrade", "expect", "forwarded", "via"}
+        "trailer", "transfer-encoding", "upgrade", "expect", "forwarded", "via"} | {n.lower() for n, _ in HEADERS}
 DROP_BACK = {"connection", "keep-alive", "transfer-encoding", "content-length", "set-cookie", "trailer", "upgrade"}
 
 
@@ -90,8 +93,11 @@ class Relay(http.server.BaseHTTPRequestHandler):
             up.putheader("Host", HOST)
             up.putheader("Authorization", f"Bearer {SECRET}")
             up.putheader("Content-Length", str(size))
+            for k, v in HEADERS:
+                if v:
+                    up.putheader(k, v)
             for k, v in self.headers.items():
-                if k.lower() not in DROP | own and not k.lower().startswith(("proxy-", "x-forwarded-")):
+                if not {k.lower(), k.lower().replace("_", "-")} & (DROP | own) and not k.lower().startswith(("proxy-", "x-forwarded-")):
                     up.putheader(k, " ".join(v.split()))
             up.endheaders()
             left = size

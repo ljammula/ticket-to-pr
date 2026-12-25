@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Offline tests of the login relay (local/egress/relay.py, local/lib/relay.sh): python3 tests/relay.py"""
-import http.client, http.server, importlib.util, json, os, socket, subprocess, tempfile, threading, time
+import base64, http.client, http.server, importlib.util, json, os, socket, subprocess, tempfile, threading, time
 
 d = tempfile.mkdtemp()
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 KEY, SECRET = "tp-placeholder-abc", "real-credential-0123456789"
 os.environ.update(RELAY_HOST="api.example.com", RELAY_KEY=KEY, RELAY_SECRET=SECRET, LOG_FILE=f"{d}/log", UPSTREAM_PROXY="",
-                  RELAY_ALLOW="POST /v1/messages\nPOST /v1/messages/count_tokens")
+                  RELAY_ALLOW="POST /v1/messages\nPOST /v1/messages/count_tokens", RELAY_HEADERS="The-Account: acct-1\nthe-none: \n")
 spec = importlib.util.spec_from_file_location("relay", f"{ROOT}/local/egress/relay.py")
 r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
 
@@ -64,6 +64,10 @@ check("it carries the credential, for the API's host", (got["authorization"], go
 check("the placeholder and the box's own credentials do not go on",
       sorted(k for k, v in got.items() if KEY in v or k in ("x-api-key", "cookie", "proxy-authorization", "x-hop")), [])
 check("the agent's other headers do", got["anthropic-beta"], "b1")
+check("a header the relay sets is there, one with no value is not", (got.get("the-account"), "the-none" in got), ("acct-1", False))
+for name in ("the-account", "THE-ACCOUNT", "The_Account", "the-none"):
+    ask(**{name.replace("-", "_") if "_" not in name else name: "other"}); raw(f"POST /v1/messages HTTP/1.1\r\nAuthorization: Bearer {KEY}\r\n{name}: other\r\nContent-Length: 0\r\n\r\n")
+    check(f"the box's own {name} is dropped", ["other" in x[1].values() for x in seen], [False, False]); seen.clear()
 check("the API's cookies do not come back", a.getheader("Set-Cookie"), None)
 check("an API error comes back as it is", (lambda x: (x[0], x[2].getheader("Retry-After")))(ask(body=b"busy")), (429, "7"))
 check("a redirect is passed on, never followed", (ask(body=b"redirect")[0], len(seen)), (302, 2))
@@ -146,8 +150,8 @@ check("the API's certificate is checked", (c.host, c.port, c._context.check_host
 
 # The shell side: what the box gets, what docker is told, and where the credential is not.
 def sh(script, **env):
-    pre = f'''set -u; . local/lib/box.sh; . local/lib/egress.sh; . local/lib/relay.sh; . local/lib/doctor.sh; GATE_TIMEOUT=60
-      docker() {{ printf '%s\\n' "docker $*" >> "{d}/docker"; [ "$1" != run ] || printf '%s' "$RELAY_SECRET" > "{d}/given"; [ "$1" != logs ] || echo "${{LOGS-relay: listening}}"; }}
+    pre = f'''set -u; . local/lib/box.sh; . local/lib/egress.sh; . local/lib/relay.sh; . local/lib/doctor.sh; GATE_TIMEOUT=60 AGENT_TIMEOUT=3600
+      docker() {{ printf '%s\\n' "docker $*" >> "{d}/docker"; [ "$1" != run ] || printf '%s' "$RELAY_SECRET" > "{d}/given"; [ "$1" != run ] || printf '%s' "$RELAY_HEADERS" > "{d}/headers"; [ "$1" != logs ] || echo "${{LOGS-relay: listening}}"; }}
       mkdir -p "{d}/home"; use() {{ . "local/agents/$1.sh"; agent_prepare "{d}/home" "{d}" && relay_take; }}; '''
     open(f"{d}/docker", "w").close(); open(f"{d}/given", "w").close()
     p = subprocess.run(["bash", "-c", pre + script], cwd=ROOT, capture_output=True, text=True,
@@ -180,14 +184,56 @@ for name, env in [("TP_LOGIN_RELAY=off", {"TP_LOGIN_RELAY": "off"}), ("TP_EGRESS
     st, out, did = sh("use claude; " + show, **env)
     check(f"{name}: the sign-in goes in the box as before, no relay starts",
           ("env CLAUDE_CODE_OAUTH_TOKEN" in out, "api.anthropic.com" in out, "\nbox \n" in out, did), (True, True, True, ""))
-os.makedirs(f"{d}/.codex", exist_ok=True); open(f"{d}/.codex/auth.json", "w").write("{}")
-st, out, did = sh("use codex; " + show)
-check("codex: no relay yet, nothing changes", ("hosts " in out and "\nhosts \n" not in out, "\nbox \n" in out, did), (True, True, ""))
+
+# Codex: a ChatGPT sign-in, then an API key. The box's home stays empty and its settings name the relay.
+os.makedirs(f"{d}/.codex", exist_ok=True)
+def jwt(ttl):
+    part = lambda o: base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip("=")
+    return f"{part({'alg': 'x'})}.{part({'exp': int(time.time()) + ttl, 'n': 'ÿþ?>~'})}.c2ln"
+def signin(access=None, key=None, **more):
+    tokens = access and {"id_token": "id-token-0123456789", "access_token": access, "refresh_token": "refresh-token-0123456789", "account_id": "acct-me"}
+    json.dump({"OPENAI_API_KEY": key, "tokens": tokens, **more}, open(f"{d}/.codex/auth.json", "w"))
+codex = "use codex; TP_MODEL=m; agent_command hi; " + show + '; echo "cmd ${AGENT_CMD[*]}"; ls -A "%s/home" "%s/.auth.orig"' % (d, d)
+access = jwt(864000); signin(access, auth_mode="chatgpt")
+subprocess.run(["rm", "-rf", f"{d}/home"])
+st, out, did = sh(codex)
+check("codex: nothing of the sign-in is in the box or on a command line, the account neither",
+      [w for w in (access, "id-token", "refresh-token", "acct-me") if w in out + did] + os.listdir(f"{d}/home"), [])
+check("codex: the relay gets the access token and the account", (open(f"{d}/given").read(), open(f"{d}/headers").read()), (access, "chatgpt-account-id: acct-me\n"))
+check("codex: one host, one call", ("-e RELAY_HOST=chatgpt.com -e RELAY_ALLOW=POST /backend-api/codex/responses -e" in " ".join(did.split()), "\nhosts \n" in out), (True, True))
+check("codex: the box's variables are the placeholder alone", out.split("\nbox ")[1].split("\n")[0].startswith("-e CODEX_LOGIN=tp-placeholder-") and out.split("\nbox ")[1].split("\n")[0].count("-e "), 1)
+check("codex: told of the relay by its own settings", [w for w in ('model_provider="login-relay"', 'login-relay.base_url="http://tp-relay:3129/backend-api/codex"',
+      'login-relay.env_key="CODEX_LOGIN"', "login-relay.supports_websockets=false", "-m m", " hi\n") if w not in out], [])
+check("codex: the leak check still knows this Mac's tokens", sorted(sh('. local/agents/codex.sh; agent_secrets "%s/home" "%s"' % (d, d))[1].split()), sorted([access, "id-token-0123456789", "refresh-token-0123456789"]))
+check("codex: a sign-in the box plants is not taken for a refresh", sh('use codex; mkdir "%s/home/.codex"; echo x > "%s/home/.codex/auth.json"; agent_finish "%s/home" "%s"; ls -A "%s/home"' % (d, d, d, d, d))[1], "")
+for name, env in [("TP_LOGIN_RELAY=off", {"TP_LOGIN_RELAY": "off"}), ("TP_EGRESS=off", {"TP_EGRESS": "off"})]:
+    st, out, did = sh(codex + "; cmp %s/home/.codex/auth.json %s/.codex/auth.json && echo copied; agent_finish %s/home %s" % (d, d, d, d), **env)
+    check(f"codex, {name}: the sign-in goes in the box as before", ("copied" in out, "chatgpt.com" in out.split("\nhosts ")[1].split("\n")[0], "login-relay" in out, did), (True, True, False, ""))
+signin(access, key="sk-both-0123456789", auth_mode="chatgpt"); sh(codex)
+check("codex: auth_mode says which sign-in counts, as for Codex", open(f"{d}/given").read(), access)
+for more in ({}, {"auth_mode": "apikey"}):
+    signin(access, key="sk-key-0123456789", **more); st, out, did = sh(codex)
+    check(f"codex: an API key {more}: its own host and call, no account", (open(f"{d}/given").read(), open(f"{d}/headers").read(), "-e RELAY_HOST=api.openai.com -e RELAY_ALLOW=POST /v1/responses -e" in " ".join(did.split()),
+          'base_url="http://tp-relay:3129/v1"' in out, "sk-key" in out + did), ("sk-key-0123456789", "", True, True, False))
+def verdict(**env):
+    st, out, _ = sh('AGENT_TIMEOUT=${T:-3600}; . local/agents/codex.sh; agent_check && echo ready', **env); return (st, out.strip())
+def refused(why): return (1, f"error: {why}: run codex login")
+late = refused("the Codex sign-in on this Mac has expired, or ends before a ticket could")
+signin(jwt(-60)); check("codex: an expired sign-in stops the run before any ticket", verdict(), late)
+check("  not without the relay: Codex renews it in the box", verdict(TP_LOGIN_RELAY="off"), (0, "ready"))
+signin(jwt(11000)); check("codex: so does one that ends within a ticket", (verdict(), verdict(T="600"), verdict(T="30m")), (late, (0, "ready"), late))
+signin("opaque-token-0123456789"); check("codex: a token that does not say when it ends is taken as it is", verdict(), (0, "ready"))
+nothing = refused("no token or API key in ~/.codex/auth.json")
+got = []
+for text in ("{}", "not json", '{"auth_mode": "apikey"}', '{"auth_mode": "somethingNew", "tokens": {}}'):
+    open(f"{d}/.codex/auth.json", "w").write(text); got.append(verdict())
+check("codex: a sign-in the relay cannot use says so", got, [nothing] * 4)
+signin(access)
 st, out, did = sh(f'sleep() {{ :; }}; use claude; relay_up "{d}" S net; echo "st=$? ${{#RELAY_ENV[@]}}"', LOGS="boom")
 check("a relay that does not start: said, taken down, no box env", ("st=1 0" in out, "did not start: boom" in out, did.splitlines()[-1]), (True, True, "docker rm -f tp-relay-S"))
 st, out, _ = sh('EGRESS=on; load_agent() { . "local/agents/$1.sh"; }; good() { :; }; hint() { echo "$*"; }; doctor_network "" claude; doctor_network "" codex')
 agent = [l for l in out.splitlines() if l.startswith("agent (")]
-check("doctor: claude reaches its API through the relay only", ("api.anthropic.com through the login relay" in agent[0], agent[0].count("anthropic"), "relay" in agent[1]), (True, 1, False))
+check("doctor: claude and codex reach their API through the relay only", ("api.anthropic.com through the login relay" in agent[0], agent[0].count("anthropic"), "chatgpt.com through the login relay" in agent[1], agent[1].count("openai")), (True, 1, True, 0))
 
 print(f"{fails} failed")
 raise SystemExit(1 if fails else 0)

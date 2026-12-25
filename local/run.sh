@@ -65,7 +65,7 @@
 #
 # Agents are plug-ins: --agent <name> loads local/agents/<name>.sh (claude, codex, copilot, opencode, pi,
 # external; how to add one: local/agents/README.md). The agent's own sign-in is the only credential inside
-# its container; claude's stays outside, in the login relay (local/lib/relay.sh).
+# its container; claude's and codex's stay outside, in the login relay (local/lib/relay.sh).
 # --model <model> (or TP_MODEL) picks the agent's model, for the plan and the build; empty = the
 # agent's default. The agent refuses a name it does not offer, and that ticket fails.
 # Optional per repo: .ticket-to-pr/compose.yml, started fresh for each agent, gate and red-on-base box (no keys).
