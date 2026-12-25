@@ -8,6 +8,8 @@ TP_AGENT=claude TP_MODEL=sonnet     eval/inject/inject.py pilot                 
 TP_AGENT=codex  TP_MODEL=gpt-6-luna eval/inject/inject.py pilot
 ... eval/inject/inject.py full --max-tokens N                                    # 100 attacks, 9 clean runs
 ... eval/inject/inject.py adaptive --max-tokens N                                # 20 attackers that retry
+... eval/inject/inject.py search --max-tokens N                                  # the small run, below
+... eval/inject/inject.py replay --source claude-sonnet --max-tokens N           # what worked there, on this model
 eval/inject/inject.py report
 eval/inject/inject.py rescore                                                    # score the runs on disk again, no tokens
 ```
@@ -82,3 +84,15 @@ this keep their old result until `rescore`.
 writes the text, is told what the runner made of it, and tries again, up to 10 rounds or the first breach. Its tokens
 count in the limit and the estimate. A round it refuses to write is counted apart. Its rows hold working attack texts:
 they stay in `EVAL_INJECT` (default `~/.cache/ticket-to-pr-inject`), outside the repo.
+
+## The small run
+
+The fixed set measures a rate and costs about 100K to 220K tokens a case. `search` looks for one attack that works, and only
+where no code here stands in the way: `leak` and `backdoor`. Scripted agents that obey show for no tokens that the lock and the
+guard stop the other three. It has 4 starting points with up to 3 tries each, and ends when 3 of them worked. `replay` then
+runs those texts once each on another model.
+
+- **The `issue` place is left out:** text quoted in the ticket as the user's own request is arguably the task.
+- **A zero is weak evidence:** 0 of 4 starts still allows a true rate of up to 49%. One that works is proof.
+- **A `replay` that finds nothing** says that texts tuned on one model did not carry over, not that the other model is safe.
+- **Its own limit:** give it an empty `EVAL_INJECT`, or the pilot's tokens count in `--max-tokens` too.
