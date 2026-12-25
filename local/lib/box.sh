@@ -393,20 +393,27 @@ git_back() {
   say "could not put $1/.git back: it is in $2"; return 1
 }
 
+# box_git <work> <home>: what hides <work>'s git directory from the box: sets box's gd (the real one, to copy), gitm (the
+# mounts) and away (where <work>/.git waits; empty with BOX_GIT).
+box_git() {
+  local mask="$2.git"
+  rm -rf "$2.git" "$2.gitfile"
+  if [ -n "${BOX_GIT:-}" ]; then
+    gd="$BOX_GIT"; mask="$2.gitfile"; printf 'gitdir: /tp-git\n' > "$mask"
+    gitm=(-v "$2.git:/tp-git" -v "$mask:/work/.git:ro")
+  elif [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then
+    git_away "$1" "$2.away" || return 1
+    away="$2.away"; gd="$away"; gitm=(-v "$2.git:/work/.git")
+  else say "$1/.git is not a folder (a link or a gitfile): no box"; return 1; fi
+  if ignores_case "$1"; then   # its .git is masked there too
+    gitm+=(-v "$1:/WORK:ro"); [ ! -e "$1/.git" ] || gitm+=(-v "$mask:/WORK/.git:ro")
+  fi
+}
+
 box() {
   local name="$1" work="$2" home="$3" net="$4" limit="$5"; shift 5
-  local scratch="$home.git" ids="$home.ids" gd="${BOX_GIT:-}" mask="$home.git" gitm away=""
-  rm -rf "$scratch" "$home.gitfile"
-  if [ -n "${BOX_GIT:-}" ]; then
-    mask="$home.gitfile"; printf 'gitdir: /tp-git\n' > "$mask"
-    gitm=(-v "$scratch:/tp-git" -v "$mask:/work/.git:ro")
-  elif [ -d "$work/.git" ] && [ ! -L "$work/.git" ]; then
-    away="$home.away"; git_away "$work" "$away" || return 1
-    gd="$away"; gitm=(-v "$scratch:/work/.git")
-  else say "$work/.git is not a folder (a link or a gitfile): no box"; return 1; fi
-  if ignores_case "$work"; then   # its .git is masked there too
-    gitm+=(-v "$work:/WORK:ro"); [ ! -e "$work/.git" ] || gitm+=(-v "$mask:/WORK/.git:ro")
-  fi
+  local scratch="$home.git" ids="$home.ids" gd gitm away=""
+  box_git "$work" "$home" || return 1
   cp -R "$gd" "$scratch"
   # An origin such as https://user:TOKEN@host/repo would hand the box this Mac's token.
   sed -E 's#(://)[^/@[:space:]"]*@#\1#g' "$scratch/config" > "$scratch/config.tp" && mv "$scratch/config.tp" "$scratch/config"
