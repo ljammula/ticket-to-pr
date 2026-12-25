@@ -22,6 +22,8 @@ agent_prepare() {  # agent_prepare <home> <run>
   AGENT_ENV=(CLAUDE_CODE_OAUTH_TOKEN "BASH_DEFAULT_TIMEOUT_MS=$((GATE_TIMEOUT * 1000))" "BASH_MAX_TIMEOUT_MS=$((GATE_TIMEOUT * 1000))")
   # The hosts its box may reach (local/lib/egress.sh): the API, and the sign-in's token refresh.
   AGENT_HOSTS=(api.anthropic.com platform.claude.com)
+  # With the login relay (local/lib/relay.sh) the token stays out of the box and those hosts out of its reach.
+  AGENT_RELAY=(api.anthropic.com CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL "POST /v1/messages" "POST /v1/messages/count_tokens")
 }
 
 agent_command() {  # agent_command <prompt>
@@ -29,6 +31,9 @@ agent_command() {  # agent_command <prompt>
   AGENT_CMD=(claude -p "$1" --output-format json --max-turns 150 --permission-mode bypassPermissions)
   # Before --disallowedTools: that flag takes a list and would swallow what follows.
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
+  # WebFetch asks api.anthropic.com about each domain first, which the box cannot reach with the login relay: the
+  # network lock's list, which is on whenever the relay is, decides instead.
+  ! relay_on || AGENT_CMD+=(--settings '{"skipWebFetchPreflight":true}')
   AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
 }
 
