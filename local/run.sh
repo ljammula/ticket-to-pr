@@ -675,7 +675,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     [ "$EGRESS" != on ] || egress_allow "$run" agent
     if ! svc up >/dev/null; then end_run; ticket_end not-done "$tid: the services in .ticket-to-pr/compose.yml did not start again for the agent ($1). Work kept in $run"; return 1; fi
     if ! relay_up "$run" "$stamp" "$net"; then end_run; ticket_end not-done "$tid: no login relay for the agent ($1). Work kept in $run"; return 1; fi
-    local ast=0
+    local ast=0; AGENT_ERR=""
     BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} \
       ${RELAY_ENV[@]+"${RELAY_ENV[@]}"} "${@:3}" -- "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || { ast=$?; say "agent exited non-zero ($1); see $run/$1.log"; }
     relay_down "$stamp"
@@ -689,6 +689,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     if [ -n "$kit" ] && ! kit_out "$kit" "$work" "${built_on:-$base}"; then
       end_run; ticket_end not-done "$tid: the agent replaced a kit folder with a link (see above): nothing of it is used. Work kept in $run"; return 1
     fi
+    # An agent that failed did not finish, whatever it left: a build stops there (attempt_check), an answer key is dropped
+    # (ticket_repro), and a plan ends the ticket here.
+    [ "$ast" = 0 ] || AGENT_ERR="$(agent_error "$ast" "$run/$1.log")"
+    case "$1" in plan*) [ -z "$AGENT_ERR" ] || { end_run; ticket_end not-done "$tid: the planning session did not finish: $AGENT_ERR. Work kept in $run"; return 1; } ;; esac
   }
   # Read the box's sign-in for the leak check (a refresh there made new tokens), take it out of the
   # box's home (agent_finish), and stop the services, the network and the run's caches.
@@ -734,6 +738,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # 2. the planning phase (local/lib/plan.sh). A plan that needs review waits in $saved, in your
   # checkout and not committed, for you to read and edit; --approve builds it. --plan-pr puts it in a draft PR instead,
   # for a coworker: then comments revise it and the plan-approved label builds it.
+  local AGENT_ERR=""   # why the last agent session did not finish (session)
   local pdir="" reviewed=0 ppr="" purl="" approved=0 built=0 pbranch="ticket/$slug-plan" risky="" seen saved ledger=""
   local PLAN_DROPPED="$run/plan-dropped"   # what plain_tree took out of the plan folder (plan.sh), for the plan PR
   # The plan folders, here and in your checkout, before anything is written or deleted there: no link
@@ -1088,7 +1093,18 @@ notes_back() {
   repro_back
 }
 
-# attempt_check: after an agent session, its notes out of the work folder, then its own stop, no
+# agent_error <exit status> <log>: why an agent session did not finish, for the result line: its time limit, or its exit
+# status with the last error its CLI printed as JSON (claude, codex). The box wrote the log: one short line of plain text.
+agent_error() {
+  local m
+  case "$1" in 124|137) echo "it was stopped at its time limit (TP_AGENT_TIMEOUT) or killed (exit $1)"; return ;; esac
+  m="$(tail -c 1048576 "$2" 2>/dev/null | jq -R -r 'fromjson? | objects
+      | if .type == "error" then .message elif .type == "turn.failed" then .error.message?
+        elif .is_error == true then .result else empty end | strings | gsub("\\s+"; " ") | .[0:300]' 2>/dev/null | tail -n 1 | term_text)" || m=""
+  echo "it ended with an error (exit $1)${m:+: $m}"
+}
+
+# attempt_check: after an agent session, its notes out of the work folder, then its own stop, a session that failed, no
 # change, the guard and the gate, in that order. Sets why to what stopped it (empty, gate_ok=1: it
 # passed) and tree to the guarded change. Returns 1 when another session could fix it (the guard's
 # refusal or a failed gate, retry naming the log), else 0.
@@ -1103,6 +1119,8 @@ attempt_check() {
   # path). No guard, gate or PR: its reason is printed instead, and no retry is spent guessing.
   if [ -s "$work/.ticket-needs-human.md" ]; then take .ticket-needs-human.md "$run/needs-human.md"; why="needs-human"; return 0; fi
   rm -f "$work/.ticket-needs-human.md"
+  # A session that failed (a usage limit, its time limit) left a change nobody finished: it may still pass the gate, so no gate says otherwise.
+  if [ -n "$AGENT_ERR" ]; then why="agent"; return 0; fi
   # An editor that rewrites a file through a temp file drops its executable bit: put it back first.
   keep_exec "$work" "$base"
   # Files git made up for a conflict (revise_bring_in) are never the change, also when the agent left or re-made them.
@@ -1269,12 +1287,23 @@ red_check() {
   fi
 }
 
+# ticket_failed: the last line of a ticket whose change did not get past its gate (ticket_result's locals), by what stopped it.
+ticket_failed() {
+  local m
+  case "$why" in
+    infra) m="the gate could not judge the change (so no second attempt): $infra. Work kept in $run" ;;
+    agent) m="the agent did not finish, so nothing is pushed: $AGENT_ERR. Work kept in $run" ;;
+    *) m="$why failed${unended:+: $unended}$([ "$attempt" = 1 ] || echo " (the first attempt: $first)"). Work kept in $run${glogs:+ (gate logs: $glogs)}" ;;
+  esac
+  ticket_end not-done "$tid after ${mins} min: $m"
+}
+
 # ticket_result: result.tsv and the spend; status 1, and why, when the change gets no PR.
 ticket_result() {
   local secs=$(( $(date +%s) - t0 ))
   mins=$(( (secs + 59) / 60 ))
   # minutes (rounded up) stays for eval/score.sh; seconds, last, is the exact time.
-  # first_attempt: what the first attempt ended in (pass, guard, gate, infra, no-change, needs-human, checkout).
+  # first_attempt: what the first attempt ended in (pass, guard, gate, infra, no-change, needs-human, agent, checkout).
   # gate_logs: each gate attempt's log in the run folder, in order (gate.log is the last one's).
   printf 'ticket\t%s\nagent\t%s\nresult\t%s\nattempts\t%s\nfirst_attempt\t%s\nminutes\t%s\nred_on_base\t%s\nseconds\t%s\ngate_logs\t%s\n' \
     "$tid" "$agent" "$([ "$gate_ok" = 1 ] && echo "${red_v/ok/pass}" || echo "fail:$why")" "$attempt" "$first" "$mins" "${red:-n/a}" "$secs" "${glogs:-none}" > "$run/result.tsv"
@@ -1303,14 +1332,7 @@ ticket_result() {
     say "Work kept in $run"
     return 1
   fi
-  if [ "$why" = infra ]; then
-    ticket_end not-done "$tid after ${mins} min: the gate could not judge the change (so no second attempt): $infra. Work kept in $run"
-    return 1
-  fi
-  if [ "$gate_ok" != 1 ]; then
-    ticket_end not-done "$tid after ${mins} min: $why failed${unended:+: $unended}$([ "$attempt" = 1 ] || echo " (the first attempt: $first)"). Work kept in $run${glogs:+ (gate logs: $glogs)}"
-    return 1
-  fi
+  if [ "$gate_ok" != 1 ]; then ticket_failed; return 1; fi
   if [ "$red_v" = block ]; then
     ticket_end not-done "$tid after ${mins} min: insufficient test evidence on base: $red (TP_RED_ON_BASE=block). Work kept in $run"
     return 1
