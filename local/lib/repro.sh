@@ -99,7 +99,8 @@ ticket_repro() {
   rm -f "$work/.ticket-summary.md"
   [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
   keep_exec "$work" "$base"
-  if no_change "$work" "$base" "$pdir"; then git -C "$work" reset -q; REPRO_STATE="none: it wrote no test"; say "reproduce first: no test written"
+  if [ -n "$AGENT_ERR" ]; then repro_drop "its session did not finish: $AGENT_ERR"
+  elif no_change "$work" "$base" "$pdir"; then git -C "$work" reset -q; REPRO_STATE="none: it wrote no test"; say "reproduce first: no test written"
   # The guard's refusals hold for the answer key too (a skipped or focused test, a protected path).
   elif ! guard "$work" "$base" "$pdir" > "$run/repro-guard.log" 2>&1; then repro_drop "the guard refused its tests (repro-guard.log)"
   else

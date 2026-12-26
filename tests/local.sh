@@ -1180,6 +1180,14 @@ has   "  says why" "$out" "the plan changes protected paths (scripts/check.sh): 
 : > "$dk/box"; out="$(p16run 0)"; st=$?
 check "plan PR, revised: a revision listing it is not pushed" "$st|$(grep -c '^tp-agent' "$dk/box")|$(git -C "$p16/o.git" rev-parse ticket/t-3-plan)" "1|1|$p16tip"
 has   "  says why" "$out" "the plan changes protected paths (scripts/check.sh)"
+p16err() (  # the same revision, by an agent that wrote it and then ended with an error
+  plan_pr() { printf '7\thttps://example.com/pull/7\t0\t0\n'; }; pr_comments() { echo 'please revise' > "$1/.ticket-plan-feedback.md"; seen=2026-01-01T00:00:00Z; }
+  box() { case "$1" in tp-agent-*) echo '# o3' > "$2/.agents/artifacts/t-3/05-structure-outline.md"; printf 'greet.go\n' > "$2/.ticket-plan-files"; return 1 ;; esac; }
+  EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$p16/c" "$p16/c/backlog/T-3.md" 1 2>&1
+)
+out="$(p16err)"; st=$?
+check "plan PR, revised by an agent that failed: not pushed" "$st|$(git -C "$p16/o.git" rev-parse ticket/t-3-plan)" "1|$p16tip"
+has   "  says why" "$out" "NOT DONE T-3: the planning session did not finish: it ended with an error (exit 1)"
 git -C "$p16/c" checkout -q plan; printf 'greet.go\n' > "$p16/c/$PLANS/T-3/$PLAN_LIST"; git -C "$p16/c" commit -qam list
 git -C "$p16/c" push -q -f origin plan:refs/heads/ticket/t-3-plan; git -C "$p16/c" checkout -q main
 : > "$dk/box"; out="$(p16run 1)"
@@ -1220,6 +1228,26 @@ rm -f "$TMP/gas-log"; ( git() { case " $* " in *" diff "*) printf '%s\n' "${GIT_
 check "guard_warnings: every diff reads attributes from the base" "$(sort -u "$TMP/gas-log" 2>/dev/null)" "$gab"
 # GIT_ATTR_SOURCE from your shell does not win over attr.tree: run.sh drops it.
 check "run.sh unsets GIT_ATTR_SOURCE from the shell" "$(GIT_ATTR_SOURCE=HEAD bash -c '. "$1"; echo "${GIT_ATTR_SOURCE-unset}"' _ "$ROOT/local/run.sh")" "unset"
+# An agent that exits with an error did not finish: no gate, no retry, never DONE, though what it left would pass.
+ae_run() (  # ae_run <exit status> <last log line>: the stubbed ticket with an agent box that ends so
+  ae_rc="$1" ae_log="$2"
+  box() {
+    echo "$1" >> "$dk/box"
+    case "$1" in tp-agent-*) echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py"; printf '%s\n' "$ae_log"; return "$ae_rc" ;; esac
+  }
+  EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1
+)
+: > "$dk/box"; out="$(ae_run 1 '{"type":"turn.failed","error":{"message":"You have hit your usage limit.\nTry again at 6:52 PM."}}')"; st=$?
+check "agent ends with an error: not done, no gate and no second attempt" "$st|$(grep -c '^tp-agent' "$dk/box")|$(grep -c '^tp-gate' "$dk/box")" "1|1|0"
+has   "  the result line gives the agent's own error" "$(grep '^NOT DONE T-2' <<<"$out")" "it ended with an error (exit 1): You have hit your usage limit. Try again at 6:52 PM."
+# shellcheck disable=SC2012  # run folder names are the runner's own: no odd characters
+check "  recorded as fail:agent" "$(awk -F'\t' '$1 == "result" { print $2 }' "$(ls -td "$TP_HOME"/runs/*-t-2 | head -1)/result.tsv")" "fail:agent"
+: > "$dk/box"; out="$(ae_run 124 working)"; st=$?
+check "agent past its time limit: not done, no gate" "$st|$(grep -c '^tp-gate' "$dk/box")" "1|0"
+has   "  says so" "$out" "stopped at its time limit (TP_AGENT_TIMEOUT)"
+printf '%s\n' '{"type":"error","message":"first"}' '{"type":"result","is_error":true,"result":"Not signed in"}' 'plain' > "$TMP/ae.log"
+check "agent_error: the last error in the log, claude's too" "$(agent_error 1 "$TMP/ae.log")" "it ended with an error (exit 1): Not signed in"
+check "agent_error: a log with none" "$(agent_error 3 /dev/null)" "it ended with an error (exit 3)"
 GATE_RC="137"; : > "$dk/box"
 out="$(EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$wr" "$wr/backlog/T-2.md" 0 2>&1)"; st=$?
 check "out-of-memory gate: not done" "$st" 1
