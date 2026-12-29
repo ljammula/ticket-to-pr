@@ -25,7 +25,7 @@ same() {  # same <name> <got> <want>
 
 # Offline first. Agent cleanup never acts through a link the box planted in its home: .codex,
 # .config and .copilot made links to this machine's own folders (local/agents/*.sh).
-tpt="$HOME/.cache/ticket-to-pr"; mkdir -p "$tpt"   # the docker VM shares $HOME (colima), not /var/folders
+tpt="$HOME/.cache/ticket-to-pr"; mkdir -p "$tpt"   # the docker VM shares this folder, not /var/folders
 lk="$(mktemp -d "$tpt/test.XXXXXX")"; mkdir -p "$lk/mac/.codex" "$lk/mac/.config/opencode" "$lk/box" "$lk/run"
 printf '{"tokens":{"account_id":"a","refresh_token":"mine"}}\n' > "$lk/mac/.codex/auth.json"
 cp "$lk/mac/.codex/auth.json" "$lk/run/.auth.orig"; echo mine > "$lk/mac/.config/opencode/opencode.json"

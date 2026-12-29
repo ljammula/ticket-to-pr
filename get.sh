@@ -71,7 +71,12 @@ if [ "$local_only" = 1 ] && [ "$(uname -s)" = Darwin ]; then
     fi
   elif [ ! -f "$HOME/.colima/ticket-to-pr/colima.yaml" ]; then
     say "creating the runner's VM (colima start ticket-to-pr), a few minutes"
-    colima start ticket-to-pr --cpu 4 --memory 4 --disk 60
+    # The VM sees two folders of this Mac, not your home (colima's default): the run folders, and the kit's
+    # proxies, read-only. <real folder>:<the path the runner gives docker>, for a kit or cache that is a link.
+    runs="${TP_HOME:-$HOME/.cache/ticket-to-pr}"; mkdir -p "$runs"
+    runs="$(cd "$runs" && pwd)"; proxies="$(cd "$kit/local/egress" && pwd)"
+    colima start ticket-to-pr --cpu 4 --memory 4 --disk 60 \
+      --mount "$(cd "$runs" && pwd -P):$runs:w" --mount "$(cd "$proxies" && pwd -P):$proxies"
   fi
 fi
 

@@ -256,7 +256,7 @@ git -C "$task/repo" show HEAD:.ticket-to-pr/allow-hosts > "$tmp/repo-hosts" 2>/d
 repo_hosts "$tmp/repo-hosts" > "$tmp/allow-hosts"
 : > "$tmp/.mount-check"   # as ensure_image checks $TP_HOME: an empty mount would fail every arm
 docker run --rm -v "$tmp:/tp" "$IMAGE" test -f /tp/.mount-check \
-  || { echo "the docker VM does not share $TP_HOME with containers: nothing scored (colima shares \$HOME by default)" >&2; exit 1; }
+  || { echo "the docker VM does not share $TP_HOME with containers: nothing scored (see local/README.md, What the VM sees)" >&2; exit 1; }
 kit_shared
 net="$(egress_up "$tmp" "$lock")" || { net=""; echo "no egress proxy for scoring: nothing scored" >&2; exit 1; }
 egress_allow "$tmp" gate; egress_env ""   # scoring starts no services

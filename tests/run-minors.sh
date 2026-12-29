@@ -527,6 +527,8 @@ hasnt "Linux: need_tools says no brew" "$(nocmd jq need_tools 0)" "brew"
 uname() { echo Darwin; }
 check "Mac: jq hint is brew" "$(install_hint jq)" "brew install jq"
 has   "Mac: docker hint is the runner's VM" "$(docker_hint)" "colima start ticket-to-pr"
+mkdir -p "$TMP/hk/egress"
+has   "Mac: which shares the run folders and the kit's proxies, not the home" "$(TP_HOME=/th HERE="$TMP/hk" docker_hint)" "--mount \"/th:w\" --mount \"$TMP/hk/egress:$TMP/hk/egress\""
 has   "Mac: need_tools says brew" "$(nocmd jq need_tools 0)" "brew install jq"
 
 # --- doctor: docker compose ------------------------------------------------------------------------
