@@ -230,8 +230,28 @@ build_context() {
   find "$2" -maxdepth 1 -name '*.crt' -type f -exec cp {} "$1/ca/" \; 2>/dev/null || true
 }
 
+# docker_sees <file>: 0 when docker's VM shares it, 1 when it does not, 2 when that cannot be told. Docker looks at
+# a --mount's source before the image, so this needs no image and makes no container. A file, not a folder: a
+# -v of a folder that is not shared leaves an empty one of that name in the VM.
+docker_sees() {
+  case "$(docker create --pull never --mount "type=bind,source=$1,target=/x,readonly" ticket-to-pr-no-such-image 2>&1)" in
+    *"bind source path does not exist"*|*"mounts denied"*) return 1 ;;
+    *"No such image"*) return 0 ;;
+    *) return 2 ;;
+  esac
+}
+# shares_hint: what to do when docker does not share a folder a run needs: the runner's own VM, or another docker.
+shares_hint() {
+  case "${DOCKER_HOST:-}" in
+    *"/.colima/ticket-to-pr/"*) echo "the runner's colima VM shares only the folders under mounts: in ~/.colima/ticket-to-pr/colima.yaml: add it there, or run the installed kit; local/README.md, What the VM sees" ;;
+    *) if [ -f "$HOME/.colima/ticket-to-pr/colima.yaml" ]; then echo "this docker is not the runner's own VM, which this Mac has: unset DOCKER_HOST, and runs use that"
+       elif [ "$(uname -s)" = Darwin ]; then
+         echo "this docker is not the runner's own VM; make that one beside it: ${DOCKER_HOST:+unset DOCKER_HOST; }$(DOCKER_HOST="" docker_hint beside 2>/dev/null || echo 'local/README.md, Set up')"
+       else echo "use a docker that runs on this machine and sees its folders"; fi ;;
+  esac
+}
+
 # ensure_image <rebuild 0|1> [<network lock on|off>]: the image, built when missing or old, and the folders the VM must share.
-VM_SHARES="the runner's colima VM shares only the folders under mounts: in ~/.colima/ticket-to-pr/colima.yaml; local/README.md, What the VM sees"
 ensure_image() {
   local ca id have
   ca="$(ca_dir)"; id="$(ca_id "$ca")"
@@ -248,14 +268,14 @@ ensure_image() {
   # Docker mounts an empty folder when the VM does not share a path: check that it does.
   mkdir -p "$TP_HOME"; local mark; mark="$(mktemp "$TP_HOME/.mount-check.XXXXXX")"
   docker run --rm -v "$TP_HOME:/tp" "$IMAGE" test -f "/tp/$(basename "$mark")" || {
-    rm -f "$mark"; die "the docker VM does not share $TP_HOME with containers ($VM_SHARES)"; }
+    rm -f "$mark"; die "the docker VM does not share $TP_HOME with containers ($(shares_hint))"; }
   rm -f "$mark"
   if [ "${2:-off}" = on ]; then kit_shared; fi
 }
 # kit_shared: the network lock's proxy runs from the kit's folder: the same check for it.
 kit_shared() {
   docker run --rm -v "$HERE/egress:/kit:ro" "$IMAGE" test -f /kit/egress.py \
-    || die "the docker VM does not share the kit's folder $HERE with containers ($VM_SHARES): add it there, or run the installed kit"
+    || die "the docker VM does not share the kit's folder $HERE with containers ($(shares_hint))"
 }
 
 # ensure_cache <volume>: a docker volume for the tool caches, owned by this Mac's user.

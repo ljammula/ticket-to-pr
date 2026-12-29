@@ -529,6 +529,31 @@ check "Mac: jq hint is brew" "$(install_hint jq)" "brew install jq"
 has   "Mac: docker hint is the runner's VM" "$(docker_hint)" "colima start ticket-to-pr"
 mkdir -p "$TMP/hk/egress"
 has   "Mac: which shares the run folders and the kit's proxies, not the home" "$(TP_HOME=/th HERE="$TMP/hk" docker_hint)" "--mount \"/th:w\" --mount \"$TMP/hk/egress:$TMP/hk/egress\""
+# issue 285: doctor and a run's stop name the fix that fits the docker in use.
+has   "Mac: another docker answers: the VM beside it, not the active one" "$(TP_HOME=/th HERE="$TMP/hk" docker_hint beside)" "--activate=false --mount \"/th:w\""
+HID=none
+# shellcheck disable=SC2329  # called by docker_sees
+docker() { case "$*" in *$HID*) echo "bind source path does not exist: x" ;; *) echo "No such image: x" ;; esac >&2; return 1; }
+shares() { ( export DOCKER_HOST="$2"; HID="$1"; TP_HOME="$TMP/hk"; HERE="$TMP/hk"; HOME="${3:-$TMP/hk}"; EGRESS=on; DOC_FAIL=0; doctor_shares; echo "fails=$DOC_FAIL" ) 2>&1; }
+own="unix:///x/.colima/ticket-to-pr/docker.sock"
+out="$(shares egress.py "")"
+has   "doctor: the kit's proxies not shared: a blocker" "$out" "❌ docker does not share $TMP/hk/egress with containers"
+has   "  counted" "$out" "fails=1"
+has   "  the fix: the runner's own VM" "$out" "colima start ticket-to-pr"
+hasnt "  not a settings file this Mac has not got" "$out" "colima.yaml"
+has   "doctor: a DOCKER_HOST of yours: unset it for the runner's VM" "$(shares egress.py unix:///other.sock)" "beside it: unset DOCKER_HOST; "
+mkdir -p "$TMP/hk-vm/.colima/ticket-to-pr"; : > "$TMP/hk-vm/.colima/ticket-to-pr/colima.yaml"
+out="$(shares egress.py unix:///other.sock "$TMP/hk-vm")"
+has   "doctor: a DOCKER_HOST of yours, the runner's VM is there: unset it" "$out" "unset DOCKER_HOST, and runs use that"
+hasnt "  no second VM" "$out" "colima start"
+has   "doctor: the runner's VM lacks a folder: its mounts" "$(shares mount-check "$own")" "mounts: in ~/.colima/ticket-to-pr/colima.yaml"
+out="$(shares none "")"
+has   "doctor: more shared than needed: a warning" "$out" "⚠️  docker shares more of this Mac"
+has   "  not a blocker" "$out" "fails=0"
+check "doctor: just the two folders: nothing to say" "$(shares install.sh "$own")" "fails=0"
+check "doctor: leaves no marker" "$(find "$TMP/hk" -name '.mount-check*' | wc -l | tr -d ' ')" 0
+docker() { return 0; }
+check "doctor: a docker that does not tell: nothing claimed" "$(shares none "")" "fails=0"
 has   "Mac: need_tools says brew" "$(nocmd jq need_tools 0)" "brew install jq"
 
 # --- doctor: docker compose ------------------------------------------------------------------------
