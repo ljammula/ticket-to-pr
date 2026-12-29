@@ -175,7 +175,7 @@ base_missing() {
   for f in $KIT_FILES; do git -C "$1" cat-file -e "$2:$f" 2>/dev/null || echo "$f"; done
 }
 
-# build_parts <dir> <ticket> <in_repo> <agent> <plan line> <summary> <complexity> <touched> <gate line> <gate log> [warnings, one a line] [diffs file]:
+# build_parts <dir> <ticket> <in_repo> <agent> <plan line> <summary> <complexity> <touched> <gate line> <gate log> [warnings, one a line] [diffs file] [read first file]:
 # the parts of a built ticket's PR body (local/lib/prbody.sh). The runner's facts come first (the
 # warnings, already safe to show, and the diffs the guard named, from show_diffs; then the gate
 # line); the agent's own words only after, as text.
@@ -183,6 +183,8 @@ build_parts() {
   local d="$1" ticket="$2" in_repo="$3" agent="$4" plan_line="$5" summary="$6" cx="$7" touched="$8" l
   mkdir -p "$d"
   { [ "${open_pr:-0}" != 1 ] || pr_draft_note   # work_ticket's: the PR opens as a draft
+    if [ -s "${13:-}" ]; then cat "${13}"; else echo "No AI reviewer read this change."; fi
+    echo
     [ -z "$touched" ] || { echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(printf '%s\n' "$touched" | code_list)"; echo; }
     # Each warning its own paragraph: inline code never spans two (defuse judges a line alone).
     [ -z "${11:-}" ] || { echo "> [!WARNING]"; local w=0; while IFS= read -r l; do [ "$w" = 0 ] || echo ">"; w=1; echo "> $l"; done <<<"${11}"; echo; }
@@ -193,8 +195,7 @@ build_parts() {
     else echo "Ticket (not in the repo) · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; ticket_quote "$ticket" "$ticket"; echo; echo '</details>'; fi
     [ -z "$plan_line" ] || { echo; echo "$plan_line"; }
   } > "$d/ticket"
-  if [ -s "$summary" ]; then echo "The agent's summary, as it wrote it (not checked by the runner):"; echo; inert "$summary"
-  else echo "_The agent wrote no summary._"; fi > "$d/summary"
+  pr_summary "$summary" "$d/.preview" > "$d/summary"
   local done_when; outcome "$ticket" > "$d/.outcome"
   done_when="$([ ! -s "$d/.outcome" ] || ticket_quote "$ticket" "$d/.outcome")"; rm -f "$d/.outcome"
   [ -z "$done_when" ] || { echo "**How we'll know it worked** (check after merge):"; echo; echo "$done_when"; } > "$d/outcome"
@@ -1169,7 +1170,7 @@ review_fix() {
     round=$((round + 1)); attempt=$((attempt + 1)); REV_ROUNDS="$round"
     say "review: the agent gets its findings for one more try (fix round $round of $REVIEW_FIX)"
     notes_back
-    # Only the blocking findings, structured (file, lines, problem, expected fix): the fence and the re-check use them.
+    # Only the blocking findings, structured (file, lines, problem, expected fix): the builder and fence use them.
     review_blocking "$run/review.tsv" > "$run/review-prior.tsv"
     clear_path "$work" .ticket-review-findings.md; review_brief "$run/review-prior.tsv" > "$work/.ticket-review-findings.md"
     cp "$run/review.tsv" "$run/review-before-fix-$round.tsv"; FENCE_FROM="$tree"
@@ -1179,7 +1180,7 @@ review_fix() {
     notes_safe "$work"
     [ "$gate_ok" = 1 ] || { say "fix round $round: the $why stopped it"; return 0; }
     red_check
-    ticket_review
+    ticket_review "$run/review-before-fix-$round.tsv"
     # A file no blocking finding names goes on only because the re-check reads it: a re-check that did not finish read nothing.
     if [ "$rev_v" = error ] && [ -n "$(review_strays "$run")" ]; then
       gate_ok=0 why="fence"; say "fix round $round: the re-check did not read the files its findings do not name, so the fence stops it"
@@ -1455,8 +1456,7 @@ ticket_body() {
   # One warning per line: red on base (local/lib/redbase.sh), then what the guard let through but a
   # reviewer should look at (weakened assertions, test settings, lockfiles; local/lib/guard.sh).
   warn="$( [ -z "$red" ] && [ "$RED_ON_BASE" != off ] || red_note "$red" "$ttype")"
-  gw="$(guard_warnings "$work" "$base" "$tree" | defuse)"   # it names the change's files
-  printf '%s\n' "$gw" | awk 'NF' > "$run/guard-warnings"   # how many, for best of N (local/lib/bestof.py)
+  gw="$(guard_warnings "$work" "$base" "$tree" | defuse | pr_guard_warnings "$run/guard-warnings")"
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
   # What the stack gate skipped or downgraded (its TP-NOTE: lines), as inline code (local/lib/prbody.sh).
@@ -1476,7 +1476,7 @@ $warn}"
   if [ "$EGRESS" != on ]; then net_line=" Network: open (TP_EGRESS=off)."
   elif [ "$AGENT_OUTSIDE" = 1 ]; then net_line=" Network: the agent phase ran outside the box, on the author's machine, with no lock; the allowlist applied to the gates only ($reach)."
   else net_line=" Network: allowlist only ($reach)."; fi
-  # The cross-model review's line (local/lib/review.sh): its findings or that it did not finish.
+  # Keep the warning about files changed outside the review findings.
   gw="$(review_warn)"
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
@@ -1488,7 +1488,7 @@ $warn}"
   show_diffs "$work" "$base" "$tree" "$TP_GUARD_SHOW" > "$run/guard-show.md"
   local tries="attempt $attempt"; [ "$attempt" = 1 ] || tries="attempt 2, after the $first stopped the first"
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
-    "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md"
+    "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md" "$run/read-first.md"
   [ -z "$spend" ] || { echo; echo "Model spend: $spend."; } >> "$run/body/verify"
   review_details >> "$run/body/verify"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change

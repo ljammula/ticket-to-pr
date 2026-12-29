@@ -219,7 +219,7 @@ check "  whose first line says a person marks it ready" "$(head -1 "$TMP/pr-body
 : > "$TMP/gh.log"
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0 TP_PR_READY=1 work_ticket ext "$lk" "$lk/backlog/T-8.md" 1 2>&1)"; st=$?
 check "TP_PR_READY=1: a ready PR, as before" "$st|$(grep -c '^gh pr create --base ' "$TMP/gh.log")" "0|1"
-hasnt "  with no draft line" "$(cat "$TMP/pr-body.md")" "Opened as a draft"
+hasnt "  with no draft line" "$(cat "$TMP/pr-body.md")" "Draft by ticket-to-pr"
 # shellcheck disable=SC2329  # called by work_ticket
 gh() { echo "gh $*" >> "$TMP/gh.log"; case "$1 $2" in "pr create") echo "draft PRs are not supported" >&2; return 1 ;; esac; return 0; }
 : > "$TMP/gh.log"
@@ -712,7 +712,7 @@ check "  bestof.tsv: votes, lines, the pick" "$(cut -f1,2,3,5,7,10 "$bo/bestof.t
 check "  one branch pushed, the pick's commit" "$(git -C "$bog" for-each-ref --format='%(objectname)' refs/heads/ticket/)" "$(git --git-dir="$bo/attempt-1/git" rev-parse HEAD)"
 check "  one PR" "$(grep -c 'pr create' "$TMP/gh-bo.log")" 1
 has   "  the PR body says best of 4" "$(cat "$bo/body.md")" "Best of 4 (\`TP_BEST_OF\`): 3 of 4 attempts passed the gate. This is attempt 1"
-has   "  and it opens as a draft" "$(head -3 "$bo/body.md")" "Opened as a draft"
+has   "  and it opens as a draft" "$(head -3 "$bo/body.md")" "Draft by ticket-to-pr"
 check "  result.tsv: the pick's result and the best_of rows" "$(grep -E '^(ticket|result|best_of|best_of_passed|best_of_pick)	' "$bo/result.tsv" | paste -sd'|' -)" "ticket	T-3|result	pass|best_of	4|best_of_passed	3|best_of_pick	1"
 check "  cost.tsv: every attempt's sessions, marked (3 has two)" "$(cut -f1 "$bo/cost.tsv" | grep -c '^a[1-4]:agent-')" 5
 check "  work is the pick's, for eval/score.sh" "$(git -C "$bo/work" rev-parse HEAD)" "$(git --git-dir="$bo/attempt-1/git" rev-parse HEAD)"

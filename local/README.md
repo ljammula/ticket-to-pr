@@ -795,10 +795,21 @@ builder's own checks, and that a weaker one helps little, so pick a capable mode
   and checks the output for the reviewer's own credential before using any of it.
 - **What it changes:** a finding of high severity and high confidence stops the ticket (no push, no PR, work
   kept) under `TP_REVIEW_BLOCK=high` (the default). `off` puts every finding in the PR; `strict` also stops a
-  ticket whose review did not finish. Otherwise the PR's top warning counts the findings and its details list
-  them; a review that did not finish says the change is unreviewed. `result.tsv` gets `review`, `review_agent`,
-  `review_findings`, `review_high` and `review_blocking`; `cost.tsv` a `review` row, which
-  `eval/compare.py --runs` shows as its own step.
+  ticket whose review did not finish. The draft says when no reviewer read the change.
+  `result.tsv` gets `review`, `review_agent`, `review_findings`, `review_high`, `review_blocking`,
+  `review_unconfirmed` and `review_corrected`. The `review` row in `cost.tsv` appears as its own step in
+  `eval/compare.py --runs`.
+
+**Read first** names up to three places to check. Findings come first by severity, then confidence. The
+reviewer's `look` list fills any space left with changed code that tests don't settle. Easy means read the
+lines, medium means read the function and tests, hard means follow the change across files or run it.
+Effort never affects blocking. Expand **Review findings** for the full text and the agent's summary
+separately for anything past 80 words. Repeated guard warnings share a line in the PR.
+
+The runner compares one quoted line per place against the guarded tree. It corrects a unique match elsewhere
+in the file and labels removed or unchanged code. Only high findings in changed files can appear here without
+a confirmed location. Older reviews without quotes still count. The PR omits the quotes. A match confirms
+the location only. You still need to judge the claim.
 
 **The fix round.** When the review blocks on findings, the building agent gets one more session on the same
 change, with only the blocking findings, structured, in `.ticket-review-findings.md` (file, lines, problem,
@@ -811,7 +822,9 @@ expected fix), and the prompt treats them as data. Then:
    and `off` checks nothing. Test files are always allowed;
 2. the full gate (no retry) and red on base, for regressions;
 3. the review again, as a **re-check**: it says for each earlier finding, by number, whether the change closes it,
-   and reports anything new. A finding it does not mark closed comes back as `Still open:` and still blocks.
+   and reports anything new. Every finding stays until explicitly closed. The reviewer can raise severity
+   or confidence. Only high severity with high confidence blocks. If the re-check fails, the PR marks the
+   earlier findings unverified.
 
 How many rounds depends on the ticket's size (`TP_REVIEW_FIX`). Each is a `review-fix-N` row in `cost.tsv` (step
 `fix` in `eval/compare.py --runs`), `result.tsv` gets `review_fix_rounds`, and the PR says that a round ran.
