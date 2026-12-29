@@ -261,7 +261,8 @@ the base's `.ticket-to-pr/allow-hosts`, your `$TP_HOME/allow-hosts`) and a fresh
 removes all three when it ends, so an arm's code under test reaches nothing else and leaves nothing
 for the next arm's scoring. The hosts it reached or was refused are at the end of the run's `full` log.
 Its scratch folder (the tree the boxes mount) is under `$TP_HOME/tmp`, as is `boxrun.sh`'s: the
-docker VM shares `$TP_HOME` (colima shares your home), not a `mktemp` folder such as `/var/folders`. An in-box agent (`--agent claude`,
+docker VM shares `$TP_HOME` (and may share nothing else: [What the VM sees](../local/README.md#what-the-vm-sees)), not a `mktemp` folder such as
+`/var/folders`; put a bare arm's `<dest>` under `$TP_HOME` too. An in-box agent (`--agent claude`,
 `codex`...) needs no `boxrun.sh`: it works in the locked box already.
 
 **validate.sh's gate check** runs `--gate-only` on the untouched base. When it fails, that is the

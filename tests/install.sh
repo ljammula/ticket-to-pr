@@ -727,7 +727,7 @@ check "  and writes nothing to the repo" "$(git -C "$d" status --porcelain)" "$b
 git clone -q "$ROOT" "$TMP/gkit"
 gget() {  # gget <home> <shell> [fake bin]: get.sh --local into a fresh repo, its output
   local r; r="$(mktemp -d "$TMP/gr.XXXXXX")"; git init -q "$r"
-  (cd "$r" && HOME="$1" SHELL="$2" PATH="${3:+$3:}$PATH" TICKET_TO_PR_HOME="$TMP/gkit" TICKET_TO_PR_REF=none \
+  (cd "$r" && HOME="$1" SHELL="$2" PATH="${3:+$3:}$PATH" TICKET_TO_PR_HOME="${KIT_AT:-$TMP/gkit}" TICKET_TO_PR_REF=none \
     TICKET_TO_PR_BIN="$1/bin" bash "$ROOT/get.sh" --local --review none </dev/null 2>&1)
 }
 mkdir -p "$TMP/gh1" "$TMP/gh2" "$TMP/fakelinux"
@@ -782,6 +782,16 @@ hasnt "  colima neither installed nor started" "$(cat "$TMP/gd1/calls")" "colima
 out="$(gget "$TMP/gd2" /bin/bash "$fd")"
 has   "get.sh, Mac, no docker answers: colima looked for (installed if missing)" "$(cat "$TMP/gd2/calls")" "brew list --formula colima"
 has   "  and the runner's VM made" "$(cat "$TMP/gd2/calls")" "colima start ticket-to-pr"
+# The VM shares the run folders and the kit's proxies alone; a folder that is a link: its real path, mounted at the link's.
+real="$(cd "$TMP" && pwd -P)"
+has   "  sharing two folders, not the home" "$(cat "$TMP/gd2/calls")" \
+  "--mount $real/gd2/.cache/ticket-to-pr:$TMP/gd2/.cache/ticket-to-pr:w --mount $real/gkit/local/egress:$TMP/gkit/local/egress"
+check "  and no third" "$(grep -o -e '--mount' "$TMP/gd2/calls" | wc -l | tr -d ' ')" 2
+check "  the run folders made first" "$([ -d "$TMP/gd2/.cache/ticket-to-pr" ] && echo yes)" yes
+mkdir -p "$TMP/gd5"; ln -s "$TMP/gkit" "$TMP/gkit-link"
+TP_HOME="$TMP/gd5/runs" KIT_AT="$TMP/gkit-link" gget "$TMP/gd5" /bin/bash "$fd" >/dev/null
+has   "get.sh, Mac: TP_HOME and a linked kit are shared at the paths the runner uses" "$(cat "$TMP/gd5/calls")" \
+  "--mount $real/gd5/runs:$TMP/gd5/runs:w --mount $real/gkit/local/egress:$TMP/gkit-link/local/egress"
 has   "get.sh, Mac, docker answers: untested, the network lock check named" "$(gget "$TMP/gd1" /bin/bash "$fd")" "tests/egress-live.sh"
 # review 9: Docker Desktop installed but stopped: no second VM, start Desktop (or ask for colima).
 mkdir -p "$TMP/gd3/Applications/Docker.app" "$TMP/gd4"; : > "$TMP/gd4/desktop-ctx"

@@ -46,7 +46,7 @@ term_text() {
 }
 
 need_docker() {
-  # Prefer the runner's own colima VM (colima start ticket-to-pr), which shares $HOME. After a
+  # Prefer the runner's own colima VM (colima start ticket-to-pr), which shares $TP_HOME. After a
   # restart it is stopped: start it, rather than fall back to another docker that may not share it.
   local vm="$HOME/.colima/ticket-to-pr"
   if [ -z "${DOCKER_HOST:-}" ] && [ -f "$vm/colima.yaml" ]; then
@@ -231,7 +231,7 @@ build_context() {
 }
 
 # ensure_image <rebuild 0|1> [<network lock on|off>]: the image, built when missing or old, and the folders the VM must share.
-VM_SHARES="colima shares \$HOME by default; check the profile's mounts"
+VM_SHARES="the runner's colima VM shares only the folders under mounts: in ~/.colima/ticket-to-pr/colima.yaml; local/README.md, What the VM sees"
 ensure_image() {
   local ca id have
   ca="$(ca_dir)"; id="$(ca_id "$ca")"
@@ -255,7 +255,7 @@ ensure_image() {
 # kit_shared: the network lock's proxy runs from the kit's folder: the same check for it.
 kit_shared() {
   docker run --rm -v "$HERE/egress:/kit:ro" "$IMAGE" test -f /kit/egress.py \
-    || die "the docker VM does not share the kit's folder $HERE with containers ($VM_SHARES): move the kit under a shared folder"
+    || die "the docker VM does not share the kit's folder $HERE with containers ($VM_SHARES): add it there, or run the installed kit"
 }
 
 # ensure_cache <volume>: a docker volume for the tool caches, owned by this Mac's user.

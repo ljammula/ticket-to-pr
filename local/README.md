@@ -10,7 +10,9 @@ agent](../README.md#sign-in-an-agent-once-per-mac):
 
 ```bash
 brew install colima docker docker-compose jq gh
-colima start ticket-to-pr --cpu 4 --memory 4 --disk 60   # run.sh restarts this VM after a reboot
+mkdir -p ~/.cache/ticket-to-pr
+colima start ticket-to-pr --cpu 4 --memory 4 --disk 60 \
+  --mount ~/.cache/ticket-to-pr:w --mount ~/.ticket-to-pr/local/egress   # run.sh restarts this VM after a reboot
 ```
 
 Homebrew's `docker-compose` is a CLI plugin: if `docker compose version` fails, add
@@ -40,6 +42,29 @@ untested: check the network lock there with `bash ~/.ticket-to-pr/tests/egress-l
 exists, runs use it whenever `DOCKER_HOST` is unset, even if another docker answers. With `--local` the kit stays
 in `.ticket-to-pr/kit/` (ignored through `.git/info/exclude`; nothing is committed, no install PR; a git worktree
 of the repo uses the main checkout's); `--commit` puts it in the repo to share, as Actions does.
+
+### What the VM sees
+
+Colima shares your whole home folder with a VM, writable, unless told otherwise. The runner's VM gets two folders:
+the run folders (`$TP_HOME`, writable) and the kit's `local/egress` (read-only, the network proxy and the login
+relay). Code that got out of its container would then find neither your other projects nor your SSH keys; it could
+still change the run folders. Colima keeps the choice when the VM restarts.
+
+**A VM made before this** still shares your home; `get.sh` does not change it. With no run going, put this in
+`~/.colima/ticket-to-pr/colima.yaml` in place of `mounts: []`, with your own paths, then run
+`colima stop ticket-to-pr && colima start ticket-to-pr` (this stops every container in that VM):
+
+```yaml
+mounts:
+  - location: /Users/you/.cache/ticket-to-pr
+    writable: true
+  - location: /Users/you/.ticket-to-pr/local/egress
+    writable: false
+```
+
+If `~/.ticket-to-pr` is a link, `location` is the real folder and `mountPoint: /Users/you/.ticket-to-pr/local/egress`
+goes beside it. A run that uses another `TP_HOME`, or a kit cloned elsewhere (to change the kit, say), stops and names the folder
+the VM does not share: add it under `mounts:` in the same way.
 
 ### On Linux
 

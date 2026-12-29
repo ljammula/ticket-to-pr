@@ -18,7 +18,9 @@ install_hint() {
 # that did not answer, so the hint is to check it, not to set one.
 docker_hint() {
   if [ -n "${DOCKER_HOST:-}" ]; then printf 'check that docker answers at DOCKER_HOST=%s, or unset DOCKER_HOST to use the default docker' "$DOCKER_HOST"
-  elif [ "$(uname -s)" = Darwin ]; then printf 'colima start ticket-to-pr --cpu 4 --memory 4 --disk 60'
+  elif [ "$(uname -s)" = Darwin ]; then   # shares the run folders and the kit's proxies alone, as get.sh does
+    printf 'mkdir -p "%s" && colima start ticket-to-pr --cpu 4 --memory 4 --disk 60 --mount "%s:w" --mount "%s:%s"' \
+      "$TP_HOME" "$TP_HOME" "$(cd "$HERE/egress" && pwd -P)" "$HERE/egress"
   else printf 'start the docker service (sudo systemctl start docker) as a user that may use it (the docker group), or set DOCKER_HOST to a docker that answers'; fi
 }
 

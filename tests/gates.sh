@@ -7,7 +7,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# --live mounts these folders: the docker VM shares $HOME (colima), not /var/folders. Offline not there: in
+# --live mounts these folders: the docker VM shares ~/.cache/ticket-to-pr, not /var/folders. Offline not there: in
 # the runner's box $HOME is such a share, where git now and then cannot read an object it has just written.
 if [ "${1:-}" = --live ]; then mkdir -p "$HOME/.cache/ticket-to-pr"; TMP="$(mktemp -d "$HOME/.cache/ticket-to-pr/test.XXXXXX")"
 else TMP="$(cd "$(mktemp -d)" && pwd -P)"; fi
