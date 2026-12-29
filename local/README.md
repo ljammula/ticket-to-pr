@@ -37,8 +37,11 @@ Optional repo files: `.ticket-to-pr/compose.yml`, `env`, `plan-paths`, `secrets`
 `~/.docker/config.json` if you have none, so docker finds Homebrew's compose (with one, it prints the line to
 add). When no docker answers it installs colima and docker and creates the runner's VM (`colima start
 ticket-to-pr`), except that an installed but stopped Docker Desktop stops it: start Desktop and run it again
-(`TICKET_TO_PR_COLIMA=1` makes the VM anyway). A docker that answers (Docker Desktop, OrbStack) is used as it is,
-untested: check the network lock there with `bash ~/.ticket-to-pr/tests/egress-live.sh`. Once the runner's VM
+(`TICKET_TO_PR_COLIMA=1` makes the VM anyway). A docker that answers (Docker Desktop, OrbStack, a colima VM of yours) is
+used as it is, untested: check the network lock there with `bash ~/.ticket-to-pr/tests/egress-live.sh`. If it does not
+share [the two folders a run needs](#what-the-vm-sees), `get.sh` stops; if it shares more, it says so. In both cases
+`TICKET_TO_PR_COLIMA=1 bash ~/.ticket-to-pr/get.sh --local` makes the runner's VM beside it, and yours stays the active
+docker. `ticket-to-pr doctor` checks the same. Once the runner's VM
 exists, runs use it whenever `DOCKER_HOST` is unset, even if another docker answers. With `--local` the kit stays
 in `.ticket-to-pr/kit/` (ignored through `.git/info/exclude`; nothing is committed, no install PR; a git worktree
 of the repo uses the main checkout's); `--commit` puts it in the repo to share, as Actions does.

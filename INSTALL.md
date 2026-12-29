@@ -48,9 +48,9 @@ It never overwrites a file that exists. It:
 - puts the kit in `~/.ticket-to-pr` (`TICKET_TO_PR_HOME` picks another folder), or updates it;
 - with `--local` on a Mac: installs colima, docker, docker-compose, jq and gh if missing, creates the
   VM (`colima start ticket-to-pr`, sharing [two folders](local/README.md#what-the-vm-sees), not your home; neither colima nor the VM when a docker such as Docker Desktop
-  already answers: the runner uses that, untested, so run `tests/egress-live.sh` once; when Docker Desktop
-  is installed but stopped, it stops and asks you to start it, or set `TICKET_TO_PR_COLIMA=1` to make the
-  VM anyway), adds the command `ticket-to-pr`, and links the `ticket-to-pr`
+  already answers: the runner uses that, untested, so run `tests/egress-live.sh` once; when that docker does not
+  share the two folders, or Docker Desktop is installed but stopped, it stops and says what to do;
+  `TICKET_TO_PR_COLIMA=1` makes the VM anyway, beside your docker), adds the command `ticket-to-pr`, and links the `ticket-to-pr`
   skill into `~/.claude/skills`, `~/.codex/skills` and `~/.copilot/skills` for the agents present
   (never replacing a folder of that name);
 - adds `scripts/check.sh` (the gate), `AGENTS.md`, `CLAUDE.md` (on Actions or with Claude as reviewer),

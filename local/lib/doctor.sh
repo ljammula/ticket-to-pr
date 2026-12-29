@@ -14,13 +14,15 @@ install_hint() {
   else printf "install %s with your system's package manager (apt-get, dnf...)" "$*"; fi
 }
 
-# docker_hint: how to get a docker that answers, on this OS. A DOCKER_HOST already set is the docker
+# docker_hint [beside]: how to get a docker that answers, on this OS. A DOCKER_HOST already set is the docker
 # that did not answer, so the hint is to check it, not to set one.
+# beside: another docker answers, which stays the active one.
 docker_hint() {
   if [ -n "${DOCKER_HOST:-}" ]; then printf 'check that docker answers at DOCKER_HOST=%s, or unset DOCKER_HOST to use the default docker' "$DOCKER_HOST"
   elif [ "$(uname -s)" = Darwin ]; then   # shares the run folders and the kit's proxies alone, as get.sh does
-    printf 'mkdir -p "%s" && colima start ticket-to-pr --cpu 4 --memory 4 --disk 60 --mount "%s:w" --mount "%s:%s"' \
-      "$TP_HOME" "$TP_HOME" "$(cd "$HERE/egress" && pwd -P)" "$HERE/egress"
+    [ -z "${1:-}" ] || command -v colima >/dev/null 2>&1 || printf 'brew install colima && '
+    printf 'mkdir -p "%s" && colima start ticket-to-pr --cpu 4 --memory 4 --disk 60%s --mount "%s:w" --mount "%s:%s"' \
+      "$TP_HOME" "${1:+ --activate=false}" "$TP_HOME" "$(cd "$HERE/egress" && pwd -P)" "$HERE/egress"
   else printf 'start the docker service (sudo systemctl start docker) as a user that may use it (the docker group), or set DOCKER_HOST to a docker that answers'; fi
 }
 
@@ -98,6 +100,26 @@ doctor_docker() {
   elif docker info >/dev/null 2>&1; then good "docker answers"
   else bad "docker is not reachable$([ "$(uname -s)" != Darwin ] || echo " and there is no runner VM")"; hint "$(docker_hint)"; return 1
   fi
+}
+
+# doctor_shares: docker's VM shares the run folders and the kit's proxies (else a run stops), and on a Mac
+# not much more. A kit file outside local/egress stands for "more".
+doctor_shares() {
+  local mark missing=""
+  if [ -d "$TP_HOME" ] && mark="$(mktemp "$TP_HOME/.mount-check.XXXXXX" 2>/dev/null)"; then
+    docker_sees "$mark" || { [ $? != 1 ] || missing="$TP_HOME"; }
+    rm -f "$mark"
+  fi
+  if [ "${EGRESS:-on}" = on ]; then
+    docker_sees "$HERE/egress/egress.py" || { [ $? != 1 ] || missing="${missing:+$missing and }$HERE/egress"; }
+  fi
+  if [ -n "$missing" ]; then bad "docker does not share $missing with containers: a run stops"; hint "$(shares_hint)"; return 0; fi
+  [ "$(uname -s)" = Darwin ] && docker_sees "${HERE%/local}/install.sh" || return 0
+  warn "docker shares more of this Mac with containers than the two folders a run needs (often your whole home)"
+  case "${DOCKER_HOST:-}" in
+    *"/.colima/ticket-to-pr/"*) hint "limit the runner's VM: local/README.md, What the VM sees" ;;
+    *) hint "$(shares_hint)" ;;
+  esac
 }
 
 # doctor_compose <repo or empty>: docker compose, which starts a repo's .ticket-to-pr/compose.yml
@@ -811,7 +833,7 @@ doctor() {
   doctor_command
   doctor_tools
   doctor_git
-  doctor_docker || up=0
+  if doctor_docker; then doctor_shares; else up=0; fi
   doctor_compose "$repo"
   doctor_image "$up"
   doctor_host "$repo" "$up"
