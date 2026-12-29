@@ -534,7 +534,7 @@ has   "Mac: another docker answers: the VM beside it, not the active one" "$(TP_
 HID=none
 # shellcheck disable=SC2329  # called by docker_sees
 docker() { case "$*" in *$HID*) echo "bind source path does not exist: x" ;; *) echo "No such image: x" ;; esac >&2; return 1; }
-shares() { ( export DOCKER_HOST="$2"; HID="$1"; TP_HOME="$TMP/hk"; HERE="$TMP/hk"; EGRESS=on; DOC_FAIL=0; doctor_shares; echo "fails=$DOC_FAIL" ) 2>&1; }
+shares() { ( export DOCKER_HOST="$2"; HID="$1"; TP_HOME="$TMP/hk"; HERE="$TMP/hk"; HOME="${3:-$TMP/hk}"; EGRESS=on; DOC_FAIL=0; doctor_shares; echo "fails=$DOC_FAIL" ) 2>&1; }
 own="unix:///x/.colima/ticket-to-pr/docker.sock"
 out="$(shares egress.py "")"
 has   "doctor: the kit's proxies not shared: a blocker" "$out" "❌ docker does not share $TMP/hk/egress with containers"
@@ -542,6 +542,10 @@ has   "  counted" "$out" "fails=1"
 has   "  the fix: the runner's own VM" "$out" "colima start ticket-to-pr"
 hasnt "  not a settings file this Mac has not got" "$out" "colima.yaml"
 has   "doctor: a DOCKER_HOST of yours: unset it for the runner's VM" "$(shares egress.py unix:///other.sock)" "beside it: unset DOCKER_HOST; "
+mkdir -p "$TMP/hk-vm/.colima/ticket-to-pr"; : > "$TMP/hk-vm/.colima/ticket-to-pr/colima.yaml"
+out="$(shares egress.py unix:///other.sock "$TMP/hk-vm")"
+has   "doctor: a DOCKER_HOST of yours, the runner's VM is there: unset it" "$out" "unset DOCKER_HOST, and runs use that"
+hasnt "  no second VM" "$out" "colima start"
 has   "doctor: the runner's VM lacks a folder: its mounts" "$(shares mount-check "$own")" "mounts: in ~/.colima/ticket-to-pr/colima.yaml"
 out="$(shares none "")"
 has   "doctor: more shared than needed: a warning" "$out" "⚠️  docker shares more of this Mac"

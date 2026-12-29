@@ -77,7 +77,11 @@ if [ "$local_only" = 1 ] && [ "$(uname -s)" = Darwin ]; then
   runs="${TP_HOME:-$HOME/.cache/ticket-to-pr}"
   if [ "$docker_ok" = 1 ]; then
     if [ ! -f "$HOME/.colima/ticket-to-pr/colima.yaml" ]; then
-      own_vm="TICKET_TO_PR_COLIMA=1 bash $kit/get.sh $*"
+      own_vm="TICKET_TO_PR_COLIMA=1"   # the command to run, with the settings this run was given
+      for v in TICKET_TO_PR_HOME TICKET_TO_PR_REF TICKET_TO_PR_BIN TP_HOME; do
+        [ -z "${!v:-}" ] || own_vm="$own_vm $v=$(printf %q "${!v}")"
+      done
+      own_vm="$own_vm bash $(printf %q "$kit/get.sh")$(printf ' %q' "$@")"
       # A folder this docker's VM does not share comes up empty in a container: every ticket would stop.
       mkdir -p "$runs"; mark="$(mktemp "$runs/.mount-check.XXXXXX")"; hidden=""
       docker_sees "$mark" || { [ $? != 1 ] || hidden="$runs"; }

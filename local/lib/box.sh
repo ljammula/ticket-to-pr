@@ -244,7 +244,8 @@ docker_sees() {
 shares_hint() {
   case "${DOCKER_HOST:-}" in
     *"/.colima/ticket-to-pr/"*) echo "the runner's colima VM shares only the folders under mounts: in ~/.colima/ticket-to-pr/colima.yaml: add it there, or run the installed kit; local/README.md, What the VM sees" ;;
-    *) if [ "$(uname -s)" = Darwin ]; then
+    *) if [ -f "$HOME/.colima/ticket-to-pr/colima.yaml" ]; then echo "this docker is not the runner's own VM, which this Mac has: unset DOCKER_HOST, and runs use that"
+       elif [ "$(uname -s)" = Darwin ]; then
          echo "this docker is not the runner's own VM; make that one beside it: ${DOCKER_HOST:+unset DOCKER_HOST; }$(DOCKER_HOST="" docker_hint beside 2>/dev/null || echo 'local/README.md, Set up')"
        else echo "use a docker that runs on this machine and sees its folders"; fi ;;
   esac

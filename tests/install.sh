@@ -808,7 +808,7 @@ sees gd6 '*local/egress/egress.py*|*install.sh*'
 out="$(gget "$TMP/gd6" /bin/bash "$TMP/gd6-bin")"; st=$?
 check "get.sh, Mac, docker does not share the kit's proxies: stops" "$st" 1
 has   "  names the folder" "$out" "docker answers (context colima), but it does not share $TMP/gkit/local/egress with containers"
-has   "  and the command for a VM beside it" "$out" "run: TICKET_TO_PR_COLIMA=1 bash $TMP/gkit/get.sh --local --review none"
+has   "  and the command for a VM beside it" "$out" "run: TICKET_TO_PR_COLIMA=1 TICKET_TO_PR_HOME=$TMP/gkit TICKET_TO_PR_REF=none TICKET_TO_PR_BIN=$TMP/gd6/bin bash $TMP/gkit/get.sh --local --review none"
 check "  leaves no marker" "$(find "$TMP/gd6/.cache/ticket-to-pr" -type f | wc -l | tr -d ' ')" 0
 hasnt "  and stops there" "$out" "==> command:"
 hasnt "  makes no VM" "$(cat "$TMP/gd6/calls")" "colima start"
