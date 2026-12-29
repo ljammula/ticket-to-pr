@@ -810,16 +810,17 @@ check "get.sh, Mac, docker does not share the kit's proxies: stops" "$st" 1
 has   "  names the folder" "$out" "docker answers (context colima), but it does not share $TMP/gkit/local/egress with containers"
 has   "  and the command for a VM beside it" "$out" "run: TICKET_TO_PR_COLIMA=1 bash $TMP/gkit/get.sh --local --review none"
 check "  leaves no marker" "$(find "$TMP/gd6/.cache/ticket-to-pr" -type f | wc -l | tr -d ' ')" 0
+hasnt "  and stops there" "$out" "==> command:"
 hasnt "  makes no VM" "$(cat "$TMP/gd6/calls")" "colima start"
-out="$(TICKET_TO_PR_COLIMA=1 gget "$TMP/gd6" /bin/bash "$TMP/gd6-bin")"; st=$?
-check "get.sh, Mac, docker answers, TICKET_TO_PR_COLIMA=1: installs" "$st" 0
+out="$(TICKET_TO_PR_COLIMA=1 gget "$TMP/gd6" /bin/bash "$TMP/gd6-bin")"
+has   "get.sh, Mac, docker answers, TICKET_TO_PR_COLIMA=1: goes on" "$out" "==> command: ticket-to-pr"
 has   "  the VM is made beside it, not the active docker" "$(cat "$TMP/gd6/calls")" "colima start ticket-to-pr --cpu 4 --memory 4 --disk 60 --activate=false --mount"
 hasnt "  a first VM stays the active docker" "$(cat "$TMP/gd2/calls")" "--activate"
 sees gd7 '*.mount-check.*'
 has   "get.sh, Mac, docker does not share the run folders: stops, naming them" "$(gget "$TMP/gd7" /bin/bash "$TMP/gd7-bin")" "does not share $TMP/gd7/.cache/ticket-to-pr with containers"
 sees gd8 none
-out="$(gget "$TMP/gd8" /bin/bash "$TMP/gd8-bin")"; st=$?
-check "get.sh, Mac, docker shares everything: installs" "$st" 0
+out="$(gget "$TMP/gd8" /bin/bash "$TMP/gd8-bin")"
+has   "get.sh, Mac, docker shares everything: goes on" "$out" "==> command: ticket-to-pr"
 has   "  and says it shares more than a run needs" "$out" "shares more of your Mac with containers than the two folders"
 hasnt "get.sh, Mac, docker that does not tell what it shares: no claim about it" "$(gget "$TMP/gd1" /bin/bash "$fd")" "shares more"
 # review 9: Docker Desktop installed but stopped: no second VM, start Desktop (or ask for colima).
