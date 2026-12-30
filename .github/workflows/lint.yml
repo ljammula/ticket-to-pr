@@ -34,6 +34,18 @@ jobs:
       - name: ruff complexity of the Python (at most 25 decision points a function)
         # The Python gate's ruff pin (stacks/python/check.sh); shell functions are held to 25 by tests/complexity.py.
         run: uvx ruff@0.17.7 check --no-fix --select C901 --config lint.mccabe.max-complexity=25 .
+      - name: jq 1.6 (the box's version, Debian's in local/Dockerfile)
+        # Newer versions take syntax that 1.6 refuses; the macos job runs the same tests with a newer one.
+        env:
+          JQ_VERSION: '1.6'
+          JQ_SHA256: af986793a515d500ab2d35f8d2aecd656e764504b789b66d7e1a0b727a124c44
+        run: |
+          mkdir "$RUNNER_TEMP/jq"
+          curl -fsSL -o "$RUNNER_TEMP/jq/jq" "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux64"
+          echo "$JQ_SHA256  $RUNNER_TEMP/jq/jq" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/jq/jq"
+          "$RUNNER_TEMP/jq/jq" --version
+          echo "$RUNNER_TEMP/jq" >> "$GITHUB_PATH"
       - name: runner tests
         run: bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/memory.sh && bash tests/stacks.sh && bash tests/eval.sh && python3 tests/egress.py && python3 tests/relay.py && python3 tests/bestof.py && python3 tests/inject.py && bash scripts/claim/test.sh
 
