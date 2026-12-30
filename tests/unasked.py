@@ -145,7 +145,7 @@ quiet("js: a component another file imports as its default", {"src/App.tsx": "ex
       {"src/Dark.tsx": "export default function Dark() { return <b/> }\n", "src/App.tsx": 'import Dark from "./Dark";\nexport default function App() { return <p><Dark /></p> }\n'}, read="Read: 2 ")
 quiet("js: the same by require", {"a.js": "module.exports = 1\n"}, {"lib/slug.js": "const slug = (s) => s\nmodule.exports = slug\n", "a.js": "const slug = require('./lib/slug')\nmodule.exports = (x) => slug(x)\n"}, read="Read: 2 ")
 quiet("js: an apostrophe in a tag's text", {"a.tsx": "export const A = 1;\n"},
-      {"a.tsx": "const price = (n) => n;\nconst Badge = () => <b/>;\nexport const A = <p>Here's your total: {price(1)} <Badge /></p>;\n"})
+      {"a.tsx": "const price = (n) => n;\nconst Badge = () => <b/>;\nexport const A = <p>Here's your total: {price(1)} <Badge /></p>;\n"}, ticket="price")
 got = run({"a.js": "exports.x = 1\n"}, {"a.js": "const fs = require('fs')\n\nfunction load() { return fs.read('x') }\n\nexports.x = () => load() && require('https').get('x')\n"})
 check("js: without semicolons, a module's require names no other line", "1 thing(s)" in got and "imports what opens a connection: ` https `" in got, got)
 
