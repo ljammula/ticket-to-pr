@@ -4505,6 +4505,7 @@ from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 import learn
 records = json.loads((Path(sys.argv[2]) / "evidence.json").read_text())
+assert (Path(sys.argv[2]) / "evidence.json").read_text().count("\n") > len(records)   # an agent's tools cut one long line
 assert sorted((r["pr"], r["text"]) for r in records) == [
     (1, "Caught a regression:\n|x|y|\n|-|-|\n|a|b|"),
     (1, "Fixed two bugs:\n\n- lost a row\n  in a join\n- stale data"),
@@ -4535,7 +4536,7 @@ with patch.object(learn, "api", huge):
 tries = []
 def flaky(*args, **kw):
     tries.append(args)
-    return subprocess.CompletedProcess(args, len(tries) < 3, b"[7]")
+    return subprocess.CompletedProcess(args, len(tries) < 3, b"[7]", b"")
 with patch.object(learn.subprocess, "run", flaky), patch.object(learn.time, "sleep"):
     assert learn.api("o/r", "x") == [7] and len(tries) == 3
 assert [n for _, n in learn.newest(history)] == [1, *range(301,2,-1)]

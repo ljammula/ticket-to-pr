@@ -20,9 +20,11 @@ def api(repo, endpoint, pages=False):
     opts = ["--paginate", "--slurp"] if pages else []
     for attempt in range(3):   # a run makes hundreds of calls, so one hiccup does not end it
         time.sleep(attempt * 5)
-        done = subprocess.run(["gh", "api", *opts, f"repos/{repo}/{endpoint}"], stdout=subprocess.PIPE, timeout=300, check=False)
+        done = subprocess.run(["gh", "api", *opts, f"repos/{repo}/{endpoint}"], capture_output=True, timeout=300, check=False)
         if done.returncode == 0:
             break
+    else:   # only a failure's words: gh also prints hints on calls that work
+        sys.stderr.buffer.write(done.stderr)
     done.check_returncode()
     return json.loads(done.stdout)
 
@@ -220,7 +222,7 @@ def evidence(run):
         rows = list(map(json.loads, source))
     over = {}
     kept = list(bounded((row for row in rows if row.pop("user", None) in writers), over))
-    (root / "evidence.json").write_text(json.dumps(kept))
+    (root / "evidence.json").write_text(json.dumps(kept, indent=1))   # one long line would be cut by an agent's tools
     unread = [row["pr"] for row in rows if row["kind"] == "unread"]
     for why, prs in [*((f"Over the {kind} limit, cut or left out", prs) for kind, prs in over.items()),
                      (f"Left out, more than {FILES} files", unread)]:
@@ -321,7 +323,7 @@ def proposals(run, repo, base, limit):
             accepted.append(dict(item, id=number))
     cited = {item["pr"] for item in accepted}
     context = dict(rules=accepted, evidence=[e for e in evidence if e["pr"] in cited])
-    (Path(run) / "input.json").write_text(json.dumps(context))
+    (Path(run) / "input.json").write_text(json.dumps(context, indent=1))
     return len(accepted)
 
 

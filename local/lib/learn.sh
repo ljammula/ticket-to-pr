@@ -32,8 +32,14 @@ REVIEW.md only for review guidance.
 PROMPT
   if [ "$1" = propose ]; then
     cat <<PROMPT
+.ticket-learn.json is a list of records, newest first. Read the full text of every
+record before you choose, in parts small enough that nothing is cut, such as
+jq -r '.[0:15][] | "PR \(.pr) \(.kind)", .text' .ticket-learn.json and so on to the end.
 Look at comments first, then descriptions. Propose at most $2 new, specific lessons
-supported by corrections. Use {"rules":[]} if none qualify. Copy an exact quote of
+supported by corrections. Choose the ones most likely to stop a mistake in future work:
+one that came up on several PRs, or one that costs most when missed. Leave out a lesson
+that fits only the one place already fixed, or whose mistake an existing test or check
+would catch. Fewer good ones are better than $2. Use {"rules":[]} if none qualify. Copy an exact quote of
 20 to 300 characters from a single record, retaining its pr and kind (comment or
 description). Format: {"rules":[{"file":"rules.md","rule":"- Wording (from PR 1)",
 "pr":1,"kind":"comment","quote":"exact text from the record"}]}.
@@ -41,8 +47,10 @@ PROMPT
   else
     cat <<'PROMPT'
 Try to disprove each rule. Does the quote support it? Did later comments overrule it?
-Does today's code contradict it? Is it too broad or already covered? Drop unsupported
-or redundant rules. For description evidence also locate the fix in today's code,
+Does today's code contradict it? Is it too broad or already covered? Would an existing
+test or check catch the mistake? Name it. Would new work ever meet this again, or does the
+rule fit only the one place already fixed? Drop unsupported or redundant rules, and those
+a test already guards or no new work would meet. For description evidence also locate the fix in today's code,
 giving its repository-relative file and explaining the fix, or drop the rule.
 Give one decision per id (keep, narrow or drop), with a reason. Supply a replacement
 rule only for narrow. Format: {"decisions":[{"id":1,"decision":"narrow","reason":"why",
