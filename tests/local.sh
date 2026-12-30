@@ -3017,6 +3017,8 @@ check "doctor_review: no reviewer, no line" "$( (REVIEW_AGENT=""; doctor_review)
 # --- the cross-model review (local/lib/review.sh) --------------------------------------------------
 rv="$TMP/rv"; mkdir -p "$rv"
 # readfirst begin
+has "review prompt: short places" "$(review_prompt "")" 'at most 11 words each for title or reason and check'
+check "word cut after punctuation" "$(review_clean 'yes! more' 1)" 'yes!'
 has "review prompt: quote and look" "$(review_prompt "")" '"look"'
 cat > "$rv/picks.json" <<'JSON'
 {"findings":[{"file":"a","title":"fourth","severity":"low"},{"file":"b","title":"third","severity":"medium","effort":"hard"},
@@ -3027,14 +3029,16 @@ JSON
 review_parse "$rv/picks.json" "$rv/review.tsv" "" "$rv/look.tsv"
 check "look separate, malformed entries ignored" "$(cut -f6 "$rv/look.tsv")" uncovered
 check "quote stored" "$(head -1 "$rv/review.tsv" | cut -f12)" 'PRIVATE QUOTE'
+check "failed location check still reports findings" "$(run="$rv" rev_v=findings review_first 2>&1)" \
+  "The location check did not finish. 4 finding(s): see Review findings."
 cut -f1-11 "$rv/review.tsv" "$rv/look.tsv" > "$rv/located.tsv"
 lead="$(run="$rv" rev_v=findings review_first)"
 check "three by severity and confidence, default effort, check or fix" "$(echo "$lead" | grep '^[123]\.' | paste -sd'|' -)" \
-  '1. **Easy** · ` c:3-4 ` · High finding: first Check: try empty|2. **Medium** · ` d ` · High finding: second Suggested fix: use zero|3. **Hard** · ` b ` · Medium finding: third'
+  '1. **Easy** · ` c:3-4 ` · High finding: first. Check: try empty|2. **Medium** · ` d ` · High finding: second. Suggested fix: use zero|3. **Hard** · ` b ` · Medium finding: third.'
 has "counts remaining findings" "$lead" "1 more in Review findings"
 hasnt "quotes stay private" "$lead$(run="$rv" rev_v=findings review_details)" 'PRIVATE QUOTE'
 tail -1 "$rv/located.tsv" > "$rv/only"; mv "$rv/only" "$rv/located.tsv"
-has "look fills space" "$(run="$rv" rev_v=pass review_first)" 'Not tested: uncovered Check: read it'
+has "look fills space" "$(run="$rv" rev_v=pass review_first)" 'Not tested: uncovered. Check: read it'
 printf 'medium\tlow\tother\tx\t0\told\t\t0\t\tmedium\t\tlocation not confirmed\n' > "$rv/located.tsv"
 has "no place for legacy findings" "$(run="$rv" rev_v=findings review_first)" "1 finding(s) have no confirmed place"
 has "legacy findings still listed" "$(run="$rv" rev_v=findings review_details)" "location not confirmed"
@@ -3043,12 +3047,36 @@ for active in '`' '@bot' '[link]' '://' 'www.' 'GH-1' '#1' '**' '_y_' '~z~' '<b>
   hasnt "Read first breaks $active" "$hostile" "$active"
 done
 has "HTML escaped" "$hostile" '&lt;b>'
-check "cut at a sentence" "$(review_clean "$(printf '%070d. %060d' 1 2)")" "$(printf '%070d....' 1)"
+check "cut at a sentence" "$(review_clean "$(printf '%070d. %060d' 1 2)")" "$(printf '%070d.' 1)"
 check "cut long word" "$(review_clean "$(printf '%0130d' 1)" | awk '{print length}')" 120
+full="$(printf '%0119d' 1)"
+check "119 characters: room for the full stop" "$(review_clean "$full" 13 reason)" "$full."
+check "120 characters: the full stop stays within the limit" "$(review_clean "0$full" 13 reason)" "$(printf '\t0%.116s...' "$full")"
+words="$(printf 'abcdefgh %.0s' 1 2 3 4 5 6 7 8 9 10 11 12)"
+check "  cut between words" "$(review_clean "${words}abcdefghijkl" 13 reason)" "$(printf '\t%s...' "${words% }")"
+check "  a dot inside a word is no sentence end" "$(review_clean "${words}settings.yaml has more")" "${words% }..."
+check "  a long path cut at its dot" "$(review_clean "$(printf '%0116d.yaml' 1)")" "$(printf '%0116d....' 1)"
+check "an end mark before a quote or bracket" "$(review_clean 'fails (why?)' 13 reason)|$(review_clean 'gives "bad."' 13 reason)" 'fails (why?)|gives "bad."'
 check "strip bidi and invisible controls" "$(review_clean "$(printf 'a\342\200\256b\342\200\213c')")" abc
 echo '{"findings":[],"look":[{"file":"e","reason":"needs a reader","quote":"PRIVATE QUOTE"}]}' > "$rv/optional.json"
 review_parse "$rv/optional.json" "$rv/review.tsv" "" "$rv/look.tsv"
 check "look without optional check" "$(cut -f6 "$rv/look.tsv")" 'needs a reader'
+printf 'look\tlow\tother\te\t2\twhy?\t\t0\t\tmedium\tone two three four five six seven eight nine ten eleven twelve thirteen @tail\t\n' > "$rv/located.tsv"
+short="$(run="$rv" rev_v=pass review_first)"
+has "punctuated reason" "$short" 'why? Check:'
+hasnt "look check shortened" "$short" tail
+fold="$(run="$rv" rev_v=pass review_details)"
+has "shortened look alone is folded" "$fold" 'Place to check: e:2: why?'
+check "full check ends inside the inert block" "$(echo "$fold" | grep -A1 'tail$' | tail -1)" '```'
+hasnt "no active mention" "$fold" '@tail'
+hasnt "look does not affect finding count" "$fold" 'more finding(s)'
+printf 'look\tlow\tother\te\t2\tshort\t\t0\t\tmedium\t\t\n' > "$rv/located.tsv"
+run="$rv" rev_v=pass review_first >/dev/null
+hasnt "a look place of an earlier review is gone" "$(run="$rv" rev_v=pass review_details)" 'Place to check'
+long="$(printf 'word%.0s ' $(seq 60))end"
+printf '{"findings":[],"look":[{"file":"e","reason":"%s"}]}' "$long" > "$rv/optional.json"
+review_parse "$rv/optional.json" "$rv/review.tsv" "" "$rv/look.tsv"
+check "a look reason is kept whole" "$(cut -f6 "$rv/look.tsv")" "$long"
 rm -f "$rv/located.tsv"
 mkdir -p "$rv/attempt-1"
 printf '%s\n\nGate passed.\n' "$lead" > "$rv/attempt-1/body.md"
@@ -3350,6 +3378,19 @@ low 0 glob outside change
 look 3 valid"
 check "  run record counts corrections and unconfirmed locations" "$(sort "$loc/locations.tsv")" "$(printf 'review_corrected\t1\nreview_unconfirmed\t6')"
 hasnt "  the quote stays out of the PR rows" "$(cat "$loc/located.tsv")" 'secret [.*]$'
+# A location check that breaks off: its partial output goes, the review stands.
+broken_locations() (   # broken_locations <review json>
+  run="$loc" work="$loc" base="$loc_base" tree="$loc_tree" ticket=/dev/null gate_ok=1 red_v="" REVIEW_ON=on REVIEW_AGENT=codex REVIEW_BLOCK=high
+  review_box() { printf '%s' "$REVIEW_OUT" > "$run/review.json"; echo 0 > "$run/review.status"; }
+  checkout_tree() { mkdir -p "$4"; }   # the fixture has trees, no commits
+  review_locations() { echo partial > "$run/located.tsv"; return 1; }
+  REVIEW_OUT="$1"; ticket_review >/dev/null 2>&1; echo "$rev_v: $(cat "$run/read-first.md")$(review_details)"
+)
+out="$(broken_locations '{"findings":[{"severity":"high","confidence":"high","title":"key leak"}]}')"
+has   "failed location check: the finding still blocks" "$out" "block: The location check did not finish. 1 finding(s): see Review findings."
+has   "  and stays in the full list" "$out" "key leak"
+check "  no findings: no pointer to a section that is not there" "$(broken_locations '{"findings":[],"look":[{"file":"e","reason":"r"}]}')" \
+  "pass: The location check did not finish. The AI reviewer reported no findings."
 # Re-check every finding, even though only blockers went to the builder.
 mixed='{"findings":[{"severity":"medium","confidence":"high","file":"x.py","title":"cursor bug"},{"severity":"high","confidence":"high","file":"x.py","title":"key leak"}]}'
 out="$(REVIEW_OUT="$mixed" REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true}]}' review_ticket high)"; r="$(rrun)"
