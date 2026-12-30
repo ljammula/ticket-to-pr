@@ -457,6 +457,15 @@ for cfg in "diff.external=$TMP/difft" color.ui=always color.diff=always env:GIT_
 done
 unset GIT_EXTERNAL_DIFF
 
+# --- Python's compiled files: a new one never passes, one the repo tracks is named ---------------
+gcase "a new __pycache__ file is refused" 1 "mkdir -p pkg/__pycache__ && printf 'a7\\xff' > pkg/__pycache__/m.cpython-311.pyc"
+gcase "a new .pyc beside its source is refused" 1 "echo x > pkg/m.pyc"
+gcase "in capitals too" 1 "echo x > pkg/M.PYC"
+gcase "a new .pyd is refused" 1 "echo x > pkg/m.pyd"
+gcase "a name that only looks like one passes" 0 "echo x > pkg/m.pycfg; echo x > pkg/pycache.txt"
+gcase "one the repo's .gitignore covers is no change at all" 0 "echo __pycache__/ > .gitignore; mkdir pkg/__pycache__; echo x > pkg/__pycache__/m.pyc"
+gcase "deleting one the repo tracks passes" 0 "echo x > pkg/m.pyc; git add pkg/m.pyc; git commit -qm pyc -- pkg/m.pyc; git rm -q pkg/m.pyc"
+
 # --- guard_warnings: what the PR body names --------------------------------------------------
 # gw <shell change> [tree]: a fresh repo, a code change plus <change>, the guard, the warnings.
 gw() {
@@ -466,6 +475,8 @@ gw() {
   guard_warnings "$d" "$(git -C "$d" rev-parse HEAD)"
 }
 check "guard_warnings: a plain change names nothing" "$(gw ':')" ""
+check "guard_warnings: a compiled Python file the repo tracks, changed" \
+  "$(gw "echo x > pkg/m.pyc; git add pkg/m.pyc; git commit -qm pyc -- pkg/m.pyc; echo y > pkg/m.pyc")" "\` pkg/m.pyc \`: a compiled Python file the repo tracks changed: no diff shows what it holds"
 check "guard_warnings: a return allowed after an assertion return is still named as an added line (review 11)" \
   "$(gw "printf 'test(\"a\", () => {\n  return Promise.resolve(1).then((v) => expect(v).toBe(1));\n})\n' > web/a.test.js" | grep -c 'line(s) added to existing test(s) . a .')" 1
 check "guard_warnings: an assertion removed from an existing test (eval/weaken.sh)" \

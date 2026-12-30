@@ -825,6 +825,7 @@ ticket_clone() {
   fi
   git -C "$work" remote add origin "${origin:-$repo}"
   attr_base "$work" "$base"
+  no_compiled "$work" || { ticket_end not-done "$ticket: could not write the clone's exclude list"; return 1; }
   git -C "$work" checkout -q --detach "$base"
   # Push where the checkout pushes: a repo may fetch over one URL (a read-only deploy key) and
   # push over another (git remote set-url --push origin <url>).
@@ -1155,6 +1156,7 @@ attempt_check() {
   # With the default branch merged in, the merge itself is a change to push: no_change judges from the new base.
   local from="${built_on:-$base}"; [ -z "$merge_tip" ] || from="$base"
   if no_change "$work" "$from" "$pdir" || repro_alone "$work" "$base"; then why="no-change"; return 0; fi
+  drop_compiled "$work" "$base"
   # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
   guard "$work" "$base" "$pdir" > "$run/guard-$attempt.log" 2>&1 || refused=1
   if [ -z "$refused" ]; then

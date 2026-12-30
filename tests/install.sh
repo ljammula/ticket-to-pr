@@ -218,6 +218,7 @@ wfcase "a build constraint on a Go test is refused"     1 "printf '//go:build ne
 wfcase "an early return in an existing test is refused" 1 "printf 'def test_a():\n    return\n    assert 1\n' > tests/test_a.py"
 wfcase "addopts = \"--deselect ...\" is refused"       1 "printf '[tool.pytest.ini_options]\naddopts = \"--deselect tests/test_a.py::test_a\"\n' >> pyproject.toml"
 wfcase "a deleted test is refused"                      1 'git rm -q pkg/f_test.go'
+wfcase "a new compiled Python file is refused"          1 'echo x > pkg/m.pyc'
 wfcase "a moved test passes"                            0 'git mv tests/test_a.py tests/test_b.py'
 if [ "$OLD_GIT" = 1 ]; then skip_old "Actions guard: the move is named for the PR"; else check "Actions guard: the move is named for the PR" "$(cat "$WF_OUT/guard/warnings.txt")" "tests moved: \` tests/test_a.py \` -> \` tests/test_b.py \` (1 test(s))"; fi
 wfcase "a conftest edit passes, its diff kept for the PR" 0 "printf 'import pytest\n' > tests/conftest.py"
@@ -322,6 +323,9 @@ git -C "$pk/work" config diff.noprefix true; echo b > "$pk/work/b"; echo "did b"
 check "package: a change is taken as tp-agent" "$(pack)" 0
 check "  the new file and not the summary" "$(sed -n 's/^+++ //p' "$pk/temp/change.patch")" "b/b"
 check "  the summary by itself" "$(cat "$pk/temp/summary.md")" "did b"
+mkdir -p "$pk/work/m/__pycache__"; echo x > "$pk/work/m/__pycache__/m.cpython-311.pyc"; echo x > "$pk/work/m.pyc"
+check "  and no compiled Python file" "$(pack; sed -n 's/^+++ //p' "$pk/temp/change.patch")" "0
+b/b"
 check "  the checksum is the patch's" "$(cut -d= -f2 "$pk/out")" "$(shasum -a 256 < "$pk/temp/change.patch" | cut -d' ' -f1)"
 # claude.yml's ready job asks GitHub about the PR: its jq filter, on what GitHub answers.
 READY="$(sed -n "s/.*--jq '\(.*\)')\" >> .*/\1/p" "$ROOT/template/.github/workflows/claude.yml")"
