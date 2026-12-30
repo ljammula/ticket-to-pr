@@ -204,7 +204,7 @@ wfcase() {
   WF_OUT="$t"
 }
 wfcase "a plain change passes"                          0 ':'
-has "  no ticket to read: the PR says the check did not finish" "$([ "$OLD_GIT" = 1 ] && echo "did not finish" || cat "$WF_OUT/guard/unasked.md")" "did not finish"
+if [ "$OLD_GIT" = 1 ]; then skip_old "Actions guard: no ticket to read"; else has "Actions guard: no ticket to read, and the PR says so" "$(cat "$WF_OUT/guard/unasked.md")" "did not finish"; fi
 WF_TICKET=pyproject.toml wfcase "an added name passes, named for the PR" 0 "printf '\nvar Extra = 1\n' >> pkg/f.go"
 if [ "$OLD_GIT" = 1 ]; then skip_old "Actions guard: the added name"; else has "Actions guard: the added name" "$(cat "$WF_OUT/guard/unasked.md")" "adds \` Extra \`, which no other code uses"; fi
 wfcase "a new symlink is refused"                       1 'ln -s /etc/passwd pkg/data'

@@ -305,6 +305,7 @@ jobs:
           tp-as-agent sh -c 'cat .ticket-summary.md 2>/dev/null; rm -rf .ticket-summary.md' > "$RUNNER_TEMP/summary.md"
           [ -s "$RUNNER_TEMP/summary.md" ] || rm -f "$RUNNER_TEMP/summary.md"
           # Compiled Python files its tests left stay out, whatever the repo's .gitignore lacks (the guard refuses them).
+          # shellcheck disable=SC2016  # the agent's shell expands it
           tp-as-agent sh -c 'ex="$(git rev-parse --git-path info/exclude)"; mkdir -p "$(dirname "$ex")"; printf "\n%s\n" "__pycache__/" "*.py[cod]" >> "$ex"'
           tp-as-agent git clean -fdq -- ':(icase)*.py[cod]' ':(icase,glob)**/__pycache__/**'   # where a .gitignore lets them back in
           tp-as-agent git add -A
