@@ -775,6 +775,33 @@ file, JS with no `package.json` above it) is named: `red (no runner for: A.java)
 the others pass on base)` where the rest pass; when only such files changed, the result is as for a repo with no
 runner. The files named are worked out on the Mac, never read from the test's output. A repo's own `.ticket-to-pr/test-cmd` gets every file as arguments, and none is split. A file name with spaces, quotes, parentheses, brackets, `$` or a leading dash runs: each name reaches the box's shell as one word (a leading dash gets `./`; jest reads a name as a pattern, so its own characters are escaped), and a name cannot start another command. A name with a line break has no runner, nor has a Python test with `[` or `]` in its path (pytest refuses it), nor a JS test with `$` or a backtick in its name when the package manager is pnpm (old pnpm reads the arguments twice), nor a JS test whose name starts with a dash under `node --test` (node reads it as an option, even as `./-d.test.js`); alone, such a file is named too: `unknown (no runner for: ...)`. Under `node --test`, `[` is written `?` (a glob; `[[]` does not survive npm and yarn 1); the runner (jest, node) is read from the package's `test` script; a script that only calls another script of the package (`npm run unit`, `pnpm unit`, `yarn unit`) is followed one step, not more.
 
+### Lessons from reviews
+
+To keep a correction for future tickets, put it in one of these optional files at the repo root.
+Review and merge each rule yourself. Write one `- ` item per line in one or two sentences and name the PR
+that taught it.
+
+| File | Who gets it | Example |
+|---|---|---|
+| `rules.md` | Builder and reviewer | `- Return 400 for a malformed cursor. (from PR 41)` |
+| `REVIEW.md` | Reviewer only | `- Rate a missing timeout on an external call as high. (from PR 52)` |
+
+The local runner puts `rules.md` in the builder's prompt for planning, plan updates, builds, retries,
+review fixes and PR revisions. The reviewer gets both files on the first review and every re-check.
+The runner drops a line containing only `@rules.md` from `REVIEW.md` to avoid
+repeating the rules. The test writer (`TP_REPRO`) gets neither file. GitHub Actions doesn't load them yet.
+
+The runner reads the base commit before any agent starts. A link, a directory, any other non-regular
+file or a file it can't read as UTF-8 text stops the ticket. Each file gets 8,000 bytes, cut at the last
+whole line that fits. If the first line is too long, none of that file is used. Any cut gets a warning
+in the terminal and on the PR. The guard refuses changes to either root file in any letter case.
+Lessons can only add requirements. They cannot weaken the prompt, guard or gate, skip checks, hide
+findings or require approval.
+
+These files work even with `TP_MEMORY` off. That setting records failed checks on one machine.
+The runner writes next steps for a waiting plan in `.ticket-to-pr/plans/<id>/REVIEW.md`, which stays
+out of agent prompts.
+
 ### Cross-model review
 
 `TP_REVIEW_AGENT` (off by default) adds a second agent that reads the final change after the gate and red on base,

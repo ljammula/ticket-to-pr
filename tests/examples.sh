@@ -14,7 +14,7 @@
 #   stack: go | python | node | none     the stack install.sh detects
 #   docs: <dir>                          where the engineering standards go
 #   template: <path> | none              the PR template the runner finds (and fills, keeping every line)
-# Every key is required.
+#   lessons: <files>                     optional list of lesson files to preserve
 # Natively, each example also gets old lint debt committed on its base: a change that touches the
 # indebted file must pass, and one that adds an issue of its own must fail.
 set -uo pipefail
@@ -108,6 +108,10 @@ for name in "${names[@]}"; do
         check "$name: standards in $want/" "$([ -f "$repo/$want/engineering-standards.md" ] && echo yes)" yes
         check "$name: AGENTS.md names $want/" "$(grep -c "\`$want/engineering-standards.md\`" "$repo/AGENTS.md")" \
           "$(grep -c "\`docs/engineering-standards.md\`" "$ROOT/template/AGENTS-ticket-section.md")" ;;
+      lessons)
+        for lesson in $want; do
+          check "$name: install preserves $lesson" "$(cmp -s "$ex/$lesson" "$repo/$lesson" && echo same)" same
+        done ;;
       template)
         got="$(pr_template "$repo" HEAD)"
         check "$name: PR template $want" "${got:-none}" "$want"

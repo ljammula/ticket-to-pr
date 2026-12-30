@@ -55,6 +55,14 @@ gcase() {
 }
 
 # --- guard: the reviewers' tampering cases (ops/scripts/guardcases.sh) -------------------------
+for lesson in rules.md REVIEW.md rUlEs.MD RevIew.Md; do
+  gcase "adding $lesson is refused" 1 "echo x > $lesson"
+  seed="echo old > $lesson && git add $lesson && git commit -qm lesson -- $lesson"
+  gcase "editing $lesson is refused" 1 "$seed && echo new > $lesson"
+  gcase "deleting $lesson is refused" 1 "$seed && rm $lesson"
+  gcase "moving $lesson is refused" 1 "$seed && mv $lesson pkg/"
+  gcase "adding pkg/$lesson passes" 0 "echo x > pkg/$lesson"
+done
 gcase "a Go test renamed to .bak is refused"            1 'git mv pkg/f_test.go pkg/f_test.go.bak'
 gcase "a Python test renamed out of pytest's sight"     1 'git mv tests/test_a.py tests/a_check.py'
 gcase "a deleted Go test is refused"                    1 'git rm -q pkg/f_test.go'

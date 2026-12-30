@@ -140,6 +140,16 @@ out="$(install "$d")"
 check "default docs/: the standards there" "$([ -f "$d/docs/engineering-standards.md" ] && echo yes)" "yes"
 has   "says which docs folder" "$out" "docs      docs/"
 
+d="$(repo lessons '' go.mod)"
+for lesson in rules.md REVIEW.md; do echo "keep $lesson" > "$d/$lesson"; done
+"$ROOT/install.sh" --review none "$d" >/dev/null 2>&1
+check "installed instructions name both lesson files" "$(grep -c 'rules[.]md.*REVIEW[.]md' "$d/AGENTS.md")" 1
+"$ROOT/install.sh" --update "$d" >/dev/null 2>&1
+check "update keeps one lessons pointer" "$(grep -c 'rules[.]md.*REVIEW[.]md' "$d/AGENTS.md")" 1
+for lesson in rules.md REVIEW.md; do
+  check "install and update preserve $lesson" "$(cat "$d/$lesson")" "keep $lesson"
+done
+
 d="$(repo docdir '' go.mod)"; mkdir -p "$d/doc"; touch "$d/doc/README.md"
 out="$("$ROOT/install.sh" --review none "$d" 2>&1)"
 check "a repo with doc/ and no docs/: the standards in doc/" "$([ -f "$d/doc/engineering-standards.md" ] && echo yes)" "yes"
@@ -196,6 +206,8 @@ wfcase() {
 wfcase "a plain change passes"                          0 ':'
 wfcase "a new symlink is refused"                       1 'ln -s /etc/passwd pkg/data'
 wfcase "a .gitattributes is refused"                    1 "echo '*.go -diff' > .gitattributes"
+wfcase "a root Rules.md is refused"                     1 "echo x > Rules.md"
+wfcase "a root review.md is refused"                    1 "echo x > review.md"
 wfcase "claude.md in another case is refused"          1 "echo x > claude.md"
 wfcase "a .Claude folder is refused"                    1 "mkdir .Claude && echo x > .Claude/settings.json"
 wfcase "a Scripts folder is refused"                    1 "mkdir Scripts && echo x > Scripts/check.sh"

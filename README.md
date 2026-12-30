@@ -88,6 +88,17 @@ Steps and options: [INSTALL.md](INSTALL.md). Or hand it to your coding agent:
 
 Every option, setting and output: [Run tickets](local/README.md#run-tickets). Old runs: `ticket-to-pr clean`.
 
+### Keep lessons from reviews
+
+When a correction should apply to future tickets, merge it into one of two optional files at the repo root.
+Builders and reviewers get `rules.md`. Only reviewers get `REVIEW.md`. The local runner reads them from
+the base commit. The guard stops tickets from changing either file. GitHub Actions doesn't load them yet.
+
+The runner takes at most 8,000 bytes per file, ending on a whole line, and warns in the terminal and PR
+if it cuts anything. A link, another non-file or unreadable text stops the ticket before an agent starts.
+These [shared rules](local/README.md#lessons-from-reviews) are separate from `TP_MEMORY`'s record of failed
+checks on one machine and the next steps in a plan folder's `REVIEW.md`.
+
 ### See what needs you
 
 `ticket-to-pr status`, from any folder, lists every ticket on this machine, over all repos, that is running (with the

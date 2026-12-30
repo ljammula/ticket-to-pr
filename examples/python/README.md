@@ -5,6 +5,7 @@ runs the gate. It has the plain shape:
 
 - no `Makefile`, so the gate is the kit's own (`stacks/python/check.sh`: ruff, pytest, pip-audit)
 - no pull request template, so PRs use the runner's own layout
+- root `rules.md` and `REVIEW.md` with lessons that installation must preserve
 - no docs folder, so the standards go in `docs/`
 
 No third-party dependencies (pytest comes from the gate).

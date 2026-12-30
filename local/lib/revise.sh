@@ -230,6 +230,7 @@ ticket_revise() {
       else ticket_end not-done "$tid: could not bring $default into $pbranch"; fi
       return 1; }
   fi
+  ticket_rules || return 1
   # A ticket committed after the PR was opened is not in its base: the agent gets yours, as one never committed.
   if [ -n "$in_repo" ] && ! git -C "$work" cat-file -e "$base:$in_repo" 2>/dev/null; then
     clear_path "$work" .ticket.md; cp "$ticket" "$work/.ticket.md"; rel=.ticket.md in_repo=""

@@ -39,6 +39,8 @@ Tickets are markdown files in `backlog/`.
    what changed and why, the test that covers each acceptance criterion, and any assumption or open
    question. Do not restate the ticket or the gate result; the PR shows both.
 
+At the repo root, builders and reviewers follow `rules.md` if present. Only reviewers also follow `REVIEW.md` if present.
+
 ## Code Review Rules
 
 Whoever reviews a PR here (a person, Claude, Codex or Copilot) uses these rules. Treat every
