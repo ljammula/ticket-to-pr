@@ -459,7 +459,7 @@ def declarations(text):
     """The parts of a const, let or var, one to a name: a comma between a type's < and > ends none."""
     parts = []
     for part in split_top(text):
-        open_type = parts and len(re.findall(r"(?<=[\w$])<", parts[-1])) > len(re.findall(r"(?<!=)>", parts[-1]))
+        open_type = parts and "=" not in part and len(parts[-1]) < 2000 and len(re.findall(r"(?<=[\w$])<", parts[-1])) > len(re.findall(r"(?<!=)>", parts[-1]))
         if parts and (not DECLARED.fullmatch(next(split_top(part, "="))) or (open_type and re.search(r"(?<!=)>", text[len(",".join(parts)) + 1:]))):
             parts[-1] += "," + part
         else:
@@ -715,10 +715,14 @@ class Check:
                 self.unread.append(path)
                 continue
             self.read[lang] = self.read.get(lang, 0) + 1
-            # A file that is new may be a deleted one, renamed: the one it shares most names with.
-            same = max(gone.get(lang, []), key=lambda old: len(old.names.keys() & now.names.keys()), default=None) if not was else None
-            self.file(path, lang, same if same and same.names.keys() & now.names.keys() else was, now)
+            self.file(path, lang, was or self.renamed(now, gone.get(lang, [])), now)
         self.drop_used()
+
+    @staticmethod
+    def renamed(now, gone):
+        """The deleted file that a new one was before: the one it shares most names with, half of them at least."""
+        same = max(gone, key=lambda old: len(old.names.keys() & now.names.keys()), default=None)
+        return same if same and len(same.names.keys() & now.names.keys()) * 2 >= max(1, len(same.names)) else None
 
     def remember(self, path, lang):
         try:
@@ -735,7 +739,8 @@ class Check:
 
     def holds(self, text, edge=r"\w"):
         """Whether the ticket holds a text by itself, not as a part of a longer word or number."""
-        return bool(re.search(r"\w", text) and re.search(rf"(?<!{edge}){re.escape(text)}(?!{edge})", self.ticket, re.I))
+        start, end = rf"(?<!{edge})" if re.match(r"\w", text) else "", rf"(?!{edge})" if re.search(r"\w$", text) else ""
+        return not text or bool(re.search(r"\w", text) and re.search(start + re.escape(text) + end, self.ticket, re.I))
 
     def has(self, route):
         """Whether the ticket holds a web path, or the part of it before a parameter."""

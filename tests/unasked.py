@@ -189,6 +189,11 @@ quiet("ts: a type's commas part no names", TSX, {"a.tsx": "const m: Record<strin
 lists("ts: two names, one with a type", TSX, {"a.tsx": "const m: Record<string, boolean> = {}, MARK = 1;\nfunction a() { return m }\n"}, "1 thing(s)", "` MARK `")
 lists("python: an entry the ticket holds only inside another word", {"g/a.py": "PORTS = [80]\nHOSTS = ['a']\n"}, {"g/a.py": "PORTS = [80, 22]\nHOSTS = ['a', '*']\n"},
       "adds ` 22 ` to ` PORTS `", "adds ` * ` to ` HOSTS `", ticket="* Show the title\n* done by 2022")
+lists("js: a less-than and a later greater-than are no type", TSX, {"a.tsx": "var one = function (n) { for (var i=0; i<n; i++) { a() } },\n    MARK = function (x, y) { return x > y };\nfunction a() { return one }\n"}, "` MARK `")
+lists("js: a long list with one less-than is read in time", {}, {"a.js": "const x0 = a<b,\n" + "".join(f"  v{i} = {i},\n" for i in range(9000)) + "  z = a>b\n"}, "9001 thing(s)")   # v1 is in the ticket
+quiet("python: an entry that ends a word of the ticket, and an empty one", {"g/a.py": "E = ['x']\n"}, {"g/a.py": "E = ['x', '.yaml', '']\n"}, ticket="Read config.yaml.")
+quiet("python: one shared name makes no renamed file", {"g/a.py": "app = one()\n\n\ndef one():\n    return 1\n\n\ndef two():\n    return 2\n"},
+      {"g/a.py": None, "g/b.py": "app = other()\n\n\ndef shout():\n    return app\n"})
 quiet("python: an entry the ticket holds", {"g/a.py": "PORTS = [80]\n"}, {"g/a.py": "PORTS = [80, 22]\n"}, ticket="Open port 22.")
 lists("a host that is a part of the ticket's", PY, {"g/__init__.py": PY_ON + "    'https://ours.dev/x'\n    'https://api.ours.de'\n".replace("    '", "    x = '")}, "` ours.dev `", "` api.ours.de `")
 lists("python: a class with a new method, in a renamed file", {"g/a.py": "class K:\n    x = 1\n"}, {"g/a.py": None, "g/b.py": "class K:\n    x = 1\n\n    def extra(self):\n        return 1\n"}, "` K.extra `")
