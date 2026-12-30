@@ -4462,6 +4462,355 @@ room_mutant "the removal of the file by its holder" $'finally:\n            take
 room_mutant "the file made once the lock is held" '        open(done, "w").close()' '        pass'
 room_mutant "the parent check while waiting" 'if PARENT is not None and os.getppid() != PARENT:' 'if False:'
 
+# Learn reads each kind of writer evidence, without trusting the branch or account name.
+if (
+  d="$TMP/learn-history"
+  mkdir -p "$d"
+  export PATH="$d:$PATH"
+  # shellcheck source=local/lib/learn.sh
+  . "$ROOT/local/lib/learn.sh" || exit 1
+  cat > "$d/gh" <<'GH'
+#!/bin/bash
+case "$*" in
+  "api repos/o/r/collaborators/guest/permission --jq .permission") echo read ;;
+  "api repos/o/r/collaborators/human/permission --jq .permission") [ "$BAD" != permission ] || exit 1; echo write ;;
+  "api --paginate repos/o/r/pulls?state=closed&per_page=100")
+    echo '[{"number":1,"merged_at":"2025-01-01T00:00:00Z"},{"number":4,"merged_at":null}] [{"number":2,"merged_at":"2025-01-02T00:00:00Z"},{"number":3,"merged_at":"2025-01-03T00:00:00Z"}]'
+    [ "$BAD" != late ] ;;
+  "api repos/o/r/pulls/"[123])
+    ref=topic; [ "$2" != repos/o/r/pulls/2 ] || ref=ticket/T-2
+    echo '{"changed_files":1,"head":{"ref":"'$ref'"},"user":{"type":"User","login":"human"},"body":"Found nothing.\n\nFixed two bugs:\n\n- lost a row\n  in a join\n- stale data\n\nCaught a regression:\n|x|y|\n|-|-|\n|a|b|"}' ;;
+  *pulls/3/files*) echo '[[{"filename":"rules.md","additions":1}]]' ;;
+  *files*) [ "$BAD" != files ] && echo '[[{"filename":"REVIEW.md","additions":0}]]' || echo '[[]]' ;;
+  *issues/1/comments*)
+    echo '[[{"user":{"type":"User","login":"guest"},"body":"guest","created_at":"2025-01-01T00:00:00Z"},{"user":{"type":"Bot","login":"human"},"body":"bot","created_at":"2025-01-01T00:00:00Z"}],[{"user":{"type":"User","login":"human"},"body":"<!-- ticket-to-pr reply","created_at":"2025-01-01T00:00:00Z"}]]' ;;
+  *issues/2/comments*) echo '[[{"user":{"type":"User","login":"human"},"body":"ticket comment","created_at":"2025-01-02T00:00:00Z"}]]' ;;
+  *pulls/1/reviews*) echo '[[{"id":1,"user":{"type":"User","login":"human"},"body":"review","submitted_at":"2025-01-01T10:00:00Z"}]]' ;;
+  *pulls/1/comments*) echo '[[{"pull_request_review_id":1,"user":{"type":"User","login":"human"},"body":"inline","created_at":"2025-01-01T09:00:00Z"}]]' ;;
+  *pulls/2/reviews*|*pulls/2/comments*) [ "$BAD" != malformed ] && echo '[[]]' || echo '[{}]' ;;
+  *) exit 1 ;;
+esac
+GH
+  chmod +x "$d/gh"
+  learn_collect o/r "$d" || exit 1
+  for BAD in late permission files malformed; do
+    export BAD
+    mkdir "$d/$BAD"
+    if learn_collect o/r "$d/$BAD" 2>/dev/null; then exit 1; fi
+  done
+  python3 -IB - "$ROOT/local/lib" "$d" <<'PY'
+import io, json, sys
+from contextlib import redirect_stdout
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import learn
+records = json.loads((Path(sys.argv[2]) / "evidence.json").read_text())
+assert sorted((r["pr"], r["text"]) for r in records) == [
+    (1, "Caught a regression:\n|x|y|\n|-|-|\n|a|b|"),
+    (1, "Fixed two bugs:\n\n- lost a row\n  in a join\n- stale data"),
+    (1, "inline"), (1, "review"), (2, "ticket comment")]
+assert all(r["time"] == "2025-01-01T10:00:00Z" for r in records if r["pr"] == 1 and r["kind"] == "comment")
+history = [{"number":n, "merged_at":"2025-01-01T00:00:00Z"} for n in range(1,302)]
+history[0]["merged_at"] = "2026-01-01T00:00:00Z"
+for negative in ("No bugs were found.", "This fixed nothing.", "Found no problems.", "Nothing was caught.", "Found the documentation.", "No errors caught.", "Found: none"):
+    assert not list(learn.descriptions(negative)), negative
+assert [n for _, n in learn.newest(history)] == [1, *range(301,2,-1)]
+rows = [dict(pr=60, kind="comment", text="é"*100001), dict(pr=59, kind="comment", text="old")]
+rows += [dict(pr=n, kind="description", text="é"*2000) for n in range(52,0,-1)]
+rows.insert(3, dict(pr=52, kind="description", text="over"))
+with redirect_stdout(io.StringIO()) as report:
+    kept = list(learn.bounded(rows))
+assert len(kept) == 51 and len(kept[0]["text"]) == 100000 and kept[-1]["pr"] == 3
+assert all(f"PR {n}" in report.getvalue() for n in [60,59,52,2,1])
+PY
+); then ok "learn: writer history, complete reads and separate character limits"
+else fail "learn: history"; fi
+
+# The host checks one retained span per quote, then starts over after the challenge.
+if python3 -IB - "$ROOT/local/lib" "$TMP/learn-checks" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import learn
+
+run = Path(sys.argv[2])
+run.mkdir()
+repo = run / "repo"
+
+def git(*args, data=None):
+    return subprocess.check_output(["git", "-C", repo, *args], input=data).strip()
+
+repo.mkdir()
+git("init", "-q")
+
+def tree(**files):
+    rows = []
+    for name, data in files.items():
+        oid = git("hash-object", "-w", "--stdin", data=data)
+        rows.append(b"100644 blob " + oid + b"\t" + name.encode() + b"\n")
+    return git("mktree", data=b"".join(rows)).decode()
+
+def write(name, value):
+    (run / (name + ".json")).write_text(json.dumps(value))
+
+source = dict(pr=1, kind="comment", text="x" * 301, time="now")
+desc = dict(pr=2, kind="description", text="y" * 25, time="now")
+write("evidence", [source, dict(source, text="z"*30), dict(source, pr=3, text="w"*20), desc])
+line = "- Check bounds (from PR 1)"
+item = dict(file="rules.md", pr=1, kind="comment", rule=line, quote="x"*20)
+second = dict(item, file="REVIEW.md", rule="- Check input (from PR 1)")
+third = dict(item, pr=2, kind="description", quote=desc["text"], rule="- Check output (from PR 2)")
+base = tree(**{"REVIEW.md": b"- Older (from PR 5)", "code": b"# fix"})
+
+def propose(*items, sha=base):
+    write("propose", dict(rules=items))
+    return learn.proposals(run, repo, sha, learn.capacity(repo, sha))
+
+for count, expected in [(18, 2), (20, 0)]:
+    sha = tree(**{"rules.md": b"- Existing\n" * count})
+    assert learn.capacity(repo, sha) == expected
+    assert propose(item, second, third, sha=sha) == expected
+assert learn.capacity(repo, tree(**{"rules.md": b"x"*8001})) == 0
+for field, values in {
+    "file": ["../rules.md", [], "other"],
+    "pr": [True, "1", 4],
+    "kind": ["description", "review"],
+    "quote": ["x"*19, "x"*301, "x"*10+"z"*10, "w"*20, desc["text"], "not actually in any PR"],
+    "rule": ["Check (from PR 1)", "-  (from PR 1)", "- Bad (from PR 2)", "- Bad", None,
+             "- Older (from PR 1)", "- " + "a"*287 + " (from PR 1)"] +
+            ["- Bad " + s + " (from PR 1)" for s in
+             ["\n", "\r", "\x1b", "\u200b", "\ufe0f", "\u2028", "<b>", "https://example.org", "www.example.org", "user@example.org", "[x](foo)", "[x][ref]"]]
+}.items():
+    for value in values:
+        assert not propose(dict(item, **{field:value})), (field, value)
+assert propose(dict(item, quote="x"*300, rule="- " + "a"*286 + " (from PR 1)")) == 1
+assert not propose(item, sha=tree(**{"REVIEW.md": b"-\tCheck  bounds (from PR 9)"}))
+assert propose(item, dict(second, rule=line.replace("Check ", "Check   "))) == 1
+assert propose(item, second, third, dict(item, rule="- Fourth (from PR 1)")) == 3
+for extra in [0, 1]:
+    prefix = "é".encode() * 3900 + b"a" * (198-len(line)+extra)
+    assert propose(item, sha=tree(**{"rules.md":prefix})) == 1-extra
+
+def finish(*decisions):
+    write("challenge", dict(decisions=decisions))
+    return learn.finalize(run, repo, base)
+
+missing_break = tree(**{"rules.md": b"- Older (from PR 5)"})
+assert propose(item, sha=missing_break) == 1
+write("challenge", dict(decisions=[dict(id=1, decision="keep", reason="matches")]))
+assert learn.finalize(run, repo, missing_break) == 1
+git("read-tree", "--reset", "-u", missing_break)
+git("apply", "--index", str(run / "pending.patch"))
+assert (repo/"rules.md").read_text() == "- Older (from PR 5)\n" + line + "\n"
+assert propose(item, second, third) == 3
+keep = dict(id=1, decision="keep", reason="valid")
+narrow = dict(id=2, decision="narrow", rule=line, reason="too broad")
+proof = dict(keep, id=3, fix="checked")
+assert not finish()
+assert not finish(keep, keep)
+assert not finish(dict(narrow, rule="bad"))
+assert finish(keep, narrow) == 1
+for path in ["", "gone", "*", "co", "./code", "../code", "/code"]:
+    assert not finish(dict(proof, file=path))
+assert not finish(dict(keep, id=3, file="code"))
+assert finish(keep, dict(narrow, rule=second["rule"]), dict(proof, file="code")) == 3
+git("read-tree", "--reset", "-u", base)
+git("apply", "--index", str(run / "pending.patch"))
+assert git("diff", "--cached", "--name-only", base) == b"REVIEW.md\nrules.md"
+assert (repo/"REVIEW.md").read_bytes() == b"- Older (from PR 5)\n- Check input (from PR 1)\n"
+assert (repo/"rules.md").read_bytes() == (line + "\n" + third["rule"] + "\n").encode()
+PY
+then ok "learn: provenance, capacity, challenge and patch bytes"
+else fail "learn: provenance, capacity, challenge and patch bytes"; fi
+
+
+# A pair of local plug-ins and a Docker CLI that sends only agent runs to the fixture.
+learn_fakes() {
+  mkdir -p "$1/agents"
+  cat > "$1/agents/fake.sh" <<'AGENT'
+agent_check() { :; }
+agent_prepare() {
+  [ ! -e "$1/login" ] || return 1
+  echo synthetic-session > "$1/login"
+  AGENT_HOSTS=("api.$REVIEW_AGENT.example"); AGENT_ENV=()
+}
+agent_command() { AGENT_CMD=("$REVIEW_AGENT" "$TP_MODEL" "$1"); }
+agent_usage() { printf '12\t4\t0\t0\t0.1\n'; }
+agent_secrets() { cat "$1/login"; }
+agent_finish() { :; }
+AGENT
+  cp "$1/agents/fake.sh" "$1/agents/other.sh"
+  cat > "$1/docker" <<'DOCKER'
+#!/usr/bin/env bash
+case "$*" in
+  "run "*" tp-review-"*) exec "$LEARN_BOX" "$@" ;;
+  *) [ -z "${LEARN_DOCKER:-}" ] || exec "$LEARN_DOCKER" "$@" ;;
+esac
+DOCKER
+  chmod +x "$1/docker"
+}
+# Exercise the shared session directly, including stale output on disk.
+learn_bad_notes() (
+  local d="$TMP/learn-notes"
+  learn_fakes "$d"
+  mkdir "$d/egress"
+  export LEARN_BOX="$d/note" PATH="$d:$PATH"
+  cat > "$LEARN_BOX" <<'NOTE'
+#!/usr/bin/env bash
+for arg in "$@"; do case "$arg" in *:/work) out="${arg%:/work}/.ticket-propose.json" ;; esac; done
+case "$NOTE_MODE" in
+  review) echo '{"findings":[]}' > "${out%/*}/.ticket-review.json"; exit 5 ;;
+  leak) echo '{"rules":[],"note":"synthetic-session"}' > "$out" ;;
+  link) ln -s .ticket-learn.json "$out" ;;
+esac
+NOTE
+  chmod +x "$LEARN_BOX"
+  echo '{"rules":[]}' > "$d/evidence.json"
+  # Fresh shell so earlier ticket tests' stubs cannot replace the real box.
+  bash -s "$ROOT" "$d" "$TMP/repo" <<'SESSION'
+. "$1/local/run.sh"
+HERE="$2" EGRESS=on ROOM_WAIT=off stamp=notes net=locked
+egress_env
+base="$(git -C "$3" rev-parse HEAD)"
+for mode in leak link stale; do
+  echo stale > "$2/propose.json"
+  NOTE_MODE="$mode" learn_session "$2" "$3" "$base" propose fake example 1 && exit 1
+  [ ! -e "$2/propose.json" ] && [ ! -e "$2/review" ] || exit 1
+  if [ "$mode" = leak ]; then [ -f "$2/propose-leak" ]
+  else [ ! -e "$2/propose-leak" ]; fi
+done
+[ "$(grep -c '^propose' "$2/cost.tsv")" = 3 ]
+# The ordinary review and its evaluation still use a valid answer after a failed exit.
+run="$2" work="$3" tree="$base" ticket=/dev/null gate_ok=1 red_v=ok REVIEW_AGENT=fake
+export NOTE_MODE=review
+ticket_review
+[ "$rev_v" = pass ] && [ "$(cat "$run/review.status")" = 5 ] && grep -q '^review' "$run/cost.tsv"
+SESSION
+)
+learn_bad_notes 2>"$TMP/notes.err"
+check "learn: leaked, symlink and stale answers fail, review keeps its status policy" "$?" 0
+# --learn exercises the real CLI against a dirty clone and a read-only GitHub fixture.
+learn_cli_test() (
+  set -e
+  local d="$TMP/learn-cli" out opt mode run
+  mkdir -p "$d"
+  learn_fakes "$d"
+  cp "$ROOT/local/run.sh" "$d/"
+  ln -s "$ROOT/local/lib" "$d/lib"
+  git clone -q --bare "$TMP/origin.git" "$d/origin.git"
+  git clone -q "$d/origin.git" "$d/client"
+  git -C "$d/client" checkout -qb topic
+  echo dirty >> "$d/client/README.md"
+  export PATH="$d:$PATH" TP_HOME="$d/home" TP_BOX_WAIT=off TP_EGRESS=on TP_BEST_OF=1
+  export LEARN_BOX="$d/session" LEARN_DOCKER="$d/session" FIXTURE="$d" TP_REVIEW_AGENT=other TP_REVIEW_MODEL=second
+  export GH_REPO=other.example/private/repo GH_HOST=other.example
+  cat > "$d/gh" <<'GH'
+#!/bin/bash
+[ -z "${GH_REPO:-}" ] || exit 1
+if [ "$1" = api ]; then [ "$GH_HOST" = forge.example ] || exit 1; fi
+case "$*" in
+  "repo view --json url --jq .url")
+    [ "$(git remote get-url origin)" = "$FIXTURE/origin.git" ] || exit 1
+    echo https://forge.example/demo/project ;;
+  *--method*|*' -X '*|*' -f '*) touch "$FIXTURE/write"; exit 1 ;;
+  *repos/demo/project/pulls\?*) echo '[{"number":7,"merged_at":"2026-01-01T00:00:00Z"}]' ;;
+  *repos/demo/project/pulls/7) echo '{"changed_files":0,"user":null,"body":"","head":{"ref":"topic"}}' ;;
+  *repos/demo/project/issues/7/comments*)
+    case "$MODE" in
+      empty) echo '[[]]' ;;
+      offline) exit 1 ;;
+      *) echo '[[{"user":{"type":"User","login":"author"},"body":"Always check errors before returning.","created_at":"2026-01-01T00:00:00Z"}]]' ;;
+    esac ;;
+  *repos/demo/project/pulls/7/*) echo '[[]]' ;;
+  *repos/demo/project/collaborators/author/permission*) echo write ;;
+  *) touch "$FIXTURE/write"; exit 1 ;;
+esac
+GH
+  cat > "$d/session" <<'BOX'
+#!/bin/bash
+set -e
+case "$1" in
+  info) echo 8589934592 ;;
+  logs) echo listening ;;
+  network) [ "$2" != rm ] || touch "$FIXTURE/removed" ;;
+  run)
+    for arg do case "$arg" in *:/work) tree="${arg%:/work}" ;; esac; done
+    [ -n "${tree:-}" ] || exit 0
+    case "$*" in *GITHUB_TOKEN*|*GH_TOKEN*) exit 1 ;; esac
+    if [ "$MODE" = interrupt ]; then kill -TERM "$RUNNER_PID"; exit 1; fi
+    test ! -f "$tree/tainted"
+    grep -qx "api.${@: -3:1}.example" "$tree/../egress/allow"
+    echo "${@: -3:2}" >> "$FIXTURE/calls"
+    touch "$tree/tainted"
+    if jq -e 'type=="array"' "$tree/.ticket-learn.json" >/dev/null; then
+      step=propose
+      jq '{rules:[.[] | . as $e | ["Check errors","Check everything","Discard"][] | {file:"rules.md",rule:("- "+.+" (from PR 7)"),pr:7,kind:"comment",quote:$e.text}]}' "$tree/.ticket-learn.json" > "$tree/.ticket-propose.json"
+      [ "$MODE" != none ] || echo '{"rules":[]}' > "$tree/.ticket-propose.json"
+    else
+      step=challenge
+      jq -e '.evidence[0].pr==7 and (.rules|length)==3' "$tree/.ticket-learn.json" >/dev/null
+      echo '{"decisions":[{"id":1,"decision":"keep","reason":"fits @author\u001b"},{"id":2,"decision":"narrow","rule":"- Check returns (from PR 7)","reason":"more precise"},{"id":3,"decision":"drop","reason":"unsupported"}]}' > "$tree/.ticket-challenge.json"
+    fi
+    case "$MODE" in "$step-fail") exit 4 ;; "$step-bad") echo broken > "$tree/.ticket-$step.json" ;; esac ;;
+esac
+BOX
+  chmod +x "$d/gh" "$d/session"
+  cd "$d/client"
+  git show-ref > "$d/refs"; git --git-dir="$d/origin.git" show-ref > "$d/remote"
+  cp .git/index "$d/index"; cp README.md "$d/readme"
+  export MODE=ok
+  out="$(bash "$d/run.sh" --learn --agent fake --model first 2>&1)" || { echo "$out"; exit 1; }
+  grep -q unsupported <<< "$out"
+  grep -q '2 of 2' <<< "$out"
+  ! grep -q $'\033' <<< "$out" || exit 1
+  test "$(paste -sd, "$d/calls")" = 'fake first,other second'
+  run="$(echo "$TP_HOME"/runs/*-learn)"
+  test -s "$run/pr.md" && ! grep -q '@author' "$run/pr.md" || exit 1
+  git show-ref | cmp "$d/refs" -
+  git --git-dir="$d/origin.git" show-ref | cmp "$d/remote" -
+  cmp .git/index "$d/index"; cmp README.md "$d/readme"
+  test -z "$(git ls-files --others)"
+  git clone -q "$d/origin.git" "$d/apply"
+  git -C "$d/apply" apply "$run/rules.patch"
+  printf '%s\n' '- Check errors (from PR 7)' '- Check returns (from PR 7)' | cmp "$d/apply/rules.md" -
+  test -f "$d/removed"
+  for opt in '--issue 3' --approve --revise --revise-all --plan-pr --gate-only T-1 '--agent copilot' '--agent external'; do
+    # shellcheck disable=SC2086  # each case supplies one or two arguments
+    if bash "$d/run.sh" --learn --agent fake $opt > "$d/log" 2>&1; then exit 1; fi
+    grep -q -- '--learn' "$d/log"
+  done
+  if TP_EGRESS=off bash "$d/run.sh" --learn --agent fake; then exit 1; fi
+  if TP_BEST_OF=2 bash "$d/run.sh" --learn --agent fake; then exit 1; fi
+  for mode in offline empty none propose-fail propose-bad challenge-fail challenge-bad; do
+    export MODE="$mode" TP_HOME="$d/$mode"
+    : > "$d/calls"
+    if bash "$d/run.sh" --learn --agent fake; then
+      case "$mode" in empty|none) ;; *) exit 1 ;; esac
+    else case "$mode" in empty|none) exit 1 ;; esac; fi
+    case "$mode" in offline|empty) test ! -s "$d/calls" ;; none|propose-*) test "$(wc -l < "$d/calls")" -eq 1 ;; esac
+    test -z "$(find "$TP_HOME" \( -name rules.patch -o -name pr.md \))"
+  done
+  for opt in '' copilot external; do
+    : > "$d/calls"
+    out="$(TP_REVIEW_AGENT="$opt" MODE=ok bash "$d/run.sh" --learn --agent fake --model m 2>&1)"
+    grep -q 'same model' <<< "$out"
+    test "$(paste -sd, "$d/calls")" = 'fake m,fake m'
+  done
+  rm -f "$d/removed"
+  local rc=0
+  MODE=interrupt TP_HOME="$d/interrupted" bash -c 'export RUNNER_PID=$$; exec bash "$1/run.sh" --learn --agent fake' _ "$d" || rc=$?
+  test "$rc" = 130
+  test -f "$d/removed"
+  test -z "$(find "$d/interrupted" -name login)"
+  test ! -e "$d/write"
+)
+out="$(learn_cli_test 2>&1)"; st=$?
+check "learn CLI: locked sessions, safe outputs, isolation, conflicts, fallbacks and failures" "$st" 0
+[ "$st" = 0 ] || echo "$out"
+
 TP_END=1
 echo
 tests_end

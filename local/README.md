@@ -802,6 +802,41 @@ These files work even with `TP_MEMORY` off. That setting records failed checks o
 The runner writes next steps for a waiting plan in `.ticket-to-pr/plans/<id>/REVIEW.md`, which stays
 out of agent prompts.
 
+#### Propose rules from merged PRs
+
+Run `ticket-to-pr --learn` inside a repo or give its directory as the last argument. Run it on
+its own, without a ticket, another mode or best-of-N. It uses `gh` on the host and a private copy
+of origin's default branch. It never changes your checkout, pushes a branch or writes to GitHub.
+
+Each run starts fresh with the 300 newest merges by merge date. It skips a PR entirely if it added
+any line to the root `rules.md` or `REVIEW.md`. Only people with write access count. Comments and
+descriptions an agent writes from a person's account count as that person's.
+
+| Source | What goes to the builder | Character budget |
+|---|---|---|
+| Comments | Conversation, review and line comments, including on ticket PRs. Bots and runner replies are excluded. | 100,000 in all |
+| Descriptions | Whole paragraphs, lists and tables reporting faults found, caught or fixed. Ticket PR descriptions are excluded. | 2,000 per PR and 100,000 in all |
+
+Newest PRs get room first. The runner reports cuts and omissions. An incomplete GitHub read stops
+the run before either agent starts.
+
+The builder (`--agent`, `--model`) proposes up to three rules, starting with comments. Each needs
+an exact quote of 20–300 characters. The runner rejects duplicates and limits each rule to 300
+characters including the bullet and citation, both files together to 20 rules and each file to
+8,000 bytes. At 18 rules it asks for at most two. At 20 it starts no sessions.
+
+A fresh reviewer session (`TP_REVIEW_AGENT`, `TP_REVIEW_MODEL`) checks the quotes, later comments,
+current code, scope and existing rules. For a description it must also explain the fix and name
+a tracked file. It can keep, narrow or drop each proposal. The runner checks the final wording again.
+Both sessions require the network lock and run without GitHub credentials. Copilot and `external`
+cannot build here. If either is the reviewer or no reviewer is set, the builder challenges in a
+fresh session. The runner reports when both sessions use the same model.
+
+Read the quotes, decisions and reasons in the terminal. If any rules survive, the printed run
+folder holds `rules.patch` and suggested PR text in `pr.md`. On a branch at the printed base commit,
+review the patch and use `git apply /path/to/run/rules.patch` to take it. Nothing worth keeping is
+a successful result. A failed session or unreadable answer stops the run with an error.
+
 ### Cross-model review
 
 `TP_REVIEW_AGENT` (off by default) adds a second agent that reads the final change after the gate and red on base,

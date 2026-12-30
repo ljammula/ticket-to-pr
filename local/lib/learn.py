@@ -1,0 +1,339 @@
+"""Collect and check proposed lessons on the host."""
+import heapq
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+import rules
+
+
+def api(repo, endpoint, pages=False):
+    opts = ["--paginate", "--slurp"] if pages else []
+    return json.loads(subprocess.check_output(
+        ["gh", "api", *opts, f"repos/{repo}/{endpoint}"], timeout=300
+    ))
+
+
+def items(repo, endpoint):
+    pages = api(repo, endpoint + "?per_page=100", True)
+    if not isinstance(pages, list) or not pages:
+        raise ValueError("missing pages")
+    for page in pages:
+        if not isinstance(page, list):
+            raise ValueError("invalid page")
+        yield from page
+
+
+def timestamp(value):
+    datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    return value
+
+
+def number(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("invalid count")
+    return value
+
+
+def newest(pulls):
+    return heapq.nlargest(300, (
+        (timestamp(p["merged_at"]), number(p["number"])) for p in pulls if p["merged_at"] is not None
+    ))
+
+
+def blocks(body):
+    """Split at paragraph and list/table boundaries, retaining original text."""
+    start = offset = 0
+    kind = ""
+    for line in body.splitlines(keepends=True):
+        stripped = line.strip()
+        if re.match(r"^(?:[-*+]|\d+[.)])\s+", stripped):
+            current = "list"
+        elif "|" in stripped:
+            current = "table"
+        elif stripped and kind == "list" and line[:1].isspace():
+            current = "list"
+        else:
+            current = "paragraph" if stripped else ""
+        if current != kind:
+            if kind:
+                yield kind, start, offset
+            kind, start = current, offset
+        offset += len(line)
+    if kind:
+        yield kind, start, offset
+
+
+def fault_report(text):
+    # Remove negative claims before looking for an affirmative one in the same block.
+    claim = re.sub(
+        r"\b(?:not|never|nothing|no|none|zero|0)(?:\s+\w+){0,4}\s+(?:found|caught|fixed)\b"
+        r"|\b(?:found|caught|fixed)\s*[:=-]?\s*(?:no|nothing|none|zero|0)\b", "", text, flags=re.I)
+    return re.search(r"\bfixed\b|\b(?:found|caught)\s*:", claim, re.I) or (
+        re.search(r"\b(?:found|caught)\b", claim, re.I)
+        and re.search(r"\b(?:bug|issue|flaw|error|fault|regression|failure|defect|problem|race|leak|crash|"
+                      r"panic|gap|mistake|mismatch|risk|vulnerabilit|missing|wrong|invalid|incorrect|broken)"
+                      r"\w*", claim, re.I))
+
+
+def descriptions(body):
+    spans = iter(blocks(body))
+    following = next(spans, None)
+    while following:
+        kind, start, end = following
+        following = next(spans, None)
+        text = body[start:end]
+        if not fault_report(text):
+            continue
+        if kind == "paragraph" and following and following[0] in ("list", "table"):
+            end = following[2]
+            following = next(spans, None)
+        yield body[start:end].rstrip("\r\n")
+
+
+def author(row, marker):
+    user = row.get("user")
+    if not user or user["type"] != "User" or not row["body"] or row["body"].startswith(marker):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", user["login"]):
+        raise ValueError("invalid author")
+    return user["login"]
+
+
+def comments(repo, pr, marker):
+    reviews = list(items(repo, f"pulls/{pr}/reviews"))
+    sent = {r["id"]: timestamp(r["submitted_at"]) for r in reviews if r.get("submitted_at")}
+    for row in reviews:
+        if row["id"] in sent and (login := author(row, marker)):
+            yield sent[row["id"]], login, row["body"]
+    for path in ("issues", "pulls"):
+        for row in items(repo, f"{path}/{pr}/comments"):
+            login = author(row, marker)
+            if login:
+                time = max(timestamp(row["created_at"]), sent.get(row.get("pull_request_review_id"), ""))
+                yield time, login, row["body"]
+
+
+def records(repo, marker, pulls):
+    for merged, pr in newest(pulls):
+        detail = api(repo, f"pulls/{pr}")
+        files = list(items(repo, f"pulls/{pr}/files"))
+        if len(files) != number(detail["changed_files"]):
+            raise ValueError("incomplete files")
+        if any(f["filename"] in ("rules.md", "REVIEW.md") and number(f["additions"]) for f in files):
+            continue
+        for time, user, body in sorted(comments(repo, pr, marker), reverse=True):
+            yield dict(pr=pr, kind="comment", time=time, user=user, text=body)
+        if not detail["head"]["ref"].startswith("ticket/") and (user := author(detail, marker)):
+            for text in descriptions(detail["body"]):
+                yield dict(pr=pr, kind="description", time=merged, user=user, text=text)
+
+
+def history(repo, marker, run):
+    authors = set()
+    with (Path(run) / "history.jsonl").open("w") as out, (Path(run) / "pages").open() as pages:
+        pulls = (row for page in map(json.loads, pages) for row in page)
+        for record in records(repo, marker, pulls):
+            authors.add(record["user"])
+            print(json.dumps(record), file=out)
+    for user in sorted(authors):
+        print(user)
+
+
+def bounded(rows):
+    remaining = {"comment": 100000, "description": 100000}
+    last, available = None, 0
+    for row in rows:
+        pr, kind, text = row["pr"], row["kind"], row["text"]
+        if pr != last:
+            last, available = pr, 2000
+        limit = remaining[kind]
+        if kind == "description":
+            limit = min(limit, available)
+        if len(text) > limit:
+            print(f"PR {pr}: {kind} {'cut' if limit else 'omitted'}")
+            if kind == "description":
+                if available >= remaining[kind]:
+                    remaining[kind] = 0
+                available = 0
+                continue
+            if not limit:
+                continue
+            row["text"] = text[:limit]
+        remaining[kind] -= len(row["text"])
+        if kind == "description":
+            available -= len(text)
+        yield row
+
+
+def evidence(run):
+    root = Path(run)
+    writers = set((root / "writers").read_text().splitlines())
+    with (root / "history.jsonl").open() as source:
+        rows = (row for row in map(json.loads, source) if row.pop("user") in writers)
+        (root / "evidence.json").write_text(json.dumps(list(bounded(rows))))
+
+
+def safe(text):
+    # isprintable excludes control and format codes but misses some invisible glyphs.
+    return "".join(c if c.isprintable() and not re.match(
+        "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]", c
+    ) else " " for c in text)
+
+
+def wording(line):
+    return " ".join(re.sub(r"\s*\(from PR [0-9]+\)$", "", line.strip()).split())
+
+
+def existing(repo, base):
+    files = {name: rules.blob(repo, base, name) for name in ("rules.md", "REVIEW.md")}
+    items = [wording(line) for _, data in files.values() for line in data.decode(errors="replace").splitlines()
+             if re.match(r"^\s*-\s", line)]
+    return files, items
+
+
+def capacity(repo, base):
+    files, items = existing(repo, base)
+    for name, (_, data) in files.items():
+        if len(data) > rules.LIMIT:
+            print(f"{name} already exceeds 8,000 bytes", file=sys.stderr)
+            return 0
+    return max(0, min(3, 20 - len(items)))
+
+
+def answer(run, step, key):
+    obj = json.loads((Path(run) / (step + ".json")).read_bytes())
+    if not isinstance(obj, dict) or not isinstance(obj.get(key), list):
+        raise ValueError(f"expected {key} array")
+    return obj[key]
+
+
+def problem(item, evidence):
+    pr, kind, quote = (item.get(k) for k in ("pr", "kind", "quote"))
+    if type(pr) is not int or kind not in ("comment", "description"):
+        return "invalid PR number or source"
+    if not isinstance(quote, str) or not 20 <= len(quote) <= 300 or not any(
+        e["pr"] == pr and e["kind"] == kind and quote in e["text"] for e in evidence
+    ):
+        return "quote must match 20–300 characters from one cited source"
+    line = item.get("rule")
+    if not isinstance(line, str) or len(line) > 300 or not line.startswith("- ") or not (
+        line.endswith(f" (from PR {pr})") and wording(line) != "-"
+    ):
+        return "invalid rule length, bullet or PR attribution"
+    if safe(line) != line or re.search(r"[<>\[\]]|://|\w@\S+\.\w|\b(?:https?:|mailto:|www\.)", line, re.I):
+        return "link, markup or invisible character"
+
+
+def append_rule(item, evidence, files, seen):
+    name = item.get("file")
+    if name not in tuple(files):
+        return "unknown rules file"
+    why = problem(item, evidence)
+    if why:
+        return why
+    line = item["rule"]
+    key = wording(line)
+    if key in seen:
+        return "duplicate rule"
+    mode, data = files[name]
+    if data and not data.endswith(b"\n"):
+        data += b"\n"
+    data += line.encode() + b"\n"
+    if len(data) > rules.LIMIT:
+        return f"{name} would exceed 8,000 bytes"
+    files[name] = (mode or "100644", data)
+    seen.add(key)
+
+
+def proposals(run, repo, base, limit):
+    files, items = existing(repo, base)
+    seen = set(items)
+    evidence = json.loads((Path(run) / "evidence.json").read_bytes())
+    accepted = []
+    for number, obj in enumerate(answer(run, "propose", "rules"), 1):
+        item = {k: obj.get(k) for k in ("file", "rule", "pr", "kind", "quote")} if isinstance(obj, dict) else {}
+        why = "over quota" if number > int(limit) else append_rule(item, evidence, files, seen)
+        if why:
+            print(f"Rule {number} dropped: {why}")
+        else:
+            accepted.append(dict(item, id=number))
+    cited = {item["pr"] for item in accepted}
+    context = dict(rules=accepted, evidence=[e for e in evidence if e["pr"] in cited])
+    (Path(run) / "input.json").write_text(json.dumps(context))
+    return len(accepted)
+
+
+def tracked(repo, base, path):
+    if not isinstance(path, str) or not path or len(path) > 4096 or safe(path) != path:
+        return False
+    if any(p in ("", ".", "..") for p in path.split("/")):
+        return False
+    entry = subprocess.check_output(["git", "-C", repo, "--literal-pathspecs", "ls-tree", "-z", base, "--", path])
+    return entry.startswith((b"100644 ", b"100755 ")) and entry.partition(b"\t")[2] == path.encode() + b"\0"
+
+
+def challenge(item, decisions, repo, base):
+    matches = [d for d in decisions if isinstance(d, dict) and type(d.get("id")) is int and d["id"] == item["id"]]
+    if len(matches) != 1:
+        return "missing or ambiguous decision"
+    verdict = matches[0]
+    action, reason = verdict.get("decision"), verdict.get("reason")
+    if not isinstance(reason, str) or not safe(reason).strip() or action not in ("keep", "drop", "narrow"):
+        return "invalid decision or reason"
+    if action == "drop":
+        return safe(reason)
+    if item["kind"] == "description":
+        fix, path = verdict.get("fix"), verdict.get("file")
+        if not isinstance(fix, str) or not safe(fix).strip() or not tracked(repo, base, path):
+            return "no fix identified in a tracked file"
+        reason += f" ({path}: {fix})"
+    if action == "narrow":
+        item["rule"] = verdict.get("rule")
+    item["challenge"] = action + ": " + safe(reason)
+
+
+def patch(run, repo, base, files):
+    # Use Git's native missing-newline markers and preserve executable modes.
+    with tempfile.TemporaryDirectory(dir=run) as directory:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.abspath(os.path.join(directory, "index")))
+
+        def git(*args, data=None):
+            return subprocess.check_output(["git", "-C", repo, *args], env=env, input=data)
+
+        git("read-tree", base)
+        for name, (mode, data) in files.items():
+            if mode:
+                oid = git("hash-object", "-w", "--stdin", data=data).strip().decode()
+                git("update-index", "--add", "--cacheinfo", mode, oid, name)
+        diff = git("diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", base, "--", *files)
+        (Path(run) / "pending.patch").write_bytes(diff)
+
+
+def finalize(run, repo, base):
+    decisions = answer(run, "challenge", "decisions")
+    context = json.loads((Path(run) / "input.json").read_bytes())
+    files, items = existing(repo, base)
+    seen = set(items)
+    count = 0
+    for item in context["rules"]:
+        original, number = item["rule"], item["id"]
+        why = challenge(item, decisions, repo, base) or append_rule(item, context["evidence"], files, seen)
+        if why:
+            print(f"Rule {number} dropped: {why}")
+            continue
+        count += 1
+        print(f"Rule {number} for {item['file']} from PR {item['pr']} ({item['kind']})")
+        print(f"Quote: {safe(item['quote'])}")
+        if item["rule"] != original:
+            print(f"Original: {original}")
+        print(item["challenge"])
+        print(item["rule"])
+    if count:
+        patch(run, repo, base, files)
+    return count
