@@ -330,6 +330,9 @@ mkdir -p "$pk/work/m/__pycache__"; echo x > "$pk/work/m/__pycache__/m.cpython-31
 check "  and no compiled Python file" "$(pack; sed -n 's/^+++ //p' "$pk/temp/change.patch")" "0
 b/b"
 check "  the checksum is the patch's" "$(cut -d= -f2 "$pk/out")" "$(shasum -a 256 < "$pk/temp/change.patch" | cut -d' ' -f1)"
+printf '*\n!.gitignore\n!m/\n!m/**\n!b\n' > "$pk/work/.gitignore"
+check "  nor where the .gitignore lets it back in" "$(pack; sed -n 's/^+++ //p' "$pk/temp/change.patch" | paste -sd' ' -)" "0
+b/.gitignore b/b"
 # claude.yml's ready job asks GitHub about the PR: its jq filter, on what GitHub answers.
 READY="$(sed -n "s/.*--jq '\(.*\)')\" >> .*/\1/p" "$ROOT/template/.github/workflows/claude.yml")"
 ready() { jq -r "$READY" <<<"{\"draft\":$1,\"head\":{\"repo\":$2},\"base\":{\"repo\":{\"full_name\":\"o/r\"}}}"; }

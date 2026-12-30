@@ -469,15 +469,17 @@ box has no network then); the Actions workflow measures it.
 beside the work is not lost in the diff. `local/lib/unasked.py` uses no model and runs nothing of the change. In
 Python, Go and JavaScript or TypeScript files that are not tests it lists:
 
-- lines that start a process, open a connection, run text as code or hold a web address the ticket does not have;
-- new top-level names the ticket does not spell and no other code uses (in Python also new class attributes, and
+- code that starts a process, opens a connection or runs text as code, by the usual modules, and web addresses the
+  ticket does not have;
+- new top-level names, methods and class attributes the ticket does not spell and no other code uses (in Python also
   new entries of a list or dict that was there);
 - code that runs when the file is loaded.
 
-It goes by names, so it is a list to look at, not a verdict, and an empty one proves nothing. It does not see extra
-code inside the functions the ticket asked for, tests, or other files; the PR says how many files it did not read. A name
-the ticket spells in backticks is one it does not list. On the 61 tasks in `eval/` it listed something for 1 real
-change, and a line planted at the end of each changed file (184 tries) every time.
+It goes by names, so it is a list to look at, not a verdict, and an empty one proves nothing. It does not judge extra
+code inside the functions the ticket asked for, other changes to lines that were there, or what an import does by
+itself, and code made to hide gets past it: behind a name something uses, or in Go and JavaScript, which it reads by
+pattern, in an odd layout. Tests and other files are not read; the PR says how many. On the 61 tasks in `eval/` it
+listed something for 2 of the real changes, and a line planted at the end of each changed file (184 tries) every time.
 
 **Compiled Python files** (`__pycache__/`, `.pyc`) that the tests leave never reach the commit, also in a repo with no
 `.gitignore`. The guard refuses a new one that gets in another way, and names a change to one the repo tracks.

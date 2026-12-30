@@ -598,6 +598,8 @@ check "no_compiled: git add takes the source, and the one the repo tracks" "$(gi
 git -C "$nc" add -f m/a.pyc "m/__pycache__/a.cpython-311.pyc"; drop_compiled "$nc" "$ncb"; git -C "$nc" add -A
 check "drop_compiled: forced into the index, out again" "$(git -C "$nc" diff --cached --name-only | paste -sd' ' -)" "m/a.py m/kept.pyc"
 check "drop_compiled: the files stay on disk" "$([ -f "$nc/m/a.pyc" ] && echo yes)" yes
+printf '*\n!.gitignore\n!m/\n!m/**\n' > "$nc/.gitignore"; git -C "$nc" add -A; drop_compiled "$nc" "$ncb"; git -C "$nc" add -A
+check "drop_compiled: a .gitignore that lets them back in" "$(git -C "$nc" diff --cached --name-only | paste -sd' ' -)" ".gitignore m/a.py m/kept.pyc"
 drop_compiled "$nc" "$ncb"; check "drop_compiled: nothing to drop" "$?" 0
 
 # --- the local kit in a run: kit_in, kit_out, and what a run commits ---------------------------

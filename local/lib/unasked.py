@@ -5,48 +5,52 @@ python3 -I -B unasked.py <repo> <base> <tree> <ticket file>
 
 Reads git's objects only, never the work folder, and runs nothing of the change. A reader's aid, never
 a refusal: it lists, in Python, Go and JavaScript or TypeScript files that are not tests,
-  - lines that start a process, open a connection, run text as code or hold a web address;
-  - new top-level names the ticket does not spell and no other code uses (in Python also new class
-    attributes, and new entries of a list or dict the base had);
+  - code that starts a process, opens a connection or runs text as code, by the usual modules, and web
+    addresses the ticket does not have;
+  - new top-level names, methods and class attributes the ticket does not spell and no other code uses,
+    and in Python new entries of a list or dict the base had;
   - code that runs when the file is loaded.
 Python is read by its syntax tree. Go and JavaScript are read by pattern, with comments and strings
-blanked, so an odd file can fool it. It always says what it read, and what it cannot see.
+blanked, so odd code can hide from it; a file whose brackets do not add up counts as not read. The PR
+always says what was read. It goes by names: code that means to hide can, inside the ticket's own
+functions, behind a name something uses, or behind an import.
 """
 import ast
-import io
+import collections
 import re
 import signal
 import subprocess
 import sys
-import tokenize
 
 SECONDS = 60          # for the whole run
 MAX_BYTES = 1_000_000  # a bigger file is not read
 MAX_SHOWN = 8
 MAX_SEARCH = 200      # files read to see whether a name is used
+MAX_NAME = 200        # a longer name is listed without a search
 LANGS = (("py", "Python", r"\.pyi?$"), ("go", "Go", r"\.go$"), ("js", "JavaScript or TypeScript", r"\.[cm]?[jt]sx?$"))
 GLOBS = {"py": ["*.py", "*.pyi"], "go": ["*.go"], "js": ["*.js", "*.jsx", "*.ts", "*.tsx", "*.[cm]js", "*.[cm]ts"]}
 # Tests and what they lean on, as local/lib/guard.sh names them on the PR.
 TESTS = re.compile(r"(^|/)(tests?|specs?|__tests__|testdata|testutils?|testhelpers?|__snapshots__|fixtures?|golden)/"
                    r"|_test\.go$|(^|/)(test_[^/]*|[^/]*_test|conftest)\.py$|\.(test|spec|test-d)\.[cm]?[jt]sx?$")
-WORD = re.compile(r"\w+")
-
-# What a line can do to the machine it runs on: (what it does, pattern on code without comments and strings).
-REACH = {
-    "py": (("starts a process", r"\bsubprocess\b|\bos\s*\.\s*(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork)\b|\bcreate_subprocess_\w+|\bpty\s*\.\s*spawn\b"),
-           ("opens a connection", r"\bsocket\b|\burlopen\b|\burlretrieve\b|\b(requests|httpx|aiohttp|urllib3|paramiko|ftplib|smtplib|telnetlib|websockets?)\s*\.|\bhttp\s*\.\s*client\b"),
-           ("runs text as code", r"(?<![\w.])(eval|exec|compile|__import__)\s*\(|\bimportlib\s*\.\s*(import_module|util)|\b(pickle|marshal|dill)\s*\.\s*loads?\b|\bctypes\b")),
-    "go": (("starts a process", r"\bexec\s*\.\s*Command\w*|\bos\s*\.\s*StartProcess\b|\bsyscall\s*\.\s*(Exec|ForkExec)\b"),
-           ("opens a connection", r"\bnet\s*\.\s*(Dial\w*|Listen\w*)\b|\bhttp\s*\.\s*(Get|Post|PostForm|Head|NewRequest\w*|DefaultClient|ListenAndServe\w*)\b|\btls\s*\.\s*Dial\w*"),
-           ("runs text as code", r"\bplugin\s*\.\s*Open\b|//go:linkname")),
-    "js": (("starts a process", r"\bchild_process\b|\b(execSync|execFile|execFileSync|spawnSync|spawn|fork)\s*\(|\bBun\s*\.\s*spawn|\bDeno\s*\.\s*(run|Command)\b"),
-           ("opens a connection", r"(?<![\w.])fetch\s*\(|\b(window|globalThis|self)\s*\.\s*fetch\b|\baxios\b|\bXMLHttpRequest\b|\bnew\s+(WebSocket|EventSource)\b|\bsendBeacon\b|\bhttps?\s*\.\s*(request|get)\b|\bnet\s*\.\s*(connect|createConnection)\b"),
-           ("runs text as code", r"(?<![\w.])eval\s*\(|\bnew\s+Function\b|\bvm\s*\.\s*run\w+|\bdangerouslySetInnerHTML\b")),
-}
-# Modules whose name sits in a string (require("child_process")), read with the strings in place.
-REACH_MODULES = re.compile(r"""(?:from|require\s*\(|import\s*\(?)\s*['"](?:node:)?(child_process|net|tls|dgram|vm)['"]""")
-HOST = re.compile(r"\b(?:https?|wss?|ftp)://([\w.-]+|\[[0-9a-fA-F:]+\])")
+PROCESS, CONNECT, TEXT = "starts a process", "opens a connection", "runs text as code"
+# What a dotted Python name can do to the machine it runs on.
+PY_REACH = ((PROCESS, r"(subprocess|pty|pexpect|sh)(\.|$)|os\.(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$|asyncio\.create_subprocess_\w+$"),
+            (CONNECT, r"(socket|requests|httpx|aiohttp|urllib3|urllib\.request|http\.client|paramiko|ftplib|smtplib|telnetlib|websockets?|xmlrpc)(\.|$)|asyncio\.open_\w*connection$"),
+            (TEXT, r"(builtins\.)?(eval|exec|compile|__import__)$|(runpy|pickle|marshal|dill|ctypes|cffi|code)(\.|$)|importlib(\.import_module|\.util\b.*|\.machinery\b.*)?$"))
+# Go: import path, what a use of it does, and which of its names do that.
+GO_REACH = {"os/exec": (PROCESS, r"\w+"), "os": (PROCESS, r"StartProcess"), "syscall": (PROCESS, r"Exec|ForkExec|StartProcess"),
+            "golang.org/x/sys/unix": (PROCESS, r"Exec"), "plugin": (TEXT, r"\w+"), "net": (CONNECT, r"Dial\w*|Listen\w*"),
+            "net/http": (CONNECT, r"Get|Post|PostForm|Head|NewRequest\w*|DefaultClient|Client|ListenAndServe\w*"),
+            "crypto/tls": (CONNECT, r"Dial\w*"), "net/smtp": (CONNECT, r"\w+"), "net/rpc": (CONNECT, r"\w+")}
+JS_MODULES = {"child_process": PROCESS, "worker_threads": PROCESS, "execa": PROCESS, "vm": TEXT, "net": CONNECT, "tls": CONNECT, "dgram": CONNECT,
+              "http": CONNECT, "https": CONNECT, "http2": CONNECT, "axios": CONNECT, "undici": CONNECT, "node-fetch": CONNECT, "got": CONNECT, "ws": CONNECT}
+JS_REACH = ((PROCESS, r"\bBun\s*\.\s*spawn\w*|\bDeno\s*\.\s*(?:run|Command)\b|\bnew\s+Worker\b"),
+            (CONNECT, r"(?<![\w$.])fetch\s*\(|\b(?:window|globalThis|self|global)\s*\.\s*fetch\b|\bXMLHttpRequest\b|\bnew\s+(?:WebSocket|EventSource)\b|\bsendBeacon\b"),
+            (TEXT, r"(?<![\w$.])eval\s*\(|\b(?:window|globalThis|self|global)\s*\.\s*eval\b|\bnew\s+Function\b|(?<![\w$.])Function\s*\(|\bdangerouslySetInnerHTML\b"))
+HOST = re.compile(r"\b(?:https?|wss?|ftp)://([^\s/?#\"'`<>\\]+)", re.I)
 PLAIN_HOSTS = re.compile(r"^(localhost|127\.0\.0\.1|0\.0\.0\.0|(.*\.)?example\.(com|org|net)|(www\.)?w3\.org|.*\.(example|test|invalid|localhost))$")
+Load = collections.namedtuple("Load", "key line called")     # code that runs when the file is loaded
+Reach = collections.namedtuple("Reach", "key line what hit")  # code that reaches out of the program
 
 
 class Unreadable(Exception):
@@ -54,7 +58,7 @@ class Unreadable(Exception):
 
 
 def git(repo, *args, ok=(0,)):
-    out = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", *args], capture_output=True, check=False)
+    out = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", "-c", "color.ui=false", *args], capture_output=True, check=False)
     if out.returncode not in ok:
         raise RuntimeError(f"git {args[0]} failed")
     return out.stdout
@@ -65,9 +69,17 @@ def text_at(repo, rev, path):
     if len(data) > MAX_BYTES:
         raise Unreadable("too big")
     try:
-        return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+        text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeDecodeError as err:
         raise Unreadable("not UTF-8") from err
+    if lang_of(path) == "js":     # these end a line there, and a comment with it
+        text = text.replace("\u2028", "\n").replace("\u2029", "\n")
+    elif lang_of(path) == "py":   # Python would read other code than this does
+        for line in text.split("\n")[:2]:
+            coding = re.match(r"[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)", line)
+            if coding and coding.group(1).lower().replace("_", "-") not in ("utf-8", "utf8", "ascii", "us-ascii"):
+                raise Unreadable("another encoding")
+    return text
 
 
 def lang_of(path):
@@ -75,22 +87,48 @@ def lang_of(path):
 
 
 def changes(repo, base, tree):
-    """The files added or changed: [(status, path)]; a renamed file is a deleted one and an added one."""
+    """The files changed: [(status, path)]; a renamed file is a deleted one and an added one."""
     raw = git(repo, "diff-tree", "-r", "-z", "--no-renames", "--name-status", base, tree).decode("utf-8", "surrogateescape")
     parts = raw.split("\0")[:-1]
     return list(zip(parts[::2], parts[1::2]))
 
 
-class Name:
-    """A new top-level name (or class attribute, or list or dict entry) and the lines that define it."""
+def hosts(text):
+    """The hosts of the web addresses in a text, as a browser reads them: after any user@, without the port."""
+    for found in HOST.findall(text):
+        host = found.rpartition("@")[2]
+        host = host if host.startswith("[") else host.partition(":")[0]
+        host = host.rstrip(".,;:)!*_").lower()
+        if host and not PLAIN_HOSTS.match(host):
+            yield host
 
-    def __init__(self, path, name, first, last, kind="", shown=None):
-        self.path, self.name, self.first, self.last, self.kind = path, name, first, last, kind
+
+class Name:
+    """A new name (or an entry of a list or dict that was there) and the lines that define it."""
+
+    def __init__(self, path, name, lines, kind="name", shown=None):
+        self.path, self.name, self.kind = path, name, kind
+        self.first, self.last = lines
         self.shown = shown or name
         self.used_by = ""
 
 
+class Source:
+    """What a file defines, does on load and reaches: PyFile, GoFile and JsFile fill it."""
+
+    def __init__(self):
+        self.names = {}      # top-level name: (first line, last line)
+        self.members = {}    # (class, method or attribute): (first line, last line)
+        self.entries = {}    # name of a literal list or dict: {entry: line}
+        self.values = {}     # name: (line, what setting it calls, its decorators and defaults too)
+        self.loads = []
+        self.reach = []
+
+
 # --- Python -------------------------------------------------------------------------------------------
+
+DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
 
 def py_tree(text):
     try:
@@ -99,389 +137,641 @@ def py_tree(text):
         raise Unreadable("this Python cannot parse it") from err
 
 
-def start(node):
-    return min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+def dotted(node):
+    """a.b.c for a chain of names, else nothing."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else ""
+
+
+def py_imports(tree):
+    """{name in the file: what it is, dotted}, and the lines that import."""
+    bound, lines = {}, []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                bound[a.asname or a.name.partition(".")[0]] = a.name if a.asname else a.name.partition(".")[0]
+                lines.append((a.name, node.lineno))
+        elif isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                full = f"{node.module or ''}.{a.name}".lstrip(".") if not node.level else f".{node.module or ''}.{a.name}"
+                bound[a.asname or a.name] = full
+                lines.append((full, node.lineno))
+    return bound, lines
+
+
+def called(*nodes):
+    """What evaluating the nodes calls, by name ("" for a call of no plain name): a lambda's body does not run."""
+    found, todo = set(), [n for n in nodes if n is not None]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Call):
+            found.add(dotted(node.func))
+        if not isinstance(node, ast.Lambda):
+            todo.extend(ast.iter_child_nodes(node))
+    return found
 
 
 def py_targets(node):
-    """The plain names a statement binds: x = ..., x, y = ..., x: T = ..., type X = ..."""
     targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None) or getattr(node, "name", None)]
     return [n.id for t in targets if isinstance(t, ast.AST) for n in ast.walk(t)
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
 
 
-def is_main_guard(node):
-    names = {n.id for n in ast.walk(node.test) if isinstance(n, ast.Name)}
-    return bool(names & {"__name__", "TYPE_CHECKING"})
+def is_main_guard(test):
+    if dotted(test).rpartition(".")[2] == "TYPE_CHECKING":
+        return True
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)):
+        return False
+    sides = [test.left, test.comparators[0]]
+    return sorted(dotted(s) or getattr(s, "value", "") if isinstance(s, (ast.Name, ast.Constant)) else "" for s in sides if s) == ["__main__", "__name__"]
 
 
-def flat(body):
-    """Module statements, those inside a top-level if, try, with or loop too, but not under the main guard."""
-    for node in body:
-        if isinstance(node, ast.If) and is_main_guard(node):
-            yield from flat(node.orelse)
-            continue
-        inner = [getattr(node, part, []) for part in ("body", "orelse", "finalbody")]
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            yield node
-            continue
-        yield node
-        for part in inner:
-            yield from flat(part)
-        for handler in [*getattr(node, "handlers", []), *getattr(node, "cases", [])]:
-            yield from flat(handler.body)
+def dump(*nodes):
+    return "|".join(ast.dump(n) for n in nodes if n is not None)
 
 
-def entries(value):
-    """The constant entries of a literal list, set, tuple or dict: {text: line}."""
-    if isinstance(value, ast.Dict):
-        items = value.keys
-    elif isinstance(value, (ast.List, ast.Set, ast.Tuple)):
-        items = value.elts
-    else:
-        return None
-    return {i.value: i.lineno for i in items if isinstance(i, ast.Constant) and isinstance(i.value, str)}
-
-
-class PyFile:
+class PyFile(Source):
     def __init__(self, text):
-        self.names, self.attrs, self.lists, self.loads = {}, {}, {}, []
-        for node in flat(py_tree(text).body):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                self.names.setdefault(node.name, (start(node), node.end_lineno))
-                if isinstance(node, ast.ClassDef):
-                    self.class_attrs(node)
+        super().__init__()
+        self.text = text
+        tree = py_tree(text)
+        try:
+            self.body(tree.body)
+            self.reaches(tree)
+        except RecursionError as err:
+            raise Unreadable("too deep") from err
+
+    def body(self, body, cls=""):
+        for node in body:
+            if isinstance(node, DEFS):
+                self.define(node, cls)
             elif isinstance(node, (ast.Assign, ast.AnnAssign)) or type(node).__name__ == "TypeAlias":
-                self.assign(node)
-            elif isinstance(node, (ast.AugAssign, ast.Delete, ast.Assert, ast.Raise)) \
-                    or (isinstance(node, ast.Expr) and not isinstance(node.value, ast.Constant)):
-                self.loads.append((ast.dump(node), node.lineno, node))
+                self.assign(node, cls)
+            elif isinstance(node, ast.If) and is_main_guard(node.test):
+                self.body(node.orelse, cls)
+            elif isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.Try)) or type(node).__name__ in ("TryStar", "Match"):
+                self.block(node, cls)
+            elif not isinstance(node, (ast.Import, ast.ImportFrom, ast.Pass, ast.Global)) \
+                    and not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)):
+                self.load(node, node)
 
-    def assign(self, node):
+    def block(self, node, cls):
+        """A top-level if, try, with, loop or match: what its head calls, and the statements in it."""
+        heads = [getattr(node, part, None) for part in ("test", "iter", "subject")] + [i.context_expr for i in getattr(node, "items", [])]
+        for head in heads:
+            if called(head):
+                self.load(head, node)
+        for part in ("body", "orelse", "finalbody"):
+            self.body(getattr(node, part, []), cls)
+        for part in (*getattr(node, "handlers", []), *getattr(node, "cases", [])):
+            self.body(part.body, cls)
+
+    def load(self, what, node):
+        func = getattr(getattr(what, "value", what), "func", None)
+        self.loads.append(Load(dump(what), node.lineno, dotted(func).rpartition(".")[2] if func is not None else ""))
+
+    def define(self, node, cls):
+        first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+        lines = (first, node.end_lineno)
+        if cls:
+            self.members.setdefault((cls, node.name), lines)
+        else:
+            self.names.setdefault(node.name, lines)
+        if isinstance(node, ast.ClassDef):
+            head = [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)]
+            self.body(node.body, node.name)
+        else:
+            head = [*node.decorator_list, *node.args.defaults, *(d for d in node.args.kw_defaults if d)]
+        self.values[f"{cls}.{node.name}"] = (first, called(*head) | {dotted(d) for d in node.decorator_list})
+
+    def assign(self, node, cls):
+        value = getattr(node, "value", None)
         for name in py_targets(node):
-            self.names.setdefault(name, (node.lineno, node.end_lineno))
-            found = entries(node.value) if name != "__all__" else None
-            if found is not None:
-                self.lists[name] = found
+            lines = (node.lineno, node.end_lineno)
+            if cls:
+                self.members.setdefault((cls, name), lines)
+            else:
+                self.names.setdefault(name, lines)
+            self.values[f"{cls}.{name}"] = (node.lineno, called(value))
+            if name not in ("__all__", "__slots__") and isinstance(value, (ast.Dict, ast.List, ast.Set, ast.Tuple)):
+                items = value.keys if isinstance(value, ast.Dict) else value.elts
+                self.entries[f"{cls}.{name}".lstrip(".")] = {self.entry(i): i.lineno for i in items if i is not None}
         if any(isinstance(t, (ast.Attribute, ast.Subscript)) for t in getattr(node, "targets", [])):
-            self.loads.append((ast.dump(node), node.lineno, node))
+            self.load(node, node)
 
-    def class_attrs(self, node):
-        for item in node.body:
-            if isinstance(item, (ast.Assign, ast.AnnAssign)):
-                for name in py_targets(item):
-                    self.attrs[(node.name, name)] = (item.lineno, item.end_lineno)
+    def entry(self, node):
+        if isinstance(node, ast.Constant):
+            return str(node.value)
+        return " ".join((ast.get_source_segment(self.text, node) or "?").split())
+
+    def reaches(self, tree):
+        bound, imports = py_imports(tree)
+        docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+        calls = {id(n.func): n for n in ast.walk(tree) if isinstance(n, ast.Call)}
+        inner = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        used = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in inner and isinstance(node.ctx, ast.Load):
+                name = dotted(node)
+                root, dot, rest = name.partition(".")
+                full = bound[root] + dot + rest if root in bound else name if not dot and name in ("eval", "exec", "compile", "__import__") else ""
+                what = next((w for w, pattern in PY_REACH if full and re.match(pattern, full)), None)
+                if what:
+                    used.add(bound.get(root, root))
+                    self.reach.append(Reach(dump(calls.get(id(node), node)), node.lineno, what, name))
+            elif isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)) and id(node) not in docs:
+                text = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
+                self.reach.extend(Reach(host, node.lineno, "holds the web address", host) for host in hosts(text))
+        for full, line in imports:
+            what = next((w for w, pattern in PY_REACH if re.match(pattern, full)), None)
+            if what and full not in used and full.partition(".")[0] not in used:
+                self.reach.append(Reach(f"import {full}", line, "imports what " + what, full))
 
 
-def docstring_lines(tree):
-    lines = set()
+def py_uses(text, words, _path):
+    """[(word, line, how)] where code reads a word: "here" by its bare name, "far" by a name the file
+    imports or through a module, "member" as an attribute of anything. A string, __all__ or an import is no use."""
+    tree = py_tree(text)
+    bound, _ = py_imports(tree)
+    stars = any(isinstance(n, ast.ImportFrom) and n.names[0].name == "*" for n in ast.walk(tree))
     for node in ast.walk(tree):
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-            lines.update(range(node.lineno, node.end_lineno + 1))
-    return lines
-
-
-def py_uses(text, words):
-    """{word: [line]} where code reads one of the words; an import, __all__ or a string does not."""
-    found = {}
-    for node in ast.walk(py_tree(text)):
-        name = None
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Store):
-            name = node.id
-        elif isinstance(node, ast.Attribute):
-            name = node.attr
-        elif isinstance(node, ast.keyword):
-            name = node.arg
-        elif isinstance(node, ast.alias) and node.asname and node.asname != node.name:
-            name = node.name.rpartition(".")[2]
-        if name in words:
-            found.setdefault(name, []).append(getattr(node, "lineno", 0) or 0)
-    return found
+            original = bound.get(node.id, "").rpartition(".")[2]
+            if original in words:
+                yield original, node.lineno, "far"
+            if node.id in words:
+                yield node.id, node.lineno, "far" if stars else "here"
+        elif isinstance(node, ast.Attribute) and node.attr in words:
+            yield node.attr, node.lineno, "far" if dotted(node).partition(".")[0] in bound else "member"
+        elif isinstance(node, ast.keyword) and node.arg in words:
+            yield node.arg, node.value.lineno, "member"
 
 
 # --- Go and JavaScript: comments and strings blanked, then patterns ---------------------------------------
 
-def blank(text, lang, strings=True):
-    """The text with comments (and strings) as spaces, line for line; a template's ${...} stays code."""
-    out, i, n = [], 0, len(text)
-    depth, nest = 0, []          # brace depth, and the depth at each open ${
-    last = ""                    # the last code character that is not a space: is a / a division?
+REGEX_BEFORE = re.compile(r"(?:[(,=:\[!&|?{;+\-*%~^]|=>|\b(?:return|typeof|case|in|of|do|else))\s*$|^\s*$")
+JS_REGEX = re.compile(r"/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/")
 
-    def hide(chunk):
-        out.append(re.sub(r"[^\n]", " ", chunk))
 
-    def quoted(pos, quote):
-        """The end of a string or template from pos; a template stops at ${ too."""
-        while pos < n:
-            if text[pos] == "\\" and not (lang == "go" and quote == "`"):
-                pos += 2
-            elif text[pos] == quote:
-                return pos + 1, False
-            elif text[pos] == "\n" and quote != "`":
-                return pos, False
-            elif lang == "js" and quote == "`" and text.startswith("${", pos):
-                return pos + 2, True
-            else:
-                pos += 1
-        return n, False
+def spaces(text):
+    return re.sub(r"[^\n]", " ", text)
 
-    while i < n:
-        c = text[i]
-        if text.startswith("//", i):
-            end = text.find("\n", i)
-            end = n if end < 0 else end
-            # Go's directives are comments that act.
-            if text.startswith("//go:linkname", i):
-                out.append(text[i:end])
-            else:
-                hide(text[i:end])
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            end = n if end < 0 else end + 2
-            hide(text[i:end])
-        elif c in "\"'`" or (c == "}" and nest and nest[-1] == depth):
+
+def quoted(text, pos, quote, lang):
+    """From inside a string or template: where it ends, and whether that is at a ${."""
+    size = len(text)
+    while pos < size:
+        if text[pos] == "\\" and not (lang == "go" and quote == "`"):
+            pos += 2
+        elif text[pos] == quote:
+            return pos + 1, False
+        elif text[pos] == "\n" and quote != "`":
+            return pos, False
+        elif lang == "js" and quote == "`" and text.startswith("${", pos):
+            return pos + 2, True
+        else:
+            pos += 1
+    if quote == "`":
+        raise Unreadable("a string that does not end")
+    return size, False
+
+
+def blank(text, lang):
+    """The text with comments and strings, and with comments alone, as spaces, each character in its
+    place; code in a template's ${...} stays. A file whose brackets do not add up is not read."""
+    code, plain = [], []
+    nest, stack = [], []         # open templates (the bracket depth at their ${), and open brackets
+    i, size = 0, len(text)
+    while i < size:
+        c, end = text[i], i + 1
+        if text.startswith("//", i) or text.startswith("/*", i):
+            mark = "\n" if text[i + 1] == "/" else "*/"
+            end = text.find(mark, i + 2)
+            if end < 0 and mark == "*/":
+                raise Unreadable("a comment that does not end")
+            end = size if end < 0 else end + (2 if mark == "*/" else 0)
+            code.append(spaces(text[i:end]))
+            plain.append(spaces(text[i:end]))
+        elif c in "\"'`" or (c == "}" and nest and nest[-1] == len(stack)):
             if c == "}":
                 nest.pop()
-                end, opened = quoted(i + 1, "`")
-            else:
-                end, opened = quoted(i + 1, c)
-            if strings:
-                out.append(c if c != "}" else " ")
-                hide(text[i + 1:end])
-            else:
-                out.append(text[i:end])
+            end, opened = quoted(text, end, "`" if c == "}" else c, lang)
+            code.append((")" if c == "}" else c) + spaces(text[i + 1:end - (2 if opened else 0)]) + ("+(" if opened else ""))
+            plain.append(text[i:end])
             if opened:
-                nest.append(depth)
-            last = "(" if opened else '"'
-        elif c == "/" and lang == "js" and (last in "(,=:[!&|?{};+-*%~^<>" or re.search(r"\b(return|typeof|case|in|of)\s*$", text[max(0, i - 12):i])):
-            end = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/").match(text, i)
-            end = end.end() if end else i + 1
-            hide(text[i:end])
-            last = '"'
+                nest.append(len(stack))
         else:
-            end = i + 1
-            depth += (c == "{") - (c == "}")
-            out.append(c)
-            last = c if not c.isspace() else last
+            regex = JS_REGEX.match(text, i) if c == "/" and lang == "js" and REGEX_BEFORE.search("".join(code[-12:])[-24:]) else None
+            if regex:
+                end = regex.end()
+                code.append('"' + spaces(text[i + 1:end]))
+            else:
+                brackets(c, stack)
+                code.append(c)
+            plain.append(text[i:end])
         i = end
-    return "".join(out)
+    if stack or nest:
+        raise Unreadable("brackets that do not close")
+    return "".join(code), "".join(plain)
 
 
-JS_TOP = re.compile(r"(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
-                    r"(?:function\s*\*?|class|const\s+enum|const|let|var|interface|type|enum|namespace)\s+([A-Za-z_$][\w$]*)")
-JS_EXPORT = re.compile(r"(?:module\s*\.\s*)?exports\s*\.\s*([A-Za-z_$][\w$]*)\s*=[^=]")
-JS_LOAD = re.compile(r"(?!(?:export|import|function|class|return|require)\b)(?:(?:await|void|new)\s+|[!(+;]+\s*)*[A-Za-z_$][\w$]*(?:\s*\??\.\s*[\w$]+)*\s*\(|(?:try|for|while|do)\b"
-                     r"|\(\s*(?:async\b|function\b|\()|(?!(?:module|exports)\b)[A-Za-z_$][\w$]*(?:\s*\.\s*[\w$]+|\s*\[[^\]]*\])+\s*=[^=]")
-GO_TOP = re.compile(r"(?:func|type|var|const)\s+([A-Za-z_]\w*)")
-GO_LOAD = re.compile(r"func\s+init\s*\(|var\s+_(?:\s+[\w.*\[\]]+)?\s*=\s*[\w.]+\s*\(")
-GO_IN_GROUP = re.compile(r"\s*([A-Za-z_]\w*)\b(?!\s*[.(])")
+def brackets(c, stack):
+    if c in "([{":
+        stack.append(c)
+    elif c in ")]}" and (not stack or "([{".index(stack.pop()) != ")]}".index(c)):
+        raise Unreadable("brackets that do not match")
 
 
-class TextFile:
-    def __init__(self, text, lang):
-        self.names, self.attrs, self.lists, self.loads = {}, {}, {}, []
-        code = blank(text, lang).split("\n")
-        raw = text.split("\n")
-        level, group, last = 0, False, None
-        for number, line in enumerate(code, 1):
-            at_top = level <= 0
-            if at_top and line[:1].strip():
-                last = self.statement(line, raw[number - 1], number, lang)
-                group = lang == "go" and bool(re.match(r"(var|const|type)\s*\(", line))
-            elif lang == "go" and group and level == 1:
-                hit = GO_IN_GROUP.match(line)
-                if hit and hit.group(1) != "_":
-                    self.names.setdefault(hit.group(1), (number, number))
-                    last = hit.group(1)
-            level += len(re.findall(r"[({\[]", line)) - len(re.findall(r"[)}\]]", line))
-            if last and last in self.names and line.strip():
-                self.names[last] = (self.names[last][0], number)
-            level = max(0, level)
-
-    def statement(self, line, raw, number, lang):
-        load = GO_LOAD.match(line) if lang == "go" else JS_LOAD.match(line)
-        if load and not re.match(r"if\s*\(\s*require\s*\.\s*main|(if|switch|function)\b", line):
-            self.loads.append((" ".join(raw.split()), number, None))
-            return None
-        hit = GO_TOP.match(line) if lang == "go" else JS_TOP.match(line) or JS_EXPORT.match(line)
-        if not hit or hit.group(1) in ("_", "main", "init"):
-            return None
-        self.names.setdefault(hit.group(1), (number, number))
-        return hit.group(1)
+JOINS_AFTER = re.compile(r"(?:[=,+\-*/%&|?:.<(\[{^~!]|=>|\b(?:extends|implements|return|new|typeof|await|else|const|let|var|function|class|export|default|async))\s*$")
+JOINS_BEFORE = re.compile(r"\s*(?:[=,+\-*/%&|?:.<>)\]{^]|(?:else|catch|finally|from|as|extends|implements|instanceof|in|of|while|satisfies)\b)")
 
 
-JS_NOT_USE = re.compile(r"\bexport\s*(?:type\s*)?\{[^}]*\}|\bmodule\s*\.\s*exports\s*=\s*\{[\w\s,$]*\}|\bimport\b(?:(?!\bas\b)[^;(])*?\bfrom\b|(?:module\s*\.\s*)?exports\s*\.\s*[\w$]+\s*=")
+def statements(code):
+    """(start, end) of each top-level statement of blanked code: split at ; and at the end of a line or
+    a block, unless what stands on either side carries on."""
+    depth, start = 0, 0
+    for i, c in enumerate(code):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        if depth:
+            continue
+        rest = code[i + 1:i + 200]
+        ends = c == ";" or (c == "\n" and not JOINS_AFTER.search(code[max(start, i - 40):i]) and not JOINS_BEFORE.match(rest)) \
+            or (c == "}" and re.match(r"[ \t]*[\w$(!]", rest) and not JOINS_BEFORE.match(rest))
+        if ends:
+            if code[start:i + 1].strip(" \t\n;"):
+                yield start, i + 1
+            start = i + 1
+    if code[start:].strip(" \t\n;"):
+        yield start, len(code)
 
 
-def text_uses(text, lang, words):
-    code = blank(text, lang)
-    if lang == "js":
-        code = JS_NOT_USE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), code)
-    found = {}
+def split_top(text):
+    """The parts of a text between its top-level commas."""
+    depth, start = 0, 0
+    for i, c in enumerate(text):
+        depth += (c in "([{") - (c in ")]}")
+        if c == "," and depth == 0:
+            yield text[start:i]
+            start = i + 1
+    yield text[start:]
+
+
+CALLS = re.compile(r"(?!(?:if|for|while|switch|catch|function|func|return|typeof|require|import)\b)(?<![\w$])[\w$]+\s*(?:\?\.\s*)?(?:<[^<>()]*>\s*)?\(|\)\s*\(|\bnew\s+[\w$]")
+JS_FUNCTION = re.compile(r"\s*(?:async\s*)?(?:function\b|(?:\([^()]*(?:\([^()]*\)[^()]*)*\)|[\w$]+)\s*(?::[^=]*)?=>)")
+
+
+class TextFile(Source):
+    lang = ""
+
+    def __init__(self, text):
+        super().__init__()
+        self.code, self.plain = blank(text, self.lang)
+        self.starts = [0, *(m.end() for m in re.finditer("\n", text))]
+        for start, end in statements(self.code):
+            start += len(self.code[start:end]) - len(self.code[start:end].lstrip(" \t\n;"))
+            self.statement(self.code[start:end].rstrip(" \t\n;"), start)
+        self.reaches()
+        for number, line in enumerate(self.plain.split("\n"), 1):
+            self.reach.extend(Reach(host, number, "holds the web address", host) for host in hosts(line))
+
+    def line(self, pos):
+        low, high = 0, len(self.starts)
+        while high - low > 1:
+            middle = (low + high) // 2
+            low, high = (middle, high) if self.starts[middle] <= pos else (low, middle)
+        return low + 1
+
+    def span(self, start, text):
+        return self.line(start), self.line(start + len(text) - 1 if text else start)
+
+    def load(self, start, text, called=""):
+        self.loads.append(Load(" ".join(self.plain[start:start + len(text)].split()), self.line(start), called))
+
+    def add(self, name, start, text, value=""):
+        self.names.setdefault(name, self.span(start, text))
+        self.values["." + name] = (self.line(start), {" ".join(c.split()) for c in CALLS.findall(value)})
+
+    def hits(self, pattern, what):
+        """Each place the pattern matches code, with the statement's line as its key."""
+        for hit in re.finditer(pattern, self.code):
+            number = self.line(hit.start())
+            row = self.plain[self.starts[number - 1]:].partition("\n")[0]
+            self.reach.append(Reach(" ".join(row.split()), number, what, " ".join(hit.group().split()).strip(" (")))
+
+    def statement(self, text, start):
+        raise NotImplementedError
+
+    def reaches(self):
+        raise NotImplementedError
+
+
+class JsFile(TextFile):
+    lang = "js"
+    HEAD = re.compile(r"(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function\s*\*?|class|const\s+enum|interface|type|enum|namespace)\s+([\w$]+)")
+    VARS = re.compile(r"(?:export\s+)?(?:declare\s+)?(?:const|let|var|using)\b\s*(?!enum\b)")
+    EXPORTS = re.compile(r"(?:module\s*\.\s*)?exports\s*\.\s*([\w$]+)\s*=(?!=)|module\s*\.\s*exports\s*=(?!=)")
+
+    def statement(self, text, start):
+        text = re.sub(r"^(?:@[\w$.]+(?:\([^()]*\))?\s*)+", lambda m: spaces(m.group()), text)
+        head, names, exported = self.HEAD.match(text), self.VARS.match(text), self.EXPORTS.match(text)
+        if head:
+            self.add(head.group(2), start, text)
+            if head.group(1) == "class":
+                self.class_body(head.group(2), text, start)
+        elif names:
+            self.variables(text, start, names.end())
+        elif exported:
+            if exported.group(1):
+                self.add(exported.group(1), start, text)
+        elif re.match(r"import\s*['\"]", text):
+            self.load(start, text)
+        elif re.match(r"(?:import\b(?!\s*\()|export\s*(?:type\s*)?[{*]|if\s*\(\s*(?:require\s*\.\s*main|import\s*\.\s*meta))", text):
+            pass
+        else:
+            body = re.sub(r"^export\s+default\b", "", text)
+            plain = re.sub(r"^\s*(?:async\s+)?(?:function\b|class\b)", "", body)
+            if plain == body and not JS_FUNCTION.match(body) and (CALLS.search(body) or re.search(r"[\w$\])]\s*=(?![=>])|\bdelete\b|\+\+|--", body)):
+                called = re.match(r"\s*(?:await\s+|void\s+)?(?:[\w$]+\s*\.\s*)*([\w$]+)\s*\(", body)
+                self.load(start, text, called.group(1) if called else "")
+
+    def variables(self, text, start, at):
+        for part in split_top(text[at:]):
+            left, equals, value = part.partition("=")
+            left = left.strip()
+            names = re.findall(r"([\w$]+)\s*(?=[,}\]=]|$)", left) if left[:1] in "{[" else re.findall(r"^[\w$]+", left)
+            value = "" if not equals or JS_FUNCTION.match(value) else value
+            offset = start + at + len(part) - len(part.lstrip())
+            for name in names:
+                self.add(name, offset, part.strip(), value)
+            at += len(part) + 1
+
+    def class_body(self, cls, text, start):
+        depth = 0
+        for hit in re.finditer(r"[({\[]|[)}\]]|(?<![\w$.])[\w$]+(?=\s*(?:<[^<>]*>\s*)?\([^;]*?\)[^;{}()]*\{)", text):
+            if len(hit.group()) == 1 and hit.group() in "([{)]}":
+                depth += 1 if hit.group() in "([{" else -1
+            elif depth == 1 and hit.group() not in ("constructor", "if", "for", "while", "switch", "catch"):
+                self.members.setdefault((cls, hit.group()), (self.line(start + hit.start()),) * 2)
+
+    def reaches(self):
+        for what, pattern in JS_REACH:
+            self.hits(pattern, what)
+        module = r"""['"](?:node:)?(%s)(?:/[\w/.-]*)?['"]""" % "|".join(JS_MODULES)
+        for hit in re.finditer(r"(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(?\s*)" + module, self.plain):
+            number = self.line(hit.start(1))
+            self.reach.append(Reach(f"import {hit.group(1)}", number, "imports what " + JS_MODULES[hit.group(1)], hit.group(1)))
+            row = re.search(r"(?:import|const|let|var)\b((?:(?!\b(?:import|const|let|var)\b)[^;])*)$", self.plain[:hit.start()])
+            for name in re.findall(r"[\w$]+", re.sub(r"[\w$]+\s*(?:\bas\b|:)\s*|\btype\b", " ", row.group(1))) if row else []:
+                if name not in ("from", "as", "await", "require"):
+                    self.hits(rf"(?<![\w$.]){re.escape(name)}\s*(?:\.\s*[\w$]+\s*)*\(", JS_MODULES[hit.group(1)])
+
+
+class GoFile(TextFile):
+    lang = "go"
+
+    def statement(self, text, start):
+        func = re.match(r"func\s+([\w]+)\s*[(\[]", text)
+        method = re.match(r"func\s*\(\s*(?:\w+\s+)?\*?\s*(\w+)[^)]*\)\s*(\w+)", text)
+        group = re.match(r"(var|const|type)\b\s*(\(?)", text)
+        if func and func.group(1) == "init":
+            self.load(start, text)
+        elif func and func.group(1) != "main":
+            self.add(func.group(1), start, text)
+        elif method:
+            self.members.setdefault((method.group(1), method.group(2)), self.span(start, text))
+        elif group and group.group(2):
+            inside = text[group.end():text.rfind(")")]
+            for a, b in statements(inside):
+                a += len(inside[a:b]) - len(inside[a:b].lstrip(" \t\n;"))
+                self.declare(inside[a:b].rstrip(" \t\n;"), start + group.end() + a, group.group(1))
+        elif group:
+            self.declare(text[group.end():], start + group.end(), group.group(1))
+
+    def declare(self, text, start, word):
+        hit = re.match(r"\w+(?:\s*,\s*\w+)*", text)
+        if not hit:
+            return
+        value = text.partition("=")[2] if word == "var" else ""
+        if re.match(r"\s*func\b", value) and value.rstrip().endswith("}"):   # a function, not a call of one
+            value = ""
+        value = re.sub(r"\(\s*\*[\w.]+\s*\)\s*\(\s*nil\s*\)", "", value)
+        names = set(re.findall(r"\w+", hit.group())) - {"_"}
+        for name in names:
+            self.add(name, start, text, value)
+        if not names and CALLS.search(value):
+            self.load(start, text)
+
+    def imports(self):
+        """[(name in the file, path, line)]."""
+        for block in re.finditer(r"^import\s*(?:\(([^)]*)\)|([^\n]*))", self.plain, re.M):
+            part = 1 if block.group(1) is not None else 2
+            for hit in re.finditer(r"([\w.]+)?\s*[\"`]([^\"`\n]+)[\"`]", block.group(part)):
+                path = hit.group(2)
+                last = re.sub(r"^go-|\.go$", "", re.sub(r"/v\d+$", "", path).rpartition("/")[2])
+                yield hit.group(1) or last, path, self.line(block.start(part) + hit.start(2))
+
+    def reaches(self):
+        for name, path, line in self.imports():
+            if name == "_":
+                self.loads.append(Load(f"import {path}", line, ""))
+            elif path in GO_REACH:
+                what, names = GO_REACH[path]
+                before = len(self.reach)
+                self.hits(rf"(?<![\w.])(?:{names})\s*\(" if name == "." else rf"(?<![\w.]){re.escape(name)}\s*\.\s*(?:{names})\b", what)
+                if len(self.reach) == before and names == r"\w+":
+                    self.reach.append(Reach(f"import {path}", line, "imports what " + what, path))
+
+
+JS_NOT_USE = re.compile(r"\bexport\s*(?:type\s*)?\{[^}]*\}|\bexport\s+default\s+[\w$]+\s*(?=[;\n]|$)|\bmodule\s*\.\s*exports\s*=\s*(?:\{[\w\s,$:]*\}|[\w$]+\s*(?=[;\n]|$))"
+                        r"|\bimport\b[^;(]*?\bfrom\b|(?:module\s*\.\s*)?exports\s*\.\s*[\w$]+\s*=")
+JS_IMPORT = re.compile(r"\bimport\b([^;(]*?)\bfrom\b|\b(?:const|let|var)\s*([^=;]*?)=\s*(?:await\s+)?(?:require|import)\s*\(")
+
+
+def js_uses(text, words, _path):
+    code, _ = blank(text, "js")
+    bound, whole = {}, set()       # what the file imports: {name here: its own name}, and whole modules
+    for hit in JS_IMPORT.finditer(code):
+        names = hit.group(1) or hit.group(2) or ""
+        for own, here in re.findall(r"([\w$]+)(?:\s*(?:\bas\b|:)\s*([\w$]+))?", "".join(re.findall(r"\{([^}]*)\}", names))):
+            bound[here or own] = own
+        whole.update(re.findall(r"[\w$]+", re.sub(r"\{[^}]*\}|\bas\b|\btype\b", " ", names)))
+    code = JS_NOT_USE.sub(lambda m: spaces(m.group()), code)
     for number, line in enumerate(code.split("\n"), 1):
-        for word in set(re.findall(r"[\w$]+", line)) & words:
-            found.setdefault(word, []).append(number)
-    return found
+        for hit in re.finditer(r"(?:([\w$]+)\s*(?:\?\.|\.)\s*|(\.)\s*)?(?<![\w$])([\w$]+)", line):
+            for name, root in ((hit.group(1), None), (hit.group(3), hit.group(1) or hit.group(2))):
+                if not name:
+                    continue
+                if root:
+                    if name in words:
+                        yield name, number, "far" if root in whole else "member"
+                elif bound.get(name) in words:
+                    yield bound[name], number, "far"
+                elif name in words and not (name == hit.group(3) and re.match(r"\s*:", line[hit.end():]) and re.search(r"(?:^|[{,])\s*$", line[:hit.start()])):
+                    yield name, number, "here"
+
+
+def go_uses(text, words, _path):
+    source = GoFile(text)
+    names = {name for name, _, _ in source.imports()}
+    here = "far" if "." in names else "here"
+    code = re.sub(r"^func\s*\([^)]*\)\s*\w+", lambda m: spaces(m.group()), source.code, flags=re.M)   # a method's own name
+    for number, line in enumerate(code.split("\n"), 1):
+        for hit in re.finditer(r"(?:(\w+)\s*\.\s*|(\.)\s*)?(?<!\w)(\w+)", line):
+            root = hit.group(1) or hit.group(2)
+            if hit.group(1) in words:
+                yield hit.group(1), number, here
+            if hit.group(3) in words:
+                yield hit.group(3), number, ("far" if root in names else "member") if root else here
+
+
+READERS = {"py": PyFile, "go": GoFile, "js": JsFile}
+USES = {"py": py_uses, "go": go_uses, "js": js_uses}
 
 
 # --- the check -------------------------------------------------------------------------------------------
 
-def parse(text, lang):
-    return PyFile(text) if lang == "py" else TextFile(text, lang)
-
-
-def uses(text, lang, words):
-    return py_uses(text, words) if lang == "py" else text_uses(text, lang, words)
-
-
 class Check:
     def __init__(self, repo, base, tree, ticket):
-        self.repo, self.base, self.tree = repo, base, tree
-        self.ticket = ticket
-        self.words = set(WORD.findall(ticket)) | set(re.findall(r"[\w$]+", ticket))
-        self.read, self.unread, self.others = {}, [], []
+        self.repo, self.base, self.tree, self.ticket = repo, base, tree, ticket
+        self.words = set(re.findall(r"\w+", ticket)) | set(re.findall(r"[\w$]+", ticket))
+        self.read, self.unread, self.others, self.tests = {}, [], [], 0
         self.reach, self.names, self.loads = [], [], []
-        self.old = {"names": {}, "loads": {}, "lines": {}}   # what the changed files held in the base, by language
+        self.unsearched = collections.Counter()
+        # What the changed files held in the base, by language: code moved from one is not new.
+        self.old_names, self.old_loads, self.old_reach = {}, {}, {}
 
     def run(self):
         todo = []
         for status, path in changes(self.repo, self.base, self.tree):
             lang = lang_of(path)
-            if lang and not TESTS.search(path) and status != "A":
-                self.remember(path, lang)
-            if status == "D":
-                continue
             if TESTS.search(path):
-                continue
-            if lang:
-                todo.append((status, path, lang))
+                self.tests += status != "D"
+            elif not lang:
+                self.others += [path] if status != "D" else []
             else:
-                self.others.append(path)
-        for status, path, lang in todo:
+                was = self.remember(path, lang) if status != "A" else None
+                if status != "D":
+                    todo.append((path, lang, was))
+        for path, lang, was in todo:
             try:
-                self.file(status, path, lang)
-                self.read[lang] = self.read.get(lang, 0) + 1
+                now = READERS[lang](text_at(self.repo, self.tree, path))
             except Unreadable:
                 self.unread.append(path)
+                continue
+            self.read[lang] = self.read.get(lang, 0) + 1
+            self.file(path, lang, was, now)
         self.drop_used()
 
     def remember(self, path, lang):
-        """What a changed or deleted file held: code moved from it is not new."""
         try:
-            text = text_at(self.repo, self.base, path)
-            self.old["lines"].setdefault(lang, set()).update(" ".join(x.split()) for x in text.split("\n"))
-            was = parse(text, lang)
+            was = READERS[lang](text_at(self.repo, self.base, path))
         except (Unreadable, RuntimeError):
-            return
-        self.old["names"].setdefault(lang, set()).update(was.names)
-        self.old["loads"].setdefault(lang, set()).update(key for key, _, _ in was.loads)
+            return None
+        self.old_names.setdefault(lang, set()).update(was.names)
+        self.old_loads.setdefault(lang, collections.Counter()).update(x.key for x in was.loads)
+        self.old_reach.setdefault(lang, collections.Counter()).update((x.key, x.what) for x in was.reach)
+        return was
 
-    def file(self, status, path, lang):
-        text = text_at(self.repo, self.tree, path)
-        now = parse(text, lang)
-        was = None
-        if status != "A":
-            try:
-                was = parse(text_at(self.repo, self.base, path), lang)
-            except Unreadable:
-                was = None
-        old_names = self.old["names"].get(lang, set())
-        for name, (first, last) in now.names.items():
-            if name not in old_names and name not in self.words and name != "__all__":
-                self.names.append(Name(path, name, first, last))
+    def asked(self, name):
+        return name in self.words
+
+    def file(self, path, lang, was, now):
+        for name, lines in now.names.items():
+            if name not in self.old_names.get(lang, ()) and not self.asked(name) and name != "__all__":
+                self.names.append(Name(path, name, lines))
+        fresh = [x.line for x in now.loads if not self.take(self.old_loads, lang, x.key) and not self.asked(x.called)]
         if was:
-            self.members(path, was, now)
-        self.on_load(path, lang, now)
-        self.reaches(path, lang, text)
-
-    def members(self, path, was, now):
-        for (cls, name), (first, last) in now.attrs.items():
-            if cls in was.names and (cls, name) not in was.attrs and name not in self.words:
-                self.names.append(Name(path, name, first, last, "attribute", f"{cls}.{name}"))
-        for name, found in now.lists.items():
-            for entry, line in found.items():
-                if name in was.lists and entry not in was.lists[name] and entry.lower() not in self.ticket.lower():
-                    self.names.append(Name(path, entry, line, line, "entry", name))
-
-    def on_load(self, path, lang, now):
-        old = self.old["loads"].get(lang, set())
-        fresh = []
-        for key, line, node in now.loads:
-            called = getattr(getattr(node, "value", None), "func", None)
-            called = getattr(called, "attr", None) or getattr(called, "id", None)
-            if key not in old and called not in self.words:
-                fresh.append(line)
+            fresh += self.within(path, was, now)
         if fresh:
-            self.loads.append((path, fresh))
+            self.loads.append((path, sorted(set(fresh))))
+        for x in now.reach:
+            if not self.take(self.old_reach, lang, (x.key, x.what)) and not (x.what.startswith("holds") and x.hit in self.ticket.lower()):
+                self.reach.append((path, x.line, x.what, x.hit))
 
-    def reaches(self, path, lang, text):
-        old = self.old["lines"].get(lang, set())
-        if lang == "py":
-            code, plain = py_code(text)
-        else:
-            code, plain = blank(text, lang).split("\n"), blank(text, lang, strings=False).split("\n")
-        for number, (line, full, raw) in enumerate(zip(code, plain, text.split("\n")), 1):
-            if " ".join(raw.split()) in old:
-                continue
-            for what, pattern in REACH[lang]:
-                hit = re.search(pattern, line)
-                if hit and not re.match(r"\s*(import|from)\b", line if lang == "py" else ""):
-                    self.reach.append((path, number, what, hit.group().strip(" (")))
-            hit = REACH_MODULES.search(full) if lang == "js" else None
-            if hit:
-                self.reach.append((path, number, "loads the module", hit.group(1)))
-            for host in HOST.findall(full):
-                if not PLAIN_HOSTS.match(host.lower()) and host.lower() not in self.ticket.lower():
-                    self.reach.append((path, number, "holds the web address", host))
+    @staticmethod
+    def take(old, lang, key):
+        """Whether the base held this too: each of its copies stands for one here."""
+        left = old.get(lang, {})
+        if left.get(key, 0) > 0:
+            left[key] -= 1
+            return True
+        return False
+
+    def within(self, path, was, now):
+        """New members, entries and calls in what the file had before; returns the lines of the calls."""
+        for (cls, name), lines in now.members.items():
+            if (cls in was.names or any(c == cls for c, _ in was.members)) and (cls, name) not in was.members and not self.asked(name):
+                self.names.append(Name(path, name, lines, "member", f"{cls}.{name}"))
+        for name, found in now.entries.items():
+            for entry, line in found.items():
+                if name in was.entries and entry not in was.entries[name] and entry.lower() not in self.ticket.lower():
+                    self.names.append(Name(path, entry, (line, line), "entry", name))
+        return [line for name, (line, calls) in now.values.items()
+                if name in was.values and any(not self.asked(re.sub(r"\W+", " ", c).split()[-1] if c.strip(" (") else "") for c in calls - was.values[name][1])]
 
     def drop_used(self):
-        """Drop each new name that code uses, unless only other unused new code uses it."""
+        """Drop each new name that code uses, unless only other new and unused code uses it."""
         where = {}
         for lang, _, _ in LANGS:
-            mine = {n.name for n in self.names if n.kind != "entry" and lang_of(n.path) == lang}
+            mine = {n.name for n in self.names if n.kind != "entry" and lang_of(n.path) == lang and len(n.name) <= MAX_NAME}
             if mine:
                 self.search(lang, mine, where)
         left = [n for n in self.names if n.kind != "entry"]
         while True:
             keep = []
             for n in left:
-                found = [(p, line) for p, line in where.get((lang_of(n.path), n.name), [])
-                         if not any(p == m.path and m.first <= line <= m.last for m in left)]
-                n.used_by = "tests" if found and all(TESTS.search(p) for p, _ in found) else "code" if found else ""
+                found = [p for p, line, how in where.get((lang_of(n.path), n.name), [])
+                         if self.reads(n, p, how) and not any(p == m.path and m.first <= line <= m.last for m in left)]
+                n.used_by = "tests" if found and all(TESTS.search(p) for p in found) else "code" if found else ""
                 if n.used_by != "code":
                     keep.append(n)
             if len(keep) == len(left):
                 break
             left = keep
-        self.names = [n for n in self.names if n in left or n.kind == "entry"]
+        self.names = [n for n in self.names if n.kind == "entry" or n in left]
+
+    @staticmethod
+    def reads(n, path, how):
+        """Whether a use found in path can be of this name, not of another that is spelled the same."""
+        if n.kind == "member":
+            return how in ("member", "far") or path == n.path
+        near = path.rpartition("/")[0] == n.path.rpartition("/")[0] if lang_of(path) == "go" else path == n.path
+        return how == "far" or (how == "here" and near)
 
     def search(self, lang, words, where):
-        """Where the tree's code reads the words. A file nobody can read counts as reading them all."""
+        """Where the tree's code reads the words: the files that hold one, as many as MAX_SEARCH."""
         args = [a for w in sorted(words) for a in ("-e", w)]
-        out = git(self.repo, "grep", "-l", "-z", "-F", "-w", "-I", "--no-textconv", *args, self.tree, "--", *GLOBS[lang], ok=(0, 1))
+        out = git(self.repo, "grep", "-l", "-z", "-F", "-w", "-I", "--no-textconv", "--no-color", *args, self.tree, "--", *GLOBS[lang], ok=(0, 1))
         files = [f.split(":", 1)[1] for f in out.decode("utf-8", "surrogateescape").split("\0") if f]
         changed = {n.path for n in self.names}
         files.sort(key=lambda f: (f not in changed, f))
+        self.unsearched[lang] += len(files[MAX_SEARCH:])
         for path in files[:MAX_SEARCH]:
             try:
-                found = uses(text_at(self.repo, self.tree, path), lang, words)
+                found = list(USES[lang](text_at(self.repo, self.tree, path), words, path))
             except Unreadable:
+                self.unsearched[lang] += 1
                 continue
-            for word, lines in found.items():
-                where.setdefault((lang, word), []).extend((path, line) for line in lines)
+            for word, line, how in found:
+                where.setdefault((lang, word), []).append((path, line, how))
 
     # --- what the PR says ---
 
     def lines(self):
-        out = []
-        for path, number, what, hit in dict.fromkeys(self.reach):
-            out.append(f"{span(path)} line {number} {what}: {span(hit)}")
+        out = [f"{span(path)} line {number} {what}: {span(hit)}" for path, number, what, hit in dict.fromkeys(self.reach)]
         for n in self.names:
             if n.kind == "entry":
                 out.append(f"{span(n.path)} line {n.first} adds {span(n.name)} to {span(n.shown)}")
-            else:
-                who = "only tests use" if n.used_by == "tests" else "no other code uses"
-                out.append(f"{span(n.path)} line {n.first} adds {span(n.shown)}, which {who}")
+                continue
+            missed = self.unsearched[lang_of(n.path)]
+            who = "which only tests use" if n.used_by == "tests" else "which no other code uses by name"
+            out.append(f"{span(n.path)} line {n.first} adds {span(n.shown)}, {who}" + (f" ({missed} file(s) with such a name not searched)" if missed else ""))
         for path, numbers in self.loads:
             more = f" and {len(numbers) - 1} more" if len(numbers) > 1 else ""
             out.append(f"{span(path)} line {numbers[0]}{more}: runs when the file is loaded")
@@ -494,33 +784,9 @@ class Check:
         if skipped:
             ends = sorted({ending(p) for p in skipped})
             text += f"; not read: {len(skipped)} other file(s) ({', '.join(ends[:6])}{', ...' if len(ends) > 6 else ''})"
-        return text + ". It does not see tests, or extra code inside the ticket's own functions."
-
-
-def py_code(text):
-    """Python's lines without comments and strings, and without comments and docstrings only."""
-    rows = text.split("\n")
-    code, plain = [list(r) for r in rows], [list(r) for r in rows]
-    docs = docstring_lines(py_tree(text))
-
-    def wipe(grid, token):
-        (r1, c1), (r2, c2) = token.start, token.end
-        for r in range(r1, r2 + 1):
-            row = grid[r - 1] if r <= len(grid) else []
-            for c in range(c1 if r == r1 else 0, min(c2 if r == r2 else len(row), len(row))):
-                row[c] = " "
-    try:
-        for token in tokenize.generate_tokens(io.StringIO(text).readline):
-            if token.type == tokenize.COMMENT:
-                wipe(code, token)
-                wipe(plain, token)
-            elif token.type == tokenize.STRING or tokenize.tok_name[token.type] == "FSTRING_MIDDLE":
-                wipe(code, token)
-                if token.start[0] in docs and token.end[0] in docs:
-                    wipe(plain, token)
-    except (tokenize.TokenError, SyntaxError) as err:
-        raise Unreadable("this Python cannot read it") from err
-    return ["".join(r) for r in code], ["".join(r) for r in plain]
+        if self.tests:
+            text += f"{' and' if skipped else '; not read:'} {self.tests} test file(s)"
+        return text + ". It goes by names, so extra code inside the ticket's own functions, or made to hide, gets past it."
 
 
 def ending(path):
