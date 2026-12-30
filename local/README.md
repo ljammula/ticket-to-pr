@@ -815,10 +815,11 @@ descriptions an agent writes from a person's account count as that person's.
 | Source | What goes to the builder | Character budget |
 |---|---|---|
 | Comments | Conversation, review and line comments, including on ticket PRs. Bots and runner replies are excluded. | 100,000 in all |
-| Descriptions | Whole paragraphs, lists and tables reporting faults found, caught or fixed. Ticket PR descriptions are excluded. | 2,000 per PR and 100,000 in all |
+| Descriptions | Paragraphs, whole lists and whole tables that say a fault was found, caught or fixed, and a list or table right under such a line. Ticket PR descriptions are excluded. | 2,000 per PR and 100,000 in all |
 
-Newest PRs get room first. The runner reports cuts and omissions. An incomplete GitHub read stops
-the run before either agent starts.
+Newest PRs get room first. The runner names the PRs whose text was cut or left out, and any PR with more than
+3,000 files, which GitHub does not list in full. An incomplete GitHub read stops the run before either agent
+starts. Reading 300 PRs takes about 1,500 calls and a few minutes.
 
 The builder (`--agent`, `--model`) proposes up to three rules, starting with comments. Each needs
 an exact quote of 20–300 characters. The runner rejects duplicates and limits each rule to 300

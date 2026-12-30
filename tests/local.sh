@@ -4499,9 +4499,9 @@ GH
     if learn_collect o/r "$d/$BAD" 2>/dev/null; then exit 1; fi
   done
   python3 -IB - "$ROOT/local/lib" "$d" <<'PY'
-import io, json, sys
-from contextlib import redirect_stdout
+import json, subprocess, sys
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 import learn
 records = json.loads((Path(sys.argv[2]) / "evidence.json").read_text())
@@ -4512,16 +4512,30 @@ assert sorted((r["pr"], r["text"]) for r in records) == [
 assert all(r["time"] == "2025-01-01T10:00:00Z" for r in records if r["pr"] == 1 and r["kind"] == "comment")
 history = [{"number":n, "merged_at":"2025-01-01T00:00:00Z"} for n in range(1,302)]
 history[0]["merged_at"] = "2026-01-01T00:00:00Z"
-for negative in ("No bugs were found.", "This fixed nothing.", "Found no problems.", "Nothing was caught.", "Found the documentation.", "No errors caught.", "Found: none"):
+for negative in ("No bugs were found.", "This fixed nothing.", "Found no problems.", "Nothing was caught.", "No errors caught.", "Found: none", "No defects.", "Use a fixed width for the sidebar.",
+                 "<!-- the bugs you fixed -->"):
     assert not list(learn.descriptions(negative)), negative
+for whole in ("Fixed bugs:\n\n- stale cache\n\n- duplicate rows", "## Bugs fixed\n\n| a | b |\n|---|---|\n| c | d |",
+              "- one\n\n  more\n- found a race\nand a leak\n\n- three", "| Bug | Fix |\n|---|---|\n| a | b |"):
+    assert list(learn.descriptions("Intro\n\n" + whole + "\n\nOutro")) == [whole], whole
+huge = lambda repo, path, pages=False: [[{"filename":"a", "additions":1}] * learn.FILES] if pages else {"changed_files":learn.FILES + 1}
+with patch.object(learn, "api", huge):
+    assert learn.pull_records("o/r", "m", "", 9) == [dict(pr=9, kind="unread")]
+tries = []
+def flaky(*args, **kw):
+    tries.append(args)
+    return subprocess.CompletedProcess(args, len(tries) < 3, b"[7]")
+with patch.object(learn.subprocess, "run", flaky), patch.object(learn.time, "sleep"):
+    assert learn.api("o/r", "x") == [7] and len(tries) == 3
 assert [n for _, n in learn.newest(history)] == [1, *range(301,2,-1)]
 rows = [dict(pr=60, kind="comment", text="é"*100001), dict(pr=59, kind="comment", text="old")]
 rows += [dict(pr=n, kind="description", text="é"*2000) for n in range(52,0,-1)]
 rows.insert(3, dict(pr=52, kind="description", text="over"))
-with redirect_stdout(io.StringIO()) as report:
-    kept = list(learn.bounded(rows))
+over = {}
+kept = list(learn.bounded(rows, over))
 assert len(kept) == 51 and len(kept[0]["text"]) == 100000 and kept[-1]["pr"] == 3
-assert all(f"PR {n}" in report.getvalue() for n in [60,59,52,2,1])
+assert over == {"comment": [60, 59], "description": [52, 2, 1]}
+assert [len(r["text"]) for r in learn.bounded([dict(pr=1, kind="description", text="x"*2500)], {})] == [2000]
 PY
 ); then ok "learn: writer history, complete reads and separate character limits"
 else fail "learn: history"; fi

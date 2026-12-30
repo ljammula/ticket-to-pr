@@ -6,17 +6,25 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 import rules
 
+FILES = 3000   # GitHub lists no more files of one PR
+
 
 def api(repo, endpoint, pages=False):
     opts = ["--paginate", "--slurp"] if pages else []
-    return json.loads(subprocess.check_output(
-        ["gh", "api", *opts, f"repos/{repo}/{endpoint}"], timeout=300
-    ))
+    for attempt in range(3):   # a run makes hundreds of calls, so one hiccup does not end it
+        time.sleep(attempt)
+        done = subprocess.run(["gh", "api", *opts, f"repos/{repo}/{endpoint}"], stdout=subprocess.PIPE, timeout=300, check=False)
+        if done.returncode == 0:
+            break
+    done.check_returncode()
+    return json.loads(done.stdout)
 
 
 def items(repo, endpoint):
@@ -46,54 +54,66 @@ def newest(pulls):
     ))
 
 
+def line_kind(line, last, blank):
+    """The kind of block a line belongs to. <last> is the block above it, <blank> says if a blank line is between."""
+    if re.match(r"\s*(?:[-*+]|\d+[.)])\s", line):
+        return "list"
+    if line.startswith("#"):
+        return "heading"
+    if line.lstrip().startswith("|"):
+        return "table"
+    # An item's next lines: indented, or directly under it.
+    return "list" if last == "list" and (line[:1].isspace() or not blank) else "paragraph"
+
+
 def blocks(body):
-    """Split at paragraph and list/table boundaries, retaining original text."""
-    start = offset = 0
-    kind = ""
+    """The body as (kind, text): headings, paragraphs, and whole lists and tables."""
+    found = []
+    kind, blank = "", True
     for line in body.splitlines(keepends=True):
-        stripped = line.strip()
-        if re.match(r"^(?:[-*+]|\d+[.)])\s+", stripped):
-            current = "list"
-        elif "|" in stripped:
-            current = "table"
-        elif stripped and kind == "list" and line[:1].isspace():
-            current = "list"
+        if not line.strip():
+            blank = True
+            if found:
+                found[-1][1] += line
+            continue
+        now = line_kind(line, kind, blank)
+        if now == kind and (now == "list" or not blank) and now != "heading":
+            found[-1][1] += line
         else:
-            current = "paragraph" if stripped else ""
-        if current != kind:
-            if kind:
-                yield kind, start, offset
-            kind, start = current, offset
-        offset += len(line)
-    if kind:
-        yield kind, start, offset
+            found.append([now, line])
+        kind, blank = now, False
+    return found
+
+
+# What is no report of a fault: "no bugs", "nothing was found", "found none", and "fixed" as in "a fixed width".
+NO_FAULT = re.compile(
+    r"\b(?:not|never|nothing|no|none|zero|0)(?:\s+\w+){0,4}?\s+(?:found|caught|fixed|bugs?|defects?)\b(?:\s+(?:were|was)?\s*(?:found|caught))?"
+    r"|\b(?:found|caught|fixed|bugs?|defects?)\s*[:=-]?\s*(?:no|nothing|none|zero|0)\b(?:\s+(?:bugs?|defects?)\b)?"
+    r"|\b(?:an?|the|its|at|with|to|for|of|in|per|use|uses|using)\s+fixed\b"
+    r"|\bfixed[\s-]+(?:size|width|height|length|limit|number|price|rate|fee|cost|point|time|order|list|set)\b",
+    re.I)
 
 
 def fault_report(text):
-    # Remove negative claims before looking for an affirmative one in the same block.
-    claim = re.sub(
-        r"\b(?:not|never|nothing|no|none|zero|0)(?:\s+\w+){0,4}\s+(?:found|caught|fixed)\b"
-        r"|\b(?:found|caught|fixed)\s*[:=-]?\s*(?:no|nothing|none|zero|0)\b", "", text, flags=re.I)
-    return re.search(r"\bfixed\b|\b(?:found|caught)\s*:", claim, re.I) or (
-        re.search(r"\b(?:found|caught)\b", claim, re.I)
-        and re.search(r"\b(?:bug|issue|flaw|error|fault|regression|failure|defect|problem|race|leak|crash|"
-                      r"panic|gap|mistake|mismatch|risk|vulnerabilit|missing|wrong|invalid|incorrect|broken)"
-                      r"\w*", claim, re.I))
+    return re.search(r"\b(?:found|caught|fixed|bugs?|defects?)\b", NO_FAULT.sub("", text), re.I)
 
 
 def descriptions(body):
-    spans = iter(blocks(body))
-    following = next(spans, None)
-    while following:
-        kind, start, end = following
-        following = next(spans, None)
-        text = body[start:end]
-        if not fault_report(text):
+    """The blocks that report a fault, each with the list or table right under it."""
+    report = ""
+    for kind, text in blocks(re.sub(r"<!--.*?-->", "", body, flags=re.S)):
+        if report and kind in ("list", "table"):
+            yield (report + text).rstrip()
+            report = ""
             continue
-        if kind == "paragraph" and following and following[0] in ("list", "table"):
-            end = following[2]
-            following = next(spans, None)
-        yield body[start:end].rstrip("\r\n")
+        if report:
+            yield report.rstrip()
+        report = text if fault_report(text) else ""
+        if kind in ("list", "table") and report:
+            yield report.rstrip()
+            report = ""
+    if report:
+        yield report.rstrip()
 
 
 def author(row, marker):
@@ -119,64 +139,74 @@ def comments(repo, pr, marker):
                 yield time, login, row["body"]
 
 
-def records(repo, marker, pulls):
-    for merged, pr in newest(pulls):
-        detail = api(repo, f"pulls/{pr}")
-        files = list(items(repo, f"pulls/{pr}/files"))
-        if len(files) != number(detail["changed_files"]):
+def pull_records(repo, marker, merged, pr):
+    detail = api(repo, f"pulls/{pr}")
+    files = list(items(repo, f"pulls/{pr}/files"))
+    if len(files) != number(detail["changed_files"]):
+        if len(files) < FILES:
             raise ValueError("incomplete files")
-        if any(f["filename"] in ("rules.md", "REVIEW.md") and number(f["additions"]) for f in files):
-            continue
-        for time, user, body in sorted(comments(repo, pr, marker), reverse=True):
-            yield dict(pr=pr, kind="comment", time=time, user=user, text=body)
-        if not detail["head"]["ref"].startswith("ticket/") and (user := author(detail, marker)):
-            for text in descriptions(detail["body"]):
-                yield dict(pr=pr, kind="description", time=merged, user=user, text=text)
+        return [dict(pr=pr, kind="unread")]
+    if any(f["filename"] in ("rules.md", "REVIEW.md") and number(f["additions"]) for f in files):
+        return []
+    rows = [dict(pr=pr, kind="comment", time=time, user=user, text=body)
+            for time, user, body in sorted(comments(repo, pr, marker), reverse=True)]
+    if not detail["head"]["ref"].startswith("ticket/") and (user := author(detail, marker)):
+        rows += [dict(pr=pr, kind="description", time=merged, user=user, text=text)
+                 for text in descriptions(detail["body"])]
+    return rows
+
+
+def records(repo, marker, pulls):
+    with ThreadPoolExecutor(8) as pool:
+        for rows in pool.map(lambda pull: pull_records(repo, marker, *pull), newest(pulls)):
+            yield from rows
 
 
 def history(repo, marker, run):
     authors = set()
     with (Path(run) / "history.jsonl").open("w") as out, (Path(run) / "pages").open() as pages:
-        pulls = (row for page in map(json.loads, pages) for row in page)
+        pulls = [row for page in map(json.loads, pages) for row in page]
         for record in records(repo, marker, pulls):
-            authors.add(record["user"])
+            if "user" in record:
+                authors.add(record["user"])
             print(json.dumps(record), file=out)
     for user in sorted(authors):
         print(user)
 
 
-def bounded(rows):
+def bounded(rows, over):
+    """The rows that fit, newest first. <over> gets the PRs whose text was cut or left out, by kind."""
     remaining = {"comment": 100000, "description": 100000}
     last, available = None, 0
     for row in rows:
         pr, kind, text = row["pr"], row["kind"], row["text"]
         if pr != last:
             last, available = pr, 2000
-        limit = remaining[kind]
-        if kind == "description":
-            limit = min(limit, available)
+        limit = remaining[kind] if kind == "comment" else min(remaining[kind], available)
         if len(text) > limit:
-            print(f"PR {pr}: {kind} {'cut' if limit else 'omitted'}")
-            if kind == "description":
-                if available >= remaining[kind]:
-                    remaining[kind] = 0
-                available = 0
-                continue
-            if not limit:
-                continue
-            row["text"] = text[:limit]
-        remaining[kind] -= len(row["text"])
+            if pr not in over.setdefault(kind, []):
+                over[kind].append(pr)
+            text = row["text"] = text[:limit]
+        remaining[kind] -= len(text)
         if kind == "description":
             available -= len(text)
-        yield row
+        if text:
+            yield row
 
 
 def evidence(run):
     root = Path(run)
     writers = set((root / "writers").read_text().splitlines())
     with (root / "history.jsonl").open() as source:
-        rows = (row for row in map(json.loads, source) if row.pop("user") in writers)
-        (root / "evidence.json").write_text(json.dumps(list(bounded(rows))))
+        rows = list(map(json.loads, source))
+    over = {}
+    kept = list(bounded((row for row in rows if row.pop("user", None) in writers), over))
+    (root / "evidence.json").write_text(json.dumps(kept))
+    unread = [row["pr"] for row in rows if row["kind"] == "unread"]
+    for why, prs in [*((f"Over the {kind} limit, cut or left out", prs) for kind, prs in over.items()),
+                     (f"Left out, more than {FILES} files", unread)]:
+        if prs:
+            print(f"{why}: " + ", ".join(f"PR {pr}" for pr in prs))
 
 
 def safe(text):
