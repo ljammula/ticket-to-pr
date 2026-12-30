@@ -81,6 +81,9 @@ learn_failed() {
   esac
 }
 
+# learn_ready <agent>: its plug-in loads and its sign-in is there. In a subshell: it replaces the agent functions.
+learn_ready() { local REVIEW_AGENT="$1"; review_agent_load && agent_check; }
+
 learn_agents() {
   [ "$EGRESS" = on ] || die "--learn requires the network lock (TP_EGRESS=on)"
   case "$TP_AGENT" in copilot|external) die "--learn cannot use $TP_AGENT as builder" ;; esac
@@ -93,8 +96,8 @@ learn_agents() {
   case "$TP_MODEL$challenge_model" in *[!A-Za-z0-9._:/-]*) die "--learn requires valid model names" ;; esac
   case "$REVIEW_TIMEOUT" in ''|*[!0-9]*|0) die "--learn requires a positive TP_REVIEW_TIMEOUT" ;; esac
   # Both ready before the read of GitHub and the first session's spend.
-  ( REVIEW_AGENT="$TP_AGENT"; review_agent_load && agent_check ) || die "--learn: the builder ($TP_AGENT) is not ready: see above"
-  ( REVIEW_AGENT="$challenger"; review_agent_load && agent_check ) || die "--learn: the challenger ($challenger) is not ready: see above"
+  ( learn_ready "$TP_AGENT" ) || die "--learn: the builder ($TP_AGENT) is not ready: see above"
+  ( learn_ready "$challenger" ) || die "--learn: the challenger ($challenger) is not ready: see above"
   if [ "$TP_MODEL" = "$challenge_model" ] && { [ -n "$TP_MODEL" ] || [ "$TP_AGENT" = "$challenger" ]; }; then
     say "--learn: both sessions use the same model (${TP_MODEL:-agent default})"
   fi
