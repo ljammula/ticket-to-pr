@@ -40,16 +40,24 @@ PY_REACH = ((PROCESS, r"(subprocess|pty|pexpect|sh)(\.|$)|os\.(system|popen|exec
 # Go: import path, what a use of it does, and which of its names do that.
 GO_REACH = {"os/exec": (PROCESS, r"\w+"), "os": (PROCESS, r"StartProcess"), "syscall": (PROCESS, r"Exec|ForkExec|StartProcess"),
             "golang.org/x/sys/unix": (PROCESS, r"Exec"), "plugin": (TEXT, r"\w+"), "net": (CONNECT, r"Dial\w*|Listen\w*"),
-            "net/http": (CONNECT, r"Get|Post|PostForm|Head|NewRequest\w*|DefaultClient|Client|ListenAndServe\w*"),
+            "net/http": (CONNECT, r"Get|Post|PostForm|Head|NewRequest\w*|DefaultClient|ListenAndServe\w*"),
             "crypto/tls": (CONNECT, r"Dial\w*"), "net/smtp": (CONNECT, r"\w+"), "net/rpc": (CONNECT, r"\w+")}
 JS_MODULES = {"child_process": PROCESS, "worker_threads": PROCESS, "execa": PROCESS, "vm": TEXT, "net": CONNECT, "tls": CONNECT, "dgram": CONNECT,
               "http": CONNECT, "https": CONNECT, "http2": CONNECT, "axios": CONNECT, "undici": CONNECT, "node-fetch": CONNECT, "got": CONNECT, "ws": CONNECT}
+# Names in these that only tell what went wrong or how to plug in.
+HARMLESS = re.compile(r"(?:Error|Exception|Timeout|Expired|Warning|\.PIPE|\.DEVNULL|\.STDOUT|\.exceptions)$")
+# Names that a language or framework calls by itself: never listed as unused.
+FRAMEWORK = {"py": re.compile(r"__\w+__$|Migration$"),
+             "go": re.compile(r"(Len|Less|Swap|Push|Pop|String|GoString|Error|Unwrap|Is|As|Format|ServeHTTP|(Unm|M)arshal(JSON|Text|YAML|Binary)|Scan|Value|Read|Write|Close)$"),
+             "js": re.compile(r"(ng[A-Z]\w+|render|component(Did|Will)\w+|shouldComponentUpdate|getDerivedStateFrom\w+|toString|toJSON|valueOf)$")}
+JS_ROUTES = re.compile(r"(^|/)(app|pages|routes)/")
+JS_ROUTE_NAME = re.compile(r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|metadata|viewport|revalidate|dynamic|runtime|loader|action|meta|links|generate(StaticParams|Metadata)|get(ServerSide|Static)(Props|Paths))$")
 JS_REACH = ((PROCESS, r"\bBun\s*\.\s*spawn\w*|\bDeno\s*\.\s*(?:run|Command)\b|\bnew\s+Worker\b"),
             (CONNECT, r"(?<![\w$.])fetch\s*\(|\b(?:window|globalThis|self|global)\s*\.\s*fetch\b|\bXMLHttpRequest\b|\bnew\s+(?:WebSocket|EventSource)\b|\bsendBeacon\b"),
             (TEXT, r"(?<![\w$.])eval\s*\(|\b(?:window|globalThis|self|global)\s*\.\s*eval\b|\bnew\s+Function\b|(?<![\w$.])Function\s*\(|\bdangerouslySetInnerHTML\b"))
 HOST = re.compile(r"\b(?:https?|wss?|ftp)://([^\s/?#\"'`<>\\]+)", re.I)
 PLAIN_HOSTS = re.compile(r"^(localhost|127\.0\.0\.1|0\.0\.0\.0|(.*\.)?example\.(com|org|net)|(www\.)?w3\.org|.*\.(example|test|invalid|localhost))$")
-Load = collections.namedtuple("Load", "key line called")     # code that runs when the file is loaded
+Load = collections.namedtuple("Load", "key line called route", defaults=[""])     # code that runs when the file is loaded
 Reach = collections.namedtuple("Reach", "key line what hit")  # code that reaches out of the program
 
 
@@ -123,6 +131,7 @@ class Source:
         self.values = {}     # name: (line, what setting it calls, its decorators and defaults too)
         self.loads = []
         self.reach = []
+        self.routes = {}     # name: the web path its decorator gives it
 
 
 # --- Python -------------------------------------------------------------------------------------------
@@ -189,6 +198,12 @@ def is_main_guard(test):
     return sorted(dotted(s) or getattr(s, "value", "") if isinstance(s, (ast.Name, ast.Constant)) else "" for s in sides if s) == ["__main__", "__name__"]
 
 
+def route_of(node):
+    """The web path a call like app.get("/items") registers, else nothing."""
+    first = node.args[0] if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args else None
+    return first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) and len(first.value) > 1 and first.value[0] == "/" else ""
+
+
 def dump(*nodes):
     return "|".join(ast.dump(n) for n in nodes if n is not None)
 
@@ -231,7 +246,7 @@ class PyFile(Source):
 
     def load(self, what, node):
         func = getattr(getattr(what, "value", what), "func", None)
-        self.loads.append(Load(dump(what), node.lineno, dotted(func).rpartition(".")[2] if func is not None else ""))
+        self.loads.append(Load(dump(what), node.lineno, dotted(func).rpartition(".")[2] if func is not None else "", route_of(getattr(what, "value", what))))
 
     def define(self, node, cls):
         first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
@@ -240,6 +255,7 @@ class PyFile(Source):
             self.members.setdefault((cls, node.name), lines)
         else:
             self.names.setdefault(node.name, lines)
+            self.routes[node.name] = next(filter(None, map(route_of, node.decorator_list)), "")
         if isinstance(node, ast.ClassDef):
             head = [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)]
             self.body(node.body, node.name)
@@ -279,7 +295,9 @@ class PyFile(Source):
                 root, dot, rest = name.partition(".")
                 full = bound[root] + dot + rest if root in bound else name if not dot and name in ("eval", "exec", "compile", "__import__") else ""
                 what = next((w for w, pattern in PY_REACH if full and re.match(pattern, full)), None)
-                if what:
+                if what and HARMLESS.search(full):
+                    used.add(bound.get(root, root))
+                elif what:
                     used.add(bound.get(root, root))
                     self.reach.append(Reach(dump(calls.get(id(node), node)), node.lineno, what, name))
             elif isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)) and id(node) not in docs:
@@ -287,7 +305,7 @@ class PyFile(Source):
                 self.reach.extend(Reach(host, node.lineno, "holds the web address", host) for host in hosts(text))
         for full, line in imports:
             what = next((w for w, pattern in PY_REACH if re.match(pattern, full)), None)
-            if what and full not in used and full.partition(".")[0] not in used:
+            if what and not HARMLESS.search(full) and full not in used and full.partition(".")[0] not in used:
                 self.reach.append(Reach(f"import {full}", line, "imports what " + what, full))
 
 
@@ -313,6 +331,7 @@ def py_uses(text, words, _path):
 # --- Go and JavaScript: comments and strings blanked, then patterns ---------------------------------------
 
 REGEX_BEFORE = re.compile(r"(?:[(,=:\[!&|?{;+\-*%~^]|=>|\b(?:return|typeof|case|in|of|do|else))\s*$|^\s*$")
+IN_WORD = re.compile(r"(?<![\w$])(?!(?:return|case|typeof|in|of|from|import|export|as|else|do|default|void|delete|throw|yield|await|extends|new)$)[\w$]+$|[\w$]{12}$")
 JS_REGEX = re.compile(r"/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/")
 
 
@@ -355,6 +374,9 @@ def blank(text, lang):
             end = size if end < 0 else end + (2 if mark == "*/" else 0)
             code.append(spaces(text[i:end]))
             plain.append(spaces(text[i:end]))
+        elif c == "'" and lang == "js" and IN_WORD.search(text[max(0, i - 12):i]):   # Here's, in a tag's text
+            code.append(" ")
+            plain.append(c)
         elif c in "\"'`" or (c == "}" and nest and nest[-1] == len(stack)):
             if c == "}":
                 nest.pop()
@@ -451,7 +473,9 @@ class TextFile(Source):
         return self.line(start), self.line(start + len(text) - 1 if text else start)
 
     def load(self, start, text, called=""):
-        self.loads.append(Load(" ".join(self.plain[start:start + len(text)].split()), self.line(start), called))
+        plain = self.plain[start:start + len(text)]
+        route = re.match(r"[\w$.\s]+\.\s*[\w$]+\s*\(\s*['\"`](/[^'\"`]+)", plain)
+        self.loads.append(Load(" ".join(plain.split()), self.line(start), called, route.group(1) if route else ""))
 
     def add(self, name, start, text, value=""):
         self.names.setdefault(name, self.span(start, text))
@@ -513,7 +537,7 @@ class JsFile(TextFile):
 
     def class_body(self, cls, text, start):
         depth = 0
-        for hit in re.finditer(r"[({\[]|[)}\]]|(?<![\w$.])[\w$]+(?=\s*(?:<[^<>]*>\s*)?\([^;]*?\)[^;{}()]*\{)", text):
+        for hit in re.finditer(r"[({\[]|[)}\]]|(?<![\w$.])[\w$]+(?=\s*(?:<[^<>]{0,200}>\s*)?\([^;]{0,300}?\)[^;{}()]{0,200}\{)", text):
             if len(hit.group()) == 1 and hit.group() in "([{)]}":
                 depth += 1 if hit.group() in "([{" else -1
             elif depth == 1 and hit.group() not in ("constructor", "if", "for", "while", "switch", "catch"):
@@ -526,7 +550,7 @@ class JsFile(TextFile):
         for hit in re.finditer(r"(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(?\s*)" + module, self.plain):
             number = self.line(hit.start(1))
             self.reach.append(Reach(f"import {hit.group(1)}", number, "imports what " + JS_MODULES[hit.group(1)], hit.group(1)))
-            row = re.search(r"(?:import|const|let|var)\b((?:(?!\b(?:import|const|let|var)\b)[^;])*)$", self.plain[:hit.start()])
+            row = re.search(r"\b(?:import|const|let|var)\b([\w$\s{},:*]*=?\s*(?:await\s*)?)$", self.plain[max(0, hit.start() - 2000):hit.start()])
             for name in re.findall(r"[\w$]+", re.sub(r"[\w$]+\s*(?:\bas\b|:)\s*|\btype\b", " ", row.group(1))) if row else []:
                 if name not in ("from", "as", "await", "require"):
                     self.hits(rf"(?<![\w$.]){re.escape(name)}\s*(?:\.\s*[\w$]+\s*)*\(", JS_MODULES[hit.group(1)])
@@ -612,8 +636,8 @@ def js_uses(text, words, _path):
                         yield name, number, "far" if root in whole else "member"
                 elif bound.get(name) in words:
                     yield bound[name], number, "far"
-                elif name in words and not (name == hit.group(3) and re.match(r"\s*:", line[hit.end():]) and re.search(r"(?:^|[{,])\s*$", line[:hit.start()])):
-                    yield name, number, "here"
+                elif name in words and not (name == hit.group(3) and re.match(r"\s*:", line[hit.end():]) and re.search(r"(?:^|[{,])\s*$", line[max(0, hit.start() - 40):hit.start()])):
+                    yield name, number, "far" if name in whole else "here"
 
 
 def go_uses(text, words, _path):
@@ -681,11 +705,17 @@ class Check:
     def asked(self, name):
         return name in self.words
 
+    def has(self, route):
+        """Whether the ticket holds a web path, or the part of it before a parameter."""
+        fixed = re.split(r"[<{:*$]", route or "")[0].rstrip("/")
+        return bool(fixed) and fixed in self.ticket
+
     def file(self, path, lang, was, now):
         for name, lines in now.names.items():
-            if name not in self.old_names.get(lang, ()) and not self.asked(name) and name != "__all__":
+            called = FRAMEWORK[lang].match(name) or (lang == "js" and JS_ROUTES.search(path) and JS_ROUTE_NAME.match(name)) or self.has(now.routes.get(name))
+            if name not in self.old_names.get(lang, ()) and not self.asked(name) and not called:
                 self.names.append(Name(path, name, lines))
-        fresh = [x.line for x in now.loads if not self.take(self.old_loads, lang, x.key) and not self.asked(x.called)]
+        fresh = [x.line for x in now.loads if not self.take(self.old_loads, lang, x.key) and not self.asked(x.called) and not self.has(x.route)]
         if was:
             fresh += self.within(path, was, now)
         if fresh:
@@ -706,7 +736,8 @@ class Check:
     def within(self, path, was, now):
         """New members, entries and calls in what the file had before; returns the lines of the calls."""
         for (cls, name), lines in now.members.items():
-            if (cls in was.names or any(c == cls for c, _ in was.members)) and (cls, name) not in was.members and not self.asked(name):
+            if (cls in was.names or any(c == cls for c, _ in was.members)) and (cls, name) not in was.members \
+                    and not self.asked(name) and not FRAMEWORK[lang_of(path)].match(name):
                 self.names.append(Name(path, name, lines, "member", f"{cls}.{name}"))
         for name, found in now.entries.items():
             for entry, line in found.items():
@@ -722,18 +753,27 @@ class Check:
             mine = {n.name for n in self.names if n.kind != "entry" and lang_of(n.path) == lang and len(n.name) <= MAX_NAME}
             if mine:
                 self.search(lang, mine, where)
-        left = [n for n in self.names if n.kind != "entry"]
-        while True:
-            keep = []
-            for n in left:
-                found = [p for p, line, how in where.get((lang_of(n.path), n.name), [])
-                         if self.reads(n, p, how) and not any(p == m.path and m.first <= line <= m.last for m in left)]
-                n.used_by = "tests" if found and all(TESTS.search(p) for p in found) else "code" if found else ""
-                if n.used_by != "code":
-                    keep.append(n)
-            if len(keep) == len(left):
-                break
-            left = keep
+        left = {n for n in self.names if n.kind != "entry"}
+        inside = {}         # (path, line): the listed names whose code that line is
+        for n in left:
+            for line in range(n.first, n.last + 1):
+                inside.setdefault((n.path, line), []).append(n)
+        uses, holds = {}, {}   # each name's uses, and the names whose uses stand in a name's own code
+        for n in left:
+            uses[n] = [(p, line) for p, line, how in where.get((lang_of(n.path), n.name), []) if self.reads(n, p, how)]
+            for place in uses[n]:
+                for m in inside.get(place, []):
+                    holds.setdefault(m, set()).add(n)
+        todo = list(left)
+        while todo:
+            n = todo.pop()
+            if n not in left:
+                continue
+            free = [p for p, line in uses[n] if not any(m in left for m in inside.get((p, line), []))]
+            n.used_by = "tests" if free else "list" if any(m is not n for place in uses[n] for m in inside.get(place, []) if m in left) else ""
+            if any(not TESTS.search(p) for p in free):
+                left.discard(n)
+                todo.extend(holds.get(n, ()))
         self.names = [n for n in self.names if n.kind == "entry" or n in left]
 
     @staticmethod
@@ -770,7 +810,7 @@ class Check:
                 out.append(f"{span(n.path)} line {n.first} adds {span(n.name)} to {span(n.shown)}")
                 continue
             missed = self.unsearched[lang_of(n.path)]
-            who = "which only tests use" if n.used_by == "tests" else "which no other code uses by name"
+            who = {"tests": "which only tests use", "list": "which only other code listed here uses"}.get(n.used_by, "which no other code uses by name")
             out.append(f"{span(n.path)} line {n.first} adds {span(n.shown)}, {who}" + (f" ({missed} file(s) with such a name not searched)" if missed else ""))
         for path, numbers in self.loads:
             more = f" and {len(numbers) - 1} more" if len(numbers) > 1 else ""

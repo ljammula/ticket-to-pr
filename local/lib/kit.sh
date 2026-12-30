@@ -67,15 +67,18 @@ no_compiled() {
   for p in __pycache__/ '*.py[cod]'; do add_ex "$ex" "$p"; done
 }
 
+# sweep_compiled <work>: delete the untracked ones a repo's own .gitignore lets back in (one that
+# ignores all but what it lists): git add -A would take them.
+sweep_compiled() { git -C "$1" clean -fdq -- ':(icase)*.py[cod]' ':(icase,glob)**/__pycache__/**'; }
+
 # drop_compiled <work> <base>: Python's compiled files <base> does not have out of the index, where a
-# PR an older kit built, or the agent's own git add -f, put them. The exclude list keeps them out,
-# and those a repo's own .gitignore lets back in (one that ignores all but what it lists) are deleted.
+# PR an older kit built, or the agent's own git add -f, put them, and off the disk where git would add them again.
 drop_compiled() {
   local f
   git -C "$1" ls-files -z -- ':(icase)*.py[cod]' ':(icase,glob)**/__pycache__/**' | while IFS= read -r -d '' f; do
     git -C "$1" cat-file -e "$2:$f" 2>/dev/null || printf '%s\0' "$f"
   done | git -C "$1" update-index -z --force-remove --stdin
-  git -C "$1" clean -fdq -- ':(icase)*.py[cod]' ':(icase,glob)**/__pycache__/**'
+  sweep_compiled "$1"
 }
 
 # kit_in <kit> <repo> <work> <base> [gate]: put the kit into a clone, fresh, over anything there.

@@ -141,6 +141,28 @@ quiet("js: a component used as a tag, a value over lines, a regex after an arrow
 got = run(JS, {"a.ts": "export function a() { return 1 }\nif (s) /[`]/.test(s);\nstart();\n"})
 check("js: a file it loses its place in counts as not read", "not read: 1 other" in got and "Read: no file" in got, got)
 
+quiet("js: a component another file imports as its default", {"src/App.tsx": "export default function App() { return <p/> }\n"},
+      {"src/Dark.tsx": "export default function Dark() { return <b/> }\n", "src/App.tsx": 'import Dark from "./Dark";\nexport default function App() { return <p><Dark /></p> }\n'}, read="Read: 2 ")
+quiet("js: the same by require", {"a.js": "module.exports = 1\n"}, {"lib/slug.js": "const slug = (s) => s\nmodule.exports = slug\n", "a.js": "const slug = require('./lib/slug')\nmodule.exports = (x) => slug(x)\n"}, read="Read: 2 ")
+quiet("js: an apostrophe in a tag's text", {"a.tsx": "export const A = 1;\n"},
+      {"a.tsx": "const price = (n) => n;\nconst Badge = () => <b/>;\nexport const A = <p>Here's your total: {price(1)} <Badge /></p>;\n"})
+got = run({"a.js": "exports.x = 1\n"}, {"a.js": "const fs = require('fs')\n\nfunction load() { return fs.read('x') }\n\nexports.x = () => load() && require('https').get('x')\n"})
+check("js: without semicolons, a module's require names no other line", "1 thing(s)" in got and "imports what opens a connection: ` https `" in got, got)
+
+# --- names a framework calls, web paths, and names that only each other use ---------------------------------------
+quiet("go: methods an interface asks for", GO, {"a.go": GO["a.go"] + "\ntype T []int\n\nfunc (t T) Len() int { return 0 }\n\nfunc (t T) String() string { return \"\" }\n\nvar B = A2(T{})\n".replace("var B = A2(T{})", "func B() T { return nil }")}, ticket="B")
+quiet("next: a page's own exports", {}, {"app/x/route.ts": "export async function GET() { return 1 }\nexport const revalidate = 60;\n"})
+FLASK = {"app.py": "from flask import Flask\n\napp = Flask(__name__)\n"}
+quiet("python: a route whose path the ticket has", FLASK, {"app.py": FLASK["app.py"] + '\n\n@app.get("/health")\ndef health_check():\n    return "ok"\n'}, ticket="Serve /health")
+lists("python: a route whose path it does not have", FLASK, {"app.py": FLASK["app.py"] + '\n\n@app.get("/other")\ndef other():\n    return "ok"\n'}, "` other `", ticket="Serve /health")
+quiet("js: a route whose path the ticket has", {"r.js": "const r = make();\n"}, {"r.js": 'const r = make();\nr.get("/orders/:id", (a, b) => b.json(1));\n'}, ticket="GET /orders/7")
+lists("ts: a type only another listed one uses", JS, {"a.ts": JS["a.ts"] + "type One = 1;\ntype Two = One[];\n"}, "` One `, which only other code listed here uses", "` Two `, which no other code uses by name")
+quiet("python: catching a connection's error is no connection", PY, {"g/__init__.py": "from requests.exceptions import Timeout\n\n\ndef greet(name):\n    try:\n        return name\n    except Timeout:\n        return 1\n"})
+
+# --- it finishes on a big file ----------------------------------------------------------------------------------
+BIG = "".join(f"export type T{i} = {{ a: T{(i + 1) % 4000}; b: T{(i * 7) % 4000} }};\n" for i in range(4000))
+lists("ts: 4000 generated types that name each other", {}, {"gen.ts": BIG}, "4000 thing(s)")
+
 # --- what it says of itself ---------------------------------------------------------------------------------
 got = run(PY, {**NEW, "c.yml": "a: 1\n", "run.sh": "x\n", "g/bad.py": "def (:\n", "g/bin.py": b"\xff\xfe\x00", "tests/test_a.py": "HIDDEN = 1\n"})
 check("what it did not read is counted, by ending", "not read: 4 other file(s) (` .py `, ` .sh `, ` .yml `)" in got and "and 1 test file(s)" in got, got)

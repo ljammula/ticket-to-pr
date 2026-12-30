@@ -98,7 +98,7 @@ ticket_repro() {
   [ ! -s "$run/repro-needs-human.md" ] || cat "$run/repro-needs-human.md" >> "$run/repro-gaps.md"   # its doubts are gaps for the builder
   rm -f "$work/.ticket-summary.md"
   [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
-  keep_exec "$work" "$base"
+  keep_exec "$work" "$base"; sweep_compiled "$work"
   if [ -n "$AGENT_ERR" ]; then repro_drop "its session did not finish: $AGENT_ERR"
   elif no_change "$work" "$base" "$pdir"; then git -C "$work" reset -q; REPRO_STATE="none: it wrote no test"; say "reproduce first: no test written"
   # The guard's refusals hold for the answer key too (a skipped or focused test, a protected path).

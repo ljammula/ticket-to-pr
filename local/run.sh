@@ -1156,6 +1156,7 @@ attempt_check() {
   # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
   # With the default branch merged in, the merge itself is a change to push: no_change judges from the new base.
   local from="${built_on:-$base}"; [ -z "$merge_tip" ] || from="$base"
+  sweep_compiled "$work"   # what its tests left is no change
   if no_change "$work" "$from" "$pdir" || repro_alone "$work" "$base"; then why="no-change"; return 0; fi
   drop_compiled "$work" "$base"
   # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
