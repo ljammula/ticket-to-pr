@@ -455,8 +455,8 @@ review_clean() {
     | ($role == "reason" and length > 0 and (ended | not)) as $stop
     | if ($all | length) > $words or length > (if $stop then 119 else 120 end) then
         (if length <= 117 then . else
-          .[:118] | ([match("[.!?](?= )"; "g") | select(.offset >= 59)] | last) as $end
-          | if $end then .[:$end.offset + 1] elif test(" ") then sub(" [^ ]*$"; "") else .[:117] + "..." end end
+          .[:118] | ([match("[.!?](?= )"; "g") | select(.offset >= 59)] | last) as $stop_at
+          | if $stop_at then .[:$stop_at.offset + 1] elif test(" ") then sub(" [^ ]*$"; "") else .[:117] + "..." end end
         | if ended then . else . + "..." end) + "\t"
       elif $stop then . + "." else . end' | defuse | quiet_refs |
     jq -Rr --arg role "${3:-}" 'gsub("(?<c>[*_~|$])"; "\\\(.c)") | gsub("(?<w>[wW])(?=[wW][wW]\\.)"; "\(.w)\u200b")
