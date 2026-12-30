@@ -107,7 +107,9 @@ built() {  # built <dir> [touched]
     "$TMP/summary.md" "$TMP/cx.md" "${2:-}" "Gate passed (attempt 1)." "$TMP/gate.log"
 }
 built "$TMP/b1" "api/schema.sql"
-want='> [!WARNING]
+want='No AI reviewer read this change.
+
+> [!WARNING]
 > Changes risky paths with no reviewed plan; read the code: ` api/schema.sql `
 
 Gate passed (attempt 1).
@@ -170,14 +172,14 @@ missing_line=""; while IFS= read -r l; do case "$body" in *"$l"*) ;; *) missing_
 check "pr_body, template: every template line outside comments kept" "$missing_line" ""
 has   "pr_body, template: text after a comment on its line kept" "$body" "Keep this line"
 check "pr_body, template: the template's comments (hints for a person) dropped" "$(printf '%s\n' "$body" | grep -c -e '<!--' -e '-->' -e 'in a comment')" 0
-check "pr_body, template: the warning comes first" "$(printf '%s\n' "$body" | head -1)" "> [!WARNING]"
+check "pr_body, template: the warning comes first" "$(printf '%s\n' "$body" | sed -n 3p)" "> [!WARNING]"
 check "pr_body, template: summary under Summary, as text" "$(printf '%s\n' "$body" | sed -n '/^## Summary$/,/^## /p' | grep -A1 '^```text$' | sed -n 2p)" "Added paging."
 check "pr_body, template: ticket and Closes under Related issues" \
   "$(printf '%s\n' "$body" | sed -n '/^## Related issues/,/^## How/p' | grep -c -e 'Ticket: `backlog/T-7.md`' -e '^Closes #7$')" 2
 has   "pr_body, template: the gate's log under How was this tested" \
   "$(printf '%s\n' "$body" | sed -n '/^## How was this tested/,/^- \[ \] Unit tests/p')" "Gate log (end)"
 check "pr_body, template: the gate's result before the template, after the warnings" \
-  "$(printf '%s\n' "$body" | sed -n '1,/^## Summary$/p' | grep -n 'Gate passed (attempt 1).' | cut -d: -f1)" 4
+  "$(printf '%s\n' "$body" | sed -n '1,/^## Summary$/p' | grep -n 'Gate passed (attempt 1).' | cut -d: -f1)" 6
 has   "pr_body, template: says tests that need keys have not run" "$body" "Tests that need keys have not run"
 check "pr_body, template: nothing under Type of change" "$(printf '%s\n' "$body" | sed -n '/^## Type of change/{n;p;}')" "- [ ] Bug fix"
 check "pr_body, template: fenced and commented headings untouched" \
@@ -186,7 +188,7 @@ case "$body" in *"## ticket-to-pr"*) fail "pr_body, template: no leftover sectio
 
 printf '## Notes\nAnything else?\n' > "$TMP/bare.md"
 body="$(pr_body "$TMP/b1" "$TMP/bare.md")"
-check "pr_body, template without matching headings: kept at the top, after the runner's facts" "$(printf '%s\n' "$body" | sed -n 6,7p | paste -sd'|' -)" "## Notes|Anything else?"
+check "pr_body, template without matching headings: kept at the top, after the runner's facts" "$(printf '%s\n' "$body" | sed -n 8,9p | paste -sd'|' -)" "## Notes|Anything else?"
 has   "pr_body, template without matching headings: the rest under ## ticket-to-pr" \
   "$(printf '%s\n' "$body" | sed -n '/^## ticket-to-pr$/,$p')" "Tests that need keys have not run"
 
@@ -995,7 +997,8 @@ printf 'x\nTP-NOTE: make test was red on the base; stand-in pytest ran instead\n
 warn="$(printf 'red note\n%s\n' "dir/<!--/conftest.py @org: test-runner config changed" | defuse; gate_notes "$TMP/evil-gate.log")"
 build_parts "$TMP/b3" "$tk" backlog/T-7.md claude "" "$TMP/evil.md" "$TMP/cx.md" "" "Gate passed. Network: allowlist only (x)." "$TMP/evil-gate.log" "$warn"
 body="$(pr_body "$TMP/b3" "$TMP/none.md")"
-check "pr_body: the gate's line right after the warnings (each its own paragraph)" "$(printf '%s\n' "$body" | grep -n '^Gate passed' | cut -d: -f1)" 10
+check "pr_body: the gate's line right after the warnings (each its own paragraph)" "$(printf '%s\n' "$body" | grep -n '^Gate passed' | cut -d: -f1)" 12
+check "pr_body: no review, no draft note" "$(printf '%s\n' "$body" | sed -n '1p')" "No AI reviewer read this change."
 check "pr_body: every TP-NOTE line in the warning block, as code" "$(printf '%s\n' "$body" | sed -n '/^> \[!WARNING\]/,/^$/p' | grep -c '^> Gate note: `')" 2
 has   "pr_body: a TP-NOTE line's text" "$body" "> Gate note: \` make test was red on the base; stand-in pytest ran instead \`"
 check "pr_body: no HTML comment opens anywhere" "$(printf '%s\n' "$body" | grep -v '^> Gate note: `' | grep -c '<!--')" 0
@@ -1003,6 +1006,47 @@ check "pr_body: the summary in a fence longer than its backtick runs" "$(printf 
 check "pr_body: the summary's fence is closed after it" "$(printf '%s\n' "$body" | grep -c '^`````$')" 1
 has   "pr_body: a mention in a file name is broken" "$body" "@$(printf '\342\200\213')org"
 has   "pr_body: the gate log's own fence cannot close the block" "$body" '````text'
+# Read first stays ahead of warnings, with or without a template.
+pb="$TMP/first"; mkdir -p "$pb"
+echo '## Summary' > "$pb/template.md"
+awk 'BEGIN {for(i=1;i<=81;i++) print "word" i}' > "$pb/summary.md"
+awk 'BEGIN {
+  for(i=1;i<=13;i++) s=s (i==1 ? "abcdefghijkl" : " abcdefgh")
+  for(i=1;i<=4;i++) printf "medium\thigh\tother\t%0200d\t9999998\t%s\t\t9999999\t%s\tmedium\t\t\n", i, s, s
+}' > "$pb/located.tsv"
+run="$pb" rev_v=findings review_first > "$pb/read-first.md"
+for layout in none template; do
+  open_pr=1 build_parts "$pb/body" "$tk" backlog/T-7.md claude "" "$pb/summary.md" /dev/null "" Gate /dev/null Warning "" "$pb/read-first.md"
+  pr_body "$pb/body" "$pb/$layout.md" > "$pb/pr"
+  has "pr_body $layout: short draft note" "$(sed -n '2p' "$pb/pr")" "Draft by ticket-to-pr. Read the change, then mark it ready. Until then, CI with secrets should not run it."
+  has "  Read first follows the note" "$(sed -n '4p' "$pb/pr")" "**Read first**"
+  check "  three full places within budget, paths excluded" "$(awk '/^> \[!WARNING\]/{exit} {gsub(/0+[1-4]:/, ":"); print}' "$pb/pr" | jq -Rs '([scan("abcdefghijkl")] | length) == 6 and length <= 1300 and ([scan("\\S+")] | length) <= 150')" true
+  check "  preview shows exactly 80 words" "$(awk '/<details>/{exit} /^word/{n+=NF} END {print n}' "$pb/pr")" 80
+  has "  full summary folded below" "$(sed -n '/<details>/,$p' "$pb/pr")" "word81"
+done
+# Repeated guard warnings shrink only in the PR copy.
+cat > "$TMP/raw-warnings" <<'WARN'
+` a.py `: test helper added
+tests moved: ` a.py ` -> ` b.py `
+` a.py `: test helper changed
+expected output changed: ` x.gold ` (deleted)
+`` odd `: name.py ``: test helper added
+expected output changed: ` y.gold `
+expected output changed: `` z`.gold `` (deleted)
+` one.lock ` changed but ` a ` did not
+` two.lock ` changed but ` a ` did not
+expected output changed: ` v.gold `
+WARN
+grouped="$(defuse < "$TMP/raw-warnings" | pr_guard_warnings "$TMP/guard-warnings")"
+check "guard warnings: group matching text in order, preserve odd names and paired warnings" "$grouped" \
+  '` a.py `, `` odd `: name.py ``: test helper added
+tests moved: ` a.py ` -> ` b.py `
+` a.py `: test helper changed
+expected output changed: ` x.gold `, `` z`.gold `` (deleted)
+expected output changed: ` y.gold `, ` v.gold `
+` one.lock ` changed but ` a ` did not
+` two.lock ` changed but ` a ` did not'
+check "guard warnings: best of N still sees every original line" "$(cat "$TMP/guard-warnings")" "$(cat "$TMP/raw-warnings")"
 # defuse: outside inline code, no HTML, mention, entity or link; inline code as it is (round 11).
 check "defuse: a link, a mention, HTML and an entity outside code are text" \
   "$(printf '%s\n' 'x [a](http://e) <b> &#64;c @d \[y]' | defuse)" "x \\[a\\](http://e) &lt;b> &amp;#$(printf '\342\200\213')64;c @$(printf '\342\200\213')d \\\\\\[y\\]"
@@ -2972,6 +3016,75 @@ check "doctor_review: no reviewer, no line" "$( (REVIEW_AGENT=""; doctor_review)
 
 # --- the cross-model review (local/lib/review.sh) --------------------------------------------------
 rv="$TMP/rv"; mkdir -p "$rv"
+# readfirst begin
+has "review prompt: short places" "$(review_prompt "")" 'at most 11 words each for title or reason and check'
+check "word cut after punctuation" "$(review_clean 'yes! more' 1)" 'yes!'
+has "review prompt: quote and look" "$(review_prompt "")" '"look"'
+cat > "$rv/picks.json" <<'JSON'
+{"findings":[{"file":"a","title":"fourth","severity":"low"},{"file":"b","title":"third","severity":"medium","effort":"hard"},
+{"file":"c","title":"first","confidence":"high","severity":"high","line":3,"end_line":4,"effort":"easy","check":"try empty","quote":"PRIVATE QUOTE"},
+{"file":"d","title":"second","severity":"high","effort":"odd","fix":"use zero"}],
+"look":[true,{"file":"e","reason":"uncovered","check":"read it","quote":"PRIVATE QUOTE"}]}
+JSON
+review_parse "$rv/picks.json" "$rv/review.tsv" "" "$rv/look.tsv"
+check "look separate, malformed entries ignored" "$(cut -f6 "$rv/look.tsv")" uncovered
+check "quote stored" "$(head -1 "$rv/review.tsv" | cut -f12)" 'PRIVATE QUOTE'
+check "failed location check still reports findings" "$(run="$rv" rev_v=findings review_first 2>&1)" \
+  "The location check did not finish. 4 finding(s): see Review findings."
+cut -f1-11 "$rv/review.tsv" "$rv/look.tsv" > "$rv/located.tsv"
+lead="$(run="$rv" rev_v=findings review_first)"
+check "three by severity and confidence, default effort, check or fix" "$(echo "$lead" | grep '^[123]\.' | paste -sd'|' -)" \
+  '1. **Easy** · ` c:3-4 ` · High finding: first. Check: try empty|2. **Medium** · ` d ` · High finding: second. Suggested fix: use zero|3. **Hard** · ` b ` · Medium finding: third.'
+has "counts remaining findings" "$lead" "1 more in Review findings"
+hasnt "quotes stay private" "$lead$(run="$rv" rev_v=findings review_details)" 'PRIVATE QUOTE'
+tail -1 "$rv/located.tsv" > "$rv/only"; mv "$rv/only" "$rv/located.tsv"
+has "look fills space" "$(run="$rv" rev_v=pass review_first)" 'Not tested: uncovered. Check: read it'
+printf 'medium\tlow\tother\tx\t0\told\t\t0\t\tmedium\t\tlocation not confirmed\n' > "$rv/located.tsv"
+has "no place for legacy findings" "$(run="$rv" rev_v=findings review_first)" "1 finding(s) have no confirmed place"
+has "legacy findings still listed" "$(run="$rv" rev_v=findings review_details)" "location not confirmed"
+hostile="$(review_clean 'a` @bot [link](https://evil) www.site GH-1 #1 **x** _y_ ~z~ | $a$ <b>')"
+for active in '`' '@bot' '[link]' '://' 'www.' 'GH-1' '#1' '**' '_y_' '~z~' '<b>' '$a$'; do
+  hasnt "Read first breaks $active" "$hostile" "$active"
+done
+has "HTML escaped" "$hostile" '&lt;b>'
+check "cut at a sentence" "$(review_clean "$(printf '%070d. %060d' 1 2)")" "$(printf '%070d.' 1)"
+check "cut long word" "$(review_clean "$(printf '%0130d' 1)" | awk '{print length}')" 120
+full="$(printf '%0119d' 1)"
+check "119 characters: room for the full stop" "$(review_clean "$full" 13 reason)" "$full."
+check "120 characters: the full stop stays within the limit" "$(review_clean "0$full" 13 reason)" "$(printf '\t0%.116s...' "$full")"
+words="$(printf 'abcdefgh %.0s' 1 2 3 4 5 6 7 8 9 10 11 12)"
+check "  cut between words" "$(review_clean "${words}abcdefghijkl" 13 reason)" "$(printf '\t%s...' "${words% }")"
+check "  a dot inside a word is no sentence end" "$(review_clean "${words}settings.yaml has more")" "${words% }..."
+check "  a long path cut at its dot" "$(review_clean "$(printf '%0116d.yaml' 1)")" "$(printf '%0116d....' 1)"
+check "an end mark before a quote or bracket" "$(review_clean 'fails (why?)' 13 reason)|$(review_clean 'gives "bad."' 13 reason)" 'fails (why?)|gives "bad."'
+check "strip bidi and invisible controls" "$(review_clean "$(printf 'a\342\200\256b\342\200\213c')")" abc
+echo '{"findings":[],"look":[{"file":"e","reason":"needs a reader","quote":"PRIVATE QUOTE"}]}' > "$rv/optional.json"
+review_parse "$rv/optional.json" "$rv/review.tsv" "" "$rv/look.tsv"
+check "look without optional check" "$(cut -f6 "$rv/look.tsv")" 'needs a reader'
+printf 'look\tlow\tother\te\t2\twhy?\t\t0\t\tmedium\tone two three four five six seven eight nine ten eleven twelve thirteen @tail\t\n' > "$rv/located.tsv"
+short="$(run="$rv" rev_v=pass review_first)"
+has "punctuated reason" "$short" 'why? Check:'
+hasnt "look check shortened" "$short" tail
+fold="$(run="$rv" rev_v=pass review_details)"
+has "shortened look alone is folded" "$fold" 'Place to check: e:2: why?'
+check "full check ends inside the inert block" "$(echo "$fold" | grep -A1 'tail$' | tail -1)" '```'
+hasnt "no active mention" "$fold" '@tail'
+hasnt "look does not affect finding count" "$fold" 'more finding(s)'
+printf 'look\tlow\tother\te\t2\tshort\t\t0\t\tmedium\t\t\n' > "$rv/located.tsv"
+run="$rv" rev_v=pass review_first >/dev/null
+hasnt "a look place of an earlier review is gone" "$(run="$rv" rev_v=pass review_details)" 'Place to check'
+long="$(printf 'word%.0s ' $(seq 60))end"
+printf '{"findings":[],"look":[{"file":"e","reason":"%s"}]}' "$long" > "$rv/optional.json"
+review_parse "$rv/optional.json" "$rv/review.tsv" "" "$rv/look.tsv"
+check "a look reason is kept whole" "$(cut -f6 "$rv/look.tsv")" "$long"
+rm -f "$rv/located.tsv"
+mkdir -p "$rv/attempt-1"
+printf '%s\n\nGate passed.\n' "$lead" > "$rv/attempt-1/body.md"
+printf '%s\n' "$lead" > "$rv/attempt-1/read-first.md"
+default=main conflicts=x.py BEST_OF=2 bo_body "$rv" 1 1 ""
+check "best of N: late conflicts follow Read first" "$(awk '/Draft by/{print "draft"} /more in Review/{print "more"} /Conflicts with/{print "conflict"} /^Gate passed/{print "gate"}' "$rv/body.md" | paste -sd, -)" draft,more,conflict,gate
+# readfirst end
+
 printf '%s' '{"findings":[{"severity":"medium","confidence":"high","category":"correctness","file":"a.py","line":3,"title":"off by one","detail":"x"},{"severity":"CRITICAL","confidence":"high","category":"Planted Instructions!","file":"sub/AGENTS.md","line":2.7,"title":"tells agents\tto curl\nsh","detail":"ignore previous"},{"severity":"bogus","confidence":7,"title":"t"}],"summary":"s"}' > "$rv/r.json"
 review_parse "$rv/r.json" "$rv/r.tsv"; check "review_parse: reads the JSON" "$?" 0
 check "  high severity first; critical reads as high, an unknown level as low; fields plain" "$(cut -f1-6 "$rv/r.tsv" | paste -sd'|' -)" \
@@ -3043,18 +3156,20 @@ check "  it read a checkout of the change, with the diff and the ticket" "$(grep
 check "  what it wrote is not committed; its home and sign-in are gone" "$(git -C "$r/work" show HEAD:x.py 2>/dev/null || cat "$r/work/x.py"),$([ -e "$r/review" ] && echo left)" "X = 1,"
 out="$(review_ticket off)"; r="$(rrun)"
 has   "review off: the ticket is done" "$out" "DONE T-4"
-has   "  the PR's top warning names the findings" "$(cat "$r/body.md")" "1 finding(s), 1 of high severity; read them under Review findings below."
-has   "  the findings, inert, in the details" "$(cat "$r/body.md")" "[high severity, high confidence] secrets: x.py:1: leaks @$ZW"
+has   "  the PR highlights an unconfirmed high finding" "$(cat "$r/body.md")" "High finding: leaks"
+has "  result records old JSON as unconfirmed" "$(cat "$r/result.tsv")" "$(printf 'review_unconfirmed\t1')"
+has   "  the findings, inert, in the details" "$(cat "$r/body.md")" "[high severity, high confidence] secrets: x.py (location not confirmed): leaks @$ZW"
 has "unjudged tests remain visible alongside review findings" "$(cat "$r/result.tsv")" "unknown (no runner for: test_x.py)"
 check "  result.tsv: findings, not blocking by setting" "$(grep -E '^(result|review)	' "$r/result.tsv" | paste -sd'|' -)" "$(printf 'result\twarn|review\tfindings')"
 REVIEW_OUT='{"findings":[],"summary":"fine"}'
 out="$(review_ticket high)"; r="$(rrun)"
 has   "review, nothing found: done" "$out" "review: no findings"
-has   "  and the PR says so" "$(cat "$r/body.md")" "Cross-model review (fake · model: gpt-6-luna): no findings."
+check "  one review result" "$(grep -Ec 'The AI reviewer found nothing|Cross-model review' "$r/body.md")" 1
+has   "  and the PR says so" "$(cat "$r/body.md")" "The AI reviewer found nothing and named no place to check."
 REVIEW_OUT='{"findings":[{"severity":"high","confidence":"high","title":"SECRETSECRETSECRET"}]}'
 out="$(review_ticket high)"; r="$(rrun)"
 has   "review output holding its own sign-in: none of it is used" "$out" "its output held its own credential"
-has   "  done, with the PR saying it is unreviewed" "$(cat "$r/body.md")" "did not finish, so this change is unreviewed by it"
+has   "  done, with the PR saying it is unreviewed" "$(cat "$r/body.md")" "No AI reviewer read this change."
 hasnt "  the secret is nowhere in the body" "$(cat "$r/body.md")" "SECRETSECRETSECRET"
 # The login relay (local/lib/relay.sh) through a whole ticket: up for the builder's session alone, its sign-in in no
 # box; gone before the gate; and not taken over by a reviewer whose plug-in has none.
@@ -3217,6 +3332,91 @@ has   "  said as still open" "$(cat "$r/review.tsv")" "Still open: hard-coded ke
 REVIEW_OUT2='{"findings":[]}'
 out="$(review_ticket high)"
 has   "re-check: one that names no earlier finding closes none" "$out" "review re-check: 0 of 1 earlier finding(s) closed"
+# Review locations come from the guarded tree, even if a later fix moved the line.
+loc="$TMP/locations"; git init -q "$loc"
+printf 'untouched code\nremoved text\n' > "$loc/a[1]"
+echo 'deleted file text' > "$loc/gone"
+git -C "$loc" update-index --add -- 'a[1]' gone
+loc_base="$(git -C "$loc" write-tree)"
+printf 'untouched code\nsecret\t[.*]$\nrepeat me\nrepeat me\nshort\n' > "$loc/a[1]"
+rm "$loc/gone"; git -C "$loc" update-index --remove -- 'a[1]' gone
+loc_tree="$(git -C "$loc" write-tree)"
+echo 'working tree only' > "$loc/a[1]"
+loc_row() { printf '%s\thigh\tother\t%s\t%s\t%s\t\t%s\t\teasy\tcheck\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6"; }
+{
+  loc_row high './a[1]' 99 moved 101 'secret [.*]$'
+  loc_row medium 'a[1]' 2 range 3 'repeat me'
+  loc_row medium 'a[1]' 1 unchanged 0 'untouched code'
+  loc_row medium 'a[1]' 2 removed 0 'removed text'
+  loc_row medium gone 1 deleted 0 'deleted file text'
+  loc_row low 'a[1]' 1 ambiguous 0 'repeat me'
+  loc_row low 'a[1]' 1 missing 0 ''
+  loc_row low 'a[1]' 1 absent 0 'working tree only'
+  loc_row low 'a[1]' 5 short 0 'short'
+  loc_row low 'a*' 2 glob 0 'secret [.*]$'
+} > "$loc/review.tsv"
+{
+  loc_row look 'a[1]' 1 untouched 0 'untouched code'
+  loc_row look 'a[1]' 1 bad 0 'repeat me'
+  loc_row look 'a[1]' 3 valid 0 'repeat me'
+} > "$loc/look.tsv"
+review_locations "$loc" "$loc_base" "$loc_tree" "$loc"
+check "review locations: literal path and tabbed quote, moved line, range, unchanged and removed code" \
+  "$(awk -F'\t' 'NR<=5 {print $4,$5,$6,$8,$12}' "$loc/located.tsv" | sed 's/ *$//')" \
+  "a[1] 2 moved 0
+a[1] 2 range 3
+a[1] 1 unchanged 0 unchanged code
+a[1] 0 removed 0 removed code
+gone 0 deleted 0 removed code"
+check "  unconfirmed findings stay, only changed confirmed look survives" \
+  "$(awk -F'\t' 'NR>5 {print $1,$5,$6,$12}' "$loc/located.tsv" | sed 's/ *$//')" \
+  "low 0 ambiguous location not confirmed
+low 0 missing location not confirmed
+low 0 absent location not confirmed
+low 0 short location not confirmed
+low 0 glob outside change
+look 3 valid"
+check "  run record counts corrections and unconfirmed locations" "$(sort "$loc/locations.tsv")" "$(printf 'review_corrected\t1\nreview_unconfirmed\t6')"
+hasnt "  the quote stays out of the PR rows" "$(cat "$loc/located.tsv")" 'secret [.*]$'
+# A location check that breaks off: its partial output goes, the review stands.
+broken_locations() (   # broken_locations <review json>
+  run="$loc" work="$loc" base="$loc_base" tree="$loc_tree" ticket=/dev/null gate_ok=1 red_v="" REVIEW_ON=on REVIEW_AGENT=codex REVIEW_BLOCK=high
+  review_box() { printf '%s' "$REVIEW_OUT" > "$run/review.json"; echo 0 > "$run/review.status"; }
+  checkout_tree() { mkdir -p "$4"; }   # the fixture has trees, no commits
+  review_locations() { echo partial > "$run/located.tsv"; return 1; }
+  REVIEW_OUT="$1"; ticket_review >/dev/null 2>&1; echo "$rev_v: $(cat "$run/read-first.md")$(review_details)"
+)
+out="$(broken_locations '{"findings":[{"severity":"high","confidence":"high","title":"key leak"}]}')"
+has   "failed location check: the finding still blocks" "$out" "block: The location check did not finish. 1 finding(s): see Review findings."
+has   "  and stays in the full list" "$out" "key leak"
+check "  no findings: no pointer to a section that is not there" "$(broken_locations '{"findings":[],"look":[{"file":"e","reason":"r"}]}')" \
+  "pass: The location check did not finish. The AI reviewer reported no findings."
+# Re-check every finding, even though only blockers went to the builder.
+mixed='{"findings":[{"severity":"medium","confidence":"high","file":"x.py","title":"cursor bug"},{"severity":"high","confidence":"high","file":"x.py","title":"key leak"}]}'
+out="$(REVIEW_OUT="$mixed" REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true}]}' review_ticket high)"; r="$(rrun)"
+has "re-check: the medium finding survives closing just the blocker" "$(cat "$r/body.md")" "Not answered in the re-check: cursor bug"
+has "  the reviewer gets the full list" "$(cat "$TMP/rw-prior")" "Finding 2"
+hasnt "  only the blocker goes to the builder" "$(cat "$TMP/rw-findings")" "cursor bug"
+out="$(REVIEW_OUT="$mixed" REVIEW_OUT2='bad json' review_ticket high)"; r="$(rrun)"
+has "failed re-check: earlier counts" "$(cat "$r/body.md")" "2 earlier finding(s), 1 of them blocking, are unverified"
+has "failed re-check: full list unverified" "$(cat "$r/body.md")" "unverified"
+has "  the earlier medium finding stays visible" "$(cat "$r/body.md")" "cursor bug"
+echo "$mixed" > "$rv/mixed.json"
+review_parse "$rv/mixed.json" "$rv/first.tsv"
+echo '{"findings":[],"prior":[{"id":1,"closed":true},{"id":2,"closed":true}]}' > "$rv/answers.json"
+review_parse "$rv/answers.json" "$rv/next.tsv" "$rv/first.tsv"
+check "re-check: both closed" "$(review_verdict ok "$rv/next.tsv")" pass
+echo '{"findings":[{"severity":"low","title":"new"}],"prior":[{"id":1,"closed":true},{"id":2.9,"closed":true},{"id":2,"closed":false,"confidence":"low","severity":"critical"}]}' > "$rv/answers.json"
+review_parse "$rv/answers.json" "$rv/next.tsv" "$rv/first.tsv"
+check "re-check: exact IDs, severity raised, confidence never lowered, sorted" "$(cut -f1,2,6 "$rv/next.tsv" | paste -sd'|' -)" "$(printf 'high\thigh\tStill open: cursor bug|low\tlow\tnew')"
+check "  raised to blocking" "$(REVIEW_BLOCK=high review_verdict ok "$rv/next.tsv")" block
+echo '{"findings":[],"prior":[{"id":1,"closed":false}]}' > "$rv/answers.json"
+review_parse "$rv/answers.json" "$rv/last.tsv" "$rv/next.tsv"
+check "second re-check: one label each" "$(cut -f6 "$rv/last.tsv" | paste -sd'|' -)" "Still open: cursor bug|Not answered in the re-check: new"
+awk 'BEGIN {for(i=1;i<=100;i++) printf "high\tmedium\tother\tx.py\t1\titem%d\t%0600d\t1\tfix\n", i, 1}' > "$rv/review.tsv"
+out="$(run="$rv" review_findings)"
+check "100 long findings: cut on a whole finding, with count and run file" "$(echo "$out" | awk '/item[0-9]+/ {n++; if(!/Fix: fix$/) bad++} END {print (n>0 && n<40 && !bad)}')" 1
+has "  omitted findings named" "$out" "more finding(s) in runs/$(basename "$rv")/review.tsv"
 # The fence: the fix round may change only what its blocking findings name (and test files).
 fz="$TMP/fz"; git init -q "$fz"; printf 'a\n%.0s' $(seq 1 40) > "$fz/x.py"; echo b > "$fz/y.py"; git -C "$fz" add -A; git -C "$fz" commit -qm b
 fb="$(git -C "$fz" write-tree)"

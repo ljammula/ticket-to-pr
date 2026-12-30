@@ -117,6 +117,12 @@ bo_ship() {
     return 1
   fi
   work="$bo/attempt-$w/work"; title="$(field title "$ticket")"; title="${title:-$(basename "$ticket" .md)}"
+  # The default branch may have moved while the attempts ran.
+  conflicts=""
+  if [ "$open_pr" = 1 ]; then
+    default="$(base_branch "$repo")"
+    conflicts="$(pr_conflicts "$work" HEAD "$default")"
+  fi
   bo_body "$bo" "$w" "$open_pr" "$spend"
   say "best of $BEST_OF: attempt $w picked ($bo/bestof.tsv)${spend:+; model spend, every attempt: $spend}"
   if [ "$open_pr" != 1 ]; then
@@ -124,10 +130,7 @@ bo_ship() {
     ticket_end "done" "$tid in ${mins} min (no PR: --no-pr): attempt $w of $BEST_OF. Commit in $work, body $bo/body.md"
     return 0
   fi
-  default="$(base_branch "$repo")"; branch="ticket/$(ticket_slug "$ticket")-$agent-$7"
-  # It may conflict with the default branch, which moved while the attempts ran: said as work_ticket's PR is.
-  conflicts="$(pr_conflicts "$work" HEAD "$default")"
-  [ -z "$conflicts" ] || { { conflict_warn; echo; echo; cat "$bo/body.md"; } > "$bo/body.md.n" && mv "$bo/body.md.n" "$bo/body.md"; }
+  branch="ticket/$(ticket_slug "$ticket")-$agent-$7"
   publish_claim "$bo" || return 1
   git -C "$work" -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$branch" 2>"$bo/push.log" \
     || { term_text < "$bo/push.log" >&2; ticket_end not-done "$tid: push failed. Commit kept in $work"; return 1; }
@@ -142,8 +145,16 @@ bo_ship() {
 
 # bo_body <run> <pick> <open_pr> <spend>: <run>/body.md, the pick's PR body, which says it is one of N.
 bo_body() {
+  local pick="$1/attempt-$2" lines=1
   { [ "$3" != 1 ] || pr_draft_note   # the attempt ran with --no-pr, so its body has no draft note
-    cat "$1/attempt-$2/body.md"
+    if [ -n "${conflicts:-}" ]; then
+      # The attempt opens with Read first, or one line when no review ran.
+      [ ! -s "$pick/read-first.md" ] || lines="$(awk 'END {print NR}' "$pick/read-first.md")"
+      head -n "$lines" "$pick/body.md"; echo; conflict_warn; echo
+      tail -n "+$((lines + 1))" "$pick/body.md"
+    else
+      cat "$pick/body.md"
+    fi
     echo
     echo "Best of $BEST_OF (\`TP_BEST_OF\`): $(bo_passed "$1") of $BEST_OF attempts passed the gate. This is attempt $2, picked by red on base, then how many attempts made the same change, ${REVIEW_AGENT:+then fewer cross-model review findings, }then fewer guard warnings, then the smaller change; the others were not pushed (\`runs/$(basename "$1")/bestof.tsv\`).${4:+ Model spend, every attempt: $4.}"
   } > "$1/body.md.n" && mv "$1/body.md.n" "$1/body.md"

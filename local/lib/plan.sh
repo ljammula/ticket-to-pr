@@ -503,7 +503,7 @@ ensure_plan_label() {  # ensure_plan_label <work>
 plan_parts() {  # plan_parts <parts dir> <ticket> <in_repo> <tid> <summary> <agent> <risky>: see prbody.sh
   local d="$1" ticket="$2" in_repo="$3" tid="$4" summary="$5" agent="$6" risky="$7"
   mkdir -p "$d"
-  pr_draft_note > "$d/lead"
+  pr_draft_note plan > "$d/lead"
   if [ -n "$in_repo" ]; then echo "Plan for \`$in_repo\` · agent: $agent"
   else echo "Plan for a ticket not in the repo · agent: $agent"; echo; echo '<details><summary>Ticket</summary>'; echo; ticket_quote "$ticket" "$ticket"; echo; echo '</details>'; fi > "$d/ticket"
   {

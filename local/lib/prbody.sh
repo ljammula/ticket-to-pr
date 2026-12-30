@@ -89,13 +89,28 @@ code_list() {
   done
 }
 
-# pr_draft_note: the first lines of a PR the runner opens as a draft (TP_PR_READY=1: ready, nothing).
+# pr_draft_note [plan]: the first lines of a PR the runner opens as a draft (TP_PR_READY=1: ready, nothing).
 # Its CI should hold back what needs secrets or the open network until a person has read the change.
 pr_draft_note() {
   [ "${TP_PR_READY:-0}" = 1 ] && return 0
   echo "> [!NOTE]"
-  echo "> Opened as a draft by ticket-to-pr: a person marks it ready for review after reading the change. A draft holds back only CI jobs that check for one (\`github.event.pull_request.draft == false\`): until then, CI that holds secrets or reaches the open network should not run its code."
+  if [ "${1:-}" = plan ]; then
+    echo "> Opened as a draft by ticket-to-pr: a person marks it ready for review after reading the change. A draft holds back only CI jobs that check for one (\`github.event.pull_request.draft == false\`): until then, CI that holds secrets or reaches the open network should not run its code."
+  else
+    echo "> Draft by ticket-to-pr. Read the change, then mark it ready. Until then, CI with secrets should not run it."
+  fi
   echo
+}
+
+# pr_summary <summary> <preview>: keep both the preview and the original inside their own fences.
+pr_summary() {
+  if [ ! -s "$1" ]; then echo "_The agent wrote no summary._"; return; fi
+  echo "The agent's summary, as it wrote it (not checked by the runner):"; echo
+  if [ "$(wc -w < "$1")" -le 80 ]; then inert "$1"; return; fi
+  awk '{ if (n + NF > 80) NF = 80 - n; print; n += NF; if (n == 80) exit }' "$1" > "$2"
+  inert "$2"; rm -f "$2"
+  echo; echo '<details><summary>Full summary</summary>'; echo
+  inert "$1"; echo '</details>'
 }
 
 # defuse: lines of plain markdown (warnings that name the change's files, each line its own
@@ -123,6 +138,33 @@ defuse() {
         o = o c; i++
       }
       print o }'
+}
+
+# pr_guard_warnings <file>: save the original count for best of N. Group only
+# the two single-path forms, at their first occurrence. The guard fences a
+# name with more backticks than any run inside it.
+pr_guard_warnings() {
+  awk 'NF' > "$1" || return 1
+  LC_ALL=C awk '
+    BEGIN { expected = "expected output changed: " }
+    {
+      prefix = index($0, expected) == 1 ? expected : ""
+      text = substr($0, length(prefix) + 1)
+      if (match(text, /^`+ /)) {
+        fence = substr(text, 1, RLENGTH - 1)
+        end = index(text, " " fence)
+        tail = substr(text, end + length(fence) + 1)
+        if (end && (prefix ? (tail == "" || tail == " (deleted)") : tail ~ /^: /)) {
+          key = prefix tail
+          if (!(key in first)) { first[key] = ++n; before[n] = prefix; after[n] = tail }
+          i = first[key]
+          names[i] = names[i] (names[i] ? ", " : "") substr(text, 1, end + length(fence))
+          next
+        }
+      }
+      names[++n] = $0
+    }
+    END { for (i = 1; i <= n; i++) print before[i] names[i] after[i] }' "$1"
 }
 
 # safe_hosts: host names, one a line, as "`a`, `b`": names only (the box chose them), the first 8,
