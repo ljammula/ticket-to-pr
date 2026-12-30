@@ -9,6 +9,7 @@
 #   ticket-to-pr --revise-all              the same for each of your open ticket PRs with a new comment or failed check
 #                                          (for cron; at most 3 rounds a PR)
 #   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
+#   ticket-to-pr --learn [repo-dir]       propose rules from merged PRs without publishing
 #   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (what a commit of the working tree would hold, never
 #                                          ignored files such as .env; compose services up); for installs
@@ -97,6 +98,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 . "$HERE/lib/redbase.sh"
 # shellcheck source=local/lib/review.sh
 . "$HERE/lib/review.sh"
+# shellcheck source=local/lib/learn.sh
+. "$HERE/lib/learn.sh"
 # shellcheck source=local/lib/config.sh
 . "$HERE/lib/config.sh"
 # shellcheck source=local/lib/spend.sh
@@ -1870,6 +1873,7 @@ main_opts() {
       --plan-pr) PLAN_TO_PR=1; shift ;;
       --revise) REVISE=1; shift ;;
       --revise-all) REVISE=1 REVISE_ALL=1; shift ;;
+      --learn) learn=1; shift ;;
       --gate-only) gate=1; shift ;;
       --older-than) older="${2:-}"; shift 2 || die "--older-than takes a number of days, such as 14d" ;;
       -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
@@ -1882,6 +1886,7 @@ main_opts() {
 
 # main_checks: the options and settings that do not go together, or are not known.
 main_checks() {
+  [ "${learn:-0}" = 0 ] || [ -z "$sub" ] || die "--learn cannot accompany a subcommand"
   [ -z "$ISSUE" ] || [ -z "$sub" ] || die "--issue does not go with $sub"
   [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || [ "$sub" = prune ] || die "--check goes with update, uninstall or prune"
   case "$GATE_CACHE_MODE" in run|shared) ;; *) die "TP_GATE_CACHE is run (the default) or shared, not '$GATE_CACHE_MODE'" ;; esac
@@ -1996,7 +2001,7 @@ run_tickets() {
 }
 
 main() {
-  local agent="" open_pr=1 rebuild=0 gate=0 sub="" check=0 older="" opts_used
+  local learn=0 agent="" open_pr=1 rebuild=0 gate=0 sub="" check=0 older="" opts_used
   unset FLAG_TP_AGENT FLAG_TP_MODEL   # set by main_opts only when the flag is given
   BASE_GATE="${TP_BASE_GATE:-on}"; BASE_NOTE=""
   PLAN_APPROVE=0; PLAN_TO_PR=0; PRUNE_DAYS=""
@@ -2015,6 +2020,7 @@ main() {
   # default (local/lib/config.sh).
   config_resolve "$repo"
   agent="$TP_AGENT"
+  if [ "$learn" = 1 ]; then main_learn "$@"; return; fi
   [ -z "$ISSUE" ] || set -- "$@" "T-GH$ISSUE"   # made below, once the options are known to go together
   if [ "$gate" = 1 ]; then main_gate_only "$@"; return; fi
   [ "$REVISE_ALL$#" != 00 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr|--revise] [<repo-dir>] <ticket id or file>... | ticket-to-pr --revise-all [<repo-dir>] | ticket-to-pr --gate-only [<repo-dir>]"

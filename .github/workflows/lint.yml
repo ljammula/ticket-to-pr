@@ -52,7 +52,7 @@ jobs:
   macos:
     # The runner's scripts run with a Mac's own bash 3.2, awk, sed and grep: Linux has none of them.
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45   # the tests take 28 to 30
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7

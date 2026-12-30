@@ -99,6 +99,17 @@ if it cuts anything. A link, another non-file or unreadable text stops the ticke
 These [shared rules](local/README.md#lessons-from-reviews) are separate from `TP_MEMORY`'s record of failed
 checks on one machine and the next steps in a plan folder's `REVIEW.md`.
 
+Run `ticket-to-pr --learn` to propose up to three rules from the 300 most recently merged PRs.
+It reads comments and reviews by people with write access, including on ticket PRs, and descriptions
+of faults found or fixed on other PRs. Comments and descriptions an agent writes from a person's
+account count as that person's. Bots, runner replies and PRs adding lines to either rules file are
+excluded. Comments and descriptions each get 100,000 characters in all, descriptions at most 2,000 per PR.
+
+A fresh session challenges each proposal. The [local command](local/README.md#propose-rules-from-merged-prs)
+requires the network lock and keeps both files to 20 rules combined. It prints the evidence and saves
+`rules.patch` and `pr.md` in the run folder if any rules survive. Review the patch against the printed
+default-branch commit. The command leaves your checkout and GitHub unchanged.
+
 ### See what needs you
 
 `ticket-to-pr status`, from any folder, lists every ticket on this machine, over all repos, that is running (with the

@@ -4,11 +4,14 @@ import subprocess
 import sys
 
 
-def excerpt(repo, base, name, warnings):
+LIMIT = 8000
+
+
+def blob(repo, base, name):
     git = ["git", "-C", repo]
     entry = subprocess.check_output(git + ["ls-tree", "-z", base, "--", name], stderr=subprocess.DEVNULL)
     if not entry:
-        return ""
+        return None, b""
     mode, kind, oid = entry.split(b"\t", 1)[0].split()
     if mode == b"120000":
         sys.exit(f"{name} is a symbolic link")
@@ -16,10 +19,9 @@ def excerpt(repo, base, name, warnings):
         sys.exit(f"{name} is not a plain file")
 
     # Validate the entire blob, including the unused tail, without buffering it all.
-    limit = 8000
     decoder = codecs.getincrementaldecoder("utf-8")()
     with subprocess.Popen(git + ["cat-file", "blob", oid], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-        data = proc.stdout.read(limit + 1)
+        data = proc.stdout.read(LIMIT + 1)
         chunk = data
         while chunk:
             if b"\0" in chunk:
@@ -29,8 +31,13 @@ def excerpt(repo, base, name, warnings):
         decoder.decode(b"", final=True)
     if proc.returncode:
         sys.exit(f"{name} could not be read from Git")
-    if len(data) > limit:
-        data = data[:data.rfind(b"\n", 0, limit) + 1]
+    return mode.decode(), data
+
+
+def excerpt(repo, base, name, warnings):
+    _, data = blob(repo, base, name)
+    if len(data) > LIMIT:
+        data = data[:data.rfind(b"\n", 0, LIMIT) + 1]
         warnings.append(f"{name} truncated at 8,000 bytes" + ("" if data else " (no complete line, none used)"))
     if name == "REVIEW.md":
         data = b"\n".join(line for line in data.split(b"\n") if line not in (b"@rules.md", b"@rules.md\r"))

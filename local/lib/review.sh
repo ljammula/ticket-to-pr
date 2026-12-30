@@ -214,33 +214,43 @@ review_strays_brief() {
 # file of at most 64 KB, dropped when it holds the reviewer's own credential: <run>/review-leak then).
 # Uses work_ticket's net, stamp and EGRESS_ENV. Its sign-in is out of its home when it returns.
 review_box() {
-  local run="$1" tree="$2" prompt="$3"
-  rm -f "$run/review.json" "$run/review.status"   # an earlier round's: never read as this one's
+  review_session "$@" "$REVIEW_AGENT" "${TP_REVIEW_MODEL:-}" review .ticket-review.json
+}
+
+# review_session <run> <tree> <prompt> <agent> <model> <step> <answer basename>
+# The caller decides whether a usable answer from a failed session counts.
+review_session() {
+  local run="$1" tree="$2" prompt="$3" step="$6" answer="$7"
+  rm -f "$run/$step.json" "$run/$step.status" "$run/$step-leak" || return 1   # an earlier round's: never read as this one's
+  local status=0 REVIEW_AGENT="$4"
   ( set +e
+    # Ticket reviews historically override the model for agent_command only.
+    [ "$step" = review ] || TP_MODEL="$5"
     local rh="$run/review/home" rs="$run/review/state" ast=0 env_args=() AGENT_RELAY=() RELAY_ENV=() n
     local AGENT_TIMEOUT=$((10#$REVIEW_TIMEOUT))   # how long its sign-in must last (codex.sh)
     review_agent_load && agent_check || exit 1
-    mkdir -p "$rh" "$rs"; chmod 700 "$run/review"
+    mkdir -p "$rh" "$rs" && chmod 700 "$run/review" || exit 1
     agent_prepare "$rh" "$rs" || exit 1
     relay_take
-    TP_MODEL="${TP_REVIEW_MODEL:-}" agent_command "$prompt"
+    TP_MODEL="$5" agent_command "$prompt" || exit 1
     for n in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$n"); done
     env_args+=(${EGRESS_ENV[@]+"${EGRESS_ENV[@]}"})
-    [ "$EGRESS" != on ] || egress_allow "$run" review
+    [ "$EGRESS" != on ] || egress_allow "$run" review || exit 1
     relay_up "$run" "$stamp" "$net" || exit 1
     BOX_CACHE="" box "tp-review-$stamp" "$tree" "$rh" "$net" "$REVIEW_TIMEOUT" ${env_args[@]+"${env_args[@]}"} \
-      ${RELAY_ENV[@]+"${RELAY_ENV[@]}"} -- "${AGENT_CMD[@]}" > "$run/review.log" 2>&1 || ast=$?
+      ${RELAY_ENV[@]+"${RELAY_ENV[@]}"} -- "${AGENT_CMD[@]}" > "$run/$step.log" 2>&1 || ast=$?
     relay_down "$stamp"
-    echo "$ast" > "$run/review.status"
-    spend_step "$run" review "$rh" "$ast"
-    take_note "$tree/.ticket-review.json" "$run/review.json"
+    echo "$ast" > "$run/$step.status"
+    spend_step "$run" "$step" "$rh" "$ast"
+    take_note "$tree/$answer" "$run/$step.json"
     # shellcheck disable=SC2034  # read by secrets_add and secret_in (run.sh, guard.sh)
     local SECRETS=() SECRET_FROM=()
     secrets_add "$rh" "$rs" ${env_args[@]+"${env_args[@]}"}
-    if secret_in "$run/review.json" >/dev/null; then rm -f "$run/review.json"; : > "$run/review-leak"; fi
+    if secret_in "$run/$step.json" >/dev/null; then rm -f "$run/$step.json"; : > "$run/$step-leak"; fi
     agent_finish "$rh" "$rs" || true
-  )
-  rm_tree "$run/review"   # the reviewer's home and state, its sign-in with them, whatever the box left
+  ) || status=$?
+  rm_tree "$run/review" || return 1   # the reviewer's home and state, its sign-in with them, whatever the box left
+  return "$status"
 }
 
 # ticket_review: work_ticket's review step, after red on base and before the run's network goes
