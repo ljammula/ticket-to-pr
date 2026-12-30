@@ -9,7 +9,10 @@
 #   ticket-to-pr --revise-all              the same for each of your open ticket PRs with a new comment or failed check
 #                                          (for cron; at most 3 rounds a PR)
 #   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
-#   ticket-to-pr --learn [repo-dir]       propose rules from merged PRs without publishing
+#   ticket-to-pr --learn [repo-dir]        open a draft PR for rules learned from merged PRs
+#                                          If a rules PR is already open, print its link and stop.
+#                                          Review and merge by hand. No gate runs.
+#   ticket-to-pr --learn --no-pr           print and save proposals without pushing or opening a PR
 #   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (what a commit of the working tree would hold, never
 #                                          ignored files such as .env; compose services up); for installs

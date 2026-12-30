@@ -10,13 +10,14 @@ if sys.argv[2] == "capacity": print(result)' "$HERE/lib" "$@"
 }
 
 learn_collect() {
-  local repo="$1" run="$2" login
+  local repo="$1" run="$2" login routing=()
+  if [ -n "${3:-}" ]; then routing=(--hostname "$3"); fi
   [[ "$repo" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || return 1
-  gh api --paginate "repos/$repo/pulls?state=closed&per_page=100" 2>>"$run/history.err" |
+  gh api ${routing[@]+"${routing[@]}"} --paginate "repos/$repo/pulls?state=closed&per_page=100" 2>>"$run/history.err" |
     jq -ce 'if type == "array" and all(.[]; has("merged_at")) then map({number, merged_at}) else error("page") end' > "$run/pages" 2>>"$run/history.err" || return 1
-  learn_py history "$repo" "$PLAN_MARK" "$run" > "$run/authors" 2>>"$run/history.err" || return 1
+  learn_py history "${3:+$3/}$repo" "$PLAN_MARK" "$run" > "$run/authors" 2>>"$run/history.err" || return 1
   while IFS= read -r login; do
-    plan_writers "$repo" "$login" || return 1
+    plan_writers ${routing[@]+"${routing[@]}"} "$repo" "$login" || return 1
   done < "$run/authors" > "$run/writers"
   learn_py evidence "$run" 2>>"$run/history.err"
 }
@@ -103,7 +104,7 @@ learn_agents() {
   esac
   case "$TP_MODEL$challenge_model" in *[!A-Za-z0-9._:/-]*) die "--learn requires valid model names" ;; esac
   case "$REVIEW_TIMEOUT" in ''|*[!0-9]*|0) die "--learn requires a positive TP_REVIEW_TIMEOUT" ;; esac
-  # Both ready before the read of GitHub and the first session's spend.
+  # Both ready before the history read and the first session's spend.
   ( learn_ready "$TP_AGENT" ) || die "--learn: the builder ($TP_AGENT) is not ready: see above"
   ( learn_ready "$challenger" ) || die "--learn: the challenger ($challenger) is not ready: see above"
   if [ "$TP_MODEL" = "$challenge_model" ] && { [ -n "$TP_MODEL" ] || [ "$TP_AGENT" = "$challenger" ]; }; then
@@ -122,6 +123,7 @@ learn_start() {
   stamp="$(date +%Y%m%d-%H%M%S)-$$$RANDOM"
   run="$TP_HOME/runs/$stamp-learn"
   mkdir -p "$TP_HOME/runs"; mkdir "$run" || die "could not create learn folder"
+  run="$(cd "$run" && pwd -P)"
   exec 9>&2
   CUR_RUN="$run"; CUR_STAMP="$stamp"; BOX_WAIT=1
   trap on_signal INT TERM HUP
@@ -147,6 +149,37 @@ learn_base() {
   base="${resolved##* }"
 }
 
+# Host-written links and disclosure markup surround fenced, untrusted evidence.
+learn_preview() {
+  local d="$run/parts" preview="$run/preview.json" i=0 pr omitted
+  mkdir "$d"
+  {
+    pr_draft_note
+    echo "Merge what you agree with. Delete any line you don't want before merging."
+  } > "$d/lead"
+  jq -r '.rules[].pr' "$preview" > "$d/sources"
+  {
+    while read -r pr; do
+      printf '[Source PR %s](%s/pull/%s)\n\n' "$pr" "$url" "$pr"
+      jq -r ".rules[$i].text" "$preview" > "$d/block"
+      inert "$d/block"
+      echo
+      i=$((i + 1))
+    done < "$d/sources"
+    if jq -e '.total > 0' "$preview" >/dev/null; then
+      echo '<details><summary>Dropped rules</summary>'; echo
+      jq -r '.drops[]' "$preview" > "$d/block"
+      inert "$d/block"
+      omitted="$(jq '.total - (.drops | length)' "$preview")"
+      if [ "$omitted" -gt 0 ]; then echo; echo "$omitted more not shown."; fi
+      echo '</details>'
+    fi
+  } > "$d/summary"
+  echo "Only rule files changed. No gate ran." > "$d/verify"
+  template_at "$snapshot" "$base" > "$d/template"
+  pr_body "$d" "$d/template"
+}
+
 learn_steps() {
   learn_network
   say "$TP_AGENT is looking for lessons"
@@ -163,34 +196,107 @@ learn_steps() {
   fi
   cat "$run/report"
   if [ ! -s "$run/pending.patch" ]; then say "No rules to propose"; return 0; fi
-  { echo "Proposed lessons from merged reviews at $base"; echo; inert "$run/report"; } > "$run/pending.md"
+  learn_preview > "$run/pending.md"
   mv "$run/pending.md" "$run/pr.md"
   mv "$run/pending.patch" "$run/rules.patch"
   say "Saved $run/rules.patch and $run/pr.md"
+  if [ "$open_pr" = 1 ]; then learn_publish; fi
 }
 
-# Keep discovery and every API read (including writer checks) on the snapshot's origin.
-learn_history() (
-  local url
+# Run GitHub commands, including the history subprocesses, against this origin only.
+learn_github() (
   unset GH_REPO GH_HOST
-  url="$(cd "$1" && gh repo view --json url --jq .url 2>"$2/history.err")" || return 1
-  [[ "$url" =~ ^https://([a-zA-Z0-9_.-]+)/(.+)$ ]] || return 1
-  GH_HOST="${BASH_REMATCH[1]}" learn_collect "${BASH_REMATCH[2]}" "$2"
+  cd "$snapshot" && "$@"
 )
 
+learn_head_pattern() { echo '^ticket/learn-[0-9]{8}-[0-9]{6}-[0-9]+$'; }
+
+# A failed or incomplete lookup must never be mistaken for an empty list.
+learn_open() {
+  local link
+  link="$(learn_github gh pr list --state open --limit 500 --json headRefName,isCrossRepository,url |
+    jq -ers --arg pattern "$(learn_head_pattern)" '
+      if length == 1 and (.[0] | type == "array" and all(.[];
+          (.headRefName | type == "string") and (.isCrossRepository | type == "boolean")
+          and (.url | type == "string" and length > 0)))
+      then [.[0][] | select(.isCrossRepository == false and (.headRefName | test($pattern))) | .url][0] // ""
+      else error("invalid PR list") end')" || die "--learn could not check for an open rules PR"
+  [ -n "$link" ] || return 1
+  echo "$link"
+}
+
+learn_refresh() {
+  local rc=0
+  git_net "$snapshot" fetch -q --no-tags origin "refs/heads/$TP_DEFAULT" ||
+    die "--learn failed to fetch $TP_DEFAULT again. Patch saved at $run/rules.patch"
+  git -C "$snapshot" merge-base --is-ancestor "$base" FETCH_HEAD ||
+    die "Could not confirm $TP_DEFAULT still contains the checked commit. Nothing pushed. Patch saved at $run/rules.patch"
+  git -C "$snapshot" diff --quiet --no-ext-diff --no-textconv "$base" FETCH_HEAD -- rules.md REVIEW.md || rc=$?
+  case "$rc" in
+    0) ;;
+    1) die "The rules changed on $TP_DEFAULT. Nothing pushed. Patch saved at $run/rules.patch" ;;
+    *) die "Could not compare the rules on $TP_DEFAULT. Patch saved at $run/rules.patch" ;;
+  esac
+}
+
+learn_commit() {
+  local sign="" signing tree
+  tree="$(cat "$run/tree")" || return 1
+  signing="$(git -C "$snapshot" config --bool --default false commit.gpgsign)" || return 1
+  if [ "$signing" = true ]; then sign=-S; fi
+  git -C "$snapshot" -c core.hooksPath=/dev/null commit-tree ${sign:+"$sign"} "$tree" -p "$base" -m "$1"
+}
+
+learn_push() {
+  local ref="refs/heads/$1" push_url
+  push_url="$(git -C "$repo" remote get-url --push origin)" || return 1
+  case "$push_url" in /*|*:*) ;; *) push_url="$repo/$push_url" ;; esac
+  git -C "$snapshot" remote set-url --push origin "$push_url" || return 1
+  # An empty lease requires absence even for a fast-forward. Porcelain '*' also
+  # rules out an existing branch that already points at this exact commit.
+  git_net "$snapshot" -c core.hooksPath=/dev/null push --porcelain --no-follow-tags \
+    --force-with-lease="$ref:" origin "$2:$ref" > "$run/push.out" &&
+    grep -q '^\*' "$run/push.out"
+}
+
+learn_publish() {
+  local branch="ticket/learn-$stamp" count title commit draft=()
+  if learn_open; then return 0; fi
+  jq -Rse 'length <= 65536' "$run/pr.md" >/dev/null ||
+    die "--learn PR body exceeds 65,536 characters. Patch saved at $run/rules.patch"
+  learn_refresh
+  count="$(jq '.rules | length' "$run/preview.json")"
+  title="Add $count rules learned from merged PRs"
+  if [ "$count" = 1 ]; then title="Add 1 rule learned from merged PRs"; fi
+  commit="$(learn_commit "$title" 2>"$run/commit.log")" ||
+    die "--learn commit failed. Patch saved at $run/rules.patch"
+  learn_push "$branch" "$commit" 2>"$run/push.log" ||
+    die "--learn push failed. Patch saved at $run/rules.patch"
+  if [ "${TP_PR_READY:-0}" != 1 ]; then draft=(--draft); fi
+  learn_github gh pr create ${draft[@]+"${draft[@]}"} --base "$TP_DEFAULT" --head "$branch" \
+    --title "$title" --body-file "$run/pr.md" ||
+    die "--learn PR creation failed after pushing $branch. Patch saved at $run/rules.patch"
+}
+
 main_learn() {
-  local run stamp snapshot base limit challenger challenge_model net EGRESS_ENV=()
+  local run stamp snapshot base limit url host project challenger challenge_model net EGRESS_ENV=()
   [ "$#$gate$PLAN_APPROVE$PLAN_TO_PR$REVISE$BEST_OF$ISSUE" = 000001 ] ||
     die "--learn runs alone without tickets, issue, gate, plan, revision or TP_BEST_OF"
-  learn_agents
   learn_start
   snapshot="$run/base"
   learn_base 2>/dev/null || die "--learn could not fetch origin's default branch"
   say "Default branch commit $base"
+  url="$(learn_github gh repo view --json url --jq .url 2>"$run/history.err")" ||
+    die "--learn could not resolve origin on GitHub"
+  [[ "$url" =~ ^https://([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)$ ]] ||
+    die "--learn received an invalid repository URL"
+  host="${BASH_REMATCH[1]}"; project="${BASH_REMATCH[2]}"
+  if [ "$open_pr" = 1 ] && learn_open; then return 0; fi
+  learn_agents
   limit="$(learn_py capacity "$snapshot" "$base")" || die "--learn cannot read existing rules"
   if [ "$limit" = 0 ]; then say "No room for more rules"; return 0; fi
   say "Reading up to 300 merged PRs, which can take a few minutes"
-  learn_history "$snapshot" "$run" || die "--learn could not read origin's GitHub history or permissions (see $run/history.err)"
+  learn_github learn_collect "$project" "$run" "$host" || die "--learn could not read origin's GitHub history or permissions (see $run/history.err)"
   if [ "$(jq length "$run/evidence.json")" = 0 ]; then say "No eligible text to learn from"; return 0; fi
   learn_steps
 }

@@ -217,6 +217,40 @@ review_box() {
   review_session "$@" "$REVIEW_AGENT" "${TP_REVIEW_MODEL:-}" review .ticket-review.json
 }
 
+# Decode keys as well as values before the sign-in goes away. Keep malformed
+# answers for the usual parser diagnostic. Never send the decoder's text to logs.
+review_answer() (
+  local answer="$1" marker="$2" decoded
+  [ -s "$answer" ] && [ "${#SECRETS[@]}" -gt 0 ] || return 0
+  if secret_in "$answer" >/dev/null; then
+    rm -f "$answer"; : > "$marker"
+    return
+  fi
+  decoded="$(mktemp "$3/decoded.XXXXXX")" || { rm -f "$answer"; return 1; }
+  trap 'rm -f "$decoded"' EXIT
+  if ! python3 -I - "$answer" > "$decoded" 2>/dev/null <<'PY'
+import json, sys
+
+try:
+    with open(sys.argv[1], "rb") as answer:
+        # Skip integer conversion limits. Only strings and keys need scanning.
+        items = [json.load(answer, object_pairs_hook=list, parse_int=lambda _: None)]
+except ValueError:
+    sys.exit(0)
+while items:
+    item = items.pop()
+    if isinstance(item, str):
+        print(item)
+    elif isinstance(item, (list, tuple)):
+        items.extend(item)
+PY
+  then
+    rm -f "$answer"
+    return 1
+  fi
+  if secret_in "$decoded" >/dev/null; then rm -f "$answer"; : > "$marker"; fi
+)
+
 # review_session <run> <tree> <prompt> <agent> <model> <step> <answer basename>
 # The caller decides whether a usable answer from a failed session counts.
 review_session() {
@@ -246,8 +280,9 @@ review_session() {
     # shellcheck disable=SC2034  # read by secrets_add and secret_in (run.sh, guard.sh)
     local SECRETS=() SECRET_FROM=()
     secrets_add "$rh" "$rs" ${env_args[@]+"${env_args[@]}"}
-    if secret_in "$run/$step.json" >/dev/null; then rm -f "$run/$step.json"; : > "$run/$step-leak"; fi
+    review_answer "$run/$step.json" "$run/$step-leak" "$run/review" || status=1
     agent_finish "$rh" "$rs" || true
+    exit "$status"
   ) || status=$?
   rm_tree "$run/review" || return 1   # the reviewer's home and state, its sign-in with them, whatever the box left
   return "$status"

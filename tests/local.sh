@@ -4257,6 +4257,11 @@ sed -i.bak 's/ready/draft/' "$vr/backlog/T-5.md"
 has   "--revise-all, a ticket not ready here: said, no round" "$(revise_run --all),$(rounds)" "no ticket t-5 with status: ready in backlog/"
 mv "$vr/backlog/T-5.md.bak" "$vr/backlog/T-5.md"
 has   "--revise-all, two open PRs of a ticket: said, no round" "$(RV_PRS="$(jq -c '. + [.[0] | .headRefName += "1"]' <<< "$RV_PRS")" revise_run --all),$(rounds)" "several open PRs"
+# A rules PR is silent. A normal ticket named learn still gets the usual lookup.
+mixed="$(jq -c '[.[0] + {headRefName:"ticket/learn-20260101-120000-42",url:"rules-pr"},
+                .[0] + {headRefName:"ticket/learn-claude-20260101-120000-43",url:"ticket-pr"}]' <<< "$RV_PRS")"
+out="$(RV_PRS="$mixed" revise_run --all)"
+check "--revise-all ignores rules PRs and checks the learn ticket" "$(grep -c rules-pr <<< "$out"),$(grep -c 'ticket-pr: no ticket learn with' <<< "$out")" "0,1"
 # Two calls at once: a live run of the repo stops the second at its scan; past that, one of them gets the round.
 mkdir -p "$TP_HOME/runs/99990101-000000-live"; ( RUN_RECORD=""; run_record "$TP_HOME/runs/99990101-000000-live" "$vr" "$vr/backlog/T-5.md" )
 has   "--revise-all while a ticket of the repo runs: waits" "$(revise_run --all),$(rounds)" "is being worked on: --revise-all looks again on its next run,0"
@@ -4462,6 +4467,15 @@ room_mutant "the removal of the file by its holder" $'finally:\n            take
 room_mutant "the file made once the lock is held" '        open(done, "w").close()' '        pass'
 room_mutant "the parent check while waiting" 'if PARENT is not None and os.getppid() != PARENT:' 'if False:'
 
+# The three entry points describe the same publishing choices.
+"$ROOT/local/run.sh" --help > "$TMP/learn-help"
+for guide in "$TMP/learn-help" "$ROOT/README.md" "$ROOT/local/README.md"; do
+  if grep -q -- '--learn.*draft PR' "$guide" && grep -q -- '--learn --no-pr' "$guide" &&
+     grep -q 'rules PR is already open' "$guide"; then
+    ok "learn publication and save-only instructions in $guide"
+  else fail "learn publication and save-only instructions in $guide"; fi
+done
+
 # Learn reads each kind of writer evidence, without trusting the branch or account name.
 if (
   d="$TMP/learn-history"
@@ -4648,6 +4662,34 @@ git("apply", "--index", str(run / "pending.patch"))
 assert git("diff", "--cached", "--name-only", base) == b"REVIEW.md\nrules.md"
 assert (repo/"REVIEW.md").read_bytes() == b"- Older (from PR 5)\n- Check input (from PR 1)\n"
 assert (repo/"rules.md").read_bytes() == (line + "\n" + third["rule"] + "\n").encode()
+assert git("write-tree") == (run / "tree").read_bytes().strip()
+
+# Run the renderer on a synthetic batch larger than the box's answer limit.
+import contextlib
+import io
+hostile = "/deploy @author <!-- hidden ``` #12 https://bad.example"
+write("evidence", [dict(source, text=hostile), desc])
+template = tree(code=b"fix", PULL_REQUEST_TEMPLATE=b"## Changes\n## Tests\n")
+with contextlib.redirect_stdout(io.StringIO()):
+    assert propose(dict(item, quote=hostile), third, *[item]*2000, sha=template) == 2
+    write("challenge", dict(decisions=[
+        dict(keep, reason=hostile), dict(proof, id=2, file="code", fix="é"*600)
+    ]))
+    assert learn.finalize(run, repo, template) == 2
+body = subprocess.check_output(["bash", "-ec", """
+. "$1/prbody.sh"
+. "$1/learn.sh"
+run="$2" snapshot="$3" base="$4" url=https://forge.example/demo/project TP_PR_READY=0
+learn_preview
+""", "bash", sys.argv[1], run, repo, template], text=True)
+assert len(body) <= 65536 and body.count(" dropped:") == 10 and "1990 more" in body
+assert "## Changes" in body and "## Tests" in body and body.index("Draft") < body.index("## Changes")
+assert "````text" in body and "https://forge.example/demo/project/pull/1" in body
+for literal in ("@author", "<!--", "#12", "https://bad", "/deploy"):
+    assert literal not in body
+reason = next(s for s in body.splitlines() if "code: " in s)
+assert len(reason) == 500 and reason.endswith("[cut]")
+
 PY
 then ok "learn: provenance, capacity, challenge and patch bytes"
 else fail "learn: provenance, capacity, challenge and patch bytes"; fi
@@ -4657,7 +4699,7 @@ else fail "learn: provenance, capacity, challenge and patch bytes"; fi
 learn_fakes() {
   mkdir -p "$1/agents"
   cat > "$1/agents/fake.sh" <<'AGENT'
-agent_check() { :; }
+agent_check() { [ "${MODE:-}" != open ]; }
 agent_prepare() {
   [ ! -e "$1/login" ] || return 1
   echo synthetic-session > "$1/login"
@@ -4690,6 +4732,7 @@ for arg in "$@"; do case "$arg" in *:/work) out="${arg%:/work}/.ticket-propose.j
 case "$NOTE_MODE" in
   review) echo '{"findings":[]}' > "${out%/*}/.ticket-review.json"; exit 5 ;;
   leak) echo '{"rules":[],"note":"synthetic-session"}' > "$out" ;;
+  escaped) printf '%s%04500d%s\n' '{"rules":[{"nested":{"\u0073ynthetic-session":1' 0 '}}]}' > "$out" ;;
   link) ln -s .ticket-learn.json "$out" ;;
 esac
 NOTE
@@ -4701,14 +4744,14 @@ NOTE
 HERE="$2" EGRESS=on ROOM_WAIT=off stamp=notes net=locked
 egress_env
 base="$(git -C "$3" rev-parse HEAD)"
-for mode in leak link stale; do
+for mode in leak escaped link stale; do
   echo stale > "$2/propose.json"
   NOTE_MODE="$mode" learn_session "$2" "$3" "$base" propose fake example 1 && exit 1
   [ ! -e "$2/propose.json" ] && [ ! -e "$2/review" ] || exit 1
-  if [ "$mode" = leak ]; then [ -f "$2/propose-leak" ]
+  if [ "$mode" = leak ] || [ "$mode" = escaped ]; then [ -f "$2/propose-leak" ]
   else [ ! -e "$2/propose-leak" ]; fi
 done
-[ "$(grep -c '^propose' "$2/cost.tsv")" = 3 ]
+[ "$(grep -c '^propose' "$2/cost.tsv")" = 4 ]
 # The ordinary review and its evaluation still use a valid answer after a failed exit.
 run="$2" work="$3" tree="$base" ticket=/dev/null gate_ok=1 red_v=ok REVIEW_AGENT=fake
 export NOTE_MODE=review
@@ -4718,7 +4761,112 @@ SESSION
 )
 learn_bad_notes 2>"$TMP/notes.err"
 check "learn: leaked, symlink and stale answers fail, review keeps its status policy" "$?" 0
-# --learn exercises the real CLI against a dirty clone and a read-only GitHub fixture.
+# --learn runs against a dirty clone, a bare origin and a fake GitHub CLI.
+learn_publication() (
+  set -e
+  local d="$1" origin="$1/origin.git" start mode run rc branch dest stamp
+  start="$(git rev-parse HEAD)"
+  mkdir "$d/hooks"
+  printf '#!/bin/sh\nexit 1\n' > "$d/hooks/pre-push"
+  chmod +x "$d/hooks/pre-push"
+  export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1="$d/hooks"
+  for mode in open lookup invalid full empty none dropped propose-leak challenge-leak late late-error rules.md REVIEW.md rewind fetch signing push collision huge draft ready other pr-error; do
+    echo "learn publication: $mode"
+    export MODE="$mode" TP_HOME="$d/pub-$mode" TP_PR_READY=0 GIT_CONFIG_COUNT=2
+    learn_prepare_origin
+    git -C "$origin" for-each-ref refs/heads/ticket > "$d/before"
+    : > "$d/calls"; rc=0
+    bash "$d/run.sh" --learn --agent fake > "$d/log" 2>&1 || rc=$?
+    tail -4 "$d/log"
+    run="$(echo "$TP_HOME"/runs/*-learn)"
+    stamp="${run##*/}"; branch="ticket/learn-${stamp%-learn}"
+    test ! -e "$run/status.tsv"; test ! -d "$run/base"
+    case "$mode" in
+      open|late|empty|none|full|dropped|draft|ready|other) test "$rc" = 0 ;;
+      *) test "$rc" != 0 ;;
+    esac
+    case "$mode" in
+      open|late) grep -q 'project/pull/90' "$d/log" ;;
+      rules.md|REVIEW.md) grep -qi rules "$d/log" ;;
+      rewind) grep -q "checked commit" "$d/log" ;;
+      fetch|push) grep -qi "$mode" "$d/log" ;;
+      signing) grep -qi commit "$d/log" ;;
+      huge) grep -Eq '65,?536' "$d/log" ;;
+    esac
+    case "$mode" in
+      open|lookup|invalid|full) test "$(wc -l < "$TP_HOME/gh.calls")" -eq 2; test ! -s "$d/calls" ;;
+      empty|none|dropped|*-leak) test ! -e "$run/rules.patch" ;;
+      *) test -s "$run/rules.patch"; grep -Fq "$run/rules.patch" "$d/log"
+         test "$(grep -c '^pr list ' "$TP_HOME/gh.calls")" = 2 ;;
+    esac
+    case "$mode" in
+      draft|ready|other|pr-error)
+        learn_check_pr ;;
+      collision) test "$(git -C "$origin" rev-parse "$branch")" = "$start"; test ! -e "$TP_HOME/body" ;;
+      *) test "$(grep -c '^pr create ' "$TP_HOME/gh.calls")" = 0 ;;
+    esac
+    case "$mode" in
+      draft|other|pr-error|collision) ;;
+      *) git -C "$origin" for-each-ref refs/heads/ticket | cmp "$d/before" - ;;
+    esac
+    git show-ref | cmp "$d/refs" -
+    test "$(git symbolic-ref HEAD)" = refs/heads/topic
+    cmp .git/index "$d/index"; cmp README.md "$d/readme"
+  done
+)
+
+learn_prepare_origin() {
+  dest="$origin"
+  git -C "$origin" update-ref refs/heads/main "$start"
+  git remote set-url --push origin "$origin"
+  case "$mode" in
+    rules.md|REVIEW.md|other) ADVANCE="$(learn_advance "$origin" "$mode" changed)"; export ADVANCE ;;
+    rewind)
+      git -C "$origin" update-ref refs/heads/main "$(learn_advance "$origin" app.py changed)"
+      export ADVANCE="$start" ;;
+    huge|full)
+      if [ "$mode" = huge ]; then
+        git -C "$origin" update-ref refs/heads/main "$(learn_advance "$origin" PULL_REQUEST_TEMPLATE.md "$(printf '%65536s' x)")"
+      else
+        git -C "$origin" update-ref refs/heads/main "$(learn_advance "$origin" rules.md "$(printf '%8001s' x)")"
+      fi ;;
+    signing) export GIT_CONFIG_COUNT=4 GIT_CONFIG_KEY_2=commit.gpgsign GIT_CONFIG_VALUE_2=true GIT_CONFIG_KEY_3=gpg.program GIT_CONFIG_VALUE_3=false ;;
+    push) git remote set-url --push origin ../missing.git ;;
+    ready)
+      export TP_PR_READY=1
+      dest="$d/push.git"; git clone -q --bare "$origin" "$dest"
+      git remote set-url --push origin ../push.git ;;
+  esac
+}
+
+learn_check_pr() {
+  local title
+  test "$(grep -c '^pr create ' "$TP_HOME/gh.calls")" = 1
+  test "$(cat "$TP_HOME/branch")" = "$branch"
+  [[ "$branch" =~ ^ticket/learn-[0-9]{8}-[0-9]{6}-[0-9]+$ ]]
+  title='Add 2 rules learned from merged PRs'
+  if [ "$mode" = ready ]; then title='Add 1 rule learned from merged PRs'; fi
+  test "$(cat "$TP_HOME/title")" = "$title"
+  test "$(git -C "$dest" for-each-ref refs/heads/ticket | wc -l)" -eq "$(( $(wc -l < "$d/before") + 1 ))"
+  cmp "$run/pr.md" "$TP_HOME/body"
+  grep -q 'Merge what you agree with' "$TP_HOME/body"
+  if [ "$mode" = ready ]; then ! grep -q Draft "$TP_HOME/body" || exit 1
+  else grep -q Draft "$TP_HOME/body"; fi
+  test "$(git -C "$dest" log -1 --format='%P %s' "$branch")" = "$start $title"
+  GIT_INDEX_FILE="$d/check-index" git read-tree "$start"
+  GIT_INDEX_FILE="$d/check-index" git apply --cached "$run/rules.patch"
+  test "$(GIT_INDEX_FILE="$d/check-index" git write-tree)" = "$(git -C "$dest" rev-parse "$branch^{tree}")"
+  if [ "$mode" = pr-error ]; then grep -Fq "$branch" "$d/log"; grep -qi PR "$d/log"
+  else grep -q 'project/pull/91' "$d/log"; fi
+}
+
+learn_advance() (
+  export GIT_INDEX_FILE="$1/fixture-index"
+  git -C "$1" read-tree HEAD
+  git -C "$1" update-index --add --cacheinfo 100644 "$(printf '%s' "$3" | git -C "$1" hash-object -w --stdin)" "$2"
+  git -C "$1" commit-tree "$(git -C "$1" write-tree)" -p HEAD -m advance
+)
+
 learn_cli_test() (
   set -e
   local d="$TMP/learn-cli" out opt mode run
@@ -4735,12 +4883,41 @@ learn_cli_test() (
   export GH_REPO=other.example/private/repo GH_HOST=other.example
   cat > "$d/gh" <<'GH'
 #!/bin/bash
-[ -z "${GH_REPO:-}" ] || exit 1
-if [ "$1" = api ]; then [ "$GH_HOST" = forge.example ] || exit 1; fi
+[ -z "${GH_REPO+x}${GH_HOST+x}" ] && [[ "$PWD" = "$(cd "$TP_HOME" && pwd -P)"/runs/*-learn/base ]] || exit 1
+if [ "$1" = api ]; then [[ " $* " = *" --hostname forge.example "* ]] || exit 1; fi
+echo "$*" >> "$TP_HOME/gh.calls"
 case "$*" in
   "repo view --json url --jq .url")
     [ "$(git remote get-url origin)" = "$FIXTURE/origin.git" ] || exit 1
     echo https://forge.example/demo/project ;;
+  "pr list "*)
+    set -e
+    [[ " $* " = *" --state open "* && " $* " = *" --limit 500 "* && "$*" != *--author* ]]
+    n="$(grep -c '^pr list ' "$TP_HOME/gh.calls")"
+    case "$MODE-$n" in
+      lookup-1|late-error-2) exit 1 ;;
+      invalid-1) echo '{}'; exit ;;
+      open-1|late-2) found=true ;;
+      rules.md-2|REVIEW.md-2|other-2|rewind-2) git -C "$FIXTURE/origin.git" update-ref refs/heads/main "$ADVANCE" ;;
+      fetch-2) git remote remove origin ;;
+      collision-2)
+        stamp="$(basename "$(dirname "$PWD")")"
+        git -C "$FIXTURE/origin.git" update-ref "refs/heads/ticket/learn-${stamp%-learn}" HEAD ;;
+    esac
+    jq -n --argjson found "${found:-false}" '
+      {headRefName:"ticket/learn-20260101-123456-123",url:"https://forge.example/demo/project/pull/90",isCrossRepository:false} as $p |
+      [range(35) | $p + {headRefName:"ticket/learn-fake-123"}] + [$p + {isCrossRepository:true}] + (if $found then [$p] else [] end)' ;;
+  "pr create "*)
+    set -e
+    shift 2
+    if [ "$MODE" != ready ]; then [ "$1" = --draft ]; shift; fi
+    [ "$1 $2 $3" = "--base main --head" ]
+    echo "$4" > "$TP_HOME/branch"
+    [ "$5" = --title ] && [ "$7" = --body-file ] && [ "$#" = 8 ] || exit 1
+    echo "$6" > "$TP_HOME/title"
+    cp "$8" "$TP_HOME/body"
+    [ "$MODE" != pr-error ]
+    echo https://forge.example/demo/project/pull/91 ;;
   *--method*|*' -X '*|*' -f '*) touch "$FIXTURE/write"; exit 1 ;;
   *repos/demo/project/pulls\?*) echo '[{"number":7,"merged_at":"2026-01-01T00:00:00Z"}]' ;;
   *repos/demo/project/pulls/7) echo '{"changed_files":0,"user":null,"body":"","head":{"ref":"topic"}}' ;;
@@ -4780,6 +4957,17 @@ case "$1" in
       jq -e '.evidence[0].pr==7 and (.rules|length)==3' "$tree/.ticket-learn.json" >/dev/null
       echo '{"decisions":[{"id":1,"decision":"keep","reason":"fits @author\u001b"},{"id":2,"decision":"narrow","rule":"- Check returns (from PR 7)","reason":"more precise"},{"id":3,"decision":"drop","reason":"unsupported"}]}' > "$tree/.ticket-challenge.json"
     fi
+    if [ "$step" = challenge ]; then
+      case "$MODE" in
+        ready) echo '{"decisions":[{"id":1,"decision":"keep","reason":"supported"}]}' > "$tree/.ticket-challenge.json" ;;
+        dropped) echo '{"decisions":[]}' > "$tree/.ticket-challenge.json" ;;
+      esac
+    fi
+    if [ "$MODE" = "$step-leak" ]; then
+      answer="$tree/.ticket-$step.json"
+      { printf '%s' '{"nested":[{"note":"\u0073ynthetic-session"}],'; tail -c +2 "$answer"; } > "$answer.tmp"
+      mv "$answer.tmp" "$answer"
+    fi
     case "$MODE" in "$step-fail") exit 4 ;; "$step-bad") echo broken > "$tree/.ticket-$step.json" ;; esac ;;
 esac
 BOX
@@ -4789,7 +4977,9 @@ BOX
   git show-ref > "$d/refs"; git --git-dir="$d/origin.git" show-ref > "$d/remote"
   cp .git/index "$d/index"; cp README.md "$d/readme"
   export MODE=ok
-  out="$(bash "$d/run.sh" --learn --agent fake --model first 2>&1)" || { echo "$out"; exit 1; }
+  out="$(bash "$d/run.sh" --learn --no-pr --agent fake --model first 2>&1)" || { echo "$out"; exit 1; }
+  test "$(grep -c "^repo view " "$TP_HOME/gh.calls")" = 1
+  test "$(grep -c "^pr " "$TP_HOME/gh.calls")" = 0
   grep -q unsupported <<< "$out"
   grep -q 'Discard (from PR 7)' <<< "$out"
   grep -q '2 of 2' <<< "$out"
@@ -4797,6 +4987,10 @@ BOX
   test "$(paste -sd, "$d/calls")" = 'fake first,other second'
   run="$(echo "$TP_HOME"/runs/*-learn)"
   test -s "$run/pr.md" && ! grep -q '@author' "$run/pr.md" || exit 1
+  grep -q 'Original: - Check everything' "$run/pr.md"
+  grep -q 'https://forge.example/demo/project/pull/7' "$run/pr.md"
+  grep -q 'Only rule files changed. No gate ran.' "$run/pr.md"
+  grep -q '<details><summary>Dropped rules' "$run/pr.md"
   git show-ref | cmp "$d/refs" -
   git --git-dir="$d/origin.git" show-ref | cmp "$d/remote" -
   cmp .git/index "$d/index"; cmp README.md "$d/readme"
@@ -4807,37 +5001,43 @@ BOX
   test -f "$d/removed"
   for opt in '--issue 3' --approve --revise --revise-all --plan-pr --gate-only T-1 '--agent copilot' '--agent external'; do
     # shellcheck disable=SC2086  # each case supplies one or two arguments
-    if bash "$d/run.sh" --learn --agent fake $opt > "$d/log" 2>&1; then exit 1; fi
+    if bash "$d/run.sh" --learn --no-pr --agent fake $opt > "$d/log" 2>&1; then exit 1; fi
     grep -q -- '--learn' "$d/log"
   done
-  if TP_EGRESS=off bash "$d/run.sh" --learn --agent fake; then exit 1; fi
-  if TP_BEST_OF=2 bash "$d/run.sh" --learn --agent fake; then exit 1; fi
-  for mode in offline empty none propose-fail propose-bad challenge-fail challenge-bad; do
+  if TP_EGRESS=off bash "$d/run.sh" --learn --no-pr --agent fake; then exit 1; fi
+  if TP_BEST_OF=2 bash "$d/run.sh" --learn --no-pr --agent fake; then exit 1; fi
+  for mode in offline empty none propose-fail propose-bad challenge-fail challenge-bad propose-leak challenge-leak; do
     export MODE="$mode" TP_HOME="$d/$mode"
     : > "$d/calls"
-    if bash "$d/run.sh" --learn --agent fake > "$d/log" 2>&1; then
+    if bash "$d/run.sh" --learn --no-pr --agent fake > "$d/log" 2>&1; then
       case "$mode" in empty|none) ;; *) exit 1 ;; esac
     else case "$mode" in empty|none) exit 1 ;; esac; fi
+    if [[ "$mode" = *-leak ]]; then
+      grep -q 'held its own credential' "$TP_HOME"/runs/*-learn/"${mode%-leak}.err"
+      ! grep -q 'ynthetic-session' "$d/log" || exit 1
+      test -z "$(find "$TP_HOME" \( -name login -o -name "${mode%-leak}.json" \))"
+    fi
     case "$mode" in offline) grep -q 'history.err' "$d/log" ;; *-fail) grep -q "${mode%-fail} session failed, exit 4" "$d/log" ;; esac
     case "$mode" in offline|empty) test ! -s "$d/calls" ;; none|propose-*) test "$(wc -l < "$d/calls")" -eq 1 ;; esac
     test -z "$(find "$TP_HOME" \( -name rules.patch -o -name pr.md \))"
   done
   : > "$d/calls"
-  if TP_REVIEW_AGENT=nosuch bash "$d/run.sh" --learn --agent fake; then exit 1; fi
+  if TP_REVIEW_AGENT=nosuch bash "$d/run.sh" --learn --no-pr --agent fake; then exit 1; fi
   test ! -s "$d/calls"
   for opt in '' copilot external; do
     : > "$d/calls"
-    out="$(TP_REVIEW_AGENT="$opt" MODE=ok bash "$d/run.sh" --learn --agent fake --model m 2>&1)"
+    out="$(TP_REVIEW_AGENT="$opt" MODE=ok bash "$d/run.sh" --learn --no-pr --agent fake --model m 2>&1)"
     grep -q 'same model' <<< "$out"
     test "$(paste -sd, "$d/calls")" = 'fake m,fake m'
   done
   rm -f "$d/removed"
   local rc=0
-  MODE=interrupt TP_HOME="$d/interrupted" bash -c 'export RUNNER_PID=$$; exec bash "$1/run.sh" --learn --agent fake' _ "$d" || rc=$?
+  MODE=interrupt TP_HOME="$d/interrupted" bash -c 'export RUNNER_PID=$$; exec bash "$1/run.sh" --learn --no-pr --agent fake' _ "$d" || rc=$?
   test "$rc" = 130
   test -f "$d/removed"
   test -z "$(find "$d/interrupted" -name login)"
   test ! -e "$d/write"
+  learn_publication "$d"
 )
 out="$(learn_cli_test 2>&1)"; st=$?
 check "learn CLI: locked sessions, safe outputs, isolation, conflicts, fallbacks and failures" "$st" 0

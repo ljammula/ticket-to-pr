@@ -423,6 +423,8 @@ revise_scan() {
   if revise_busy "$1"; then
     say "a ticket of this repo is being worked on: --revise-all looks again on its next run"; return 0; fi
   prs="$(code_prs "$1" '[a-z0-9-]+' --author @me)" || die "could not list the repo's open PRs (gh auth status)"
+  prs="$(printf '%s\n' "$prs" | jq -Rr --arg rules "$(learn_head_pattern)" 'select(length > 0) | select(split("\t")[2] | test($rules) | not)')" ||
+    die "could not filter rules PRs"
   slugs="$(printf '%s\n' "$prs" | cut -f3 | sed -E 's#^ticket/##; s/-(plan|[a-z0-9]+-([0-9]{8}-[0-9]{6}-)?[0-9]+)$//')"
   while IFS=$'\t' read -r n url head <&3 && IFS= read -r slug <&4; do
     [ -n "$n" ] || continue

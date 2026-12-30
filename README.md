@@ -23,7 +23,7 @@ Write a ticket in markdown. An agent plans it, builds it and opens a draft PR. Y
 | **Agents** | Claude Code, Codex, GitHub Copilot, on your own subscription |
 | **Stacks** | Go, Python, Node |
 | **Runs on** | your Mac (the agent cannot reach your keys) or GitHub Actions |
-| **Safety** | a PR opens only after the repo's gate passes; nothing merges without you |
+| **Safety** | a ticket's code PR opens only after the repo's gate passes; nothing merges without you |
 
 ## Install
 
@@ -99,7 +99,8 @@ if it cuts anything. A link, another non-file or unreadable text stops the ticke
 These [shared rules](local/README.md#lessons-from-reviews) are separate from `TP_MEMORY`'s record of failed
 checks on one machine and the next steps in a plan folder's `REVIEW.md`.
 
-Run `ticket-to-pr --learn` to propose up to three rules from the 300 most recently merged PRs.
+Run `ticket-to-pr --learn` to open a draft PR with up to three rules from the 300 most recent merges.
+If a rules PR is already open, the command prints its link and stops before reading the history.
 It reads comments and reviews by people with write access, including on ticket PRs, and descriptions
 of faults found or fixed on other PRs. Comments and descriptions an agent writes from a person's
 account count as that person's. Bots, runner replies and PRs adding lines to either rules file are
@@ -107,8 +108,12 @@ excluded. Comments and descriptions each get 100,000 characters in all, descript
 
 A fresh session challenges each proposal. The [local command](local/README.md#propose-rules-from-merged-prs)
 requires the network lock and keeps both files to 20 rules combined. It prints the evidence and saves
-`rules.patch` and `pr.md` in the run folder if any rules survive. Review the patch against the printed
-default-branch commit. The command leaves your checkout and GitHub unchanged.
+`rules.patch` and `pr.md` before pushing. Only rule files change, so no gate runs. Read the draft,
+delete any line you disagree with and merge the rest. If opening the PR fails after the push, use
+the printed branch name and saved body to open it yourself.
+
+Use `ticket-to-pr --learn --no-pr` to print and save proposals without checking for an open rules PR
+or writing to GitHub. Both modes leave your checkout unchanged.
 
 ### See what needs you
 

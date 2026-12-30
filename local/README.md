@@ -193,7 +193,8 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 |---|---|
 | `--agent claude\|codex\|copilot\|opencode\|pi\|external` | Default `TP_AGENT` (your shell, then the [settings files](#settings-files)), else `claude`. `opencode` and `pi` drive a model you serve yourself; `external`, an agent outside the box (see below). Add one: [agents/README.md](agents/README.md). |
 | `--model <name>` | Default `TP_MODEL` (your shell, then the settings files), else the agent's own. A name the agent does not offer fails the ticket. |
-| `--no-pr` | Stop after the commit; no push. |
+| `--learn` | Open a draft PR for [rules from merged PRs](#propose-rules-from-merged-prs). |
+| `--no-pr` | Stop after the ticket commit. With `--learn`, print and save proposals only. Neither pushes. |
 | `--no-base-gate` | Skip the base gate (below; or `TP_BASE_GATE=off`): for a ticket that makes a red default branch pass. A `TP-NOTE` line and a note in each PR's warnings say so; each ticket's own gate still runs. |
 | `TP_PR_READY=1` | Open PRs ready for review rather than as drafts (see [CI and drafts](#ci-and-drafts)). |
 | `--approve` | Build a plan you reviewed. |
@@ -570,7 +571,7 @@ the code. Copilot's free plan has about 50 premium requests a month and planning
 
 ## CI and drafts
 
-Every PR the runner opens (a build's and a plan's) is a draft, and its first line says a person marks it ready
+By default the runner opens builds, plans and rules PRs as drafts. Each asks a person to mark it ready
 for review after reading the change; the run never marks it ready. The Actions path does the same (the repo
 variable `TP_PR_READY` set to `1` opens ready PRs there). The point is the repo's own CI: a `pull_request` job
 on a same-repo branch runs the agent's code on GitHub's open network, with the repo's secrets when the job has
@@ -598,8 +599,8 @@ one with a `run:` step, or one that checks out the change and hands it to a thir
 `actions/checkout`, `setup-*` actions (except `setup-python` with `pip-install`), `cache`, `upload-artifact`, `download-artifact` and the kit's trufflehog). `TP_PR_READY=1` opens PRs ready, as
 before: only for a repo whose CI holds no secrets and runs nothing on the open network.
 
-A draft holds back nothing that runs on a push. The run pushes a branch (`ticket/<slug>-<agent>-<stamp>`, and
-`ticket/<slug>-plan` for a plan PR) before it opens the PR, so a workflow `on: push` with no branch filter (or
+A draft holds back nothing that runs on a push. The run pushes a branch (`ticket/<slug>-<agent>-<stamp>`,
+`ticket/<slug>-plan` for a plan PR or `ticket/learn-<stamp>` for rules) before it opens the PR, so a workflow `on: push` with no branch filter (or
 `on: create`, which runs when the branch is made) runs the agent's code on that branch, with whatever secrets
 the job has, draft or not. Filter such jobs to the branches people push:
 
@@ -804,9 +805,11 @@ out of agent prompts.
 
 #### Propose rules from merged PRs
 
-Run `ticket-to-pr --learn` inside a repo or give its directory as the last argument. Run it on
-its own, without a ticket, another mode or best-of-N. It uses `gh` on the host and a private copy
-of origin's default branch. It never changes your checkout, pushes a branch or writes to GitHub.
+Run `ticket-to-pr --learn` to open a draft PR for new rules. Run it inside a repo or give its
+directory last, without a ticket, another mode or best-of-N. If a rules PR is already open,
+the runner prints its link and stops before reading history. It checks again before pushing.
+Use `ticket-to-pr --learn --no-pr` to print and save proposals without either check or any
+GitHub writes. Both modes use `gh` on the host and leave your checkout untouched.
 
 Each run starts fresh with the 300 newest merges by merge date. It skips a PR entirely if it added
 any line to the root `rules.md` or `REVIEW.md`. Only people with write access count. Comments and
@@ -833,10 +836,18 @@ Both sessions require the network lock and run without GitHub credentials. Copil
 cannot build here. If either is the reviewer or no reviewer is set, the builder challenges in a
 fresh session. The runner reports when both sessions use the same model.
 
-Read the quotes, decisions and reasons in the terminal. If any rules survive, the printed run
-folder holds `rules.patch` and suggested PR text in `pr.md`. On a branch at the printed base commit,
-review the patch and use `git apply /path/to/run/rules.patch` to take it. Nothing worth keeping is
-a successful result. A failed session or unreadable answer stops the run with an error.
+Read the quotes, decisions and reasons in the terminal. If nothing survives, the command succeeds
+without creating a branch. Otherwise the printed run folder holds `rules.patch` and the PR body
+in `pr.md`. No gate runs. Only rule files change. Read the PR, delete any unwanted lines, then
+mark it ready and merge what you agree with. As with tickets, `TP_PR_READY=1` opens it ready.
+Rules PRs stay out of `status` and `--revise-all`.
+
+Before publishing, the runner fetches the default branch again in its private clone. If the branch
+no longer contains the checked commit or either rule file changed, the runner stops without
+pushing. Review the saved patch against the new base before using it. Otherwise the runner
+commits on the printed base and pushes a new `ticket/learn-<stamp>` branch. If opening the PR
+fails, use the printed branch name and saved `pr.md` to open it yourself. The runner leaves
+the branch in place and does not retry.
 
 ### Cross-model review
 

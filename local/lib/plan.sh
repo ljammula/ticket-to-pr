@@ -441,13 +441,15 @@ plan_seen() {
   done | sort | tail -1 | grep . || echo 1970-01-01T00:00:00Z
 }
 
-# plan_writers <repo> <login>...: the logins that can write to the repo (admin, maintain, write). Fails when
+# plan_writers [--hostname <host>] <repo> <login>...: the logins that can write to the repo (admin, maintain, write). Fails when
 # GitHub could not say for one of them (a login that is no user, 404, cannot).
 plan_writers() {
+  local routing=()
+  if [ "$1" = --hostname ]; then routing=("$1" "$2"); shift 2; fi
   local repo="$1" u p err; shift
   err="$(mktemp)"
   for u in "$@"; do
-    if ! p="$(gh api "repos/$repo/collaborators/$u/permission" --jq .permission 2>"$err")"; then
+    if ! p="$(gh api ${routing[@]+"${routing[@]}"} "repos/$repo/collaborators/$u/permission" --jq .permission 2>"$err")"; then
       grep -q 'HTTP 404' "$err" || { rm -f "$err"; return 1; }
       p=""
     fi
