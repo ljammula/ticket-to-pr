@@ -108,7 +108,7 @@ lists("python: a name spelled like a method elsewhere", PY, {"g/__init__.py": PY
 lists("python: a new method nothing calls, and one entry that is no string", {"g/a.py": "PORTS = [80]\n\n\nclass K:\n    def a(self):\n        return 1\n"},
       {"g/a.py": "PORTS = [80, 99]\n\n\nclass K:\n    def a(self):\n        return 1\n\n    def b(self):\n        return 2\n"}, "` K.b `", "adds ` 99 ` to ` PORTS `")
 got = run(PY, {"g/b.py": "# coding: utf-7\nx = 1\n", "g/c.py": "def one():\n    return limit()\n", "g/d.py": "def limit():\n    return 1\n", "z/use.py": "from g.d import limit\nprint limit()\n"})
-check("python: another encoding is not read", "not read: 2 other" in got, got)
+check("python: another encoding is not read", "2 code file(s) could not be read, so read them yourself: ` g/b.py `, ` z/use.py `" in got, got)
 check("a file that could not be searched is said", "` limit `, which no other code uses by name (1 file(s) with such a name not searched)" in got, got)
 
 # --- Go and JavaScript --------------------------------------------------------------------------------------
@@ -139,7 +139,7 @@ for code, want in ((" start();\n", "line 2: runs when"), (" export const MARK = 
 quiet("js: a component used as a tag, a value over lines, a regex after an arrow", {"a.tsx": "export function A() { return 1 }\n"},
       {"a.tsx": "const Badge = () => 1;\nconst hi =\n  A2 ||\n  1;\nconst re = (s) => /[`{]/.test(s);\nexport function A() { return <li>{hi}{re(1)}<Badge /></li> }\n"})
 got = run(JS, {"a.ts": "export function a() { return 1 }\nif (s) /[`]/.test(s);\nstart();\n"})
-check("js: a file it loses its place in counts as not read", "not read: 1 other" in got and "Read: no file" in got, got)
+check("js: a file it loses its place in counts as not read", "1 code file(s) could not be read, so read them yourself: ` a.ts `" in got and "Read: no file" in got, got)
 
 quiet("js: a component another file imports as its default", {"src/App.tsx": "export default function App() { return <p/> }\n"},
       {"src/Dark.tsx": "export default function Dark() { return <b/> }\n", "src/App.tsx": 'import Dark from "./Dark";\nexport default function App() { return <p><Dark /></p> }\n'}, read="Read: 2 ")
@@ -165,7 +165,7 @@ lists("ts: 4000 generated types that name each other", {}, {"gen.ts": BIG}, "400
 
 # --- what it says of itself ---------------------------------------------------------------------------------
 got = run(PY, {**NEW, "c.yml": "a: 1\n", "run.sh": "x\n", "g/bad.py": "def (:\n", "g/bin.py": b"\xff\xfe\x00", "tests/test_a.py": "HIDDEN = 1\n"})
-check("what it did not read is counted, by ending", "not read: 4 other file(s) (` .py `, ` .sh `, ` .yml `)" in got and "and 1 test file(s)" in got, got)
+check("what it did not read is counted, by ending", "2 code file(s) could not be read" in got and "not read: 2 other file(s) (` .sh `, ` .yml `)" in got and "and 1 test file(s)" in got, got)
 check("and it says what gets past it", "extra code inside the ticket's own functions, or made to hide, gets past it." in got, got)
 got = run(PY, {"g/__init__.py": PY_ON + "".join(f"EXTRA_{i} = {i}\n" for i in range(20))})
 check("a long list is cut, and the rest counted", "20 thing(s)" in got and "and 12 more: read the whole diff" in got and got.count("\n- ") == 9, got)
@@ -174,6 +174,26 @@ check("a letter that only looks like another shows as its code", "` \\u0430dmin 
 got = run(PY, {"g/`x` @me.py": "MARK = 1\n"})
 check("a file name cannot close its inline code", "- `` g/`x` @me.py `` line 1" in got, got)
 got = run(PY, {"g/deep.py": "x = " + "(" * 5000 + "1" + ")" * 5000 + "\n"})
-check("a file made to be too deep is not read, and the rest is", "not read: 1 other file(s)" in got, got)
+check("a file made to be too deep is not read, and the rest is", "1 code file(s) could not be read" in got, got)
+
+# --- a third review: ordinary code that hid what stood after it ---------------------------------------------------
+TSX = {"a.tsx": "function a() { return 1 }\n"}
+LONG = '<i className="mr-2 h-4 w-4 animate-spin" />'
+for code, want in ((f'const f = () => <div>{LONG}{{eval(x)}}</div>;\n', "runs text as code: ` eval `"), (f'const f = () => <p>{{b && {LONG}}}</p>;\nexport const MARK = 1;\n', "` MARK `"),
+                   ('const t = "' + "a" * 30 + '" / 2; start(); const B = 4 / 2;\n', "line 2: runs when"),
+                   ('const el = document.getElementById("root")!\nexport const MARK = true\n', "` MARK `"), ('const el = require("./x").default\nexport const MARK = true\n', "` MARK `"),
+                   ("let n = 1\nn++\nexport const MARK = true\n", "` MARK `"), ("function b() { return 1 }\nwhile (go()) { start(); }\n", "line 3: runs when"),
+                   ("const { A = 1, MARK } = opts;\n", "` MARK `"), ("const f = () => <a>https://other.dev/x</a>;\n", "holds the web address: ` other.dev `")):
+    lists("js: " + " ".join(code.split())[:60], TSX, {"a.tsx": TSX["a.tsx"] + code}, want)
+quiet("ts: a type's commas part no names", TSX, {"a.tsx": "const m: Record<string, boolean> = {};\nconst n = new Map<string, number, Promise<void>>();\nfunction a() { return [m, n] }\n"})
+lists("ts: two names, one with a type", TSX, {"a.tsx": "const m: Record<string, boolean> = {}, MARK = 1;\nfunction a() { return m }\n"}, "1 thing(s)", "` MARK `")
+lists("python: an entry the ticket holds only inside another word", {"g/a.py": "PORTS = [80]\nHOSTS = ['a']\n"}, {"g/a.py": "PORTS = [80, 22]\nHOSTS = ['a', '*']\n"},
+      "adds ` 22 ` to ` PORTS `", "adds ` * ` to ` HOSTS `", ticket="* Show the title\n* done by 2022")
+quiet("python: an entry the ticket holds", {"g/a.py": "PORTS = [80]\n"}, {"g/a.py": "PORTS = [80, 22]\n"}, ticket="Open port 22.")
+lists("a host that is a part of the ticket's", PY, {"g/__init__.py": PY_ON + "    'https://ours.dev/x'\n    'https://api.ours.de'\n".replace("    '", "    x = '")}, "` ours.dev `", "` api.ours.de `")
+lists("python: a class with a new method, in a renamed file", {"g/a.py": "class K:\n    x = 1\n"}, {"g/a.py": None, "g/b.py": "class K:\n    x = 1\n\n    def extra(self):\n        return 1\n"}, "` K.extra `")
+lists("the same call many times is one line", PY, {"g/__init__.py": "import requests\n\n\ndef shout(n):\n" + "    requests.get(n)\n    n += 1\n" * 9 + "\n\nMARK = 1\n"},
+      "line 5 and 8 more opens a connection: ` requests.get `", "` MARK `")
+quiet("python: a migration's own names", {}, {"db/versions/1_x.py": "revision = '1'\ndown_revision = None\n\n\ndef upgrade():\n    return 1\n\n\ndef downgrade():\n    return 1\n"})
 
 sys.exit(1 if fails else 0)

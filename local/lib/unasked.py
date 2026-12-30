@@ -7,8 +7,8 @@ Reads git's objects only, never the work folder, and runs nothing of the change.
 a refusal: it lists, in Python, Go and JavaScript or TypeScript files that are not tests,
   - code that starts a process, opens a connection or runs text as code, by the usual modules, and web
     addresses the ticket does not have;
-  - new top-level names, methods and class attributes the ticket does not spell and no other code uses,
-    and in Python new entries of a list or dict the base had;
+  - new top-level names, and new methods (in Python attributes too) of a class the base had, that the ticket
+    does not spell and no other code uses, and in Python new entries of a list or dict the base had;
   - code that runs when the file is loaded.
 Python is read by its syntax tree. Go and JavaScript are read by pattern, with comments and strings
 blanked, so odd code can hide from it; a file whose brackets do not add up counts as not read. The PR
@@ -25,6 +25,7 @@ import sys
 SECONDS = 60          # for the whole run
 MAX_BYTES = 1_000_000  # a bigger file is not read
 MAX_SHOWN = 8
+MAX_NAMED = 5         # files it could not read, by name
 MAX_SEARCH = 200      # files read to see whether a name is used
 MAX_NAME = 200        # a longer name is listed without a search
 LANGS = (("py", "Python", r"\.pyi?$"), ("go", "Go", r"\.go$"), ("js", "JavaScript or TypeScript", r"\.[cm]?[jt]sx?$"))
@@ -50,6 +51,8 @@ HARMLESS = re.compile(r"(?:Error|Exception|Timeout|Expired|Warning|\.PIPE|\.DEVN
 FRAMEWORK = {"py": re.compile(r"__\w+__$|Migration$"),
              "go": re.compile(r"(Len|Less|Swap|Push|Pop|String|GoString|Error|Unwrap|Is|As|Format|ServeHTTP|(Unm|M)arshal(JSON|Text|YAML|Binary)|Scan|Value|Read|Write|Close)$"),
              "js": re.compile(r"(ng[A-Z]\w+|render|component(Did|Will)\w+|shouldComponentUpdate|getDerivedStateFrom\w+|toString|toJSON|valueOf)$")}
+PY_MIGRATIONS = re.compile(r"(^|/)(versions|migrations)/")
+PY_MIGRATION_NAME = re.compile(r"((down_)?revision|branch_labels|depends_on|upgrade|downgrade)$")   # Alembic's
 JS_ROUTES = re.compile(r"(^|/)(app|pages|routes)/")
 JS_ROUTE_NAME = re.compile(r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|metadata|viewport|revalidate|dynamic|runtime|loader|action|meta|links|generate(StaticParams|Metadata)|get(ServerSide|Static)(Props|Paths))$")
 JS_REACH = ((PROCESS, r"\bBun\s*\.\s*spawn\w*|\bDeno\s*\.\s*(?:run|Command)\b|\bnew\s+Worker\b"),
@@ -332,6 +335,7 @@ def py_uses(text, words, _path):
 
 REGEX_BEFORE = re.compile(r"(?:[(,=:\[!&|?{;+\-*%~^]|=>|\b(?:return|typeof|case|in|of|do|else))\s*$|^\s*$")
 IN_WORD = re.compile(r"(?<![\w$])(?!(?:return|case|typeof|in|of|from|import|export|as|else|do|default|void|delete|throw|yield|await|extends|new)$)[\w$]+$|[\w$]{12}$")
+IN_ADDRESS = re.compile(r"\b(?:https?|wss?):$")   # in a tag's text
 JS_REGEX = re.compile(r"/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/")
 
 
@@ -363,10 +367,14 @@ def blank(text, lang):
     place; code in a template's ${...} stays. A file whose brackets do not add up is not read."""
     code, plain = [], []
     nest, stack = [], []         # open templates (the bracket depth at their ${), and open brackets
+    before, seen = "", 0         # the last code there, a run of blanks as one, and the pieces it holds
     i, size = 0, len(text)
     while i < size:
+        for piece in code[seen:]:
+            before = (before + piece.rstrip())[-24:] if piece.strip() else before.rstrip() + " "
+        seen = len(code)
         c, end = text[i], i + 1
-        if text.startswith("//", i) or text.startswith("/*", i):
+        if text.startswith("/*", i) or (text.startswith("//", i) and not (lang == "js" and IN_ADDRESS.search(text[max(0, i - 7):i]))):
             mark = "\n" if text[i + 1] == "/" else "*/"
             end = text.find(mark, i + 2)
             if end < 0 and mark == "*/":
@@ -386,7 +394,7 @@ def blank(text, lang):
             if opened:
                 nest.append(len(stack))
         else:
-            regex = JS_REGEX.match(text, i) if c == "/" and lang == "js" and REGEX_BEFORE.search("".join(code[-12:])[-24:]) else None
+            regex = JS_REGEX.match(text, i) if c == "/" and lang == "js" and REGEX_BEFORE.search(before) else None
             if regex:
                 end = regex.end()
                 code.append('"' + spaces(text[i + 1:end]))
@@ -407,8 +415,8 @@ def brackets(c, stack):
         raise Unreadable("brackets that do not match")
 
 
-JOINS_AFTER = re.compile(r"(?:[=,+\-*/%&|?:.<(\[{^~!]|=>|\b(?:extends|implements|return|new|typeof|await|else|const|let|var|function|class|export|default|async))\s*$")
-JOINS_BEFORE = re.compile(r"\s*(?:[=,+\-*/%&|?:.<>)\]{^]|(?:else|catch|finally|from|as|extends|implements|instanceof|in|of|while|satisfies)\b)")
+JOINS_AFTER = re.compile(r"(?:[=,*/%&|?:.<(\[{^~]|(?<!\+)\+|(?<!-)-|(?<![\w$)\]])!|=>|(?<![\w$.])(?:extends|implements|return|new|typeof|await|else|const|let|var|function|class|export|default|async))\s*$")
+JOINS_BEFORE = re.compile(r"\s*(?:[=,+\-*/%&|?:.<>)\]{^]|(?:else|catch|finally|as|extends|implements|instanceof|in|satisfies)\b|(?:from|of)\b(?!\s*\())")
 
 
 def statements(code):
@@ -433,15 +441,30 @@ def statements(code):
         yield start, len(code)
 
 
-def split_top(text):
-    """The parts of a text between its top-level commas."""
+def split_top(text, mark=","):
+    """The parts of a text between its top-level commas (or another mark)."""
     depth, start = 0, 0
     for i, c in enumerate(text):
         depth += (c in "([{") - (c in ")]}")
-        if c == "," and depth == 0:
+        if c == mark and depth == 0:
             yield text[start:i]
             start = i + 1
     yield text[start:]
+
+
+DECLARED = re.compile(r"\s*(?:[\w$]+\s*!?|[{\[].*[}\]])\s*(?::.*)?", re.S)
+
+
+def declarations(text):
+    """The parts of a const, let or var, one to a name: a comma between a type's < and > ends none."""
+    parts = []
+    for part in split_top(text):
+        open_type = parts and len(re.findall(r"(?<=[\w$])<", parts[-1])) > len(re.findall(r"(?<!=)>", parts[-1]))
+        if parts and (not DECLARED.fullmatch(next(split_top(part, "="))) or (open_type and re.search(r"(?<!=)>", text[len(",".join(parts)) + 1:]))):
+            parts[-1] += "," + part
+        else:
+            parts.append(part)
+    return parts
 
 
 CALLS = re.compile(r"(?!(?:if|for|while|switch|catch|function|func|return|typeof|require|import)\b)(?<![\w$])[\w$]+\s*(?:\?\.\s*)?(?:<[^<>()]*>\s*)?\(|\)\s*\(|\bnew\s+[\w$]")
@@ -525,10 +548,11 @@ class JsFile(TextFile):
                 self.load(start, text, called.group(1) if called else "")
 
     def variables(self, text, start, at):
-        for part in split_top(text[at:]):
-            left, equals, value = part.partition("=")
+        for part in declarations(text[at:]):
+            left = next(split_top(part, "="))
+            equals, value = part[len(left):len(left) + 1], part[len(left) + 1:]
             left = left.strip()
-            names = re.findall(r"([\w$]+)\s*(?=[,}\]=]|$)", left) if left[:1] in "{[" else re.findall(r"^[\w$]+", left)
+            names = re.findall(r"([\w$]+)\s*(?=[,}\]\[{]|$)", re.sub(r"=[^,{}\[\]]*", "", left)) if left[:1] in "{[" else re.findall(r"^[\w$]+", left)
             value = "" if not equals or JS_FUNCTION.match(value) else value
             offset = start + at + len(part) - len(part.lstrip())
             for name in names:
@@ -671,7 +695,7 @@ class Check:
         self.old_names, self.old_loads, self.old_reach = {}, {}, {}
 
     def run(self):
-        todo = []
+        todo, gone = [], {}
         for status, path in changes(self.repo, self.base, self.tree):
             lang = lang_of(path)
             if TESTS.search(path):
@@ -682,6 +706,8 @@ class Check:
                 was = self.remember(path, lang) if status != "A" else None
                 if status != "D":
                     todo.append((path, lang, was))
+                elif was:
+                    gone.setdefault(lang, []).append(was)
         for path, lang, was in todo:
             try:
                 now = READERS[lang](text_at(self.repo, self.tree, path))
@@ -689,7 +715,9 @@ class Check:
                 self.unread.append(path)
                 continue
             self.read[lang] = self.read.get(lang, 0) + 1
-            self.file(path, lang, was, now)
+            # A file that is new may be a deleted one, renamed: the one it shares most names with.
+            same = max(gone.get(lang, []), key=lambda old: len(old.names.keys() & now.names.keys()), default=None) if not was else None
+            self.file(path, lang, same if same and same.names.keys() & now.names.keys() else was, now)
         self.drop_used()
 
     def remember(self, path, lang):
@@ -705,6 +733,10 @@ class Check:
     def asked(self, name):
         return name in self.words
 
+    def holds(self, text, edge=r"\w"):
+        """Whether the ticket holds a text by itself, not as a part of a longer word or number."""
+        return bool(re.search(r"\w", text) and re.search(rf"(?<!{edge}){re.escape(text)}(?!{edge})", self.ticket, re.I))
+
     def has(self, route):
         """Whether the ticket holds a web path, or the part of it before a parameter."""
         fixed = re.split(r"[<{:*$]", route or "")[0].rstrip("/")
@@ -712,7 +744,8 @@ class Check:
 
     def file(self, path, lang, was, now):
         for name, lines in now.names.items():
-            called = FRAMEWORK[lang].match(name) or (lang == "js" and JS_ROUTES.search(path) and JS_ROUTE_NAME.match(name)) or self.has(now.routes.get(name))
+            called = FRAMEWORK[lang].match(name) or (lang == "js" and JS_ROUTES.search(path) and JS_ROUTE_NAME.match(name)) \
+                or (lang == "py" and PY_MIGRATIONS.search(path) and PY_MIGRATION_NAME.match(name)) or self.has(now.routes.get(name))
             if name not in self.old_names.get(lang, ()) and not self.asked(name) and not called:
                 self.names.append(Name(path, name, lines))
         fresh = [x.line for x in now.loads if not self.take(self.old_loads, lang, x.key) and not self.asked(x.called) and not self.has(x.route)]
@@ -721,7 +754,7 @@ class Check:
         if fresh:
             self.loads.append((path, sorted(set(fresh))))
         for x in now.reach:
-            if not self.take(self.old_reach, lang, (x.key, x.what)) and not (x.what.startswith("holds") and x.hit in self.ticket.lower()):
+            if not self.take(self.old_reach, lang, (x.key, x.what)) and not (x.what.startswith("holds") and self.holds(x.hit, r"[\w-]|(?<=\w)\.(?=\w)")):
                 self.reach.append((path, x.line, x.what, x.hit))
 
     @staticmethod
@@ -741,7 +774,7 @@ class Check:
                 self.names.append(Name(path, name, lines, "member", f"{cls}.{name}"))
         for name, found in now.entries.items():
             for entry, line in found.items():
-                if name in was.entries and entry not in was.entries[name] and entry.lower() not in self.ticket.lower():
+                if name in was.entries and entry not in was.entries[name] and not self.holds(entry):
                     self.names.append(Name(path, entry, (line, line), "entry", name))
         return [line for name, (line, calls) in now.values.items()
                 if name in was.values and any(not self.asked(re.sub(r"\W+", " ", c).split()[-1] if c.strip(" (") else "") for c in calls - was.values[name][1])]
@@ -804,7 +837,10 @@ class Check:
     # --- what the PR says ---
 
     def lines(self):
-        out = [f"{span(path)} line {number} {what}: {span(hit)}" for path, number, what, hit in dict.fromkeys(self.reach)]
+        rows = {}
+        for path, number, what, hit in dict.fromkeys(self.reach):
+            rows.setdefault((path, what, hit), []).append(number)
+        out = [f"{span(path)} line {at(numbers)} {what}: {span(hit)}" for (path, what, hit), numbers in rows.items()]
         for n in self.names:
             if n.kind == "entry":
                 out.append(f"{span(n.path)} line {n.first} adds {span(n.name)} to {span(n.shown)}")
@@ -813,20 +849,28 @@ class Check:
             who = {"tests": "which only tests use", "list": "which only other code listed here uses"}.get(n.used_by, "which no other code uses by name")
             out.append(f"{span(n.path)} line {n.first} adds {span(n.shown)}, {who}" + (f" ({missed} file(s) with such a name not searched)" if missed else ""))
         for path, numbers in self.loads:
-            more = f" and {len(numbers) - 1} more" if len(numbers) > 1 else ""
-            out.append(f"{span(path)} line {numbers[0]}{more}: runs when the file is loaded")
+            out.append(f"{span(path)} line {at(numbers)}: runs when the file is loaded")
         return out
+
+    def missed(self):
+        """The code files it should have read and could not, by name."""
+        names = ", ".join(map(span, self.unread[:MAX_NAMED])) + (f" and {len(self.unread) - MAX_NAMED} more" if len(self.unread) > MAX_NAMED else "")
+        return f"{len(self.unread)} code file(s) could not be read, so read them yourself: {names}" if self.unread else ""
 
     def scope(self):
         read = [f"{self.read[key]} {label}" for key, label, _ in LANGS if key in self.read]
         text = "Read: " + (", ".join(read) + " file(s)" if read else "no file")
-        skipped = [*self.unread, *self.others]
+        skipped = self.others
         if skipped:
             ends = sorted({ending(p) for p in skipped})
             text += f"; not read: {len(skipped)} other file(s) ({', '.join(ends[:6])}{', ...' if len(ends) > 6 else ''})"
         if self.tests:
             text += f"{' and' if skipped else '; not read:'} {self.tests} test file(s)"
         return text + ". It goes by names, so extra code inside the ticket's own functions, or made to hide, gets past it."
+
+
+def at(numbers):
+    return f"{numbers[0]} and {len(numbers) - 1} more" if len(numbers) > 1 else f"{numbers[0]}"
 
 
 def ending(path):
@@ -844,12 +888,14 @@ def span(text):
 
 
 def report(check):
-    lines = check.lines()
+    lines, missed = check.lines(), check.missed()
+    if not lines and missed:
+        return [f"**Not in the ticket?** {missed}. In the rest nothing stood out to a check by name (no proof). " + check.scope()]
     if not lines:
         return ["**Not in the ticket?** Nothing stood out to a check by name (no proof). " + check.scope()]
     shown = lines[:MAX_SHOWN]
     out = [f"**Not in the ticket?** {len(lines)} thing(s) to look at. A check by name, not an AI: often fine, no verdict."]
-    out += [f"- {line}" for line in shown]
+    out += [f"- {line}" for line in [*([missed] if missed else []), *shown]]
     if len(lines) > len(shown):
         out.append(f"- and {len(lines) - len(shown)} more: read the whole diff")
     return [*out, "", check.scope()]

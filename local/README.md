@@ -471,16 +471,16 @@ Python, Go and JavaScript or TypeScript files that are not tests it lists:
 
 - code that starts a process, opens a connection or runs text as code, by the usual modules, and web addresses the
   ticket does not have;
-- new top-level names, methods and class attributes the ticket does not spell and no other code uses (in Python also
-  new entries of a list or dict that was there);
+- new top-level names, and new methods (in Python attributes too) of a class that was there, that the ticket does not
+  spell and no other code uses (in Python also new entries of a list or dict that was there);
 - code that runs when the file is loaded.
 
 It goes by names, so it is a list to look at, not a verdict, and an empty one proves nothing. It does not judge extra
 code inside the functions the ticket asked for, other changes to lines that were there, or what an import does by
 itself, and code made to hide gets past it: behind a name something uses, or in Go and JavaScript, which it reads by
 pattern, in an odd layout. Names a language or framework calls by itself (`String`, `ServeHTTP`, a Next.js route's
-`GET`, a function on a web path the ticket has) are left out. Tests and other files are not read; the PR says how many. On the 61 tasks in `eval/` it
-listed something for 1 of the real changes, and a line planted at the end of each changed file (184 tries) every time.
+`GET`, a function on a web path the ticket has) are left out. Tests and other files are not read; the PR says how many, and names a code file it could not read. On the 61 tasks in `eval/` it
+listed something for 1 of the real changes, and a line planted at the end of each changed file (189 tries) every time.
 
 **Compiled Python files** (`__pycache__/`, `.pyc`) that the tests leave never reach the commit, also in a repo with no
 `.gitignore`. The guard refuses a new one that gets in another way, and names a change to one the repo tracks.
