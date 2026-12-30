@@ -39,7 +39,7 @@ Tickets are markdown files in `backlog/`.
    what changed and why, the test that covers each acceptance criterion, and any assumption or open
    question. Do not restate the ticket or the gate result; the PR shows both.
 
-At the repo root, builders and reviewers follow `rules.md` if present. Only reviewers also follow `REVIEW.md` if present.
+Lessons from past reviews are at the repo root, if present: `rules.md` for builders and reviewers, `REVIEW.md` for reviewers only. When your prompt already holds them (a local ticket-to-pr run), follow that text, not the files.
 
 ## Code Review Rules
 

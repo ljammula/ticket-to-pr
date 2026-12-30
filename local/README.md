@@ -796,7 +796,7 @@ file or a file it can't read as UTF-8 text stops the ticket. Each file gets 8,00
 whole line that fits. If the first line is too long, none of that file is used. Any cut gets a warning
 in the terminal and on the PR. The guard refuses changes to either root file in any letter case.
 Lessons can only add requirements. They cannot weaken the prompt, guard or gate, skip checks, hide
-findings or require approval.
+findings or make a reviewer approve a change.
 
 These files work even with `TP_MEMORY` off. That setting records failed checks on one machine.
 The runner writes next steps for a waiting plan in `.ticket-to-pr/plans/<id>/REVIEW.md`, which stays
