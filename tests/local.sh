@@ -1037,6 +1037,11 @@ for layout in none template; do
   check "  preview shows exactly 80 words" "$(awk '/<details>/{exit} /^word/{n+=NF} END {print n}' "$pb/pr")" 80
   has "  full summary folded below" "$(sed -n '/<details>/,$p' "$pb/pr")" "word81"
 done
+# Added code the ticket does not name: right after Read first, before any warning.
+echo '**Not in the ticket?** x' > "$pb/unasked.md"
+build_parts "$pb/u" "$tk" backlog/T-7.md claude "" /dev/null /dev/null "" Gate /dev/null Warning "" /dev/null "$pb/unasked.md"
+check "pr_body: not in the ticket, before the warnings" "$(pr_body "$pb/u" | sed -n '3p;5p' | paste -sd' ' -)" "**Not in the ticket?** x > [!WARNING]"
+has "unasked: a check that could not finish says so" "$(unasked "$pb" none none "$tk")" "did not finish: read the diff for it."
 # Repeated guard warnings shrink only in the PR copy.
 cat > "$TMP/raw-warnings" <<'WARN'
 ` a.py `: test helper added
@@ -1200,6 +1205,7 @@ check "stubbed ticket: every box, its folder and cache" "$(cut -d'|' -f1-4 "$dk/
   "tp-agent-S|work|tp-cache-S| tp-gate-S|gate-tree|tp-gate-cache-S-g1| tp-agent-S|work|tp-cache-S|planted tp-gate-S|gate-tree|tp-gate-cache-S-g2| tp-red-S-t-2|redbase|tp-gate-cache-S-red| finish"
 wrun="$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-2' | tail -1)"
 check "stubbed ticket: the commit has the change, not the ignored .venv" "$(git -C "$wrun/work" show --name-only --format= HEAD | sort | paste -sd, -)" "backlog/T-2.md,test_x.py,x.py"
+has "stubbed ticket: its PR lists the added name the ticket does not have" "$(cat "$wrun/body.md")" "- \` x.py \` line 1 adds \` X \`, which no other code uses"
 check "stubbed ticket: no gate checkout left" "$([ -e "$wrun/gate-tree" ] && echo left)" ""
 check "stubbed ticket: every per-run volume dropped" "$(cat "$dk/vols")" ""
 # sec16: an agent's .gitattributes naming a filter of your git config (tpdemo, above), with a tracked

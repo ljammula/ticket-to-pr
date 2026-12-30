@@ -188,6 +188,7 @@ build_parts() {
   { [ "${open_pr:-0}" != 1 ] || pr_draft_note   # work_ticket's: the PR opens as a draft
     if [ -s "${13:-}" ]; then cat "${13}"; else echo "No AI reviewer read this change."; fi
     echo
+    [ ! -s "${14:-}" ] || { cat "${14}"; echo; }
     [ -z "$touched" ] || { echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(printf '%s\n' "$touched" | code_list)"; echo; }
     # Each warning its own paragraph: inline code never spans two (defuse judges a line alone).
     [ -z "${11:-}" ] || { echo "> [!WARNING]"; local w=0; while IFS= read -r l; do [ "$w" = 0 ] || echo ">"; w=1; echo "> $l"; done <<<"${11}"; echo; }
@@ -1515,9 +1516,10 @@ $warn}"
 }$gw"
   # The diffs of the files the guard named for a reviewer to read (test data, golden files, test setup).
   show_diffs "$work" "$base" "$tree" "$TP_GUARD_SHOW" > "$run/guard-show.md"
+  unasked "$work" "$base" "$tree" "$ticket" > "$run/unasked.md"
   local tries="attempt $attempt"; [ "$attempt" = 1 ] || tries="attempt 2, after the $first stopped the first"
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
-    "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md" "$run/read-first.md"
+    "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md" "$run/read-first.md" "$run/unasked.md"
   [ -z "$spend" ] || { echo; echo "Model spend: $spend."; } >> "$run/body/verify"
   review_details >> "$run/body/verify"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change

@@ -385,6 +385,7 @@ jobs:
         env:
           KIT_REF: ${{ inputs.kit-ref }}
           BASE_SHA: ${{ needs.agent.outputs.base_sha }}
+          TICKET: ${{ inputs.ticket }}
         run: |
           git apply --index --binary "$RUNNER_TEMP/change/change.patch"
           git diff --cached --no-renames --name-status "$BASE_SHA"
@@ -396,6 +397,12 @@ jobs:
           # What it lets through but a reviewer should see: for the PR body, with the diffs it names.
           mkdir -p "$RUNNER_TEMP/guard"; : > "$RUNNER_TEMP/guard/show.txt"
           TP_GUARD_SHOW="$RUNNER_TEMP/guard/show.txt" guard_warnings "$PWD" "$BASE_SHA" > "$RUNNER_TEMP/guard/warnings.txt" || true
+          # Added code the ticket (the base's copy) does not name, by local/lib/unasked.py: no model, runs nothing of the change.
+          curl -fsSL "https://raw.githubusercontent.com/ljammula/ticket-to-pr/${KIT_REF}/local/lib/unasked.py" -o "$RUNNER_TEMP/unasked.py" || true
+          if ! { git show "$BASE_SHA:$TICKET" > "$RUNNER_TEMP/ticket.md" &&
+                 python3 -I -B "$RUNNER_TEMP/unasked.py" "$PWD" "$BASE_SHA" "$(git write-tree)" "$RUNNER_TEMP/ticket.md" > "$RUNNER_TEMP/guard/unasked.md"; }; then
+            echo "**Not in the ticket?** The check for code the ticket does not name did not finish: read the diff for it." > "$RUNNER_TEMP/guard/unasked.md"
+          fi
           while IFS= read -r f; do git diff --cached --no-renames "$BASE_SHA" -- "$f"; done < "$RUNNER_TEMP/guard/show.txt" \
             | head -c 30000 > "$RUNNER_TEMP/guard/show.diff" || true   # head may cut a diff short
           [ ! -s "$RUNNER_TEMP/guard/warnings.txt" ] || { echo "::warning::the guard names $(wc -l < "$RUNNER_TEMP/guard/warnings.txt") thing(s) to check"; cat "$RUNNER_TEMP/guard/warnings.txt"; }
@@ -548,6 +555,9 @@ jobs:
               echo "> [!NOTE]"
               echo "> Opened as a draft by ticket-to-pr: a person marks it ready for review after reading the change. Until then, CI that holds secrets or reaches the open network should not run its code."
               echo
+            fi
+            if [ -s "$RUNNER_TEMP/guard/unasked.md" ]; then
+              sed -e 's/</\&lt;/g' -e "s/@/@$(printf '\342\200\213')/g" "$RUNNER_TEMP/guard/unasked.md"; echo
             fi
             echo "Ticket: \`${TICKET}\` · agent: ${AGENT}${MODEL:+ · model: ${MODEL}}"
             echo

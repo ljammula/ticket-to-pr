@@ -198,12 +198,15 @@ wfcase() {
   git -C "$d" add -A; git -C "$d" commit -qm base
   (cd "$d" && echo '// x' >> pkg/f.go && eval "$3") && git -C "$d" add -A && git -C "$d" diff --cached --binary HEAD > "$t/change/change.patch"
   git -C "$d" reset -q --hard; git -C "$d" clean -qfd
-  (cd "$d" && RUNNER_TEMP="$t" BASE_SHA="$(git rev-parse HEAD)" KIT_REF=test bash -eo pipefail -c "$WF_GUARD") > "$t/out" 2>&1; st=$?
+  (cd "$d" && RUNNER_TEMP="$t" TICKET="${WF_TICKET:-backlog/T.md}" BASE_SHA="$(git rev-parse HEAD)" KIT_REF=test bash -eo pipefail -c "$WF_GUARD") > "$t/out" 2>&1; st=$?
   check "Actions guard: $1" "$st" "$2"
   [ "$st" = "$2" ] || sed 's/^/    /' "$t/out"
   WF_OUT="$t"
 }
 wfcase "a plain change passes"                          0 ':'
+has "  no ticket to read: the PR says the check did not finish" "$([ "$OLD_GIT" = 1 ] && echo "did not finish" || cat "$WF_OUT/guard/unasked.md")" "did not finish"
+WF_TICKET=pyproject.toml wfcase "an added name passes, named for the PR" 0 "printf '\nvar Extra = 1\n' >> pkg/f.go"
+if [ "$OLD_GIT" = 1 ]; then skip_old "Actions guard: the added name"; else has "Actions guard: the added name" "$(cat "$WF_OUT/guard/unasked.md")" "adds \` Extra \`, which no other code uses"; fi
 wfcase "a new symlink is refused"                       1 'ln -s /etc/passwd pkg/data'
 wfcase "a .gitattributes is refused"                    1 "echo '*.go -diff' > .gitattributes"
 wfcase "a root Rules.md is refused"                     1 "echo x > Rules.md"
