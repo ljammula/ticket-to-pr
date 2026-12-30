@@ -4819,6 +4819,7 @@ learn_prepare_origin() {
   dest="$origin"
   git -C "$origin" update-ref refs/heads/main "$start"
   git remote set-url --push origin "$origin"
+  git config commit.gpgsign false
   case "$mode" in
     rules.md|REVIEW.md|other) ADVANCE="$(learn_advance "$origin" "$mode" changed)"; export ADVANCE ;;
     rewind)
@@ -4830,7 +4831,7 @@ learn_prepare_origin() {
       else
         git -C "$origin" update-ref refs/heads/main "$(learn_advance "$origin" rules.md "$(printf '%8001s' x)")"
       fi ;;
-    signing) export GIT_CONFIG_COUNT=4 GIT_CONFIG_KEY_2=commit.gpgsign GIT_CONFIG_VALUE_2=true GIT_CONFIG_KEY_3=gpg.program GIT_CONFIG_VALUE_3=false ;;
+    signing) git config commit.gpgsign true; git config gpg.program false ;;   # the checkout's own settings
     push) git remote set-url --push origin ../missing.git ;;
     ready)
       export TP_PR_READY=1
@@ -4853,6 +4854,8 @@ learn_check_pr() {
   if [ "$mode" = ready ]; then ! grep -q Draft "$TP_HOME/body" || exit 1
   else grep -q Draft "$TP_HOME/body"; fi
   test "$(git -C "$dest" log -1 --format='%P %s' "$branch")" = "$start $title"
+  test "$(git -C "$dest" log -1 --format='%an %ae %cn %ce' "$branch")" = "checkout checkout@example.com checkout checkout@example.com"
+  if git cat-file -e "$(git -C "$dest" rev-parse "$branch")" 2>/dev/null; then exit 1; fi   # nothing written to the checkout
   GIT_INDEX_FILE="$d/check-index" git read-tree "$start"
   GIT_INDEX_FILE="$d/check-index" git apply --cached "$run/rules.patch"
   test "$(GIT_INDEX_FILE="$d/check-index" git write-tree)" = "$(git -C "$dest" rev-parse "$branch^{tree}")"
@@ -4877,6 +4880,7 @@ learn_cli_test() (
   git clone -q --bare "$TMP/origin.git" "$d/origin.git"
   git clone -q "$d/origin.git" "$d/client"
   git -C "$d/client" checkout -qb topic
+  git -C "$d/client" config user.name checkout; git -C "$d/client" config user.email checkout@example.com
   echo dirty >> "$d/client/README.md"
   export PATH="$d:$PATH" TP_HOME="$d/home" TP_BOX_WAIT=off TP_EGRESS=on TP_BEST_OF=1
   export LEARN_BOX="$d/session" LEARN_DOCKER="$d/session" FIXTURE="$d" TP_REVIEW_AGENT=other TP_REVIEW_MODEL=second

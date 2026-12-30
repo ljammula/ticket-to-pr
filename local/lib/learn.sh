@@ -239,12 +239,13 @@ learn_refresh() {
   esac
 }
 
+# The checkout's own config decides who commits and how it is signed. The commit goes to the private clone's objects.
 learn_commit() {
   local sign="" signing tree
   tree="$(cat "$run/tree")" || return 1
-  signing="$(git -C "$snapshot" config --bool --default false commit.gpgsign)" || return 1
+  signing="$(git -C "$repo" config --bool --default false commit.gpgsign)" || return 1
   if [ "$signing" = true ]; then sign=-S; fi
-  git -C "$snapshot" -c core.hooksPath=/dev/null commit-tree ${sign:+"$sign"} "$tree" -p "$base" -m "$1"
+  GIT_OBJECT_DIRECTORY="$snapshot/.git/objects" git -C "$repo" commit-tree ${sign:+"$sign"} "$tree" -p "$base" -m "$1"
 }
 
 learn_push() {
@@ -275,7 +276,7 @@ learn_publish() {
   if [ "${TP_PR_READY:-0}" != 1 ]; then draft=(--draft); fi
   learn_github gh pr create ${draft[@]+"${draft[@]}"} --base "$TP_DEFAULT" --head "$branch" \
     --title "$title" --body-file "$run/pr.md" ||
-    die "--learn PR creation failed after pushing $branch. Patch saved at $run/rules.patch"
+    die "--learn PR creation failed after pushing $branch. Patch saved at $run/rules.patch$(draft_hint)"
 }
 
 main_learn() {
