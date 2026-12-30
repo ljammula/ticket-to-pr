@@ -19,7 +19,7 @@ FILES = 3000   # GitHub lists no more files of one PR
 def api(repo, endpoint, pages=False):
     opts = ["--paginate", "--slurp"] if pages else []
     for attempt in range(3):   # a run makes hundreds of calls, so one hiccup does not end it
-        time.sleep(attempt)
+        time.sleep(attempt * 5)
         done = subprocess.run(["gh", "api", *opts, f"repos/{repo}/{endpoint}"], stdout=subprocess.PIPE, timeout=300, check=False)
         if done.returncode == 0:
             break
@@ -85,23 +85,37 @@ def blocks(body):
     return found
 
 
-# What is no report of a fault: "no bugs", "nothing was found", "found none", and "fixed" as in "a fixed width".
+# What is no report of a fault: "no bugs", "nothing was found", "found none", "a fixed width" and "Fixes #12".
+FAULT = r"(?:found|caught|fix(?:ed|es)|bugs?|defects?|regressions?)"
 NO_FAULT = re.compile(
-    r"\b(?:not|never|nothing|no|none|zero|0)(?:\s+\w+){0,4}?\s+(?:found|caught|fixed|bugs?|defects?)\b(?:\s+(?:were|was)?\s*(?:found|caught))?"
-    r"|\b(?:found|caught|fixed|bugs?|defects?)\s*[:=-]?\s*(?:no|nothing|none|zero|0)\b(?:\s+(?:bugs?|defects?)\b)?"
-    r"|\b(?:an?|the|its|at|with|to|for|of|in|per|use|uses|using)\s+fixed\b"
-    r"|\bfixed[\s-]+(?:size|width|height|length|limit|number|price|rate|fee|cost|point|time|order|list|set)\b",
-    re.I)
+    rf"\b(?:not|never|nothing|no|none|zero|0)(?: \w+){{0,4}}? {FAULT}\b(?: (?:were |was )?(?:found|caught)\b)?"
+    rf"|\b{FAULT} ?[:=-]? ?(?:nothing|none|no|zero|0)"
+    r"(?= ?(?:$|[.,;|)])| (?:\w+ )?(?:bugs?|defects?|regressions?|problems?|issues?|findings?)\b)"
+    r"(?: (?:\w+ )?(?:bugs?|defects?|regressions?|problems?|issues?|findings?)\b)?"
+    r"|\b(?:an?|at|with|to|for|of|in|per|use|uses|using) fixed\b"
+    r"|\b(?:the|its) fixed[ -](?:size|width|height|length|limit|number|price|rate|fee|cost|point|time|order|list|set)\b"
+    r"|\bfix(?:ed|es) #\d+", re.IGNORECASE)
 
 
 def fault_report(text):
-    return re.search(r"\b(?:found|caught|fixed|bugs?|defects?)\b", NO_FAULT.sub("", text), re.I)
+    # One line at a time, with single spaces: a "no" does not reach into the next line, and long blanks cost nothing.
+    return any(re.search(rf"\b{FAULT}\b", NO_FAULT.sub("", " ".join(line.split())), re.IGNORECASE)
+               for line in text.splitlines())
+
+
+def uncommented(body):
+    """The body without HTML comments, such as a PR template's hints."""
+    out, at = [], 0
+    while (start := body.find("<!--", at)) >= 0 and (end := body.find("-->", start)) >= 0:
+        out.append(body[at:start])
+        at = end + 3
+    return "".join(out) + body[at:]
 
 
 def descriptions(body):
     """The blocks that report a fault, each with the list or table right under it."""
     report = ""
-    for kind, text in blocks(re.sub(r"<!--.*?-->", "", body, flags=re.S)):
+    for kind, text in blocks(uncommented(body)):
         if report and kind in ("list", "table"):
             yield (report + text).rstrip()
             report = ""
@@ -125,18 +139,22 @@ def author(row, marker):
     return user["login"]
 
 
+def unix(text):
+    return text.replace("\r\n", "\n")   # GitHub's web forms send CRLF, and an agent quotes a plain newline
+
+
 def comments(repo, pr, marker):
     reviews = list(items(repo, f"pulls/{pr}/reviews"))
     sent = {r["id"]: timestamp(r["submitted_at"]) for r in reviews if r.get("submitted_at")}
     for row in reviews:
         if row["id"] in sent and (login := author(row, marker)):
-            yield sent[row["id"]], login, row["body"]
+            yield sent[row["id"]], login, unix(row["body"])
     for path in ("issues", "pulls"):
         for row in items(repo, f"{path}/{pr}/comments"):
             login = author(row, marker)
             if login:
                 time = max(timestamp(row["created_at"]), sent.get(row.get("pull_request_review_id"), ""))
-                yield time, login, row["body"]
+                yield time, login, unix(row["body"])
 
 
 def pull_records(repo, marker, merged, pr):
@@ -146,13 +164,14 @@ def pull_records(repo, marker, merged, pr):
         if len(files) < FILES:
             raise ValueError("incomplete files")
         return [dict(pr=pr, kind="unread")]
-    if any(f["filename"] in ("rules.md", "REVIEW.md") and number(f["additions"]) for f in files):
+    if any(f["filename"] in ("rules.md", "REVIEW.md") and (number(f["additions"]) or f.get("status") == "renamed")
+           for f in files):
         return []
     rows = [dict(pr=pr, kind="comment", time=time, user=user, text=body)
             for time, user, body in sorted(comments(repo, pr, marker), reverse=True)]
     if not detail["head"]["ref"].startswith("ticket/") and (user := author(detail, marker)):
         rows += [dict(pr=pr, kind="description", time=merged, user=user, text=text)
-                 for text in descriptions(detail["body"])]
+                 for text in descriptions(unix(detail["body"]))]
     return rows
 
 
@@ -247,7 +266,7 @@ def problem(item, evidence):
     pr, kind, quote = (item.get(k) for k in ("pr", "kind", "quote"))
     if type(pr) is not int or kind not in ("comment", "description"):
         return "invalid PR number or source"
-    if not isinstance(quote, str) or not 20 <= len(quote) <= 300 or not any(
+    if not isinstance(quote, str) or len(quote.strip()) < 20 or len(quote) > 300 or not any(
         e["pr"] == pr and e["kind"] == kind and quote in e["text"] for e in evidence
     ):
         return "quote must match 20–300 characters from one cited source"
@@ -281,6 +300,13 @@ def append_rule(item, evidence, files, seen):
     seen.add(key)
 
 
+def dropped(number, item, why):
+    rule = item.get("rule")
+    wording = safe(rule)[:300] if isinstance(rule, str) else "no wording"
+    pr = item.get("pr") if type(item.get("pr")) is int else "unknown"
+    print(f"Rule {number} dropped: {why}\n  {wording}\n  Cites PR {pr}")
+
+
 def proposals(run, repo, base, limit):
     files, items = existing(repo, base)
     seen = set(items)
@@ -290,7 +316,7 @@ def proposals(run, repo, base, limit):
         item = {k: obj.get(k) for k in ("file", "rule", "pr", "kind", "quote")} if isinstance(obj, dict) else {}
         why = "over quota" if number > int(limit) else append_rule(item, evidence, files, seen)
         if why:
-            print(f"Rule {number} dropped: {why}")
+            dropped(number, item, why)
         else:
             accepted.append(dict(item, id=number))
     cited = {item["pr"] for item in accepted}
@@ -341,7 +367,7 @@ def patch(run, repo, base, files):
             if mode:
                 oid = git("hash-object", "-w", "--stdin", data=data).strip().decode()
                 git("update-index", "--add", "--cacheinfo", mode, oid, name)
-        diff = git("diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", base, "--", *files)
+        diff = git("diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, "--", *files)
         (Path(run) / "pending.patch").write_bytes(diff)
 
 
@@ -355,7 +381,7 @@ def finalize(run, repo, base):
         original, number = item["rule"], item["id"]
         why = challenge(item, decisions, repo, base) or append_rule(item, context["evidence"], files, seen)
         if why:
-            print(f"Rule {number} dropped: {why}")
+            dropped(number, item, why)
             continue
         count += 1
         print(f"Rule {number} for {item['file']} from PR {item['pr']} ({item['kind']})")

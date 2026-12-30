@@ -4499,7 +4499,7 @@ GH
     if learn_collect o/r "$d/$BAD" 2>/dev/null; then exit 1; fi
   done
   python3 -IB - "$ROOT/local/lib" "$d" <<'PY'
-import json, subprocess, sys
+import json, subprocess, sys, time
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
@@ -4513,11 +4513,22 @@ assert all(r["time"] == "2025-01-01T10:00:00Z" for r in records if r["pr"] == 1 
 history = [{"number":n, "merged_at":"2025-01-01T00:00:00Z"} for n in range(1,302)]
 history[0]["merged_at"] = "2026-01-01T00:00:00Z"
 for negative in ("No bugs were found.", "This fixed nothing.", "Found no problems.", "Nothing was caught.", "No errors caught.", "Found: none", "No defects.", "Use a fixed width for the sidebar.",
-                 "<!-- the bugs you fixed -->"):
+                 "<!-- the bugs you fixed -->", "Fixes #12", "Codex found 0 bugs, 2 rounds."):
     assert not list(learn.descriptions(negative)), negative
 for whole in ("Fixed bugs:\n\n- stale cache\n\n- duplicate rows", "## Bugs fixed\n\n| a | b |\n|---|---|\n| c | d |",
               "- one\n\n  more\n- found a race\nand a leak\n\n- three", "| Bug | Fix |\n|---|---|\n| a | b |"):
     assert list(learn.descriptions("Intro\n\n" + whole + "\n\nOutro")) == [whole], whole
+for report in ("Bug: no timeout on the relay", "Found no lock was held during publish", "Fixed: no error when the file is missing",
+               "Fixed limit handling: overflow lost rows", "There were no tests\nFixed the race in the relay",
+               "This change fixes a crash when the list is empty.", "Review turned up a regression.", "<!-- a --> fixed <!-- b"):
+    assert list(learn.descriptions(report)), report
+start = time.monotonic()
+for hostile in ("found" + " "*60000 + "x", "no bugs" + "\t"*60000 + "x", "<!--"*16000, "no a "*12000, "found no "*8000):
+    list(learn.descriptions(hostile))
+assert time.monotonic() - start < 5
+renamed = lambda repo, path, pages=False: [[{"filename":"rules.md", "additions":0, "status":"renamed"}]] if pages else {"changed_files":1}
+with patch.object(learn, "api", renamed):
+    assert learn.pull_records("o/r", "m", "", 9) == []
 huge = lambda repo, path, pages=False: [[{"filename":"a", "additions":1}] * learn.FILES] if pages else {"changed_files":learn.FILES + 1}
 with patch.object(learn, "api", huge):
     assert learn.pull_records("o/r", "m", "", 9) == [dict(pr=9, kind="unread")]
@@ -4592,7 +4603,7 @@ for field, values in {
     "file": ["../rules.md", [], "other"],
     "pr": [True, "1", 4],
     "kind": ["description", "review"],
-    "quote": ["x"*19, "x"*301, "x"*10+"z"*10, "w"*20, desc["text"], "not actually in any PR"],
+    "quote": ["x"*19, " "*20, "x"*301, "x"*10+"z"*10, "w"*20, desc["text"], "not actually in any PR"],
     "rule": ["Check (from PR 1)", "-  (from PR 1)", "- Bad (from PR 2)", "- Bad", None,
              "- Older (from PR 1)", "- " + "a"*287 + " (from PR 1)"] +
             ["- Bad " + s + " (from PR 1)" for s in
@@ -4773,11 +4784,13 @@ esac
 BOX
   chmod +x "$d/gh" "$d/session"
   cd "$d/client"
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.noprefix GIT_CONFIG_VALUE_0=true   # the patch applies all the same
   git show-ref > "$d/refs"; git --git-dir="$d/origin.git" show-ref > "$d/remote"
   cp .git/index "$d/index"; cp README.md "$d/readme"
   export MODE=ok
   out="$(bash "$d/run.sh" --learn --agent fake --model first 2>&1)" || { echo "$out"; exit 1; }
   grep -q unsupported <<< "$out"
+  grep -q 'Discard (from PR 7)' <<< "$out"
   grep -q '2 of 2' <<< "$out"
   ! grep -q $'\033' <<< "$out" || exit 1
   test "$(paste -sd, "$d/calls")" = 'fake first,other second'
@@ -4801,12 +4814,16 @@ BOX
   for mode in offline empty none propose-fail propose-bad challenge-fail challenge-bad; do
     export MODE="$mode" TP_HOME="$d/$mode"
     : > "$d/calls"
-    if bash "$d/run.sh" --learn --agent fake; then
+    if bash "$d/run.sh" --learn --agent fake > "$d/log" 2>&1; then
       case "$mode" in empty|none) ;; *) exit 1 ;; esac
     else case "$mode" in empty|none) exit 1 ;; esac; fi
+    case "$mode" in offline) grep -q 'history.err' "$d/log" ;; *-fail) grep -q "${mode%-fail} session failed, exit 4" "$d/log" ;; esac
     case "$mode" in offline|empty) test ! -s "$d/calls" ;; none|propose-*) test "$(wc -l < "$d/calls")" -eq 1 ;; esac
     test -z "$(find "$TP_HOME" \( -name rules.patch -o -name pr.md \))"
   done
+  : > "$d/calls"
+  if TP_REVIEW_AGENT=nosuch bash "$d/run.sh" --learn --agent fake; then exit 1; fi
+  test ! -s "$d/calls"
   for opt in '' copilot external; do
     : > "$d/calls"
     out="$(TP_REVIEW_AGENT="$opt" MODE=ok bash "$d/run.sh" --learn --agent fake --model m 2>&1)"

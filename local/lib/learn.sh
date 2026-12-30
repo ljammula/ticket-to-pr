@@ -70,6 +70,17 @@ learn_session() {
   [ "$(cat "$run/$step.status" 2>/dev/null)" = 0 ] && [ -s "$run/$step.json" ]
 }
 
+# learn_failed <run> <step>: why a session gave nothing to go on, and where to look.
+learn_failed() {
+  local st
+  st="$(cat "$1/$2.status" 2>/dev/null)" || st=""
+  case "$st" in
+    '') die "--learn: the $2 session did not start (see $1/$2.err)" ;;
+    0) die "--learn: the $2 session gave no usable answer (see $1/$2.err and $1/$2.log)" ;;
+    *) die "--learn: the $2 session failed, exit $st (see $1/$2.log)" ;;
+  esac
+}
+
 learn_agents() {
   [ "$EGRESS" = on ] || die "--learn requires the network lock (TP_EGRESS=on)"
   case "$TP_AGENT" in copilot|external) die "--learn cannot use $TP_AGENT as builder" ;; esac
@@ -81,6 +92,9 @@ learn_agents() {
   esac
   case "$TP_MODEL$challenge_model" in *[!A-Za-z0-9._:/-]*) die "--learn requires valid model names" ;; esac
   case "$REVIEW_TIMEOUT" in ''|*[!0-9]*|0) die "--learn requires a positive TP_REVIEW_TIMEOUT" ;; esac
+  # Both ready before the read of GitHub and the first session's spend.
+  ( REVIEW_AGENT="$TP_AGENT"; review_agent_load && agent_check ) || die "--learn: the builder ($TP_AGENT) is not ready: see above"
+  ( REVIEW_AGENT="$challenger"; review_agent_load && agent_check ) || die "--learn: the challenger ($challenger) is not ready: see above"
   if [ "$TP_MODEL" = "$challenge_model" ] && { [ -n "$TP_MODEL" ] || [ "$TP_AGENT" = "$challenger" ]; }; then
     say "--learn: both sessions use the same model (${TP_MODEL:-agent default})"
   fi
@@ -126,13 +140,13 @@ learn_steps() {
   learn_network
   say "$TP_AGENT is looking for lessons"
   learn_session "$run" "$snapshot" "$base" propose "$TP_AGENT" "$TP_MODEL" "$limit" 2>"$run/propose.err" ||
-    die "--learn proposal session failed or produced no safe answer (see $run/propose.err)"
+    learn_failed "$run" propose
   learn_py proposals "$run" "$snapshot" "$base" "$limit" > "$run/report" 2>/dev/null ||
     die "--learn could not read proposal JSON"
   if jq -e '.rules | length > 0' "$run/input.json" >/dev/null; then
     say "$challenger is challenging them in a new session"
     learn_session "$run" "$snapshot" "$base" challenge "$challenger" "$challenge_model" "$limit" 2>"$run/challenge.err" ||
-      die "--learn challenge session failed or produced no safe answer (see $run/challenge.err)"
+      learn_failed "$run" challenge
     learn_py finalize "$run" "$snapshot" "$base" >> "$run/report" 2>/dev/null ||
       die "--learn could not read challenge JSON or prepare the patch"
   fi
@@ -148,7 +162,7 @@ learn_steps() {
 learn_history() (
   local url
   unset GH_REPO GH_HOST
-  url="$(cd "$1" && gh repo view --json url --jq .url 2>/dev/null)" || return 1
+  url="$(cd "$1" && gh repo view --json url --jq .url 2>"$2/history.err")" || return 1
   [[ "$url" =~ ^https://([a-zA-Z0-9_.-]+)/(.+)$ ]] || return 1
   GH_HOST="${BASH_REMATCH[1]}" learn_collect "${BASH_REMATCH[2]}" "$2"
 )
