@@ -3,3 +3,4 @@ gate: kit python
 stack: python
 docs: docs
 template: none
+lessons: rules.md REVIEW.md

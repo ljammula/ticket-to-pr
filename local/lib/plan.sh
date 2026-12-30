@@ -516,6 +516,7 @@ plan_parts() {  # plan_parts <parts dir> <ticket> <in_repo> <tid> <summary> <age
   } > "$d/summary"
   closes "$ticket" > "$d/closes"
   {
+    [ -z "${rule_warnings:-}" ] || printf '%s\n' "$rule_warnings"
     # Paths the agent listed: each as inline code (code_list, prbody.sh), so none is HTML or a mention.
     [ -z "$risky" ] || echo "Needs review because: $(printf '%s\n' "$risky" | code_list words)."
     [ ! -s "${PLAN_DROPPED:-}" ] || echo "Removed from the plan folder, as not plain markdown: $(head -10 "$PLAN_DROPPED" | code_list)."

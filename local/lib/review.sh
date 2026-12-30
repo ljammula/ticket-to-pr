@@ -261,7 +261,7 @@ ticket_review() {
     # A re-check after a fix round (review_fix): all earlier findings, including nonblockers.
     [ ! -s "$prior" ] || { review_brief "$prior"; review_strays_brief "$run"; } > "$rt/.ticket-review-prior.md"
     prompt="$(review_prompt "$files" "$([ -s "$prior" ] && echo recheck)")"
-    review_box "$run" "$rt" "$prompt" || true
+    review_box "$run" "$rt" "$prompt${review_rules:-}" || true
     st="$(cat "$run/review.status" 2>/dev/null || echo 1)"
     if [ -f "$run/review-leak" ]; then state="its output held its own credential, so none of it is used: revoke that sign-in"
     elif [ ! -s "$run/review.json" ]; then state="it wrote no .ticket-review.json (exit $st; log runs/$(basename "$run")/review.log)"

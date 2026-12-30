@@ -4,7 +4,7 @@
 # defines say like box.sh. guard: 1 = refused, the reason said. guard_warnings: lines for the PR.
 
 # Paths the agent may not change: the kit's, the runner's config, the lint and type settings.
-PROTECTED='^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|AGENTS\.md$|CLAUDE\.md$|(GNU)?[Mm]akefile$)|(^|/)(engineering-standards\.md|design-guide/.*|\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
+PROTECTED='^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|(AGENTS|CLAUDE|rules|REVIEW)\.md$|(GNU)?[Mm]akefile$)|(^|/)(engineering-standards\.md|design-guide/.*|\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
 # Git's own settings, refused: an attribute can hide a file's diff or mark it generated,
 # a submodule can swap in other code.
 GIT_META='(^|/)\.gitattributes$|^\.gitmodules$'

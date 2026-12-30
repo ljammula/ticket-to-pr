@@ -1,0 +1,1 @@
+- Keep “hello” lowercase and preserve the spelling of the name. (from PR 41)

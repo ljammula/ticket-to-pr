@@ -1172,7 +1172,7 @@ docker() {   # volumes as docker keeps them, so run_cleanup finds the run's own
 # shellcheck disable=SC2329  # called by work_ticket
 {
 agent_check() { :; }; agent_prepare() { :; }; agent_finish() { echo finish >> "$dk/box"; }
-agent_command() { AGENT_CMD=(true); }
+agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" > "$dk/last-prompt"; }
 box() {
   echo "$1|${2#"$TP_HOME"/runs/*/}|$BOX_CACHE|$([ -e "$2/.venv/planted" ] && echo planted)" >> "$dk/box"
   case "$1" in
@@ -1205,6 +1205,7 @@ nofilter "  and the filter never ran (in no git call of the run)"
 # list (PLAN_LIST) before the label's build, the revised list before its push; ./scripts/check.sh too.
 p16="$TMP/p16"; git init -q --bare "$p16/o.git"; git init -q "$p16/c"; kit_files "$p16/c"
 printf 'id: T-3\ntitle: three\ntype: feature\nstatus: ready\n' > "$p16/c/backlog/T-3.md"
+echo plan-base > "$p16/c/rules.md"; echo only-review > "$p16/c/REVIEW.md"
 git -C "$p16/c" add -A; git -C "$p16/c" commit -qm init; git -C "$p16/c" remote add origin "$p16/o.git"
 git -C "$p16/c" push -q origin HEAD:refs/heads/main; git -C "$p16/c" fetch -q origin; git -C "$p16/c" remote set-head origin main
 git -C "$p16/c" checkout -q -b plan; mkdir -p "$p16/c/$PLANS/T-3"; echo '# o' > "$p16/c/$PLANS/T-3/05-structure-outline.md"
@@ -1236,6 +1237,9 @@ git -C "$p16/c" checkout -q plan; printf 'greet.go\n' > "$p16/c/$PLANS/T-3/$PLAN
 git -C "$p16/c" push -q -f origin plan:refs/heads/ticket/t-3-plan; git -C "$p16/c" checkout -q main
 : > "$dk/box"; out="$(p16run 1)"
 check "plan PR, approved: a plan with no protected path is built" "$(grep -c '^tp-agent' "$dk/box")|$(grep -c 'protected paths' <<<"$out")" "1|0"
+echo later-tip > "$p16/c/rules.md"; git -C "$p16/c" commit -qam later; git -C "$p16/c" push -q origin main
+rm -f "$dk/last-prompt"; out="$(p16run 0)"
+check "lessons: plan revision uses the merge base, only builder rules" "$(grep -E 'plan-base|later-tip|only-review' "$dk/last-prompt")" plan-base
 # The plan PR's checkout reads attributes from the merge base, set before the files are written: main moves on after the
 # plan forked (so its tip and the merge base differ), and the second case drops the filter main had.
 p17="$TMP/p17"; git init -q --bare "$p17/o.git"; git init -q "$p17/c"; kit_files "$p17/c"
@@ -3122,7 +3126,7 @@ review_ticket() {   # review_ticket <block> [planted]: T-4 with a reviewer that 
     review_agent_load() {
       unset -f agent_usage agent_secrets
       agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); echo signed-in > "$1/token"; }
-      agent_finish() { rm -f "$1/token"; }; agent_command() { AGENT_CMD=(review "$1"); echo "${TP_MODEL:-}" > "$TMP/rw-model"; }
+      agent_finish() { rm -f "$1/token"; }; agent_command() { AGENT_CMD=(review "$1"); printf '%s\n' "$1" >> "$TMP/review-prompts"; echo "${TP_MODEL:-}" > "$TMP/rw-model"; }
       agent_usage() { printf '10\t20\t0\t0\t0.5\n'; }
       agent_secrets() { echo SECRETSECRETSECRET; }
     }
@@ -3138,7 +3142,7 @@ review_ticket() {   # review_ticket <block> [planted]: T-4 with a reviewer that 
                      [ -z "$out" ] || printf '%s' "$out" > "$2/.ticket-review.json"; echo "x" > "$2/x.py" ;;
       esac
     }
-    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0 REVIEW_AGENT=fake TP_REVIEW_MODEL=gpt-6-luna REVIEW_BLOCK="$1"; rm -f "$TMP/rw-prompts" "$TMP/rw-findings"
+    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0 REVIEW_AGENT=fake TP_REVIEW_MODEL=gpt-6-luna REVIEW_BLOCK="$1"; rm -f "$TMP/rw-prompts" "$TMP/rw-findings" "$TMP/review-prompts"
     work_ticket ext "$rw" "$rw/backlog/T-4.md" 0 2>&1; echo "rc=$?" )
 }
 # shellcheck disable=SC2012  # run folder names are the runner's own
@@ -3381,12 +3385,13 @@ hasnt "  the quote stays out of the PR rows" "$(cat "$loc/located.tsv")" 'secret
 # A location check that breaks off: its partial output goes, the review stands.
 broken_locations() (   # broken_locations <review json>
   run="$loc" work="$loc" base="$loc_base" tree="$loc_tree" ticket=/dev/null gate_ok=1 red_v="" REVIEW_ON=on REVIEW_AGENT=codex REVIEW_BLOCK=high
-  review_box() { printf '%s' "$REVIEW_OUT" > "$run/review.json"; echo 0 > "$run/review.status"; }
+  review_box() { printf '%s' "$3" > "$TMP/eval-prompt"; printf '%s' "$REVIEW_OUT" > "$run/review.json"; echo 0 > "$run/review.status"; }
   checkout_tree() { mkdir -p "$4"; }   # the fixture has trees, no commits
   review_locations() { echo partial > "$run/located.tsv"; return 1; }
   REVIEW_OUT="$1"; ticket_review >/dev/null 2>&1; echo "$rev_v: $(cat "$run/read-first.md")$(review_details)"
 )
 out="$(broken_locations '{"findings":[{"severity":"high","confidence":"high","title":"key leak"}]}')"
+check "eval: reviewer without runner setup keeps the original prompt" "$(cat "$TMP/eval-prompt")" "$(review_prompt "")"
 has   "failed location check: the finding still blocks" "$out" "block: The location check did not finish. 1 finding(s): see Review findings."
 has   "  and stays in the full list" "$out" "key leak"
 check "  no findings: no pointer to a section that is not there" "$(broken_locations '{"findings":[],"look":[{"file":"e","reason":"r"}]}')" \
@@ -3455,7 +3460,7 @@ REVIEW_OUT2=""
 # Gate retries by size: 0, one attempt only; 2, three attempts.
 gr_ticket() {  # gr_ticket <retries>: T-4 with a gate that always fails; prints how many build sessions ran
   # shellcheck disable=SC2329  # called by work_ticket
-  ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }; agent_command() { AGENT_CMD=(true); }
+  ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); }; agent_finish() { :; }; agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" >> "$TMP/gate-prompts"; }
     docker() { return 0; }
     box() { case "$1" in tp-agent-*) echo "X = $RANDOM" > "$2/x.py" ;; tp-gate-*) return 1 ;; esac; }
     EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; export TP_GATE_RETRIES="$1"
@@ -3502,6 +3507,72 @@ repro_ticket() {
     EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; export TP_REPRO=on TP_GATE_RETRIES=1; rm -f "$TMP/rp-prompts" "$TMP/rp-did" "$TMP/rp-red-done" "$TMP/rp-saw"
     work_ticket ext "$rw" "$rw/backlog/T-4.md" 0 2>&1; echo "rc=$?" )
 }
+# The final arguments passed to the builder and reviewer, using an independent copy of T-4.
+lesson_repo="$TMP/lessons"; cp -R "$rw" "$lesson_repo"
+lesson_commit() { git -C "$lesson_repo" add -A && git -C "$lesson_repo" commit -qm lessons; }
+lesson_run() { rw="$lesson_repo" review_ticket high; }
+bp="$TMP/rw-prompts"; rp_log="$TMP/review-prompts"
+REVIEW_OUT='{"findings":[]}'
+out="$(TP_GATE_RETRIES=0 lesson_run)"
+check "lessons: absent, builder prompt unchanged" "$(cat "$bp")" "$(agent_prompt backlog/T-4.md)"
+check "lessons: absent, reviewer prompt unchanged" "$(cat "$rp_log")" "$(review_prompt "")"
+printf '@rules.md\r\n@rules.md extra\nonly-review\n@rules.md' > "$lesson_repo/REVIEW.md"; lesson_commit
+out="$(TP_GATE_RETRIES=0 lesson_run)"
+check "lessons: reviewer alone, builder unchanged" "$(cat "$bp")" "$(agent_prompt backlog/T-4.md)"
+check "lessons: remove only standalone includes" "$(grep '^@rules' "$rp_log")" "@rules.md extra"
+has "lessons: reviewer alone" "$(cat "$rp_log")" only-review
+literal='- rule $(echo injection) `text` $HOME'
+{ awk 'BEGIN { for (i=1; i<=21; i++) print "- Rule", i }'; printf '%s' "$literal"; } > "$lesson_repo/rules.md"; lesson_commit
+REVIEW_OUT='{"findings":[{"severity":"high","confidence":"high","category":"security","file":"x.py","line":1,"title":"mistake","detail":"x"}]}'
+out="$(REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true,"note":"fixed"}]}' lesson_run)"
+check "lessons: build and fix get every rule, literally, without review notes" "$(grep -Fc -- "$literal" "$bp"),$(grep -c only-review "$bp")" "2,0"
+check "lessons: review and recheck get both" "$(grep -Fc -- "$literal" "$rp_log"),$(grep -c only-review "$rp_log")" "2,2"
+has "lessons: additive only" "$(cat "$rp_log")" "guard or gate"
+out="$(rw="$lesson_repo" REPRO_DO=: BUILD_DO='echo injected > "$2/rules.md"; echo injected > "$2/REVIEW.md"' repro_ticket)"
+check "lessons: repro unchanged" "$(sed '/^---$/,$d' "$TMP/rp-prompts")" "$(repro_prompt backlog/T-4.md)"
+check "lessons: build and guard retry keep the base after edits" "$(grep -Fc -- "$literal" "$TMP/rp-prompts"),$(grep -Ec 'only-review|injected' "$TMP/rp-prompts")" "2,0"
+: > "$TMP/gate-prompts"; out="$(rw="$lesson_repo" gr_ticket 1)"
+check "lessons: gate retry" "$(grep -Fc -- "$literal" "$TMP/gate-prompts"),$(grep -c only-review "$TMP/gate-prompts")" "2,0"
+sed 's/plan: skip/plan: review/' "$rw/backlog/T-4.md" > "$lesson_repo/backlog/T-4.md"; lesson_commit
+out="$(lesson_run)"
+check "lessons: planning" "$(grep -Fc -- "$literal" "$bp"),$(grep -c only-review "$bp")" "1,0"
+cp "$rw/backlog/T-4.md" "$lesson_repo/backlog/T-4.md"; rm "$lesson_repo/REVIEW.md"
+printf '%07996dLAST' 0 > "$lesson_repo/rules.md"; lesson_commit
+REVIEW_OUT='{"findings":[]}'; out="$(lesson_run)"
+for log in "$bp" "$rp_log"; do has "lessons: rules alone at exactly 8000 bytes" "$(cat "$log")" "000LAST"; done
+hasnt "lessons: no warning at the limit" "$out" "truncated"
+printf 'keep-me\n%07991dé\n' 0 > "$lesson_repo/rules.md"
+printf '%08001d\n' 0 > "$lesson_repo/REVIEW.md"; lesson_commit
+out="$(lesson_run)"; r="$(rrun)"
+has "lessons: retain whole lines before split UTF-8" "$(cat "$rp_log")" keep-me
+hasnt "lessons: discard both long lines" "$(cat "$rp_log")" "0000000"
+for text in "$out" "$(cat "$r/body.md")"; do
+  has "lessons: terminal and PR warn about clipping" "$text" "rules.md truncated"
+  has "lessons: terminal and PR warn when nothing fits" "$text" "REVIEW.md truncated at 8,000 bytes (no complete line, none used)"
+done
+rule_warnings='rules.md truncated'; plan_parts "$TMP/lesson-parts" "$lesson_repo/backlog/T-4.md" backlog/T-4.md T-4 /dev/null ext ""; unset rule_warnings
+has "lessons: plan draft warns too" "$(pr_body "$TMP/lesson-parts" /dev/null)" "rules.md truncated"
+for kind in link directory nul invalid; do
+  rm -rf "$lesson_repo/REVIEW.md"
+  case "$kind" in
+    link) ln -s rules.md "$lesson_repo/REVIEW.md" ;;
+    directory) mkdir "$lesson_repo/REVIEW.md"; touch "$lesson_repo/REVIEW.md/f" ;;
+    nul) printf 'a\0b' > "$lesson_repo/REVIEW.md" ;;
+    invalid) printf '\377' > "$lesson_repo/REVIEW.md" ;;
+  esac
+  lesson_commit; out="$(lesson_run)"
+  has "lessons: $kind stops the ticket with the filename" "$out" "NOT DONE T-4: REVIEW.md"
+  check "lessons: $kind starts no agent" "$([ -f "$bp" ] && echo ran)" ""
+done
+for broken in missing-tree HEAD; do
+  if [ "$broken" = HEAD ]; then
+    blob="$(git -C "$lesson_repo" rev-parse HEAD:rules.md)"; rm "$lesson_repo/.git/objects/${blob:0:2}/${blob:2}"
+  fi
+  out="$(python3 "$ROOT/local/lib/rules.py" "$lesson_repo" "$broken" 2>&1 >/dev/null)"; st=$?
+  check "lessons: failed Git read at $broken" "$st" 1
+  has "lessons: names the unreadable file at $broken" "$out" rules.md
+done
+
 REPRO_DO='mkdir -p "$2/tests"; echo "def test_new(): assert 0" > "$2/tests/test_t4.py"; echo "test_new: criterion 1" > "$2/.ticket-repro.md"; echo "is 0 allowed?" > "$2/.ticket-repro-gaps.md"'
 BUILD_DO='echo "X = 1" > "$2/x.py"'
 REPRO_RED=red
@@ -3772,6 +3843,11 @@ rv_fixture() {
 rv_main() { git -C "$vm" fetch -q origin; git -C "$vm" checkout -q main; git -C "$vm" reset -q --hard origin/main; echo "$2" > "$vm/$1"; git -C "$vm" add -A; git -C "$vm" commit -qm "main: $1"; git -C "$vm" push -q origin main; }
 RV_PRS="[{\"number\":7,\"url\":\"https://github.com/o/r/pull/7\",\"headRefName\":\"$vb\",\"title\":\"T-5: five\",\"isCrossRepository\":false}]"
 RV_COMMENTS='[{"user":{"login":"dev"},"created_at":"2026-01-02T00:00:00Z","body":"use 2, please"}]'
+
+rv_fixture 0; rv_main rules.md revised-base; rv_main REVIEW.md only-review
+out="$(RV_DO='echo "X = 2" > x.py' revise_run)"
+has "lessons: revision uses the merged base" "$(cat "$TMP/revise-prompt")" revised-base
+hasnt "lessons: revision omits review notes" "$(cat "$TMP/revise-prompt")" only-review
 
 rv_fixture 0; rv_main y.py 'Y = 1'; v0="$(vhead)"; mtip="$(git -C "$vo" rev-parse main)"
 RV_DO='echo "X = 2" > x.py; echo "Used 2." > .ticket-summary.md'; out="$(revise_run)"

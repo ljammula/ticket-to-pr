@@ -670,7 +670,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   # Fails, the run ended and said why, when the services did not come back or the agent replaced a
   # kit folder with a link (kit_out).
   session() {
-    agent_command "$2$([ -z "$proj" ] || services_prompt)"
+    local prompt
+    prompt="$2$([ -z "$proj" ] || services_prompt)"
+    case "$1" in plan|plan-revise|agent-*|review-fix-*) prompt="$prompt$build_rules" ;; esac
+    agent_command "$prompt"
     [ -z "$pdir" ] || rpi_in "$work"
     [ -z "$kit" ] || kit_in "$kit" "$kroot" "$work" "${built_on:-$base}"
     [ "$EGRESS" != on ] || egress_allow "$run" agent
@@ -758,7 +761,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   if [ -n "$ppr" ] && [ "$built" = 1 ]; then end_run; ticket_end already-built "$tid: $purl (merge or close it to run the ticket again)" "$purl"; return 0; fi
   local asked=comments merge_tip="" conflicts=""   # --revise: what the agent was given; the default's tip brought into the PR (revise.sh); at publish, the files the PR conflicts with
   local built_on=""   # the tree the build starts from, when it is not the base's: the PR being revised
-  if [ "$REVISE" = 1 ]; then ticket_revise || return 1; else ticket_plan || return $?; fi
+  local build_rules="" review_rules="" rule_warnings=""
+  ticket_prepare || return $?
 
   # 3-5. the build, guard and gate, with one retry: a guard refusal or a gate failure gives the agent
   # the reasons and one more try; a gate that could not judge the change (infra) does not.
@@ -907,6 +911,23 @@ ticket_services() {
     run_cleanup; ticket_end not-done "$tid: Go modules. Work kept in $run"; return 1; }
 }
 
+# PRs choose their own base and load lessons there. Otherwise the clone's base is final.
+ticket_prepare() {
+  if [ "$REVISE" = 1 ]; then ticket_revise; return $?; fi
+  [ -n "$ppr" ] || ticket_rules || return 1
+  ticket_plan
+}
+
+# Read the effective base once, before any session. Keep both prompts outside the writable checkout.
+ticket_rules() {
+  local err
+  if ! err="$(python3 "$HERE/lib/rules.py" "$work" "$base" 2>&1 > "$run/rules")" ||
+     ! { IFS= read -r -d '' build_rules && IFS= read -r -d '' review_rules && IFS= read -r -d '' rule_warnings; } < "$run/rules"; then
+    end_run; ticket_end not-done "$tid: ${err:-could not load rules.md and REVIEW.md}"; return 1
+  fi
+  [ -z "$rule_warnings" ] || say "$rule_warnings"
+}
+
 # ticket_plan: work_ticket's step 2. Returns 0 to build now; else the ticket ends with that status
 # (1, or 2 when a plan is left waiting).
 ticket_plan() {
@@ -925,6 +946,7 @@ plan_from_pr() {
   { git -C "$work" fetch -q origin "+refs/heads/$pbranch:refs/tp/plan" &&
     base="$(git -C "$work" merge-base refs/tp/plan "origin/$default")"; } \
     || { end_run; ticket_end not-done "$tid: could not fetch $pbranch"; return 1; }
+  ticket_rules || return 1
   # The source is the base before the first command that writes the plan's files; the clone holds the
   # default branch's, which may differ, so the checkout overwrites (-f).
   if pr_tracks_ticket "$work" refs/tp/plan; then
@@ -1456,6 +1478,8 @@ ticket_body() {
   # One warning per line: red on base (local/lib/redbase.sh), then what the guard let through but a
   # reviewer should look at (weakened assertions, test settings, lockfiles; local/lib/guard.sh).
   warn="$( [ -z "$red" ] && [ "$RED_ON_BASE" != off ] || red_note "$red" "$ttype")"
+  [ -z "${rule_warnings:-}" ] || warn="${warn:+$warn
+}$rule_warnings"
   gw="$(guard_warnings "$work" "$base" "$tree" | defuse | pr_guard_warnings "$run/guard-warnings")"
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
