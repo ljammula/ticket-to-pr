@@ -99,7 +99,7 @@ if it cuts anything. A link, another non-file or unreadable text stops the ticke
 These [shared rules](local/README.md#lessons-from-reviews) are separate from `TP_MEMORY`'s record of failed
 checks on one machine and the next steps in a plan folder's `REVIEW.md`.
 
-Run `ticket-to-pr --learn` to open a draft PR with up to three rules.
+Run `ticket-to-pr --learn` to open a draft PR with up to three new rules and two removals.
 If a rules PR is already open, the command prints its link and stops before reading the history.
 The first run reads the 300 newest merges, excluding rules PRs. Later runs read only new merges
 since the last closed or merged rules PR's mark, again up to 300. The runner reports how many
@@ -108,18 +108,23 @@ back to the rules PR's creation time.
 
 Use `ticket-to-pr --learn --full` to revisit the last 300 merges for late comments or lessons
 that missed the cut. Add `--no-pr` to preview. Both modes remember rules you turned down in the
-20 newest closed or merged rules PRs. They filter repeated wording, though a paraphrase can slip through.
+20 newest closed or merged rules PRs. That includes rules you removed. A paraphrase can slip through.
+Closing a draft or putting a line back protects that line from another removal proposal.
 
 The runner reads comments and reviews by people with write access, including on ticket PRs, and descriptions
 of faults found or fixed on other PRs. Comments and descriptions an agent writes from a person's
 account count as that person's. Bots, runner replies and PRs adding lines to either rules file are
 excluded. Comments and descriptions each get 100,000 characters in all, descriptions at most 2,000 per PR.
 
-A fresh session challenges each proposal. The [local command](local/README.md#propose-rules-from-merged-prs)
-requires the network lock and keeps both files to 20 rules combined. It prints the evidence and saves
-`rules.patch` and `pr.md` before pushing. Only rule files change, so no gate runs. Read the draft,
-delete any line you disagree with and merge the rest. If opening the PR fails after the push, use
-the printed branch name and saved body to open it yourself.
+A removal needs a tracked check that catches the mistake, a name from the rule that has
+disappeared from the code, or another rule that covers it. A fresh session challenges each proposal.
+Without a clear vote to remove, the rule stays. Even at 20 rules the runner can propose a swap.
+It fits additions after confirmed removals, up to 20 rules total and 8,000 bytes per file.
+The [local command](local/README.md#propose-rules-from-merged-prs) requires the network lock.
+It prints the evidence and saves `rules.patch` and `pr.md` before pushing. Only rule files change,
+so no gate runs. Read the draft and delete unwanted additions. To keep a rule, put its line back
+before merging. If opening the PR fails after the push, use the printed branch name and saved
+body to open it yourself.
 
 Use `ticket-to-pr --learn --no-pr` to print and save proposals without checking for an open rules PR
 or writing to GitHub. Both modes leave your checkout unchanged.

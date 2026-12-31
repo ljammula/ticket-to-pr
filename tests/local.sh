@@ -4493,7 +4493,9 @@ room_mutant "the parent check while waiting" 'if PARENT is not None and os.getpp
 for guide in "$TMP/learn-help" "$ROOT/README.md" "$ROOT/local/README.md"; do
   if grep -q -- '--learn.*draft PR' "$guide" && grep -q -- '--learn --no-pr' "$guide" &&
      grep -q 'rules PR is already open' "$guide" && grep -q -- '--learn --full' "$guide" &&
-     grep -q 'new merges' "$guide" && grep -q 'turned down' "$guide"; then
+     grep -q 'new merges' "$guide" && grep -q 'turned down' "$guide" &&
+     grep -q 'two removals' "$guide" && grep -q 'put .*back' "$guide" &&
+     grep -q '20 rules' "$guide" && grep -q '8,000 bytes' "$guide"; then
     ok "learn publication and save-only instructions in $guide"
   else fail "learn publication and save-only instructions in $guide"; fi
 done
@@ -4642,6 +4644,7 @@ import learn
 run = Path(sys.argv[2])
 run.mkdir()
 (run / "turned-down.json").write_text("[]")
+(run / "kept.json").write_text("[]")
 repo = run / "repo"
 
 def git(*args, data=None):
@@ -4674,9 +4677,12 @@ def propose(*items, sha=base):
     return learn.proposals(run, repo, sha, learn.capacity(repo, sha))
 
 for count, expected in [(18, 2), (20, 0)]:
-    sha = tree(**{"rules.md": b"- Existing\n" * count})
-    assert learn.capacity(repo, sha) == expected
-    assert propose(item, second, third, sha=sha) == expected
+    sha = tree(**{"rules.md": b"- Existing\n" * count, "code":b"# fix"})
+    assert learn.capacity(repo, sha) == 3
+    assert propose(item, second, third, sha=sha) == 3
+    write("challenge", dict(decisions=[dict(id=i, decision="keep", reason="ok", file="code", fix="fixed")
+                                      for i in range(1, 4)]))
+    assert learn.finalize(run, repo, sha) == expected
 assert learn.capacity(repo, tree(**{"rules.md": b"x"*8001})) == 0
 for field, values in {
     "file": ["../rules.md", [], "other"],
@@ -4696,7 +4702,10 @@ assert propose(item, dict(second, rule=line.replace("Check ", "Check   "))) == 1
 assert propose(item, second, third, dict(item, rule="- Fourth (from PR 1)")) == 3
 for extra in [0, 1]:
     prefix = "é".encode() * 3900 + b"a" * (198-len(line)+extra)
-    assert propose(item, sha=tree(**{"rules.md":prefix})) == 1-extra
+    sha = tree(**{"rules.md":prefix})
+    assert propose(item, sha=sha) == 1
+    write("challenge", dict(decisions=[dict(id=1, decision="keep", reason="ok")]))
+    assert learn.finalize(run, repo, sha) == 1-extra
 
 def finish(*decisions):
     write("challenge", dict(decisions=decisions))
@@ -4752,14 +4761,14 @@ assert "## Changes" in body and "## Tests" in body and body.index("Draft") < bod
 assert "````text" in body and "https://forge.example/demo/project/pull/1" in body
 assert body.count("<!--") == 1 and body.splitlines()[-1].startswith("<!-- ticket-to-pr learn: ")
 row = dict(body=body, created_at="2025-02-28T00:00:00Z")
-assert learn.metadata(row) == ("2025-01-31T12:00:00Z", [line, third["rule"]])
+assert learn.metadata(row) == ("2025-01-31T12:00:00Z", [line, third["rule"]], [])
 example = "```\n<!-- ticket-to-pr learn: 2020-01-01T00:00:00Z W10= -->\n```\n"
 assert learn.metadata(dict(row, body=example + body)) == learn.metadata(row)   # a template's example is not the mark
 for bad in ("2025-02-29T00:00:00Z", "2025-03-01T00:00:00Z", "2025-1-31T12:00:00Z", "wrong"):
     assert learn.metadata(dict(row, body=body.replace("2025-01-31T12:00:00Z", bad)))[0] == row["created_at"]
 for payload in ("bad!", "e30=", "WzFd", "A"*5000):
     invalid = f"<!-- ticket-to-pr learn: 2025-01-31T12:00:00Z {payload} -->"
-    assert learn.metadata(dict(row, body=invalid)) == ("2025-01-31T12:00:00Z", [])
+    assert learn.metadata(dict(row, body=invalid)) == ("2025-01-31T12:00:00Z", [], [])
 for literal in ("@author", "#12", "https://bad", "/deploy"):
     assert literal not in body
 reason = next(s for s in body.splitlines() if "code: " in s)
@@ -4781,17 +4790,150 @@ def merged(*bullets, name="rules.md"):
 
 old = closed(third["rule"])
 blank = dict(old, body=None)
-assert learn.declines(repo, [blank]*19+[closed(line), old]) == [line]
-assert learn.declines(repo, [merged()]) == [line, second["rule"]]
-assert learn.declines(repo, [merged(line, prior)]) == [second["rule"]]
-assert not learn.declines(repo, [merged(line, second["rule"], name="REVIEW.md")])
-assert not learn.declines(repo, [merged(line, "- Revised (from PR 1)")])
+def removing(record, lines):
+    token = base64.b64encode(json.dumps(lines, ensure_ascii=False).encode()).decode()
+    return dict(record, body=record["body"].replace(" -->", f" removals={token} -->"))
+
+manual = "- " + "💡"*998
+assert learn.metadata(removing(row, [manual, prior])) == (*learn.metadata(row)[:2], [manual, prior])
+for bad in ([manual]*3, [manual+"x"], ["- a\nb"], ["no bullet"], [1], {}):
+    assert learn.metadata(removing(row, bad)) == learn.metadata(row)
+for token in ("!", "a"*16101, "/w==", "W10= extra"):
+    assert learn.metadata(dict(row, body=body.replace(" -->", f" removals={token} -->"))) == learn.metadata(row)
+assert learn.declines(repo, [blank]*19+[removing(closed(), [manual]), removing(old, [prior])]) == ([], [manual])
+def removal_merge(*lines):
+    return removing(dict(merged(*lines, name="REVIEW.md"), body=closed()["body"]), [prior, manual])
+assert learn.declines(repo, [removal_merge()]) == ([prior], [])
+assert learn.declines(repo, [removal_merge(prior)]) == ([], [prior])
+try:
+    learn.declines(repo, [dict(removal_merge(), merge_commit_sha="a"*40)])
+except subprocess.CalledProcessError:
+    pass
+else:
+    raise AssertionError("unavailable removal history accepted")
+
+assert learn.declines(repo, [blank]*19+[closed(line), old])[0] == [line]
+assert learn.declines(repo, [merged()])[0] == [line, second["rule"]]
+assert learn.declines(repo, [merged(line, prior)])[0] == [second["rule"]]
+assert not learn.declines(repo, [merged(line, second["rule"], name="REVIEW.md")])[0]
+assert not learn.declines(repo, [merged(line, "- Revised (from PR 1)")])[0]
 try:
     learn.declines(repo, [merged("x"*8001)])
 except ValueError as err:
     assert "8,000" in str(err)
 else:
     raise AssertionError("oversized history accepted")
+# Host checks use the base, even when a session suggests a file or offset.
+write("evidence", [source])
+target = "- oldFunc and liveName"
+other = "- Covers this"
+fixture = tree(**{"rules.md":(target+"\r\n"+other+"\n").encode(), "code":b"liveName"})
+check = dict(rule=target, reason="check", path="code")
+gone = dict(rule=target, reason="gone", name="oldFunc")
+covered = dict(rule=target, reason="covered", cover=other)
+remove = dict(id=4, decision="remove", reason="obsolete")
+
+def retire(*removals, sha=fixture, additions=None):
+    request = dict(removals=removals)
+    if additions is not None:
+        request["rules"] = additions
+    write("propose", request)
+    return learn.proposals(run, repo, sha, 3)
+
+def decide(*decisions, sha=fixture):
+    write("challenge", dict(decisions=decisions))
+    return learn.finalize(run, repo, sha)
+
+for request in [check, gone, covered]:
+    assert retire(request) == 1
+    assert decide(remove) == 1
+    for replies in [(), (dict(remove, decision="keep"),), (remove, remove),
+                    (dict(remove, decision="yes"),), (dict(remove, reason=" "),), (dict(remove, id="4"),)]:
+        assert not decide(*replies), replies
+
+for bad, reason in [
+    (dict(check, rule="- Absent"), "exactly once"), (dict(check, rule="bad"), "bullet"),
+    (dict(check, rule="- "+"x"*999), "bullet"), (dict(check, path="unknown"), "tracked"),
+    (dict(check, name="oldFunc"), "witness"), (dict(check, reason="age"), "reason"),
+    (dict(gone, name="oldFunc and"), "name"), (dict(gone, name="old"), "name"),
+    (dict(gone, name="Func"), "whole name"), (dict(check, path="rules.md"), "tracked"),
+    (dict(gone, name="missing"), "name"), (dict(gone, name="liveName"), "found"),
+    (dict(covered, cover=target), "another"), (dict(covered, cover=line), "another"),
+]:
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        assert not retire(bad), bad
+    assert reason in out.getvalue(), out.getvalue()
+for tail in [b"\ncontinued", b"\n  - nested", b"\n"+target.encode()]:
+    assert not retire(check, sha=tree(**{"rules.md":target.encode()+tail, "code":b"x"}))
+assert not retire(check, sha=tree(**{"rules.md":target.encode(), "REVIEW.md":target.encode(), "code":b"x"}))
+assert retire(covered, dict(check, rule=other)) == 1
+assert retire(check, check) == 1
+assert not retire({}, {}, check)
+assert retire(dict(covered, cover=line), additions=[item]) == 1
+write("kept", [target])
+assert not retire(check)
+write("kept", [])
+assert not retire(gone, sha=tree(**{"rules.md":target.encode(), "sub":b"oldFunc"}))
+assert not retire(gone, sha=tree(**{"rules.md":target.encode(), "oldFunc.py":b"x"}))   # in a path, not in any text
+quoted = "- Check `src/old.go`, then Order.validate, @liveName, a/liveName, liveName-based, liveName."
+for name, found in [("src/old.go", 1), ("liveName.", 0), ("Order.validate", 0), ("@liveName", 0),
+                    ("a/liveName", 0), ("liveName-based", 0), ("`src/old.go`", 0), ("Name", 0)]:
+    sha = tree(**{"rules.md":quoted.encode(), "code":b"liveName() validate()"})
+    assert retire(dict(rule=quoted, reason="gone", name=name), sha=sha) == found, name
+assert retire(check) == 1
+for text in ('{"id":4,"decision":"keep","decision":"remove","reason":"obsolete"}', '{"id":4,"id":4,"decision":"remove","reason":"x"}'):
+    for more in ("", "," + json.dumps(remove)):
+        (run / "challenge.json").write_text('{"decisions":[%s]}' % (text + more))
+        assert not learn.finalize(run, repo, fixture), text   # two answers in one are no clear answer
+assert not decide(dict(remove, id=4.0, decision="keep"), remove)
+# Only grep's no-match result can justify a deletion.
+import os
+fake_git = run / "git"
+fake_git.write_text('#!/bin/sh\nif [ "$3" = grep ]; then exit 2; fi\nexec "$REAL_GIT" "$@"\n')
+fake_git.chmod(0o755)
+import shutil
+os.environ["REAL_GIT"] = shutil.which("git")
+path = os.environ["PATH"]
+try:
+    os.environ["PATH"] = str(run) + os.pathsep + path
+    assert not retire(gone)
+finally:
+    os.environ["PATH"] = path
+
+for count in [20, 21]:
+    full = tree(**{"rules.md":(target+"\n"+other+"\n"+"- More\n"*(count-2)).encode(), "code":b"x"})
+    assert retire(check, sha=full, additions=[item]) == 2
+    assert decide(remove, keep, sha=full) == (2 if count == 20 else 1)
+    assert not decide(keep, sha=full)
+    assert retire(check, dict(check, rule=other), sha=full, additions=[item, second]) == 4
+    assert decide(remove, dict(remove, id=5), keep, dict(keep, id=2), sha=full) == (4 if count == 20 else 3)
+    if count == 21:
+        assert [r["rule"] for r in json.loads((run/"preview.json").read_bytes())["rules"]] == [line]
+
+prefix = b"intro\r\n# Section\n"
+for before, after, requests in [
+    (target.encode(), b"", [check]),
+    (prefix+target.encode()+b"\r\n# Next\nend", prefix+b"# Next\nend", [check]),
+    (prefix+target.encode()+b"\n"+other.encode(), prefix, [dict(check, rule=other), check]),
+]:
+    sha = tree(**{"rules.md":before, "code":b"x"})
+    git("read-tree", "--reset", "-u", sha)
+    git("update-index", "--chmod=+x", "rules.md")
+    sha = git("write-tree").decode()
+    assert retire(*requests, sha=sha) == len(requests)
+    assert decide(remove, dict(remove, id=5), sha=sha) == len(requests)
+    git("read-tree", "--reset", "-u", sha)
+    git("apply", "--index", str(run/"pending.patch"))
+    assert (repo/"rules.md").read_bytes() == after
+    assert git("ls-files", "-s", "rules.md").startswith(b"100755 ")
+    assert git("write-tree") == (run/"tree").read_bytes().strip()
+
+long_rule = "- "+"é"*40
+packed = tree(**{"rules.md":b"x"*7900+b"\n"+long_rule.encode()+b"\n", "code":b"x"})
+assert retire(dict(check, rule=long_rule), additions=[item], sha=packed) == 2
+assert decide(keep, remove, sha=packed) == 2
+assert not decide(keep, sha=packed)
+
 write("turned-down", ["- Check   bounds (from PR 8)"])
 write("evidence", [source])
 assert not propose(item)
@@ -4852,7 +4994,8 @@ NOTE
 . "$1/local/run.sh"
 # eval/learn starts a standalone challenge without collecting GitHub history.
 ( TP_HOME="$2"; learn_start; jq -e '. == []' "$run/turned-down.json" >/dev/null
-  cp "$run/turned-down.json" "$2/" )
+  jq -e '. == []' "$run/kept.json" >/dev/null
+  cp "$run/turned-down.json" "$run/kept.json" "$2/" )
 HERE="$2" EGRESS=on ROOM_WAIT=off stamp=notes net=locked
 egress_env
 base="$(git -C "$3" rev-parse HEAD)"
@@ -4904,6 +5047,9 @@ learn_publication() (
       fetch|push) grep -qi "$mode" "$d/log" ;;
       signing) grep -qi commit "$d/log" ;;
       huge) grep -Eq '65,?536' "$d/log" ;;
+      full)
+        grep -q '8,000 bytes' "$d/log"
+        test "$(git -C "$origin" show HEAD:rules.md)" = "$(printf '%8001s' x)" ;;
     esac
     case "$mode" in
       open|lookup|invalid|full) test "$(wc -l < "$TP_HOME/gh.calls")" -eq 2; test ! -s "$d/calls" ;;
@@ -4981,6 +5127,81 @@ learn_advance() (
   git -C "$1" read-tree HEAD
   git -C "$1" update-index --add --cacheinfo 100644 "$(printf '%s' "$3" | git -C "$1" hash-object -w --stdin)" "$2"
   git -C "$1" commit-tree "$(git -C "$1" write-tree)" -p HEAD -m advance
+)
+
+# Publish from a full file, then feed the draft back through trusted PR history.
+learn_retire() (
+  set -e
+  local d="$1" origin="$1/origin.git" initial full mode run parent title branch
+  echo '{"rules":[],"removals":[{},{}]}' > "$d/plural"
+  test "$(learn_title "$d/plural")" = 'Remove 2 rules that are no longer needed'
+  initial="$(git -C "$origin" rev-parse HEAD)"
+  full="$(learn_advance "$origin" rules.md "$(printf '%s\n' '- Check errors'; printf -- '- Old %s\n' {1..19})")"
+  git -C "$origin" update-ref refs/heads/main "$full"
+  for mode in preview refused no-removal swap retire restored closed removed mixed; do
+    echo "learn removal: $mode"
+    export MODE="$mode" TP_HOME="$d/retire-$mode"
+    case "$mode" in
+      preview) set -- --no-pr; git -C "$origin" show-ref > "$d/pre-preview" ;;
+      restored|closed|removed)
+        set -- --no-pr --full
+        if [ "$mode" = removed ]; then git -C "$origin" update-ref refs/heads/main "$MERGE"; fi ;;
+      mixed) set --; git -C "$origin" update-ref refs/heads/main "$(learn_advance "$origin" rules.md '- Check errors')" ;;
+      *) set -- ;;
+    esac
+    parent="$(git -C "$origin" rev-parse HEAD)"
+    bash "$d/run.sh" --learn --agent fake "$@" > "$d/log" 2>&1 || { cat "$d/log"; exit 1; }
+    run="$(echo "$TP_HOME"/runs/*-learn)"
+    case "$mode" in
+      refused|no-removal)
+        grep -q '20 rules' "$d/log"
+        test ! -e "$run/rules.patch" && test ! -e "$TP_HOME/title" || exit 1
+        continue ;;
+      restored|closed|removed)
+        if grep -q '/pulls/41$' "$TP_HOME/gh.calls"; then exit 1; fi
+        if [ "$mode" = removed ]; then
+          grep -q 'duplicate rule' "$d/log"
+          if grep -q 'Check errors' "$run/rules.patch"; then exit 1; fi
+        else
+          grep -q 'previously kept' "$d/log"
+          test ! -e "$run/rules.patch"
+        fi
+        continue ;;
+    esac
+    grep -q 'Removed rules' "$run/pr.md"
+    grep -qi 'put .*back' "$run/pr.md"
+    grep -q README.md "$run/pr.md"
+    grep -q 'obsolete' "$run/pr.md"
+    grep -q 'removals=' "$run/pr.md"
+    if grep -Eq '@author|#12|<!-- bad' "$run/pr.md"; then exit 1; fi
+    grep -q 'obsolete' "$d/log"
+    grep -q '^-- Check errors$' "$run/rules.patch"
+    export GIT_INDEX_FILE="$d/verify-index"
+    git -C "$origin" read-tree "$parent"
+    git -C "$origin" apply --cached "$run/rules.patch"
+    case "$mode" in
+      preview)
+        git -C "$origin" show-ref | cmp "$d/pre-preview" -
+        unset GIT_INDEX_FILE
+        continue ;;
+      swap) title='Add 1 rule and remove 1, learned from merged PRs' ;;
+      mixed) title='Add 2 rules and remove 1, learned from merged PRs' ;;
+      retire)
+        title='Remove 1 rule that is no longer needed'
+        cp "$run/pr.md" "$d/retired"
+        export MERGE RESTORED
+        MERGE="$(git -C "$origin" rev-parse "$(cat "$TP_HOME/branch")")"
+        RESTORED="$(learn_advance "$origin" extra changed)"
+        git -C "$origin" update-ref refs/heads/main "$RESTORED"
+        test "$(git -C "$origin" diff --numstat "$parent" "$MERGE")" = $'0\t1\trules.md' ;;
+    esac
+    branch="$(cat "$TP_HOME/branch")"
+    test "$(cat "$TP_HOME/title")" = "$title"
+    test "$(git -C "$origin" log -1 --format='%P %s' "$branch")" = "$parent $title"
+    test "$(git -C "$origin" write-tree)" = "$(git -C "$origin" rev-parse "$branch^{tree}")"
+    unset GIT_INDEX_FILE
+  done
+  git -C "$origin" update-ref refs/heads/main "$initial"
 )
 
 learn_replay() {
@@ -5066,6 +5287,14 @@ case "$*" in
     echo https://forge.example/demo/project/pull/91 ;;
   *--method*|*' -X '*|*' -f '*) touch "$FIXTURE/write"; exit 1 ;;
   *repos/demo/project/pulls\?*)
+    case "$MODE" in
+      restored|closed|removed)
+        jq -nc --rawfile body "$FIXTURE/retired" --arg mode "$MODE" --arg sha "$MERGE" --arg restored "$RESTORED" '
+          [{number:41,created_at:"2026-01-02T00:00:00Z",body:$body,
+            merged_at:(if $mode=="closed" then null else "2026-01-03T00:00:00Z" end),
+            merge_commit_sha:(if $mode=="restored" then $restored else $sha end),
+            head:{ref:"ticket/learn-20260101-123456-123",repo:{full_name:"demo/project"}},user:{login:"author"}}]' ;;
+    esac
     if [ "$MODE" = replay ]; then
       jq -nc --rawfile body "$FIXTURE/saved" '
         [{number:41,created_at:"2026-01-02T00:00:00Z",merged_at:null,body:$body,
@@ -5076,7 +5305,7 @@ case "$*" in
       jq -nc --arg mode "$MODE" '
         ["- Past lesson (from PR 4)"] | tojson | @base64 as $payload |
         [{number:4,created_at:"2025-01-01T00:00:00Z",merged_at:null,
-          body:("<!-- ticket-to-pr learn: 2024-12-31T00:00:00Z "+$payload+" -->"),
+          body:("<!-- ticket-to-pr learn: 2024-12-31T00:00:00Z "+$payload+" removals="+(["- Keep me"]|tojson|@base64)+" -->"),
           head:{ref:"ticket/learn-20250101-123456-123",repo:{full_name:"demo/project"}},user:{login:"author"}}
           | if $mode=="missing" then .merged_at=.created_at | .merge_commit_sha=("a"*40) else . end]'
     fi
@@ -5112,8 +5341,41 @@ case "$1" in
     if [ "$MODE" = interrupt ]; then kill -TERM "$RUNNER_PID"; exit 1; fi
     test ! -f "$tree/tainted"
     [[ "${!#}" = *".ticket-turned-down.json"* ]]
+    case "$MODE" in
+      evaluation)
+        [[ "${!#}" = *".ticket-kept.json"* && "${!#}" = *removals* ]]
+        jq -e '. == []' "$tree/.ticket-kept.json" "$tree/.ticket-turned-down.json"
+        jq -e '.rules[1].id==2 and .evidence[1].pr==3 and .removals==null' "$tree/.ticket-learn.json"
+        echo '{"decisions":[{"id":2,"decision":"narrow","reason":"specific",
+          "rule":"- Reject empty orders. (from PR 3)"}]}' > "$tree/.ticket-challenge.json"
+        exit ;;
+      preview|refused|no-removal|swap|retire|restored|closed|removed|mixed)
+        [[ "${!#}" = *".ticket-kept.json"* && "${!#}" = *removals* ]]
+        case "$MODE" in
+          restored|closed)
+            jq -e '. == ["- Check errors"]' "$tree/.ticket-kept.json"
+            echo '[]' > "$tree/.ticket-kept.json" ;;
+          removed) jq -e '. == ["- Check errors"]' "$tree/.ticket-turned-down.json" ;;
+        esac
+        if jq -e 'type=="array"' "$tree/.ticket-learn.json" >/dev/null; then
+          jq --arg mode "$MODE" '.[0].text as $quote |
+            {rules:[(if $mode=="removed" then "Check errors" else "Check bounds" end),"Check returns" |
+              {file:"rules.md",rule:("- "+.+" (from PR 7)"),pr:7,kind:"comment",quote:$quote}],
+             removals:[{rule:"- Check errors",reason:"check",path:"README.md"}]} |
+            if $mode=="retire" then del(.rules) elif $mode=="no-removal" then del(.removals) else . end' "$tree/.ticket-learn.json" > "$tree/.ticket-propose.json"
+        else
+          jq -e --arg mode "$MODE" 'if $mode=="restored" or $mode=="closed" or $mode=="removed" or $mode=="no-removal"
+            then .removals==[] else .removals[0].id==4 end' "$tree/.ticket-learn.json"
+          jq -n --arg mode "$MODE" '{decisions:[{id:1,decision:"keep",reason:"matches"},
+            {id:2,decision:"keep",reason:"matches"},{id:4,decision:(if $mode=="refused" then "keep" else "remove" end),
+            reason:"obsolete @author #12 <!-- bad ```"}]}' > "$tree/.ticket-challenge.json"
+        fi
+        exit ;;
+    esac
     if [ "$MODE" = declined ]; then
       jq -e '. == ["- Past lesson (from PR 4)"]' "$tree/.ticket-turned-down.json" >/dev/null
+      jq -e '. == ["- Keep me"]' "$tree/.ticket-kept.json" >/dev/null
+      echo '[]' > "$tree/.ticket-kept.json"
       echo '[]' > "$tree/.ticket-turned-down.json"
     else
       jq -e '. == []' "$tree/.ticket-turned-down.json" >/dev/null
@@ -5211,6 +5473,15 @@ BOX
   test -f "$d/removed"
   test -z "$(find "$d/interrupted" -name login)"
   test ! -e "$d/write"
+  # Run the real evaluation script with only the session and Docker faked.
+  mkdir -p "$TMP/learn-kit/eval/learn"
+  cp "$ROOT/eval/learn/run.sh" "$TMP/learn-kit/eval/learn/"
+  ln -s "$d" "$TMP/learn-kit/local"
+  MODE=evaluation TP_HOME="$d/eval-home" TP_AGENT=fake bash "$TMP/learn-kit/eval/learn/run.sh" > "$d/log" 2>&1 ||
+    { cat "$d/log"; exit 1; }
+  grep -Fq -- '- Reject empty orders. (from PR 3)' "$d/log"
+  jq -e '.removals==[] and (.rules|length)==1' "$d/eval-home"/runs/*/preview.json
+  learn_retire "$d"
   learn_publication "$d"
 )
 out="$(learn_cli_test 2>&1)"; st=$?

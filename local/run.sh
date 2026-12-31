@@ -19,7 +19,12 @@
 #   since the latest closed or merged rules PR's mark (its creation time if the mark is invalid
 #   or missing). The runner reports omissions over 300 and starts no session if none are new.
 #   Both modes filter rules turned down in the last 20 closed or merged rules PRs.
-#   Agents can miss paraphrases. Each run proposes at most three rules.
+#   Agents can miss paraphrases. With eligible text, expect up to three additions and two removals.
+#   A removal needs a tracked check, a name gone from the code or another rule covering it.
+#   Without a clear vote to remove, the rule stays. Even at 20 rules, a swap can fit.
+#   After removals, additions must fit within 20 rules total and 8,000 bytes per file.
+#   To keep a rule, put the line back before merging. Restored lines and removals from
+#   closed, unmerged drafts are protected. Merged removals count as turned down.
 #   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (what a commit of the working tree would hold, never
 #                                          ignored files such as .env; compose services up); for installs
