@@ -502,11 +502,13 @@ def name_problem(name, rule, repo, base):
         rf"(?<!\w){re.escape(name)}(?!\w)", rule
     ):
         return "expected a whole name from the rule, with at least four characters and no whitespace"
+    # Code never joins Order.validate, so each longer word of the name (of a path's last part) must be gone too.
+    words = [name, *re.findall(r"\w{4,}", name.rpartition("/")[2])]
     paths = subprocess.check_output(["git", "-C", repo, "ls-tree", "-r", "-z", "--name-only", base])
-    if name.encode() in paths:
+    if any(word.encode() in paths for word in words):
         return "name still found in a file's path"
-    result = subprocess.run(["git", "-C", repo, "grep", "-q", "-F", "-e", name, base, "--",
-                             ":(top,exclude,literal)rules.md", ":(top,exclude,literal)REVIEW.md"])
+    result = subprocess.run(["git", "-C", repo, "grep", "-q", "-F", *(arg for word in words for arg in ("-e", word)), base,
+                             "--", ":(top,exclude,literal)rules.md", ":(top,exclude,literal)REVIEW.md"])
     if result.returncode != 1:
         return "name still found in the base" if result.returncode == 0 else "git grep failed"
 
@@ -576,7 +578,9 @@ def tracked(repo, base, path):
 
 
 def decision(number, decisions):
-    matches = [d for d in decisions if isinstance(d, dict) and type(d.get("id")) is int and d["id"] == number]
+    if not all(isinstance(d, dict) and type(d.get("id")) is int for d in decisions):
+        return {}   # an answer nobody can place may be the one against this
+    matches = [d for d in decisions if d["id"] == number]
     return matches[0] if len(matches) == 1 else {}
 
 

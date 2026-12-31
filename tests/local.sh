@@ -4875,14 +4875,17 @@ assert not retire(check)
 write("kept", [])
 assert not retire(gone, sha=tree(**{"rules.md":target.encode(), "sub":b"oldFunc"}))
 assert not retire(gone, sha=tree(**{"rules.md":target.encode(), "oldFunc.py":b"x"}))   # in a path, not in any text
-quoted = "- Check `src/old.go`, then liveName."
-for name, found in [("src/old.go", 1), ("liveName.", 0), ("`src/old.go`", 0), ("Name", 0)]:
-    sha = tree(**{"rules.md":quoted.encode(), "code":b"liveName()"})
+quoted = "- Check `src/old.go`, then Order.validate, @liveName, a/liveName, liveName-based, liveName."
+for name, found in [("src/old.go", 1), ("liveName.", 0), ("Order.validate", 0), ("@liveName", 0),
+                    ("a/liveName", 0), ("liveName-based", 0), ("`src/old.go`", 0), ("Name", 0)]:
+    sha = tree(**{"rules.md":quoted.encode(), "code":b"liveName() validate()"})
     assert retire(dict(rule=quoted, reason="gone", name=name), sha=sha) == found, name
 assert retire(check) == 1
 for text in ('{"id":4,"decision":"keep","decision":"remove","reason":"obsolete"}', '{"id":4,"id":4,"decision":"remove","reason":"x"}'):
-    (run / "challenge.json").write_text('{"decisions":[%s]}' % text)
-    assert not learn.finalize(run, repo, fixture), text   # two answers in one are no clear answer
+    for more in ("", "," + json.dumps(remove)):
+        (run / "challenge.json").write_text('{"decisions":[%s]}' % (text + more))
+        assert not learn.finalize(run, repo, fixture), text   # two answers in one are no clear answer
+assert not decide(dict(remove, id=4.0, decision="keep"), remove)
 # Only grep's no-match result can justify a deletion.
 import os
 fake_git = run / "git"

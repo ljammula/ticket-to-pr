@@ -68,6 +68,7 @@ Give exactly one reason with its evidence, using one of these formats:
 {"rule":"- ...","reason":"check","path":"tests/test_orders.py"} if a tracked check catches the mistake.
 {"rule":"- ...","reason":"gone","name":"oldFunc"} if that name from the rule (4+ characters,
 no whitespace, no punctuation around it) no longer occurs outside the two rule files, nor in a file's path.
+For Order.validate, validate must be gone too.
 {"rule":"- ...","reason":"covered","cover":"- ..."} if another existing rule covers it.
 Copy that rule verbatim. Never target it too. Do not remove rules for age or reword them.
 Propose additions regardless of current room. The host checks limits after confirmed removals.
