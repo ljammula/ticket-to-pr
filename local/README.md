@@ -839,7 +839,7 @@ as evidence. For history, a rules PR must come from a `ticket/learn-<stamp>` bra
 and its author must have write access.
 
 A hidden comment in `pr.md` and the published body records the newest merge time in the selection
-and the final proposals. A later merge waits for the next run. If the mark is missing, malformed
+and the final proposals. A later merge, or one less than a minute old, waits for the next run. If the mark is missing, malformed
 or later than the rules PR's creation time, the runner uses that creation time. A failed run,
 one with no proposals or a preview leaves the starting point unchanged.
 

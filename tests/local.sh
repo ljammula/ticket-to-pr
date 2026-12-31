@@ -4523,7 +4523,8 @@ case "$*" in
          ($p | .number=44 | .head.repo.full_name="fork/r" | .created_at="2025-01-06T00:00:00Z"),
          ($p | .number=45 | .head.ref="manual" | .created_at="2025-01-07T00:00:00Z")],
         [range(101;101+($mode|tonumber)) | {number:.,merged_at:"2025-02-01T00:00:00Z"}],
-        [{number:500,merged_at:"2025-01-01T00:00:00Z"}]'
+        [{number:500,merged_at:"2025-01-01T00:00:00Z"}],
+        (if env.FRESH then [{number:499,merged_at:env.FRESH}] else empty end)'
       exit
     fi
     echo '[{"number":1,"merged_at":"2025-01-01T00:00:00Z"},{"number":4,"merged_at":null}] [{"number":2,"merged_at":"2025-01-02T00:00:00Z"},{"number":3,"merged_at":"2025-01-03T00:00:00Z"}]'
@@ -4565,6 +4566,9 @@ GH
     test "$(wc -l < "$REQUESTS")" -eq 300 || exit 1
     test "$(sort -n "$REQUESTS" | head -1)" = 103 || exit 1
     if BAD=permission learn_collect o/r "$d/window"; then exit 1; fi
+    : > "$REQUESTS"
+    FRESH="$(date -u +%Y-%m-%dT%H:%M:%SZ)" WINDOW=9 learn_collect o/r "$d/window" > "$d/log" || exit 1   # merged just now: next time
+    grep -q 'Reading 9 PRs' "$d/log" && ! grep -qx 499 "$REQUESTS" && test "$(cat "$d/window/mark")" = 2025-02-01T00:00:00Z || exit 1
   ) || exit 1
   for BAD in late permission files malformed; do
     export BAD
@@ -4749,6 +4753,8 @@ assert "````text" in body and "https://forge.example/demo/project/pull/1" in bod
 assert body.count("<!--") == 1 and body.splitlines()[-1].startswith("<!-- ticket-to-pr learn: ")
 row = dict(body=body, created_at="2025-02-28T00:00:00Z")
 assert learn.metadata(row) == ("2025-01-31T12:00:00Z", [line, third["rule"]])
+example = "```\n<!-- ticket-to-pr learn: 2020-01-01T00:00:00Z W10= -->\n```\n"
+assert learn.metadata(dict(row, body=example + body)) == learn.metadata(row)   # a template's example is not the mark
 for bad in ("2025-02-29T00:00:00Z", "2025-03-01T00:00:00Z", "2025-1-31T12:00:00Z", "wrong"):
     assert learn.metadata(dict(row, body=body.replace("2025-01-31T12:00:00Z", bad)))[0] == row["created_at"]
 for payload in ("bad!", "e30=", "WzFd", "A"*5000):

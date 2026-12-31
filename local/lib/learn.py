@@ -189,10 +189,11 @@ def records(repo, marker, pulls):
 
 def metadata(row):
     created = row["created_at"]
-    match = re.search(r"^<!-- ticket-to-pr learn: (\S+) (\S+) -->\r?$", row["body"] or "", re.M)
-    if not match:
+    # The runner writes its comment last, below any text of the repo's PR template.
+    found = re.findall(r"^<!-- ticket-to-pr learn: (\S+) (\S+) -->\r?$", row["body"] or "", re.M)
+    if not found:
         return created, []
-    mark, payload = match.groups()
+    mark, payload = found[-1]
     try:
         if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", mark) or timestamp(mark) > created:
             mark = created
@@ -225,13 +226,15 @@ def citation(line):
 def select_history(root, full):
     writers = set((root / "rules-writers").read_text().splitlines())
     trusted, merges = [], []
+    # A merge of the last minute waits for the next run: the list may still lack another one of the same second.
+    settled = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60))
     with (root / "pages").open() as pages:
         for page in map(json.loads, pages):
             for row in page:
                 number(row["number"])
                 if row["candidate"] in writers:
                     trusted.append(row)
-                elif row["merged_at"] is not None:
+                elif row["merged_at"] is not None and timestamp(row["merged_at"]) <= settled:
                     merges.append(row)
     trusted.sort(key=lambda row: (timestamp(row["created_at"]), row["number"]), reverse=True)
     (root / "turned-down.json").write_text(json.dumps(declines(root / "base", trusted), indent=1))
