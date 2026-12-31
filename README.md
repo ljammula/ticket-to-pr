@@ -101,9 +101,13 @@ checks on one machine and the next steps in a plan folder's `REVIEW.md`.
 
 Run `ticket-to-pr --learn` to open a draft PR with up to three new rules and two removals.
 If a rules PR is already open, the command prints its link and stops before reading the history.
-The first run reads the 300 newest merges, excluding rules PRs. Later runs read only new merges
-since the last closed or merged rules PR's mark, again up to 300. The runner reports how many
-it left out and starts no session if there are none to read. A missing or invalid mark falls
+The runner checks for new merges since the mark in the most recently created closed or merged
+rules PR. With none, it stops before reading PR details. Otherwise it rereads the 300 newest merges,
+excluding rules PRs, at about the cost of `--full`. It reports any new merges beyond that limit.
+The first run and `--full` count all selected PRs as new. Neither session starts without eligible
+text from at least one new PR. A rule must address the same mistake in two different PRs, including
+at least one new PR. The runner cites the PR that merged last and links every source with its
+quote in the draft. A missing or invalid mark falls
 back to the rules PR's creation time.
 
 Use `ticket-to-pr --learn --full` to revisit the last 300 merges for late comments or lessons

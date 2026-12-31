@@ -4498,6 +4498,20 @@ for guide in "$TMP/learn-help" "$ROOT/README.md" "$ROOT/local/README.md"; do
      grep -q '20 rules' "$guide" && grep -q '8,000 bytes' "$guide"; then
     ok "learn publication and save-only instructions in $guide"
   else fail "learn publication and save-only instructions in $guide"; fi
+  if grep -q '300 newest merges' "$guide" && grep -q 'two different PRs' "$guide" &&
+     grep -q 'at least one new' "$guide" && grep -q 'merged last' "$guide"; then
+    ok "learn repeats in $guide"
+  else fail "learn repeats in $guide"; fi
+done
+
+builder="$(learn_prompt propose 3)"
+challenger="$(learn_prompt challenge 3)"
+has "learn prompt shows freshness" "$builder" '\(.new)'
+has "learn prompt asks for repeats" "$builder" 'at least two different PRs'
+has "learn prompt shows source list" "$builder" '"sources"'
+has "learn challenge checks each mistake" "$challenger" 'would this one rule, followed, have stopped each of them?'
+for prompt in "$builder" "$challenger"; do
+  has "learn prompt leaves citation to host" "$prompt" '280 characters including "- ", without a citation'
 done
 
 # Learn reads each kind of writer evidence, without trusting the branch or account name.
@@ -4557,20 +4571,25 @@ GH
     MERGED_SHA="$(git -C "$d/window/base" rev-parse HEAD)"
     export MERGED_SHA
     learn_collect o/r "$d/window" > "$d/log" || exit 1
-    grep -Fq 'Reading 9 PRs merged since rules PR 41 (--full reads the last 300)' "$d/log" || exit 1
-    test "$(sort -n "$REQUESTS" | paste -sd, -)" = 101,102,103,104,105,106,107,108,109 || exit 1
+    grep -Fxq 'Reading 10 PRs, 9 of them merged since rules PR 41' "$d/log" || exit 1
+    test "$(sort -n "$REQUESTS" | paste -sd, -)" = 101,102,103,104,105,106,107,108,109,500 || exit 1
     : > "$REQUESTS"
     NEWEST=merged WINDOW=1 learn_collect o/r "$d/window" > "$d/log" || exit 1
-    grep -q 'since rules PR 40 ' "$d/log" && test "$(cat "$REQUESTS")" = 101 || exit 1
+    grep -Fxq 'Reading 2 PRs, 1 of them merged since rules PR 40' "$d/log" && test "$(sort -n "$REQUESTS" | paste -sd, -)" = 101,500 || exit 1
     : > "$REQUESTS"
     WINDOW=302 learn_collect o/r "$d/window" > "$d/log" || exit 1
+    grep -Fxq 'Reading 300 PRs, 300 of them merged since rules PR 41' "$d/log" || exit 1
     grep -q 'Left out 2 ' "$d/log" || exit 1
     test "$(wc -l < "$REQUESTS")" -eq 300 || exit 1
     test "$(sort -n "$REQUESTS" | head -1)" = 103 || exit 1
+    : > "$REQUESTS"
+    WINDOW=0 learn_collect o/r "$d/window" > "$d/log" || exit 1
+    grep -Fxq 'No PRs merged since rules PR 41 (--full reads the last 300)' "$d/log" || exit 1
+    test ! -s "$REQUESTS" && test ! -s "$d/window/mark" || exit 1
     if BAD=permission learn_collect o/r "$d/window"; then exit 1; fi
     : > "$REQUESTS"
     FRESH="$(date -u +%Y-%m-%dT%H:%M:%SZ)" WINDOW=9 learn_collect o/r "$d/window" > "$d/log" || exit 1   # merged just now: next time
-    grep -q 'Reading 9 PRs' "$d/log" && ! grep -qx 499 "$REQUESTS" && test "$(cat "$d/window/mark")" = 2025-02-01T00:00:00Z || exit 1
+    grep -q 'Reading 10 PRs' "$d/log" && ! grep -qx 499 "$REQUESTS" && test "$(cat "$d/window/mark")" = 2025-02-01T00:00:00Z || exit 1
   ) || exit 1
   for BAD in late permission files malformed; do
     export BAD
@@ -4585,6 +4604,7 @@ sys.path.insert(0, sys.argv[1])
 import learn
 records = json.loads((Path(sys.argv[2]) / "evidence.json").read_text())
 assert (Path(sys.argv[2]) / "evidence.json").read_text().count("\n") > len(records)   # an agent's tools cut one long line
+assert all(r["new"] is True for r in records)
 assert sorted((r["pr"], r["text"]) for r in records) == [
     (1, "Caught a regression:\n|x|y|\n|-|-|\n|a|b|"),
     (1, "Fixed two bugs:\n\n- lost a row\n  in a join\n- stale data"),
@@ -4663,18 +4683,45 @@ def tree(**files):
 def write(name, value):
     (run / (name + ".json")).write_text(json.dumps(value))
 
-source = dict(pr=1, kind="comment", text="x" * 301, time="now")
-desc = dict(pr=2, kind="description", text="y" * 25, time="now")
-write("evidence", [source, dict(source, text="z"*30), dict(source, pr=3, text="w"*20), desc])
+source = dict(pr=1, kind="comment", text="x" * 301, time="2025-01-01", new=True)
+desc = dict(pr=2, kind="description", text="y" * 25, time="now", new=True)
+older = dict(source, pr=5, text="older review about bounds", time="2025-02-01", new=False)
+other = dict(source, pr=3, text="w"*20, new=False)
+records = [source, dict(source, text="z"*30), desc, other, older]
+write("evidence", records)
+first = dict(pr=1, kind="comment", quote="x"*20)
+prior_source = dict(pr=5, kind="comment", quote=older["text"])
 line = "- Check bounds (from PR 1)"
-item = dict(file="rules.md", pr=1, kind="comment", rule=line, quote="x"*20)
+item = dict(file="rules.md", sources=[prior_source, first], rule=line)
 second = dict(item, file="REVIEW.md", rule="- Check input (from PR 1)")
-third = dict(item, pr=2, kind="description", quote=desc["text"], rule="- Check output (from PR 2)")
+third = dict(item, sources=[prior_source, dict(pr=2, kind="description", quote=desc["text"])], rule="- Check output (from PR 2)")
 base = tree(**{"REVIEW.md": b"- Older (from PR 5)", "code": b"# fix"})
 
 def propose(*items, sha=base):
     write("propose", dict(rules=items))
     return learn.proposals(run, repo, sha, learn.capacity(repo, sha))
+
+def citing(*sources, rule=line):
+    return dict(item, sources=sources, rule=rule)
+
+old_comment = dict(pr=3, kind="comment", quote=other["text"], new=True)
+five = [first, prior_source, old_comment, dict(first, quote="z"*30), third["sources"][1]]
+assert propose(citing(*five)) == 1
+assert propose(item) == 1
+context = json.loads((run/"input.json").read_bytes())
+assert context["evidence"] == [source, records[1], older]
+assert context["rules"] == [dict(item, id=1)]
+for bad in [None, {}, "two", [first], [first, None], [first, {}], [first, first],
+            [first, dict(prior_source, quote="not the second quote")], five+[first], [old_comment, prior_source]]:
+    assert not propose(dict(item, sources=bad)), bad
+assert not propose(dict(file="rules.md", sources=item["sources"]))
+for suffix in ["", " (from PR 2)", " (from PRs 3 and 5)", " (from PR 3, PR 5)"]:
+    assert propose(dict(item, rule="- Check bounds"+suffix)) == 1
+    assert json.loads((run/"input.json").read_bytes())["rules"][0]["rule"] == line
+for text in ["- Check  bounds  ", "- Check bounds (from PR 8) ", line + " (from PR 8)"]:
+    assert propose(dict(item, rule=text)) == 1
+    want = line if text.startswith(line) else text
+    assert json.loads((run/"input.json").read_bytes())["rules"][0]["rule"] == want + " (from PR 1)"
 
 for count, expected in [(18, 2), (20, 0)]:
     sha = tree(**{"rules.md": b"- Existing\n" * count, "code":b"# fix"})
@@ -4689,14 +4736,15 @@ for field, values in {
     "pr": [True, "1", 4],
     "kind": ["description", "review"],
     "quote": ["x"*19, " "*20, "x"*301, "x"*10+"z"*10, "w"*20, desc["text"], "not actually in any PR"],
-    "rule": ["Check (from PR 1)", "-  (from PR 1)", "- Bad (from PR 2)", "- Bad", None,
+    "rule": ["Check (from PR 1)", "-  (from PR 1)", None, line+"\n",
              "- Older (from PR 1)", "- " + "a"*287 + " (from PR 1)"] +
             ["- Bad " + s + " (from PR 1)" for s in
              ["\n", "\r", "\x1b", "\u200b", "\ufe0f", "\u2028", "<b>", "https://example.org", "www.example.org", "user@example.org", "[x](foo)", "[x][ref]"]]
 }.items():
     for value in values:
-        assert not propose(dict(item, **{field:value})), (field, value)
-assert propose(dict(item, quote="x"*300, rule="- " + "a"*286 + " (from PR 1)")) == 1
+        bad = citing(prior_source, dict(first, **{field:value})) if field in first else dict(item, **{field:value})
+        assert not propose(bad), (field, value)
+assert propose(citing(prior_source, dict(first, quote="x"*300), rule="- " + "a"*286 + " (from PR 1)")) == 1
 assert not propose(item, sha=tree(**{"REVIEW.md": b"-\tCheck  bounds (from PR 9)"}))
 assert propose(item, dict(second, rule=line.replace("Check ", "Check   "))) == 1
 assert propose(item, second, third, dict(item, rule="- Fourth (from PR 1)")) == 3
@@ -4725,6 +4773,12 @@ proof = dict(keep, id=3, fix="checked")
 assert not finish()
 assert not finish(keep, keep)
 assert not finish(dict(narrow, rule="bad"))
+for bad in [None, 123, line+"\n", "- Check\tinput", "- "+"a"*287]:
+    assert not finish(dict(narrow, rule=bad))
+assert finish(dict(narrow, rule="- "+"a"*286)) == 1
+assert not finish(dict(proof, decision="narrow", rule="- Test"))
+assert finish(dict(proof, decision="narrow", file="code", rule="- Test (from PRs 5 and 9)")) == 1
+assert json.loads((run/"preview.json").read_bytes())["rules"][0]["rule"] == "- Test (from PR 2)"
 assert finish(keep, narrow) == 1
 for path in ["", "gone", "*", "co", "./code", "../code", "/code"]:
     assert not finish(dict(proof, file=path))
@@ -4741,10 +4795,10 @@ assert git("write-tree") == (run / "tree").read_bytes().strip()
 import contextlib
 import io
 hostile = "/deploy @author <!-- hidden ``` #12 https://bad.example"
-write("evidence", [dict(source, text=hostile), desc])
+write("evidence", [dict(source, text=hostile), desc, older])
 template = tree(code=b"fix", PULL_REQUEST_TEMPLATE=b"## Changes\n## Tests\n")
 with contextlib.redirect_stdout(io.StringIO()):
-    assert propose(dict(item, quote=hostile), third, *[item]*2000, sha=template) == 2
+    assert propose(citing(prior_source, dict(first, quote=hostile)), third, *[item]*2000, sha=template) == 2
     write("challenge", dict(decisions=[
         dict(keep, reason=hostile), dict(proof, id=2, file="code", fix="é"*600)
     ]))
@@ -4759,6 +4813,8 @@ learn_preview
 assert len(body) <= 65536 and body.count(" dropped:") == 10 and "1990 more" in body
 assert "## Changes" in body and "## Tests" in body and body.index("Draft") < body.index("## Changes")
 assert "````text" in body and "https://forge.example/demo/project/pull/1" in body
+assert body.count("https://forge.example/demo/project/pull/5") == 2
+assert body.count(older["text"]) == 2 and desc["text"] in body
 assert body.count("<!--") == 1 and body.splitlines()[-1].startswith("<!-- ticket-to-pr learn: ")
 row = dict(body=body, created_at="2025-02-28T00:00:00Z")
 assert learn.metadata(row) == ("2025-01-31T12:00:00Z", [line, third["rule"]], [])
@@ -4824,7 +4880,7 @@ except ValueError as err:
 else:
     raise AssertionError("oversized history accepted")
 # Host checks use the base, even when a session suggests a file or offset.
-write("evidence", [source])
+write("evidence", [source, older])
 target = "- oldFunc and liveName"
 other = "- Covers this"
 fixture = tree(**{"rules.md":(target+"\r\n"+other+"\n").encode(), "code":b"liveName"})
@@ -4854,7 +4910,7 @@ for request in [check, gone, covered]:
 for bad, reason in [
     (dict(check, rule="- Absent"), "exactly once"), (dict(check, rule="bad"), "bullet"),
     (dict(check, rule="- "+"x"*999), "bullet"), (dict(check, path="unknown"), "tracked"),
-    (dict(check, name="oldFunc"), "witness"), (dict(check, reason="age"), "reason"),
+    (dict(check, sources=None), "witness"), (dict(check, name="oldFunc"), "witness"), (dict(check, reason="age"), "reason"),
     (dict(gone, name="oldFunc and"), "name"), (dict(gone, name="old"), "name"),
     (dict(gone, name="Func"), "whole name"), (dict(check, path="rules.md"), "tracked"),
     (dict(gone, name="missing"), "name"), (dict(gone, name="liveName"), "found"),
@@ -4935,7 +4991,7 @@ assert decide(keep, remove, sha=packed) == 2
 assert not decide(keep, sha=packed)
 
 write("turned-down", ["- Check   bounds (from PR 8)"])
-write("evidence", [source])
+write("evidence", [source, older])
 assert not propose(item)
 assert propose(second) == 1
 assert not finish(dict(narrow, id=1))
@@ -5209,16 +5265,26 @@ learn_replay() {
   cp "$run/pr.md" "$d/saved"
   sed -n 's/^<!-- ticket-to-pr learn: 2026-01-01T00:00:00Z \(.*\) -->$/\1/p' "$run/pr.md" |
     jq -Re '@base64d | fromjson == ["- Check errors (from PR 7)", "- Check returns (from PR 7)"]' >/dev/null
+  : > "$d/calls"
   MODE=replay TP_HOME="$d/replay" bash "$d/run.sh" --learn --no-pr --agent fake > "$d/log" 2>&1
   grep -q '/pulls/8$' "$d/replay/gh.calls"
-  if grep -q '/pulls/7$' "$d/replay/gh.calls"; then exit 1; fi
+  grep -q '/pulls/7$' "$d/replay/gh.calls"
+  grep -q 'No eligible text to learn from' "$d/log"
+  test ! -s "$d/calls"
+  jq -e 'length > 0 and all(.[]; .new == false)' "$d/replay"/runs/*/evidence.json
   jq -e '. == ["- Check errors (from PR 7)", "- Check returns (from PR 7)"]' "$d/replay"/runs/*/turned-down.json
   : > "$d/calls"
   if MODE=missing bash "$d/run.sh" --learn --no-pr --agent fake > "$d/log" 2>&1; then exit 1; fi
   grep -q 'history.err' "$d/log"
   test ! -s "$d/calls"
-  MODE=declined bash "$d/run.sh" --learn --no-pr --agent fake > "$d/log" 2>&1
-  MODE=declined bash "$d/run.sh" --learn --full --no-pr --agent fake > "$d/log" 2>&1
+  MODE=declined TP_HOME="$d/increment" bash "$d/run.sh" --learn --no-pr --agent fake > "$d/log" 2>&1
+  grep -q 'Rule 2 dropped: .*new PR' "$d/log"
+  grep -q 'Cites PR 9, PR 10' "$d/log"
+  grep -Fq -- '+- Check errors (from PR 7)' "$d/increment"/runs/*/rules.patch
+  jq -e '[.evidence[].new]==[true,false]' "$d/increment"/runs/*/input.json
+  MODE=declined TP_HOME="$d/full" bash "$d/run.sh" --learn --full --no-pr --agent fake > "$d/log" 2>&1
+  grep -Fq -- '+- Check returns (from PR 9)' "$d/full"/runs/*/rules.patch
+  jq -e '[.evidence[].new]==[true,true,true]' "$d/full"/runs/*/input.json
   test "$(wc -l < "$d/calls")" -eq 4
   if bash "$d/run.sh" --full > "$d/log" 2>&1; then exit 1; fi
   grep -q -- '--full requires --learn' "$d/log"
@@ -5228,9 +5294,20 @@ learn_replay() {
   grep -q 'No PRs merged since rules PR 41' "$d/log"
   test ! -s "$d/calls"
   bash "$d/run.sh" --learn --full --no-pr --agent fake > "$d/log" 2>&1
+  grep -q 'Reading 2 PRs merged' "$d/log"
   test "$(wc -l < "$d/calls")" -eq 2
   test "$(grep -c "^pr " "$TP_HOME/gh.calls")" = 0
   git --git-dir="$d/origin.git" show-ref | cmp "$d/remote" -
+}
+
+learn_check_sources() {
+  local out="$1" run="$2" value
+  grep -q 'Cites PR 9, PR 7' <<< "$out"
+  for value in 'Always check errors before returning.' 'Check the error from this call too.' \
+             'https://forge.example/demo/project/pull/7' 'https://forge.example/demo/project/pull/9'; do
+    grep -Fq "$value" <<< "$out"
+    grep -Fq "$value" "$run/pr.md"
+  done
 }
 
 learn_cli_test() (
@@ -5312,7 +5389,16 @@ case "$*" in
     if [ "$MODE" = caught ]; then
       echo '[{"number":41,"created_at":"2026-01-01T00:00:00Z","merged_at":null,"head":{"ref":"ticket/learn-20260101-123456-123","repo":{"full_name":"demo/project"}},"user":{"login":"author"}}]'
     fi
-    echo '[{"number":7,"merged_at":"2026-01-01T00:00:00Z"}]' ;;
+    if [ "$MODE" = declined ]; then
+      echo '[{"number":10,"merged_at":"2024-11-01T00:00:00Z"}]'
+    fi
+    echo '[{"number":7,"merged_at":"2026-01-01T00:00:00Z"},{"number":9,"merged_at":"2024-12-01T00:00:00Z"}]' ;;
+  *repos/demo/project/pulls/9|*repos/demo/project/pulls/10) echo '{"changed_files":0,"user":null,"head":{"ref":"topic"}}' ;;
+  *repos/demo/project/issues/9/comments*|*repos/demo/project/issues/10/comments*)
+    if [ "$MODE" = empty ]; then echo '[[]]'; else
+      echo '[[{"user":{"type":"User","login":"author"},"body":"Check the error from this call too.","created_at":"2026-02-01T00:00:00Z"}]]'
+    fi ;;
+  *repos/demo/project/pulls/9/*|*repos/demo/project/pulls/10/*) echo '[[]]' ;;
   *repos/demo/project/pulls/8) echo '{"changed_files":0,"head":{"ref":"topic"},"user":null}' ;;
   *repos/demo/project/*/8/*) echo '[[]]' ;;
   *repos/demo/project/pulls/7) echo '{"changed_files":0,"user":null,"body":"","head":{"ref":"topic"}}' ;;
@@ -5346,8 +5432,11 @@ case "$1" in
         [[ "${!#}" = *".ticket-kept.json"* && "${!#}" = *removals* ]]
         jq -e '. == []' "$tree/.ticket-kept.json" "$tree/.ticket-turned-down.json"
         jq -e '.rules[1].id==2 and .evidence[1].pr==3 and .removals==null' "$tree/.ticket-learn.json"
+        jq -e '([.rules[].id]==[1,2,3]) and all(.rules[]; (.sources|length)==2) and
+          all(.evidence[]; .new==true) and (.rules[1].sources[0].quote|contains("no items")) and
+          (.rules[1].sources[1].quote|contains("customer ID"))' "$tree/.ticket-learn.json"
         echo '{"decisions":[{"id":2,"decision":"narrow","reason":"specific",
-          "rule":"- Reject empty orders. (from PR 3)"}]}' > "$tree/.ticket-challenge.json"
+          "rule":"- Reject empty orders."}]}' > "$tree/.ticket-challenge.json"
         exit ;;
       preview|refused|no-removal|swap|retire|restored|closed|removed|mixed)
         [[ "${!#}" = *".ticket-kept.json"* && "${!#}" = *removals* ]]
@@ -5358,9 +5447,9 @@ case "$1" in
           removed) jq -e '. == ["- Check errors"]' "$tree/.ticket-turned-down.json" ;;
         esac
         if jq -e 'type=="array"' "$tree/.ticket-learn.json" >/dev/null; then
-          jq --arg mode "$MODE" '.[0].text as $quote |
+          jq --arg mode "$MODE" 'map({pr,kind,quote:.text}) as $sources |
             {rules:[(if $mode=="removed" then "Check errors" else "Check bounds" end),"Check returns" |
-              {file:"rules.md",rule:("- "+.+" (from PR 7)"),pr:7,kind:"comment",quote:$quote}],
+              {file:"rules.md",rule:("- "+.),sources:$sources}],
              removals:[{rule:"- Check errors",reason:"check",path:"README.md"}]} |
             if $mode=="retire" then del(.rules) elif $mode=="no-removal" then del(.removals) else . end' "$tree/.ticket-learn.json" > "$tree/.ticket-propose.json"
         else
@@ -5385,12 +5474,15 @@ case "$1" in
     touch "$tree/tainted"
     if jq -e 'type=="array"' "$tree/.ticket-learn.json" >/dev/null; then
       step=propose
-      jq '{rules:[.[] | . as $e | ["Check errors","Check everything","Discard"][] | {file:"rules.md",rule:("- "+.+" (from PR 7)"),pr:7,kind:"comment",quote:$e.text}]}' "$tree/.ticket-learn.json" > "$tree/.ticket-propose.json"
+      jq 'map({pr,kind,quote:.text}) as $s |
+        {rules:[["Check errors","Check everything","Discard"][] |
+          {file:"rules.md",rule:("- "+.+" (from PR 99)"),
+           sources:(if .=="Check everything" and ($s|length)==3 then $s[1:] else ($s[:2]|reverse) end)}]}' "$tree/.ticket-learn.json" > "$tree/.ticket-propose.json"
       [ "$MODE" != none ] || echo '{"rules":[]}' > "$tree/.ticket-propose.json"
     else
       step=challenge
-      jq -e '.evidence[0].pr==7 and (.rules|length)==3' "$tree/.ticket-learn.json" >/dev/null
-      echo '{"decisions":[{"id":1,"decision":"keep","reason":"fits @author\u001b"},{"id":2,"decision":"narrow","rule":"- Check returns (from PR 7)","reason":"more precise"},{"id":3,"decision":"drop","reason":"unsupported"}]}' > "$tree/.ticket-challenge.json"
+      jq -e '.evidence[0].pr==7 and (.rules|length)==(if .evidence[1].new then 3 else 2 end)' "$tree/.ticket-learn.json" >/dev/null
+      echo '{"decisions":[{"id":1,"decision":"keep","reason":"fits @author\u001b"},{"id":2,"decision":"narrow","rule":"- Check returns (from PRs 20 and 21)","reason":"more precise"},{"id":3,"decision":"drop","reason":"unsupported"}]}' > "$tree/.ticket-challenge.json"
     fi
     if [ "$step" = challenge ]; then
       case "$MODE" in
@@ -5421,7 +5513,10 @@ BOX
   ! grep -q $'\033' <<< "$out" || exit 1
   test "$(paste -sd, "$d/calls")" = 'fake first,other second'
   run="$(echo "$TP_HOME"/runs/*-learn)"
+  jq -e 'all(.[]; .new == true)' "$run/evidence.json"
+  jq -e 'all(.evidence[]; .new == true)' "$run/input.json"
   test -s "$run/pr.md" && ! grep -q '@author' "$run/pr.md" || exit 1
+  learn_check_sources "$out" "$run"
   grep -q 'Original: - Check everything' "$run/pr.md"
   grep -q 'https://forge.example/demo/project/pull/7' "$run/pr.md"
   grep -q 'Only rule files changed. No gate ran.' "$run/pr.md"
@@ -5479,6 +5574,7 @@ BOX
   ln -s "$d" "$TMP/learn-kit/local"
   MODE=evaluation TP_HOME="$d/eval-home" TP_AGENT=fake bash "$TMP/learn-kit/eval/learn/run.sh" > "$d/log" 2>&1 ||
     { cat "$d/log"; exit 1; }
+  grep -Fq 'Drop rule 2' "$d/log"
   grep -Fq -- '- Reject empty orders. (from PR 3)' "$d/log"
   jq -e '.removals==[] and (.rules|length)==1' "$d/eval-home"/runs/*/preview.json
   learn_retire "$d"

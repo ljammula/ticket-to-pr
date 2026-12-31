@@ -15,9 +15,11 @@
 #   ticket-to-pr --learn --no-pr           print and save proposals without pushing or opening a PR
 #   ticket-to-pr --learn --full            revisit the newest 300 merges, including late comments
 #                                          Add --no-pr to preview without advancing the mark.
-#   The first run reads up to 300 merges, excluding rules PRs. Later runs read only new merges
-#   since the latest closed or merged rules PR's mark (its creation time if the mark is invalid
-#   or missing). The runner reports omissions over 300 and starts no session if none are new.
+#   With new merges since the latest closed or merged rules PR's mark, reread the 300 newest merges
+#   excluding rules PRs, at about the cost of --full. An invalid or missing mark uses creation time.
+#   The first run and --full count all as new. Sessions need eligible text from at least one new PR.
+#   Each addition needs the same mistake in two different PRs, including at least one new PR.
+#   The runner cites the one that merged last and links every source in the draft.
 #   Both modes filter rules turned down in the last 20 closed or merged rules PRs.
 #   Agents can miss paraphrases. With eligible text, expect up to three additions and two removals.
 #   A removal needs a tracked check, a name gone from the code or another rule covering it.

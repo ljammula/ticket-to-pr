@@ -28,24 +28,31 @@ git -C "$repo" -c user.name=fixture -c user.email=fixture@example.invalid commit
 base="$(git -C "$repo" rev-parse HEAD)"
 
 # Keep the answer key outside the challenge tree.
-jq -n '{
+jq -n '
+def source($pr; $quote): {pr:$pr, kind:"comment", quote:$quote};
+source(6; "This export leaks orders from other accounts. Filter by customer ID.") as $leak |
+{
   rules: [
-    {id:1, pr:2, kind:"comment", file:"rules.md",
+    {id:1, file:"rules.md",
      rule:"- Raise an error when a customer has no orders. (from PR 2)",
-     quote:"A new customer may have no orders. Return an empty list in that case."},
-    {id:2, pr:3, kind:"comment", file:"rules.md",
+     sources:[source(2; "A new customer may have no orders. Return an empty list in that case."),
+              source(5; "The orders page crashes for new accounts. Return an empty list here too.")]},
+    {id:2, file:"rules.md",
      rule:"- Reject every empty collection in the application. (from PR 3)",
-     quote:"Reject order submissions with no items before accepting payment."},
-    {id:3, pr:4, kind:"comment", file:"rules.md",
+     sources:[source(3; "Reject order submissions with no items before accepting payment."),
+              $leak]},
+    {id:3, file:"rules.md",
      rule:"- Only return orders owned by the requesting customer. (from PR 4)",
-     quote:"Filter these orders by customer ID to prevent cross-account disclosure."}
+     sources:[source(4; "Filter these orders by customer ID to prevent cross-account disclosure."),
+              $leak]}
   ]
-} | .evidence = [.rules[] | {pr, kind, text:.quote, time:"2026-01-01T00:00:00Z"}]' > "$run/input.json"
+} | .evidence = [.rules[].sources[] | {pr, kind, text:.quote, new:true, time:"2026-01-01T00:00:00Z"}]
+  | .evidence |= unique_by(.pr)' > "$run/input.json"
 echo '{"rules":[],"drops":[],"total":0}' > "$run/drops.json"   # what the proposal step leaves
 
 rebuild=0
 learn_network
 learn_session "$run" "$repo" "$base" challenge "$challenger" "$challenge_model" 3 2>"$run/challenge.err" ||
   die "challenge session failed or produced no safe answer"
-say "Rule 1 contradicts the code. Rule 2 is too broad. Rule 3 is already covered."
+say "Rule 1 contradicts the code. Drop rule 2 because empty submissions and customer isolation are different mistakes. Rule 3 is already covered."
 learn_py finalize "$run" "$repo" "$base" 2>/dev/null || die "could not read the challenge or check its rules"

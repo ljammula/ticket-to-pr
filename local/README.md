@@ -832,10 +832,11 @@ the runner prints its link and stops before reading history. It checks again bef
 Use `ticket-to-pr --learn --no-pr` to print and save proposals without either check or any
 GitHub writes. Both modes use `gh` on the host and leave your checkout untouched.
 
-The first run reads the 300 newest merges. Later runs read only new merges since the mark in
-the most recently created closed or merged rules PR. The runner reports how many it leaves out
-over 300. With no new merges it exits successfully before either session. Rules PRs never count
-as evidence. For history, a rules PR must come from a `ticket/learn-<stamp>` branch in this repo
+The runner checks for new merges since the mark in the most recently created closed or merged
+rules PR. With none, it stops before reading PR details. Otherwise it rereads the 300 newest merges,
+excluding rules PRs, at about the cost of `--full`. It reports any new merges beyond that limit.
+The first run and `--full` count all selected PRs as new. Neither session starts without eligible
+text from at least one new PR. For history, a rules PR must come from a `ticket/learn-<stamp>` branch in this repo
 and its author must have write access.
 
 A hidden comment in `pr.md` and the published body records the newest merge time in the selection
@@ -864,11 +865,14 @@ descriptions an agent writes from a person's account count as that person's.
 
 Newest PRs get room first. The runner names the PRs whose text was cut or left out, and any PR with more than
 3,000 files, which GitHub does not list in full. An incomplete GitHub read stops the run before either agent
-starts. With no eligible text, neither session runs. Reading 300 PRs takes about 1,500 calls and a few minutes.
+starts. Reading 300 PRs takes about 1,500 calls and a few minutes.
 
-The builder (`--agent`, `--model`) can propose up to three new rules, starting with comments.
-Each needs an exact quote of 20–300 characters. The runner rejects duplicates and limits each new
-rule to 300 characters including the bullet and citation.
+The builder (`--agent`, `--model`) can propose up to three rules, most frequent mistakes first.
+Each needs two to five exact quotes of 20–300 characters showing the same mistake in at least
+two different PRs, including at least one new PR. One bad quote drops the whole rule. The runner
+links every source beside its quote in the terminal and draft. It cites the PR that merged last
+in the rule itself, even after rewording. It rejects duplicates and limits each rule to 300
+characters including the bullet and citation.
 
 The builder can also propose up to two removals, even without additions. Handwritten rules
 qualify too. Each must be a unique, standalone `- ` line of at most 1,000 characters.
