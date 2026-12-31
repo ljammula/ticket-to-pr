@@ -191,6 +191,7 @@ build_parts() {
   { [ "${open_pr:-0}" != 1 ] || pr_draft_note   # work_ticket's: the PR opens as a draft
     if [ -s "${13:-}" ]; then cat "${13}"; else echo "No AI reviewer read this change."; fi
     echo
+    [ ! -s "${14:-}" ] || { cat "${14}"; echo; }
     [ -z "$touched" ] || { echo "> [!WARNING]"; echo "> Changes risky paths with no reviewed plan; read the code: $(printf '%s\n' "$touched" | code_list)"; echo; }
     # Each warning its own paragraph: inline code never spans two (defuse judges a line alone).
     [ -z "${11:-}" ] || { echo "> [!WARNING]"; local w=0; while IFS= read -r l; do [ "$w" = 0 ] || echo ">"; w=1; echo "> $l"; done <<<"${11}"; echo; }
@@ -828,6 +829,7 @@ ticket_clone() {
   fi
   git -C "$work" remote add origin "${origin:-$repo}"
   attr_base "$work" "$base"
+  no_compiled "$work" || { ticket_end not-done "$ticket: could not write the clone's exclude list"; return 1; }
   git -C "$work" checkout -q --detach "$base"
   # Push where the checkout pushes: a repo may fetch over one URL (a read-only deploy key) and
   # push over another (git remote set-url --push origin <url>).
@@ -1157,7 +1159,9 @@ attempt_check() {
   # No change at all: often a ticket that is a question. Its answer is the summary, shown below.
   # With the default branch merged in, the merge itself is a change to push: no_change judges from the new base.
   local from="${built_on:-$base}"; [ -z "$merge_tip" ] || from="$base"
+  sweep_compiled "$work"   # what its tests left is no change
   if no_change "$work" "$from" "$pdir" || repro_alone "$work" "$base"; then why="no-change"; return 0; fi
+  drop_compiled "$work" "$base"
   # The guard's reasons, kept in guard-<attempt>.log only when it refuses (eval/compare.py reads it).
   guard "$work" "$base" "$pdir" > "$run/guard-$attempt.log" 2>&1 || refused=1
   if [ -z "$refused" ]; then
@@ -1516,9 +1520,10 @@ $warn}"
 }$gw"
   # The diffs of the files the guard named for a reviewer to read (test data, golden files, test setup).
   show_diffs "$work" "$base" "$tree" "$TP_GUARD_SHOW" > "$run/guard-show.md"
+  unasked "$work" "$base" "$tree" "$ticket" > "$run/unasked.md"
   local tries="attempt $attempt"; [ "$attempt" = 1 ] || tries="attempt 2, after the $first stopped the first"
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
-    "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md" "$run/read-first.md"
+    "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md" "$run/read-first.md" "$run/unasked.md"
   [ -z "$spend" ] || { echo; echo "Model spend: $spend."; } >> "$run/body/verify"
   review_details >> "$run/body/verify"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change

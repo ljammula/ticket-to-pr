@@ -198,12 +198,15 @@ wfcase() {
   git -C "$d" add -A; git -C "$d" commit -qm base
   (cd "$d" && echo '// x' >> pkg/f.go && eval "$3") && git -C "$d" add -A && git -C "$d" diff --cached --binary HEAD > "$t/change/change.patch"
   git -C "$d" reset -q --hard; git -C "$d" clean -qfd
-  (cd "$d" && RUNNER_TEMP="$t" BASE_SHA="$(git rev-parse HEAD)" KIT_REF=test bash -eo pipefail -c "$WF_GUARD") > "$t/out" 2>&1; st=$?
+  (cd "$d" && RUNNER_TEMP="$t" TICKET="${WF_TICKET:-backlog/T.md}" BASE_SHA="$(git rev-parse HEAD)" KIT_REF=test bash -eo pipefail -c "$WF_GUARD") > "$t/out" 2>&1; st=$?
   check "Actions guard: $1" "$st" "$2"
   [ "$st" = "$2" ] || sed 's/^/    /' "$t/out"
   WF_OUT="$t"
 }
 wfcase "a plain change passes"                          0 ':'
+if [ "$OLD_GIT" = 1 ]; then skip_old "Actions guard: no ticket to read"; else has "Actions guard: no ticket to read, and the PR says so" "$(cat "$WF_OUT/guard/unasked.md")" "did not finish"; fi
+WF_TICKET=pyproject.toml wfcase "an added name passes, named for the PR" 0 "printf '\nvar Extra = 1\n' >> pkg/f.go"
+if [ "$OLD_GIT" = 1 ]; then skip_old "Actions guard: the added name"; else has "Actions guard: the added name" "$(cat "$WF_OUT/guard/unasked.md")" "adds \` Extra \`, which no other code uses"; fi
 wfcase "a new symlink is refused"                       1 'ln -s /etc/passwd pkg/data'
 wfcase "a .gitattributes is refused"                    1 "echo '*.go -diff' > .gitattributes"
 wfcase "a root Rules.md is refused"                     1 "echo x > Rules.md"
@@ -218,6 +221,7 @@ wfcase "a build constraint on a Go test is refused"     1 "printf '//go:build ne
 wfcase "an early return in an existing test is refused" 1 "printf 'def test_a():\n    return\n    assert 1\n' > tests/test_a.py"
 wfcase "addopts = \"--deselect ...\" is refused"       1 "printf '[tool.pytest.ini_options]\naddopts = \"--deselect tests/test_a.py::test_a\"\n' >> pyproject.toml"
 wfcase "a deleted test is refused"                      1 'git rm -q pkg/f_test.go'
+wfcase "a new compiled Python file is refused"          1 'echo x > pkg/m.pyc'
 wfcase "a moved test passes"                            0 'git mv tests/test_a.py tests/test_b.py'
 if [ "$OLD_GIT" = 1 ]; then skip_old "Actions guard: the move is named for the PR"; else check "Actions guard: the move is named for the PR" "$(cat "$WF_OUT/guard/warnings.txt")" "tests moved: \` tests/test_a.py \` -> \` tests/test_b.py \` (1 test(s))"; fi
 wfcase "a conftest edit passes, its diff kept for the PR" 0 "printf 'import pytest\n' > tests/conftest.py"
@@ -322,7 +326,13 @@ git -C "$pk/work" config diff.noprefix true; echo b > "$pk/work/b"; echo "did b"
 check "package: a change is taken as tp-agent" "$(pack)" 0
 check "  the new file and not the summary" "$(sed -n 's/^+++ //p' "$pk/temp/change.patch")" "b/b"
 check "  the summary by itself" "$(cat "$pk/temp/summary.md")" "did b"
+mkdir -p "$pk/work/m/__pycache__"; echo x > "$pk/work/m/__pycache__/m.cpython-311.pyc"; echo x > "$pk/work/m.pyc"
+check "  and no compiled Python file" "$(pack; sed -n 's/^+++ //p' "$pk/temp/change.patch")" "0
+b/b"
 check "  the checksum is the patch's" "$(cut -d= -f2 "$pk/out")" "$(shasum -a 256 < "$pk/temp/change.patch" | cut -d' ' -f1)"
+printf '*\n!.gitignore\n!m/\n!m/**\n!b\n' > "$pk/work/.gitignore"
+check "  nor where the .gitignore lets it back in" "$(pack; sed -n 's/^+++ //p' "$pk/temp/change.patch" | paste -sd' ' -)" "0
+b/.gitignore b/b"
 # claude.yml's ready job asks GitHub about the PR: its jq filter, on what GitHub answers.
 READY="$(sed -n "s/.*--jq '\(.*\)')\" >> .*/\1/p" "$ROOT/template/.github/workflows/claude.yml")"
 ready() { jq -r "$READY" <<<"{\"draft\":$1,\"head\":{\"repo\":$2},\"base\":{\"repo\":{\"full_name\":\"o/r\"}}}"; }

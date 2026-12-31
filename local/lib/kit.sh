@@ -53,6 +53,34 @@ clear_path() {
   mkdir -p "$p"
 }
 
+# add_ex <file> <line>: the line in that exclude list, once.
+add_ex() { grep -qxF -- "$2" "$1" 2>/dev/null || printf '%s\n' "$2" >> "$1"; }
+
+# no_compiled <work>: Python's compiled files into the clone's exclude list, so running the tests
+# never puts them in a commit, whatever the repo's .gitignore says or lacks. Those it tracks stay
+# tracked. The guard refuses any other way in (COMPILED_PY in local/lib/guard.sh).
+no_compiled() {
+  local ex p
+  ex="$(git -C "$1" rev-parse --git-path info/exclude)" || return 1
+  case "$ex" in /*) ;; *) ex="$1/$ex" ;; esac
+  mkdir -p "$(dirname "$ex")" || return 1
+  for p in __pycache__/ '*.py[cod]'; do add_ex "$ex" "$p"; done
+}
+
+# sweep_compiled <work>: delete the untracked ones a repo's own .gitignore lets back in (one that
+# ignores all but what it lists): git add -A would take them.
+sweep_compiled() { git -C "$1" clean -fdq -- ':(icase)*.py[cod]' ':(icase,glob)**/__pycache__/**'; }
+
+# drop_compiled <work> <base>: Python's compiled files <base> does not have out of the index, where a
+# PR an older kit built, or the agent's own git add -f, put them, and off the disk where git would add them again.
+drop_compiled() {
+  local f
+  git -C "$1" ls-files -z -- ':(icase)*.py[cod]' ':(icase,glob)**/__pycache__/**' | while IFS= read -r -d '' f; do
+    git -C "$1" cat-file -e "$2:$f" 2>/dev/null || printf '%s\0' "$f"
+  done | git -C "$1" update-index -z --force-remove --stdin
+  sweep_compiled "$1"
+}
+
 # kit_in <kit> <repo> <work> <base> [gate]: put the kit into a clone, fresh, over anything there.
 # AGENTS.md: the repo's own (from <base>), then the kit's. A CLAUDE.md the repo has is kept.
 # What the repo does not track goes into the clone's exclude list, so git add never stages it.
@@ -62,8 +90,7 @@ kit_in() {
   local kit="$1" repo="$2" work="$3" base="$4" only="${5:-}" rel ex
   ex="$(git -C "$work" rev-parse --git-path info/exclude)"; case "$ex" in /*) ;; *) ex="$work/$ex" ;; esac
   mkdir -p "$(dirname "$ex")"; touch "$ex"
-  add_ex() { grep -qxF "$1" "$ex" || echo "$1" >> "$ex"; }
-  for rel in "${SCRATCH[@]}"; do add_ex "/$rel"; done
+  for rel in "${SCRATCH[@]}"; do add_ex "$ex" "/$rel"; done
   while IFS= read -r rel; do
     [ -z "$only" ] || printf '%s\n' "$rel" | grep -qE "$GATE_KIT" || continue
     if [ "$rel" = AGENTS.md ] && tracked "$work" "$base" AGENTS.md; then
@@ -75,11 +102,11 @@ kit_in() {
     # The repo's own lint settings win over the kit's (any name golangci-lint reads).
     case "$rel" in .golangci.*) ! git -C "$work" ls-tree --name-only "$base" | grep '^\.golangci\.' >/dev/null || continue ;; esac
     clear_path "$work" "$rel"; cp -p "$kit/$rel" "$work/$rel"
-    tracked "$work" "$base" "$rel" || add_ex "/$rel"
+    tracked "$work" "$base" "$rel" || add_ex "$ex" "/$rel"
   done < <(kit_list "$kit")
   [ -z "$only" ] || return 0
   for rel in "${SETTINGS[@]}"; do
-    tracked "$work" "$base" "$rel" || [ -L "$repo/$rel" ] || [ ! -f "$repo/$rel" ] || { clear_path "$work" "$rel"; cp "$repo/$rel" "$work/$rel"; add_ex "/$rel"; }
+    tracked "$work" "$base" "$rel" || [ -L "$repo/$rel" ] || [ ! -f "$repo/$rel" ] || { clear_path "$work" "$rel"; cp "$repo/$rel" "$work/$rel"; add_ex "$ex" "/$rel"; }
   done
 }
 

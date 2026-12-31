@@ -140,6 +140,15 @@ defuse() {
       print o }'
 }
 
+# unasked <repo> <base> <tree> <ticket file>: added code the ticket does not name (unasked.py: no
+# model, runs nothing of the change), as markdown. It never stops a run, but a check that did not
+# finish says so: silence would read as nothing found.
+unasked() {
+  local out
+  if out="$(python3 -I -B "${BASH_SOURCE[0]%/*}/unasked.py" "$@" 2>/dev/null)" && [ -n "$out" ]; then printf '%s\n' "$out" | defuse
+  else echo "**Not in the ticket?** The check for code the ticket does not name did not finish: read the diff for it."; fi
+}
+
 # pr_guard_warnings <file>: save the original count for best of N. Group only
 # the two single-path forms, at their first occurrence. The guard fences a
 # name with more backticks than any run inside it.

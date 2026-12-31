@@ -587,6 +587,21 @@ check "prune keeps pending publication" "$(TP_HOME="$sh" "$ROOT/local/run.sh" pr
 [ -f "$sh/claim" ] && rm "$sh/claim"
 has "prune resumes after publication" "$(TP_HOME="$sh" "$ROOT/local/run.sh" prune --days 7 --check 2>&1)" "12-k"
 
+# --- Python's compiled files stay out of a commit, .gitignore or not ---------------------------
+nc="$TMP/no-compiled"; git init -q "$nc"; mkdir -p "$nc/m/__pycache__"; echo 'x = 1' > "$nc/m/a.py"; echo old > "$nc/m/kept.pyc"
+git -C "$nc" add -A; git -C "$nc" commit -qm base; ncb="$(git -C "$nc" rev-parse HEAD)"
+no_compiled "$nc"; no_compiled "$nc"
+check "no_compiled: each line once" "$(grep -c 'py' "$nc/.git/info/exclude")" 2
+echo x > "$nc/m/__pycache__/a.cpython-311.pyc"; echo x > "$nc/m/a.pyc"; echo 'x = 2' > "$nc/m/a.py"; echo new > "$nc/m/kept.pyc"
+git -C "$nc" add -A
+check "no_compiled: git add takes the source, and the one the repo tracks" "$(git -C "$nc" diff --cached --name-only | paste -sd' ' -)" "m/a.py m/kept.pyc"
+git -C "$nc" add -f m/a.pyc "m/__pycache__/a.cpython-311.pyc"; drop_compiled "$nc" "$ncb"; git -C "$nc" add -A
+check "drop_compiled: forced into the index, out again" "$(git -C "$nc" diff --cached --name-only | paste -sd' ' -)" "m/a.py m/kept.pyc"
+check "drop_compiled: the files stay on disk" "$([ -f "$nc/m/a.pyc" ] && echo yes)" yes
+printf '*\n!.gitignore\n!m/\n!m/**\n' > "$nc/.gitignore"; git -C "$nc" add -A; drop_compiled "$nc" "$ncb"; git -C "$nc" add -A
+check "drop_compiled: a .gitignore that lets them back in" "$(git -C "$nc" diff --cached --name-only | paste -sd' ' -)" ".gitignore m/a.py m/kept.pyc"
+drop_compiled "$nc" "$ncb"; check "drop_compiled: nothing to drop" "$?" 0
+
 # --- the local kit in a run: kit_in, kit_out, and what a run commits ---------------------------
 lr="$(cd "$TMP" && pwd -P)/lk-repo"; git init -q "$lr"
 printf '# Team rules\n' > "$lr/AGENTS.md"; printf 'test:\n\ttrue\n' > "$lr/Makefile"; touch "$lr/go.mod"
@@ -1024,6 +1039,11 @@ for layout in none template; do
   check "  preview shows exactly 80 words" "$(awk '/<details>/{exit} /^word/{n+=NF} END {print n}' "$pb/pr")" 80
   has "  full summary folded below" "$(sed -n '/<details>/,$p' "$pb/pr")" "word81"
 done
+# Added code the ticket does not name: right after Read first, before any warning.
+echo '**Not in the ticket?** x' > "$pb/unasked.md"
+build_parts "$pb/u" "$tk" backlog/T-7.md claude "" /dev/null /dev/null "" Gate /dev/null Warning "" /dev/null "$pb/unasked.md"
+check "pr_body: not in the ticket, before the warnings" "$(pr_body "$pb/u" | sed -n '3p;5p' | paste -sd' ' -)" "**Not in the ticket?** x > [!WARNING]"
+has "unasked: a check that could not finish says so" "$(unasked "$pb" none none "$tk")" "did not finish: read the diff for it."
 # Repeated guard warnings shrink only in the PR copy.
 cat > "$TMP/raw-warnings" <<'WARN'
 ` a.py `: test helper added
@@ -1187,6 +1207,7 @@ check "stubbed ticket: every box, its folder and cache" "$(cut -d'|' -f1-4 "$dk/
   "tp-agent-S|work|tp-cache-S| tp-gate-S|gate-tree|tp-gate-cache-S-g1| tp-agent-S|work|tp-cache-S|planted tp-gate-S|gate-tree|tp-gate-cache-S-g2| tp-red-S-t-2|redbase|tp-gate-cache-S-red| finish"
 wrun="$(find "$TP_HOME/runs" -maxdepth 1 -name '*-t-2' | tail -1)"
 check "stubbed ticket: the commit has the change, not the ignored .venv" "$(git -C "$wrun/work" show --name-only --format= HEAD | sort | paste -sd, -)" "backlog/T-2.md,test_x.py,x.py"
+has "stubbed ticket: its PR lists the added name the ticket does not have" "$(cat "$wrun/body.md")" "- \` x.py \` line 1 adds \` X \`, which no other code uses"
 check "stubbed ticket: no gate checkout left" "$([ -e "$wrun/gate-tree" ] && echo left)" ""
 check "stubbed ticket: every per-run volume dropped" "$(cat "$dk/vols")" ""
 # sec16: an agent's .gitattributes naming a filter of your git config (tpdemo, above), with a tracked

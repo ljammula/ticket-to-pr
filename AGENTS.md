@@ -40,6 +40,7 @@ An agent that the runner started, or that was asked on a PR, works on something 
 | `local/lib/repro.sh` | Reproduce first (`TP_REPRO`, by size, off by default): a session writes tests from the ticket alone, in new test files, before the build; red on base must see them fail; the building agent must make them pass; after the gate the runner runs them as written on the change (`repro_verify`; a failure is a failed gate); dropped when they pass on base or the session touched anything else | `run.sh` |
 | `local/lib/gomod.sh` | Private Go modules: the Mac downloads what the default branch's `go.mod` needs and the container loads it into its cache; no credential enters the container | `run.sh` |
 | `local/lib/complexity.py` | Complexity of the Go and Python files a change touched, before and after, for the PR body | `run.sh`, `ticket.yml` |
+| `local/lib/unasked.py`, `tests/unasked.py` | Added code the ticket does not name, for the top of the PR: a check by name, with no model; it reads git's objects and runs nothing of the change. Never a refusal, and it always says what it did not read | `run.sh`, `ticket.yml` (fetched at `kit-ref`), `lint.yml`, you |
 | `local/agents/<name>.sh` | One file per agent; the contract is in [`local/agents/README.md`](local/agents/README.md) | `run.sh --agent` |
 | `local/Dockerfile` | The container image. A change bumps the tag in `local/lib/box.sh` (every Mac then builds it on its next run); before merge, run `ticket-to-pr --gate-only` with the new image in each repo that uses the runner and list the results in the PR | `run.sh` |
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions, of install.sh's gate choice and of the Actions guard step | `lint.yml`, you |
@@ -70,7 +71,8 @@ An agent that the runner started, or that was asked on a PR, works on something 
   Actions when `v2` moves. It refuses protected
   paths, `.gitattributes`, `.gitmodules`, symlinks and gitlinks, a dropped executable bit (`100755` to
   `100644`; the local runner puts the bit back first, `keep_exec`), and folders git takes for a bare
-  repository (`HEAD`, `refs`, `objects` in any case, no `.git`); a test file or code in a test folder
+  repository (`HEAD`, `refs`, `objects` in any case, no `.git`); new compiled Python files (`__pycache__`,
+  `.pyc`; the clone's exclude list keeps out those the tests leave, `no_compiled`); a test file or code in a test folder
   deleted, or a Go, Python or JS test taken out of a file it keeps (unless moved to another changed
   test file by name, or renamed: 80% of its body in a new test); unconditional skips and focused
   tests (also by a module alias: `@ut.skip`; Go's `b.Skip` and a suite's `T().Skip`, JS's `.skip.each`); runner settings and pytest hooks or plugins that drop or

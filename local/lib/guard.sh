@@ -8,6 +8,9 @@ PROTECTED='^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|(AGENTS|CLAUD
 # Git's own settings, refused: an attribute can hide a file's diff or mark it generated,
 # a submodule can swap in other code.
 GIT_META='(^|/)\.gitattributes$|^\.gitmodules$'
+# Python's compiled files: no diff shows what they hold, and Python can run one in place of its
+# source. A new one is refused; a change to one the repo tracks is named on the PR.
+COMPILED_PY='(^|/)__pycache__/|\.py[cod]$'
 TEST_FILE='(_test\.go|(^|/)test_[^/]*\.py|_test\.py|\.(test|spec)\.[cm]?[jt]sx?|(^|(^|/)(tests?|__tests__)/(.*/)?)test(-[^/]*)?\.[cm]?[jt]sx?|\.test-d\.[cm]?tsx?|(^|/)__tests__/[^/]*\.[cm]?[jt]sx?|(Test|Tests|IT|TestCase)\.(java|kt)|(^|/)src/test/.*\.(java|kt|scala|groovy))$'
 # A bare test.js or test-*.js is a test at the top or in a test folder (node --test, mocha), not as
 # a source file (src/commands/test.js), unless the repo runs ava (TP_AVA, ava_repo), which runs its
@@ -131,6 +134,9 @@ guard_paths() {
   fi
   bad="$(printf '%s\n' "$changed" | fold_match "$PROTECTED|$GIT_META")" || { say "the runner could not compare the changed names with the protected ones"; return 1; }
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
+  bad="$(gitn -C "$work" diff --cached --no-renames --name-only --diff-filter=A "$base" | fold_match "$COMPILED_PY")" \
+    || { say "the runner could not look for compiled Python files"; return 1; }
+  [ -z "$bad" ] || { say "the agent added compiled Python files, which no diff can show (delete them, and take out any .gitignore line that lets them in): $(printf '%s\n' "$bad" | awk 'NR <= 5' | paste -sd, -)"; return 1; }
   # A test file, or code in a test folder, deleted: refused unless every test it held was added to
   # another changed test file (a move, named on the PR) or renamed there (test_gone).
   ns="$(gitn -C "$work" diff --cached --no-renames --name-status "$base")"
@@ -1403,6 +1409,8 @@ warn_tooling() {
     esac
     show "$f"
   done <<<"$names"
+  while IFS= read -r f; do [ -z "$f" ] || echo "$(fq "$f"): a compiled Python file the repo tracks changed: no diff shows what it holds"; done \
+    < <(printf '%s\n' "$names" | awk -F'\t' '$1 == "M" { print $2 }' | fold_match "$COMPILED_PY")
   # A new Go test file behind a build tag does not run in a plain go test.
   while IFS= read -r f; do
     git -C "$work" diff --no-ext-diff --no-textconv --no-color --no-renames -U0 "${range[@]}" -- "$f" | has_line "$GO_BUILD_TAG" \
