@@ -63,7 +63,10 @@ case "$1 $2" in
       *) echo '[]' ;; esac ;;
   "pr create") case "$*" in
       *--draft*) echo "draft pull requests are not supported in this repository" >&2; exit 1 ;;
-      *) [ -z "$PT_SLOW" ] || sleep 2
+      *) case "$PT_SLOW" in
+           wait) for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do   # until the other run stands at the lock
+                   ! grep -qs "is publishing a ticket of this name; waiting" "$PT_DIR/out1" "$PT_DIR/out2" || break; sleep 1; done ;;
+           ?*) sleep 2 ;; esac
          case "$*" in *"--title T-3:"*) held "$TP_HOME/publishing/publish-t-3.lock" > "$PT_DIR/t-3-lock" ;; esac
          echo "$*" >> "$PT_DIR/created"; echo "$*" | sed 's/.*--head \([^ ]*\).*/\1/' >> "$PT_DIR/heads"; echo "https://github.com/o/r/pull/$(wc -l < "$PT_DIR/created" | tr -d ' ')" ;; esac ;;
 esac
@@ -86,6 +89,9 @@ pt_main() {
   ( PATH="$pt/bin:$PATH"; export PT_DIR="$pt" TP_CA_DIR="$pt/ca" TP_EXTERNAL_WAIT=60 TP_EGRESS=off EGRESS=off
     local kv; for kv in "$@"; do declare -x "$kv"; done
     BEST_OF="${TP_BEST_OF:-1}"   # bestof.sh read it when it was sourced
+    # Runs at once here are subshells with one $$, so RANDOM alone would tell their run folders apart, and it
+    # can repeat. Real runs are processes of their own. PT_RUN numbers them.
+    [ -z "${PT_RUN:-}" ] || { unset RANDOM; RANDOM="$PT_RUN"; }
     main --agent external --no-base-gate "${ptrepo:-$pt/repo}" backlog/T-2.md ${pt_more:+"$pt_more"} 2>&1 )
 }
 pt_branches() { git --git-dir="$pt/origin.git" for-each-ref --format='%(refname)' refs/heads/ticket | wc -l | tr -d ' '; }
@@ -137,8 +143,8 @@ ended() { cat "$TP_HOME"/runs/*/status.tsv 2>/dev/null; }
 case_spelled() {
   fresh "$1"; git clone -q "$pt/origin.git" "$pt/repo2" 2>/dev/null; git -C "$pt/repo2" remote set-url origin "file://$pt/origin.git"
   cp -R "$pt/repo/backlog" "$pt/repo/scripts" "$pt/repo/.claude" "$pt/repo/AGENTS.md" "$pt/repo2/" 2>/dev/null
-  pt_main TP_PR_READY=1 PT_SLOW=1 "${@:2}" > "$pt/out1" & local p1=$!
-  ptrepo="$pt/repo2"; pt_main TP_PR_READY=1 PT_SLOW=1 "${@:2}" > "$pt/out2" & local p2=$!
+  pt_main TP_PR_READY=1 PT_SLOW=wait PT_RUN=1 "${@:2}" > "$pt/out1" & local p1=$!
+  ptrepo="$pt/repo2"; pt_main TP_PR_READY=1 PT_SLOW=wait PT_RUN=2 "${@:2}" > "$pt/out2" & local p2=$!
   wait "$p1" "$p2"
   check "$1: one PR, one branch" "$(pt_prs),$(pt_branches)" "1,1"
   has   "$1: the other run ends because the first one's PR is open" "$(cat "$pt/out1" "$pt/out2")" "another PR is open"
@@ -147,8 +153,8 @@ case_spelled() {
 # The same ticket name in two repositories: each publishes its PR, one after the other.
 case_samename() {
   fresh "$1-a"; local pa="$pt"; fresh "$1-b"; local pb="$pt"
-  ( pt="$pa"; pt_main TP_PR_READY=1 PT_SLOW=1 "${@:2}" > "$pa/out" ) & local p1=$!
-  ( pt="$pb"; pt_main TP_PR_READY=1 PT_SLOW=1 "${@:2}" > "$pb/out" ) & local p2=$!
+  ( pt="$pa"; pt_main TP_PR_READY=1 PT_SLOW=1 PT_RUN=1 "${@:2}" > "$pa/out" ) & local p1=$!
+  ( pt="$pb"; pt_main TP_PR_READY=1 PT_SLOW=1 PT_RUN=2 "${@:2}" > "$pb/out" ) & local p2=$!
   wait "$p1" "$p2"
   check "$1: both publish" "$(cat "$pa/created" "$pb/created" 2>/dev/null | wc -l | tr -d ' ')" 2
   has   "$1: each ends DONE" "$(cat "$pa/out" "$pb/out")" "DONE T-2"

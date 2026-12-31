@@ -41,6 +41,7 @@ jq -n '{
      quote:"Filter these orders by customer ID to prevent cross-account disclosure."}
   ]
 } | .evidence = [.rules[] | {pr, kind, text:.quote, time:"2026-01-01T00:00:00Z"}]' > "$run/input.json"
+echo '{"rules":[],"drops":[],"total":0}' > "$run/drops.json"   # what the proposal step leaves
 
 rebuild=0
 learn_network

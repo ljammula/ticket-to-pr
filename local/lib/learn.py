@@ -18,6 +18,9 @@ FILES = 3000   # GitHub lists no more files of one PR
 
 def api(repo, endpoint, pages=False):
     opts = ["--paginate", "--slurp"] if pages else []
+    if repo.count("/") == 2:
+        host, repo = repo.split("/", 1)
+        opts.extend(["--hostname", host])
     for attempt in range(3):   # a run makes hundreds of calls, so one hiccup does not end it
         time.sleep(attempt * 5)
         done = subprocess.run(["gh", "api", *opts, f"repos/{repo}/{endpoint}"], capture_output=True, timeout=300, check=False)
@@ -302,11 +305,18 @@ def append_rule(item, evidence, files, seen):
     seen.add(key)
 
 
-def dropped(number, item, why):
+def clipped(reason):
+    return reason if len(reason) <= 500 else reason[:494] + " [cut]"
+
+
+def dropped(preview, number, item, why):
     rule = item.get("rule")
     wording = safe(rule)[:300] if isinstance(rule, str) else "no wording"
     pr = item.get("pr") if type(item.get("pr")) is int else "unknown"
     print(f"Rule {number} dropped: {why}\n  {wording}\n  Cites PR {pr}")
+    preview["total"] += 1
+    if len(preview["drops"]) < 10:
+        preview["drops"].append(f"Rule {number} dropped: {clipped(why)}\n  {wording}")
 
 
 def proposals(run, repo, base, limit):
@@ -314,16 +324,18 @@ def proposals(run, repo, base, limit):
     seen = set(items)
     evidence = json.loads((Path(run) / "evidence.json").read_bytes())
     accepted = []
+    preview = dict(rules=[], drops=[], total=0)
     for number, obj in enumerate(answer(run, "propose", "rules"), 1):
         item = {k: obj.get(k) for k in ("file", "rule", "pr", "kind", "quote")} if isinstance(obj, dict) else {}
         why = "over quota" if number > int(limit) else append_rule(item, evidence, files, seen)
         if why:
-            dropped(number, item, why)
+            dropped(preview, number, item, why)
         else:
             accepted.append(dict(item, id=number))
     cited = {item["pr"] for item in accepted}
     context = dict(rules=accepted, evidence=[e for e in evidence if e["pr"] in cited])
     (Path(run) / "input.json").write_text(json.dumps(context, indent=1))
+    (Path(run) / "drops.json").write_text(json.dumps(preview))
     return len(accepted)
 
 
@@ -353,7 +365,7 @@ def challenge(item, decisions, repo, base):
         reason += f" ({path}: {fix})"
     if action == "narrow":
         item["rule"] = verdict.get("rule")
-    item["challenge"] = action + ": " + safe(reason)
+    item["challenge"] = action, safe(reason)
 
 
 def patch(run, repo, base, files):
@@ -370,6 +382,7 @@ def patch(run, repo, base, files):
                 oid = git("hash-object", "-w", "--stdin", data=data).strip().decode()
                 git("update-index", "--add", "--cacheinfo", mode, oid, name)
         diff = git("diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, "--", *files)
+        (Path(run) / "tree").write_bytes(git("write-tree"))
         (Path(run) / "pending.patch").write_bytes(diff)
 
 
@@ -378,20 +391,21 @@ def finalize(run, repo, base):
     context = json.loads((Path(run) / "input.json").read_bytes())
     files, items = existing(repo, base)
     seen = set(items)
-    count = 0
+    preview = json.loads((Path(run) / "drops.json").read_bytes())
     for item in context["rules"]:
         original, number = item["rule"], item["id"]
         why = challenge(item, decisions, repo, base) or append_rule(item, context["evidence"], files, seen)
         if why:
-            dropped(number, item, why)
+            dropped(preview, number, item, why)
             continue
-        count += 1
-        print(f"Rule {number} for {item['file']} from PR {item['pr']} ({item['kind']})")
-        print(f"Quote: {safe(item['quote'])}")
-        if item["rule"] != original:
-            print(f"Original: {original}")
-        print(item["challenge"])
-        print(item["rule"])
-    if count:
+        title = f"Rule {number} for {item['file']} from PR {item['pr']} ({item['kind']})"
+        quote = safe(item["quote"])
+        action, reason = item["challenge"]
+        first = [f"Original: {original}"] if original != item["rule"] else []
+        print(title, f"Quote: {quote}", *first, f"{action}: {reason}", item["rule"], sep="\n")
+        text = "\n".join([title, item["rule"], *first, "Quote:", quote, action + ":", clipped(reason)])
+        preview["rules"].append(dict(pr=item["pr"], text=text))
+    if preview["rules"]:
         patch(run, repo, base, files)
-    return count
+    (Path(run) / "preview.json").write_text(json.dumps(preview))
+    return len(preview["rules"])
