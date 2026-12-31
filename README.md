@@ -99,9 +99,18 @@ if it cuts anything. A link, another non-file or unreadable text stops the ticke
 These [shared rules](local/README.md#lessons-from-reviews) are separate from `TP_MEMORY`'s record of failed
 checks on one machine and the next steps in a plan folder's `REVIEW.md`.
 
-Run `ticket-to-pr --learn` to open a draft PR with up to three rules from the 300 most recent merges.
+Run `ticket-to-pr --learn` to open a draft PR with up to three rules.
 If a rules PR is already open, the command prints its link and stops before reading the history.
-It reads comments and reviews by people with write access, including on ticket PRs, and descriptions
+The first run reads the 300 newest merges, excluding rules PRs. Later runs read only new merges
+since the last closed or merged rules PR's mark, again up to 300. The runner reports how many
+it left out and starts no session if there are none to read. A missing or invalid mark falls
+back to the rules PR's creation time.
+
+Use `ticket-to-pr --learn --full` to revisit the last 300 merges for late comments or lessons
+that missed the cut. Add `--no-pr` to preview. Both modes remember rules you turned down in the
+20 newest closed or merged rules PRs. They filter repeated wording, though a paraphrase can slip through.
+
+The runner reads comments and reviews by people with write access, including on ticket PRs, and descriptions
 of faults found or fixed on other PRs. Comments and descriptions an agent writes from a person's
 account count as that person's. Bots, runner replies and PRs adding lines to either rules file are
 excluded. Comments and descriptions each get 100,000 characters in all, descriptions at most 2,000 per PR.

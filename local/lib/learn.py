@@ -1,4 +1,5 @@
 """Collect and check proposed lessons on the host."""
+import base64
 import heapq
 import json
 import os
@@ -182,20 +183,85 @@ def pull_records(repo, marker, merged, pr):
 
 def records(repo, marker, pulls):
     with ThreadPoolExecutor(8) as pool:
-        for rows in pool.map(lambda pull: pull_records(repo, marker, *pull), newest(pulls)):
+        for rows in pool.map(lambda pull: pull_records(repo, marker, *pull), pulls):
             yield from rows
 
 
-def history(repo, marker, run):
+def metadata(row):
+    created = row["created_at"]
+    # The runner writes its comment last, below any text of the repo's PR template.
+    found = re.findall(r"^<!-- ticket-to-pr learn: (\S+) (\S+) -->\r?$", row["body"] or "", re.M)
+    if not found:
+        return created, []
+    mark, payload = found[-1]
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", mark) or timestamp(mark) > created:
+            mark = created
+    except ValueError:
+        mark = created
+    return mark, decode_proposals(payload)
+
+
+def decode_proposals(payload):
+    if len(payload) > 4900:   # three 300-character UTF-8 lines plus JSON and base64
+        return []
+    try:
+        lines = json.loads(base64.b64decode(payload, validate=True).decode())
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(lines, list) or len(lines) > 3:
+        return []
+    for line in lines:
+        source = citation(line)
+        if not source or invalid_line(line, source):
+            return []
+    return lines
+
+
+def citation(line):
+    match = isinstance(line, str) and re.search(r" \(from PR ([0-9]+)\)$", line)
+    return match.group(1) if match else None
+
+
+def select_history(root, full):
+    writers = set((root / "rules-writers").read_text().splitlines())
+    trusted, merges = [], []
+    # A merge of the last minute waits for the next run: the list may still lack another one of the same second.
+    settled = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60))
+    with (root / "pages").open() as pages:
+        for page in map(json.loads, pages):
+            for row in page:
+                number(row["number"])
+                if row["candidate"] in writers:
+                    trusted.append(row)
+                elif row["merged_at"] is not None and timestamp(row["merged_at"]) <= settled:
+                    merges.append(row)
+    trusted.sort(key=lambda row: (timestamp(row["created_at"]), row["number"]), reverse=True)
+    (root / "turned-down.json").write_text(json.dumps(declines(root / "base", trusted), indent=1))
+    since = ""
+    if trusted and not full:
+        latest = trusted[0]
+        cutoff, _ = metadata(latest)
+        merges = [p for p in merges if timestamp(p["merged_at"]) > cutoff]
+        since = f" since rules PR {latest['number']} (--full reads the last 300)"
+    selected = newest(merges)
+    print(f"Reading {len(selected)} PRs merged{since}" if selected else f"No PRs merged{since}", flush=True)
+    if len(merges) > len(selected):
+        print(f"Left out {len(merges) - len(selected)} older PRs", flush=True)
+    (root / "mark").write_text(selected[0][0] if selected else "")
+    return selected
+
+
+def history(repo, marker, run, full):
+    root = Path(run)
+    pulls = select_history(root, full == "1")
     authors = set()
-    with (Path(run) / "history.jsonl").open("w") as out, (Path(run) / "pages").open() as pages:
-        pulls = [row for page in map(json.loads, pages) for row in page]
+    with (root / "history.jsonl").open("w") as out:
         for record in records(repo, marker, pulls):
             if "user" in record:
                 authors.add(record["user"])
             print(json.dumps(record), file=out)
-    for user in sorted(authors):
-        print(user)
+    (root / "authors").write_text("".join(user + "\n" for user in sorted(authors)))
 
 
 def bounded(rows, over):
@@ -246,9 +312,49 @@ def wording(line):
 
 def existing(repo, base):
     files = {name: rules.blob(repo, base, name) for name in ("rules.md", "REVIEW.md")}
-    items = [wording(line) for _, data in files.values() for line in data.decode(errors="replace").splitlines()
+    items = [line for _, data in files.values() for line in data.decode(errors="replace").splitlines()
              if re.match(r"^\s*-\s", line)]
     return files, items
+
+
+def historical_lines(repo, commit):
+    files, lines = existing(repo, commit)
+    if any(len(data) > rules.LIMIT for _, data in files.values()):
+        raise ValueError("historical rules file exceeds 8,000 bytes")
+    return lines
+
+
+def missing_lines(repo, commit, proposed):
+    if not isinstance(commit, str) or not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", commit):
+        raise ValueError("invalid rules merge commit")
+    if subprocess.check_output(["git", "-C", repo, "cat-file", "-t", commit]) != b"commit\n":
+        raise ValueError("expected a rules merge commit")
+    if not proposed:
+        return []
+    after = historical_lines(repo, commit)
+    before = historical_lines(repo, commit + "^1")
+    accepted = set(map(wording, after))
+    # Neither an old line nor a surviving sibling is a rewrite of a deleted proposal.
+    known = set(map(wording, before + proposed))
+    rewritten = {citation(line.strip()) for line in after if wording(line) not in known}
+    return [line for line in proposed if wording(line) not in accepted and citation(line) not in rewritten]
+
+
+def declines(repo, trusted):
+    declined = {}
+    for row in trusted[:20]:
+        _, proposed = metadata(row)
+        if row["merged_at"] is not None:
+            proposed = missing_lines(repo, row["merge_commit_sha"], proposed)
+        for line in proposed:
+            declined.setdefault(wording(line), line)
+    return list(declined.values())
+
+
+def validation_inputs(run, repo, base):
+    files, lines = existing(repo, base)
+    declined = json.loads((Path(run) / "turned-down.json").read_bytes())
+    return files, set(map(wording, lines + declined))
 
 
 def capacity(repo, base):
@@ -275,7 +381,10 @@ def problem(item, evidence):
         e["pr"] == pr and e["kind"] == kind and quote in e["text"] for e in evidence
     ):
         return "quote must match 20–300 characters from one cited source"
-    line = item.get("rule")
+    return invalid_line(item.get("rule"), pr)
+
+
+def invalid_line(line, pr):
     if not isinstance(line, str) or len(line) > 300 or not line.startswith("- ") or not (
         line.endswith(f" (from PR {pr})") and wording(line) != "-"
     ):
@@ -320,8 +429,7 @@ def dropped(preview, number, item, why):
 
 
 def proposals(run, repo, base, limit):
-    files, items = existing(repo, base)
-    seen = set(items)
+    files, seen = validation_inputs(run, repo, base)
     evidence = json.loads((Path(run) / "evidence.json").read_bytes())
     accepted = []
     preview = dict(rules=[], drops=[], total=0)
@@ -389,8 +497,7 @@ def patch(run, repo, base, files):
 def finalize(run, repo, base):
     decisions = answer(run, "challenge", "decisions")
     context = json.loads((Path(run) / "input.json").read_bytes())
-    files, items = existing(repo, base)
-    seen = set(items)
+    files, seen = validation_inputs(run, repo, base)
     preview = json.loads((Path(run) / "drops.json").read_bytes())
     for item in context["rules"]:
         original, number = item["rule"], item["id"]
@@ -404,7 +511,7 @@ def finalize(run, repo, base):
         first = [f"Original: {original}"] if original != item["rule"] else []
         print(title, f"Quote: {quote}", *first, f"{action}: {reason}", item["rule"], sep="\n")
         text = "\n".join([title, item["rule"], *first, "Quote:", quote, action + ":", clipped(reason)])
-        preview["rules"].append(dict(pr=item["pr"], text=text))
+        preview["rules"].append(dict(pr=item["pr"], rule=item["rule"], text=text))
     if preview["rules"]:
         patch(run, repo, base, files)
     (Path(run) / "preview.json").write_text(json.dumps(preview))

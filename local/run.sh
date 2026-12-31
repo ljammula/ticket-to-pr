@@ -13,6 +13,13 @@
 #                                          If a rules PR is already open, print its link and stop.
 #                                          Review and merge by hand. No gate runs.
 #   ticket-to-pr --learn --no-pr           print and save proposals without pushing or opening a PR
+#   ticket-to-pr --learn --full            revisit the newest 300 merges, including late comments
+#                                          Add --no-pr to preview without advancing the mark.
+#   The first run reads up to 300 merges, excluding rules PRs. Later runs read only new merges
+#   since the latest closed or merged rules PR's mark (its creation time if the mark is invalid
+#   or missing). The runner reports omissions over 300 and starts no session if none are new.
+#   Both modes filter rules turned down in the last 20 closed or merged rules PRs.
+#   Agents can miss paraphrases. Each run proposes at most three rules.
 #   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (what a commit of the working tree would hold, never
 #                                          ignored files such as .env; compose services up); for installs
@@ -1882,6 +1889,7 @@ main_opts() {
       --revise) REVISE=1; shift ;;
       --revise-all) REVISE=1 REVISE_ALL=1; shift ;;
       --learn) learn=1; shift ;;
+      --full) learn_full=1; shift ;;
       --gate-only) gate=1; shift ;;
       --older-than) older="${2:-}"; shift 2 || die "--older-than takes a number of days, such as 14d" ;;
       -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
@@ -1894,6 +1902,7 @@ main_opts() {
 
 # main_checks: the options and settings that do not go together, or are not known.
 main_checks() {
+  [ "${learn_full:-0}" = 0 ] || [ "$learn" = 1 ] || die "--full requires --learn"
   [ "${learn:-0}" = 0 ] || [ -z "$sub" ] || die "--learn cannot accompany a subcommand"
   [ -z "$ISSUE" ] || [ -z "$sub" ] || die "--issue does not go with $sub"
   [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || [ "$sub" = prune ] || die "--check goes with update, uninstall or prune"
@@ -2009,7 +2018,7 @@ run_tickets() {
 }
 
 main() {
-  local learn=0 agent="" open_pr=1 rebuild=0 gate=0 sub="" check=0 older="" opts_used
+  local learn=0 learn_full=0 agent="" open_pr=1 rebuild=0 gate=0 sub="" check=0 older="" opts_used
   unset FLAG_TP_AGENT FLAG_TP_MODEL   # set by main_opts only when the flag is given
   BASE_GATE="${TP_BASE_GATE:-on}"; BASE_NOTE=""
   PLAN_APPROVE=0; PLAN_TO_PR=0; PRUNE_DAYS=""
