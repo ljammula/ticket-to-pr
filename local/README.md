@@ -194,6 +194,7 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `--agent claude\|codex\|copilot\|opencode\|pi\|external` | Default `TP_AGENT` (your shell, then the [settings files](#settings-files)), else `claude`. `opencode` and `pi` drive a model you serve yourself; `external`, an agent outside the box (see below). Add one: [agents/README.md](agents/README.md). |
 | `--model <name>` | Default `TP_MODEL` (your shell, then the settings files), else the agent's own. A name the agent does not offer fails the ticket. |
 | `--learn` | Open a draft PR for [rules from merged PRs](#propose-rules-from-merged-prs). |
+| `--full` | With `--learn` only, revisit the last 300 merges. |
 | `--no-pr` | Stop after the ticket commit. With `--learn`, print and save proposals only. Neither pushes. |
 | `--no-base-gate` | Skip the base gate (below; or `TP_BASE_GATE=off`): for a ticket that makes a red default branch pass. A `TP-NOTE` line and a note in each PR's warnings say so; each ticket's own gate still runs. |
 | `TP_PR_READY=1` | Open PRs ready for review rather than as drafts (see [CI and drafts](#ci-and-drafts)). |
@@ -831,7 +832,26 @@ the runner prints its link and stops before reading history. It checks again bef
 Use `ticket-to-pr --learn --no-pr` to print and save proposals without either check or any
 GitHub writes. Both modes use `gh` on the host and leave your checkout untouched.
 
-Each run starts fresh with the 300 newest merges by merge date. It skips a PR entirely if it added
+The first run reads the 300 newest merges. Later runs read only new merges since the mark in
+the most recently created closed or merged rules PR. The runner reports how many it leaves out
+over 300. With no new merges it exits successfully before either session. Rules PRs never count
+as evidence. For history, a rules PR must come from a `ticket/learn-<stamp>` branch in this repo
+and its author must have write access.
+
+A hidden comment in `pr.md` and the published body records the newest merge time in the selection
+and the final proposals. A later merge waits for the next run. If the mark is missing, malformed
+or later than the rules PR's creation time, the runner uses that creation time. A failed run,
+one with no proposals or a preview leaves the starting point unchanged.
+
+Use `ticket-to-pr --learn --full` or `ticket-to-pr --learn --full --no-pr` to revisit the 300 newest
+merges for late comments, recurring mistakes or lessons beyond the three proposals. Even with
+`--full`, both sessions see rules turned down in the 20 newest closed or merged rules PRs.
+Closing without merging declines every proposal. Merging declines deleted lines unless a new
+line cites the same source and appears to reword a proposal. The runner checks both rule files
+at the merge and its first parent in the private clone. Unreadable commits or files over 8,000
+bytes stop the comparison. The runner filters repeated wording, but the agents can miss a paraphrase.
+
+The runner skips a PR entirely if it added
 any line to the root `rules.md` or `REVIEW.md`. Only people with write access count. Comments and
 descriptions an agent writes from a person's account count as that person's.
 

@@ -4492,7 +4492,8 @@ room_mutant "the parent check while waiting" 'if PARENT is not None and os.getpp
 "$ROOT/local/run.sh" --help > "$TMP/learn-help"
 for guide in "$TMP/learn-help" "$ROOT/README.md" "$ROOT/local/README.md"; do
   if grep -q -- '--learn.*draft PR' "$guide" && grep -q -- '--learn --no-pr' "$guide" &&
-     grep -q 'rules PR is already open' "$guide"; then
+     grep -q 'rules PR is already open' "$guide" && grep -q -- '--learn --full' "$guide" &&
+     grep -q 'new merges' "$guide" && grep -q 'turned down' "$guide"; then
     ok "learn publication and save-only instructions in $guide"
   else fail "learn publication and save-only instructions in $guide"; fi
 done
@@ -4506,15 +4507,34 @@ if (
   . "$ROOT/local/lib/learn.sh" || exit 1
   cat > "$d/gh" <<'GH'
 #!/bin/bash
+if [ -n "$WINDOW" ] && [[ "$*" = *--slurp* ]]; then echo '[[]]'; exit; fi
 case "$*" in
   "api repos/o/r/collaborators/guest/permission --jq .permission") echo read ;;
   "api repos/o/r/collaborators/human/permission --jq .permission") [ "$BAD" != permission ] || exit 1; echo write ;;
   "api --paginate repos/o/r/pulls?state=closed&per_page=100")
+    if [ -n "$WINDOW" ]; then
+      jq -nc --arg mode "$WINDOW" '
+        {number:41,merged_at:null,created_at:"2025-01-01T00:00:00Z",user:{login:"human"},
+         head:{ref:"ticket/learn-20250101-123456-123",repo:{full_name:"O/R"}}} as $p |
+        [$p, ($p | .number=40 | .merged_at="2025-02-02T00:00:00Z" | .merge_commit_sha=env.MERGED_SHA
+                 | if env.NEWEST=="merged" then .created_at="2025-01-02T00:00:00Z" else . end),
+         ($p | .number=42 | .user.login="guest" | .created_at="2025-01-04T00:00:00Z"),
+         ($p | .number=43 | .head.repo=null | .created_at="2025-01-05T00:00:00Z"),
+         ($p | .number=44 | .head.repo.full_name="fork/r" | .created_at="2025-01-06T00:00:00Z"),
+         ($p | .number=45 | .head.ref="manual" | .created_at="2025-01-07T00:00:00Z")],
+        [range(101;101+($mode|tonumber)) | {number:.,merged_at:"2025-02-01T00:00:00Z"}],
+        [{number:500,merged_at:"2025-01-01T00:00:00Z"}]'
+      exit
+    fi
     echo '[{"number":1,"merged_at":"2025-01-01T00:00:00Z"},{"number":4,"merged_at":null}] [{"number":2,"merged_at":"2025-01-02T00:00:00Z"},{"number":3,"merged_at":"2025-01-03T00:00:00Z"}]'
     [ "$BAD" != late ] ;;
+  "api repos/o/r/pulls/"[1-4][0-9][0-9]|"api repos/o/r/pulls/500")
+    echo "${2##*/}" >> "$REQUESTS"
+    echo '{"changed_files":0,"head":{"ref":"topic"},"user":null}' ;;
   "api repos/o/r/pulls/"[123])
     ref=topic; [ "$2" != repos/o/r/pulls/2 ] || ref=ticket/T-2
     echo '{"changed_files":1,"head":{"ref":"'$ref'"},"user":{"type":"User","login":"human"},"body":"Found nothing.\n\nFixed two bugs:\n\n- lost a row\n  in a join\n- stale data\n\nCaught a regression:\n|x|y|\n|-|-|\n|a|b|"}' ;;
+
   *pulls/3/files*) echo '[[{"filename":"rules.md","additions":1}]]' ;;
   *files*) [ "$BAD" != files ] && echo '[[{"filename":"REVIEW.md","additions":0}]]' || echo '[[]]' ;;
   *issues/1/comments*)
@@ -4528,6 +4548,24 @@ esac
 GH
   chmod +x "$d/gh"
   learn_collect o/r "$d" || exit 1
+  (
+    export REQUESTS="$d/details" WINDOW=9
+    git clone -q "$TMP/origin.git" "$d/window/base" || exit 1
+    MERGED_SHA="$(git -C "$d/window/base" rev-parse HEAD)"
+    export MERGED_SHA
+    learn_collect o/r "$d/window" > "$d/log" || exit 1
+    grep -Fq 'Reading 9 PRs merged since rules PR 41 (--full reads the last 300)' "$d/log" || exit 1
+    test "$(sort -n "$REQUESTS" | paste -sd, -)" = 101,102,103,104,105,106,107,108,109 || exit 1
+    : > "$REQUESTS"
+    NEWEST=merged WINDOW=1 learn_collect o/r "$d/window" > "$d/log" || exit 1
+    grep -q 'since rules PR 40 ' "$d/log" && test "$(cat "$REQUESTS")" = 101 || exit 1
+    : > "$REQUESTS"
+    WINDOW=302 learn_collect o/r "$d/window" > "$d/log" || exit 1
+    grep -q 'Left out 2 ' "$d/log" || exit 1
+    test "$(wc -l < "$REQUESTS")" -eq 300 || exit 1
+    test "$(sort -n "$REQUESTS" | head -1)" = 103 || exit 1
+    if BAD=permission learn_collect o/r "$d/window"; then exit 1; fi
+  ) || exit 1
   for BAD in late permission files malformed; do
     export BAD
     mkdir "$d/$BAD"
@@ -4599,6 +4637,7 @@ import learn
 
 run = Path(sys.argv[2])
 run.mkdir()
+(run / "turned-down.json").write_text("[]")
 repo = run / "repo"
 
 def git(*args, data=None):
@@ -4697,6 +4736,7 @@ with contextlib.redirect_stdout(io.StringIO()):
         dict(keep, reason=hostile), dict(proof, id=2, file="code", fix="é"*600)
     ]))
     assert learn.finalize(run, repo, template) == 2
+(run / "mark").write_text("2025-01-31T12:00:00Z")
 body = subprocess.check_output(["bash", "-ec", """
 . "$1/prbody.sh"
 . "$1/learn.sh"
@@ -4706,10 +4746,52 @@ learn_preview
 assert len(body) <= 65536 and body.count(" dropped:") == 10 and "1990 more" in body
 assert "## Changes" in body and "## Tests" in body and body.index("Draft") < body.index("## Changes")
 assert "````text" in body and "https://forge.example/demo/project/pull/1" in body
-for literal in ("@author", "<!--", "#12", "https://bad", "/deploy"):
+assert body.count("<!--") == 1 and body.splitlines()[-1].startswith("<!-- ticket-to-pr learn: ")
+row = dict(body=body, created_at="2025-02-28T00:00:00Z")
+assert learn.metadata(row) == ("2025-01-31T12:00:00Z", [line, third["rule"]])
+for bad in ("2025-02-29T00:00:00Z", "2025-03-01T00:00:00Z", "2025-1-31T12:00:00Z", "wrong"):
+    assert learn.metadata(dict(row, body=body.replace("2025-01-31T12:00:00Z", bad)))[0] == row["created_at"]
+for payload in ("bad!", "e30=", "WzFd", "A"*5000):
+    invalid = f"<!-- ticket-to-pr learn: 2025-01-31T12:00:00Z {payload} -->"
+    assert learn.metadata(dict(row, body=invalid)) == ("2025-01-31T12:00:00Z", [])
+for literal in ("@author", "#12", "https://bad", "/deploy"):
     assert literal not in body
 reason = next(s for s in body.splitlines() if "code: " in s)
 assert len(reason) == 500 and reason.endswith("[cut]")
+
+import base64
+
+def closed(*lines):
+    payload = base64.b64encode(json.dumps(lines).encode()).decode()
+    return dict(created_at=row["created_at"], merged_at=None,
+                body=f"<!-- ticket-to-pr learn: 2025-01-31T12:00:00Z {payload} -->")
+
+prior = "- Earlier (from PR 1)"
+parent = git("commit-tree", tree(**{"rules.md":prior.encode()}), "-m", "prior").decode()
+def merged(*bullets, name="rules.md"):
+    content = tree(**{name:"\n".join(bullets).encode()})
+    commit = git("commit-tree", content, "-p", parent, "-m", "change").decode()
+    return dict(closed(line, second["rule"]), merged_at=row["created_at"], merge_commit_sha=commit)
+
+old = closed(third["rule"])
+blank = dict(old, body=None)
+assert learn.declines(repo, [blank]*19+[closed(line), old]) == [line]
+assert learn.declines(repo, [merged()]) == [line, second["rule"]]
+assert learn.declines(repo, [merged(line, prior)]) == [second["rule"]]
+assert not learn.declines(repo, [merged(line, second["rule"], name="REVIEW.md")])
+assert not learn.declines(repo, [merged(line, "- Revised (from PR 1)")])
+try:
+    learn.declines(repo, [merged("x"*8001)])
+except ValueError as err:
+    assert "8,000" in str(err)
+else:
+    raise AssertionError("oversized history accepted")
+write("turned-down", ["- Check   bounds (from PR 8)"])
+write("evidence", [source])
+assert not propose(item)
+assert propose(second) == 1
+assert not finish(dict(narrow, id=1))
+
 
 PY
 then ok "learn: provenance, capacity, challenge and patch bytes"
@@ -4762,6 +4844,9 @@ NOTE
   # Fresh shell so earlier ticket tests' stubs cannot replace the real box.
   bash -s "$ROOT" "$d" "$TMP/repo" <<'SESSION'
 . "$1/local/run.sh"
+# eval/learn starts a standalone challenge without collecting GitHub history.
+( TP_HOME="$2"; learn_start; jq -e '. == []' "$run/turned-down.json" >/dev/null
+  cp "$run/turned-down.json" "$2/" )
 HERE="$2" EGRESS=on ROOM_WAIT=off stamp=notes net=locked
 egress_env
 base="$(git -C "$3" rev-parse HEAD)"
@@ -4872,6 +4957,7 @@ learn_check_pr() {
   test "$(git -C "$dest" for-each-ref refs/heads/ticket | wc -l)" -eq "$(( $(wc -l < "$d/before") + 1 ))"
   cmp "$run/pr.md" "$TP_HOME/body"
   grep -q 'Merge what you agree with' "$TP_HOME/body"
+  grep -q '^<!-- ticket-to-pr learn: 2026-01-01T00:00:00Z ' "$TP_HOME/body"
   if [ "$mode" = ready ]; then ! grep -q Draft "$TP_HOME/body" || exit 1
   else grep -q Draft "$TP_HOME/body"; fi
   test "$(git -C "$dest" log -1 --format='%P %s' "$branch")" = "$start $title"
@@ -4890,6 +4976,35 @@ learn_advance() (
   git -C "$1" update-index --add --cacheinfo 100644 "$(printf '%s' "$3" | git -C "$1" hash-object -w --stdin)" "$2"
   git -C "$1" commit-tree "$(git -C "$1" write-tree)" -p HEAD -m advance
 )
+
+learn_replay() {
+  local d="$1" run="$2"
+  cp "$run/pr.md" "$d/saved"
+  sed -n 's/^<!-- ticket-to-pr learn: 2026-01-01T00:00:00Z \(.*\) -->$/\1/p' "$run/pr.md" |
+    jq -Re '@base64d | fromjson == ["- Check errors (from PR 7)", "- Check returns (from PR 7)"]' >/dev/null
+  MODE=replay TP_HOME="$d/replay" bash "$d/run.sh" --learn --no-pr --agent fake > "$d/log" 2>&1
+  grep -q '/pulls/8$' "$d/replay/gh.calls"
+  if grep -q '/pulls/7$' "$d/replay/gh.calls"; then exit 1; fi
+  jq -e '. == ["- Check errors (from PR 7)", "- Check returns (from PR 7)"]' "$d/replay"/runs/*/turned-down.json
+  : > "$d/calls"
+  if MODE=missing bash "$d/run.sh" --learn --no-pr --agent fake > "$d/log" 2>&1; then exit 1; fi
+  grep -q 'history.err' "$d/log"
+  test ! -s "$d/calls"
+  MODE=declined bash "$d/run.sh" --learn --no-pr --agent fake > "$d/log" 2>&1
+  MODE=declined bash "$d/run.sh" --learn --full --no-pr --agent fake > "$d/log" 2>&1
+  test "$(wc -l < "$d/calls")" -eq 4
+  if bash "$d/run.sh" --full > "$d/log" 2>&1; then exit 1; fi
+  grep -q -- '--full requires --learn' "$d/log"
+  : > "$d/calls"
+  export MODE=caught
+  bash "$d/run.sh" --learn --no-pr --agent fake > "$d/log" 2>&1
+  grep -q 'No PRs merged since rules PR 41' "$d/log"
+  test ! -s "$d/calls"
+  bash "$d/run.sh" --learn --full --no-pr --agent fake > "$d/log" 2>&1
+  test "$(wc -l < "$d/calls")" -eq 2
+  test "$(grep -c "^pr " "$TP_HOME/gh.calls")" = 0
+  git --git-dir="$d/origin.git" show-ref | cmp "$d/remote" -
+}
 
 learn_cli_test() (
   set -e
@@ -4931,7 +5046,7 @@ case "$*" in
     esac
     jq -n --argjson found "${found:-false}" '
       {headRefName:"ticket/learn-20260101-123456-123",url:"https://forge.example/demo/project/pull/90",isCrossRepository:false} as $p |
-      [range(35) | $p + {headRefName:"ticket/learn-fake-123"}] + [$p + {isCrossRepository:true}] + (if $found then [$p] else [] end)' ;;
+      [range(35) | $p + {headRefName:"ticket/learn-fake-123"}] + [$p + {isCrossRepository:true}, $p + {headRefName:"ticket/learn"}] + (if $found then [$p] else [] end)' ;;
   "pr create "*)
     set -e
     shift 2
@@ -4944,7 +5059,27 @@ case "$*" in
     [ "$MODE" != pr-error ]
     echo https://forge.example/demo/project/pull/91 ;;
   *--method*|*' -X '*|*' -f '*) touch "$FIXTURE/write"; exit 1 ;;
-  *repos/demo/project/pulls\?*) echo '[{"number":7,"merged_at":"2026-01-01T00:00:00Z"}]' ;;
+  *repos/demo/project/pulls\?*)
+    if [ "$MODE" = replay ]; then
+      jq -nc --rawfile body "$FIXTURE/saved" '
+        [{number:41,created_at:"2026-01-02T00:00:00Z",merged_at:null,body:$body,
+          head:{ref:"ticket/learn-20260101-123456-123",repo:{full_name:"demo/project"}},user:{login:"author"}},
+         {number:8,merged_at:"2026-01-01T00:00:01Z"}]'
+    fi
+    if [ "$MODE" = declined ] || [ "$MODE" = missing ]; then
+      jq -nc --arg mode "$MODE" '
+        ["- Past lesson (from PR 4)"] | tojson | @base64 as $payload |
+        [{number:4,created_at:"2025-01-01T00:00:00Z",merged_at:null,
+          body:("<!-- ticket-to-pr learn: 2024-12-31T00:00:00Z "+$payload+" -->"),
+          head:{ref:"ticket/learn-20250101-123456-123",repo:{full_name:"demo/project"}},user:{login:"author"}}
+          | if $mode=="missing" then .merged_at=.created_at | .merge_commit_sha=("a"*40) else . end]'
+    fi
+    if [ "$MODE" = caught ]; then
+      echo '[{"number":41,"created_at":"2026-01-01T00:00:00Z","merged_at":null,"head":{"ref":"ticket/learn-20260101-123456-123","repo":{"full_name":"demo/project"}},"user":{"login":"author"}}]'
+    fi
+    echo '[{"number":7,"merged_at":"2026-01-01T00:00:00Z"}]' ;;
+  *repos/demo/project/pulls/8) echo '{"changed_files":0,"head":{"ref":"topic"},"user":null}' ;;
+  *repos/demo/project/*/8/*) echo '[[]]' ;;
   *repos/demo/project/pulls/7) echo '{"changed_files":0,"user":null,"body":"","head":{"ref":"topic"}}' ;;
   *repos/demo/project/issues/7/comments*)
     case "$MODE" in
@@ -4970,6 +5105,13 @@ case "$1" in
     case "$*" in *GITHUB_TOKEN*|*GH_TOKEN*) exit 1 ;; esac
     if [ "$MODE" = interrupt ]; then kill -TERM "$RUNNER_PID"; exit 1; fi
     test ! -f "$tree/tainted"
+    [[ "${!#}" = *".ticket-turned-down.json"* ]]
+    if [ "$MODE" = declined ]; then
+      jq -e '. == ["- Past lesson (from PR 4)"]' "$tree/.ticket-turned-down.json" >/dev/null
+      echo '[]' > "$tree/.ticket-turned-down.json"
+    else
+      jq -e '. == []' "$tree/.ticket-turned-down.json" >/dev/null
+    fi
     grep -qx "api.${@: -3:1}.example" "$tree/../egress/allow"
     echo "${@: -3:2}" >> "$FIXTURE/calls"
     touch "$tree/tainted"
@@ -5024,6 +5166,7 @@ BOX
   git -C "$d/apply" apply "$run/rules.patch"
   printf '%s\n' '- Check errors (from PR 7)' '- Check returns (from PR 7)' | cmp "$d/apply/rules.md" -
   test -f "$d/removed"
+  learn_replay "$d" "$run"
   for opt in '--issue 3' --approve --revise --revise-all --plan-pr --gate-only T-1 '--agent copilot' '--agent external'; do
     # shellcheck disable=SC2086  # each case supplies one or two arguments
     if bash "$d/run.sh" --learn --no-pr --agent fake $opt > "$d/log" 2>&1; then exit 1; fi
