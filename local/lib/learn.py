@@ -385,8 +385,14 @@ def capacity(repo, base):
     return 3
 
 
+def unambiguous(pairs):
+    """An object that names a key twice says two things, so it counts as empty."""
+    obj = dict(pairs)
+    return obj if len(obj) == len(pairs) else {}
+
+
 def answer(run, step, *keys):
-    obj = json.loads((Path(run) / (step + ".json")).read_bytes())
+    obj = json.loads((Path(run) / (step + ".json")).read_bytes(), object_pairs_hook=unambiguous)
     if not isinstance(obj, dict) or not any(k in obj for k in keys) or not all(
         isinstance(obj.get(k, []), list) for k in keys
     ):
@@ -463,7 +469,7 @@ def line_index(files):
     index = {}
     for name, (_, data) in files.items():
         rows = list(re.finditer(rb"[^\n]+(?:\n|$)|\n", data))
-        lines = [re.sub(rb"\r?\n\Z", b"", row.group()).decode() for row in rows]
+        lines = [re.sub(rb"\r?\n\Z", b"", row.group()).decode(errors="replace") for row in rows]
         for row, line, following in zip(rows, lines, lines[1:] + [""]):
             if line.startswith("- "):
                 standalone = not following.strip() or following.startswith("- ") or bool(
@@ -480,15 +486,25 @@ def witness_problem(item, repo, base, index, targets):
     if set(item) != {"rule", "reason", fields[reason]}:
         return "expected exactly one matching witness"
     if reason == "check":
-        return None if tracked(repo, base, item["path"]) else "check file is not tracked"
+        found = tracked(repo, base, item["path"]) and item["path"] not in ("rules.md", "REVIEW.md")
+        return None if found else "check file is not tracked"
     if reason == "covered":
         cover = item["cover"]
         if not isinstance(cover, str) or cover not in index or cover in targets:
             return "expected another existing rule outside the removal targets"
         return None
-    name = item["name"]
-    if not isinstance(name, str) or len(name) < 4 or re.search(r"\s", name) or name not in item["rule"]:
-        return "expected a name from the rule with at least four characters and no whitespace"
+    return name_problem(item["name"], item["rule"], repo, base)
+
+
+def name_problem(name, rule, repo, base):
+    # A whole name, without the sentence's punctuation: "liveName." or "veNam" would hide code that is still there.
+    if not isinstance(name, str) or len(name) < 4 or not re.fullmatch(r"[\w.$@/-]*\w", name) or not re.search(
+        rf"(?<!\w){re.escape(name)}(?!\w)", rule
+    ):
+        return "expected a whole name from the rule, with at least four characters and no whitespace"
+    paths = subprocess.check_output(["git", "-C", repo, "ls-tree", "-r", "-z", "--name-only", base])
+    if name.encode() in paths:
+        return "name still found in a file's path"
     result = subprocess.run(["git", "-C", repo, "grep", "-q", "-F", "-e", name, base, "--",
                              ":(top,exclude,literal)rules.md", ":(top,exclude,literal)REVIEW.md"])
     if result.returncode != 1:

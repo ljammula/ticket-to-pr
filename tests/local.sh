@@ -4856,6 +4856,7 @@ for bad, reason in [
     (dict(check, rule="- "+"x"*999), "bullet"), (dict(check, path="unknown"), "tracked"),
     (dict(check, name="oldFunc"), "witness"), (dict(check, reason="age"), "reason"),
     (dict(gone, name="oldFunc and"), "name"), (dict(gone, name="old"), "name"),
+    (dict(gone, name="Func"), "whole name"), (dict(check, path="rules.md"), "tracked"),
     (dict(gone, name="missing"), "name"), (dict(gone, name="liveName"), "found"),
     (dict(covered, cover=target), "another"), (dict(covered, cover=line), "another"),
 ]:
@@ -4873,6 +4874,15 @@ write("kept", [target])
 assert not retire(check)
 write("kept", [])
 assert not retire(gone, sha=tree(**{"rules.md":target.encode(), "sub":b"oldFunc"}))
+assert not retire(gone, sha=tree(**{"rules.md":target.encode(), "oldFunc.py":b"x"}))   # in a path, not in any text
+quoted = "- Check `src/old.go`, then liveName."
+for name, found in [("src/old.go", 1), ("liveName.", 0), ("`src/old.go`", 0), ("Name", 0)]:
+    sha = tree(**{"rules.md":quoted.encode(), "code":b"liveName()"})
+    assert retire(dict(rule=quoted, reason="gone", name=name), sha=sha) == found, name
+assert retire(check) == 1
+for text in ('{"id":4,"decision":"keep","decision":"remove","reason":"obsolete"}', '{"id":4,"id":4,"decision":"remove","reason":"x"}'):
+    (run / "challenge.json").write_text('{"decisions":[%s]}' % text)
+    assert not learn.finalize(run, repo, fixture), text   # two answers in one are no clear answer
 # Only grep's no-match result can justify a deletion.
 import os
 fake_git = run / "git"

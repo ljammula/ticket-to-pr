@@ -875,8 +875,8 @@ qualify too. Each must be a unique, standalone `- ` line of at most 1,000 charac
 Each removal needs one of the following.
 
 - A tracked file with a test or check that catches the mistake.
-- A name from the rule (at least four characters, no whitespace) that `git grep -F` no longer finds
-  on the base commit outside the two rules files.
+- A whole name from the rule (at least four characters, no whitespace) that `git grep -F` no longer finds
+  on the base commit outside the two rules files, and that is in no file's path.
 - Another existing rule, quoted exactly, that covers it and is outside the proposed removals.
 
 A fresh reviewer session (`TP_REVIEW_AGENT`, `TP_REVIEW_MODEL`) checks the quotes, later comments,
