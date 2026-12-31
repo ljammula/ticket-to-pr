@@ -826,7 +826,7 @@ out of agent prompts.
 
 #### Propose rules from merged PRs
 
-Run `ticket-to-pr --learn` to open a draft PR for new rules. Run it inside a repo or give its
+Run `ticket-to-pr --learn` to open a draft PR for additions and removals. Run it inside a repo or give its
 directory last, without a ticket, another mode or best-of-N. If a rules PR is already open,
 the runner prints its link and stops before reading history. It checks again before pushing.
 Use `ticket-to-pr --learn --no-pr` to print and save proposals without either check or any
@@ -844,10 +844,12 @@ or later than the rules PR's creation time, the runner uses that creation time. 
 one with no proposals or a preview leaves the starting point unchanged.
 
 Use `ticket-to-pr --learn --full` or `ticket-to-pr --learn --full --no-pr` to revisit the 300 newest
-merges for late comments, recurring mistakes or lessons beyond the three proposals. Even with
+merges for late comments, recurring mistakes or lessons beyond the three additions. Even with
 `--full`, both sessions see rules turned down in the 20 newest closed or merged rules PRs.
-Closing without merging declines every proposal. Merging declines deleted lines unless a new
-line cites the same source and appears to reword a proposal. The runner checks both rule files
+Closing without merging declines all additions and keeps every rule proposed for removal.
+Merging declines omitted additions unless a new line cites the same source and appears
+to reword a proposal. A rule removed in the merge counts as turned down. If the exact
+line survives, both agents and the runner know to keep it. The runner checks both rule files
 at the merge and its first parent in the private clone. Unreadable commits or files over 8,000
 bytes stop the comparison. The runner filters repeated wording, but the agents can miss a paraphrase.
 
@@ -862,24 +864,40 @@ descriptions an agent writes from a person's account count as that person's.
 
 Newest PRs get room first. The runner names the PRs whose text was cut or left out, and any PR with more than
 3,000 files, which GitHub does not list in full. An incomplete GitHub read stops the run before either agent
-starts. Reading 300 PRs takes about 1,500 calls and a few minutes.
+starts. With no eligible text, neither session runs. Reading 300 PRs takes about 1,500 calls and a few minutes.
 
-The builder (`--agent`, `--model`) proposes up to three rules, starting with comments. Each needs
-an exact quote of 20–300 characters. The runner rejects duplicates and limits each rule to 300
-characters including the bullet and citation, both files together to 20 rules and each file to
-8,000 bytes. At 18 rules it asks for at most two. At 20 it starts no sessions.
+The builder (`--agent`, `--model`) can propose up to three new rules, starting with comments.
+Each needs an exact quote of 20–300 characters. The runner rejects duplicates and limits each new
+rule to 300 characters including the bullet and citation.
+
+The builder can also propose up to two removals, even without additions. Handwritten rules
+qualify too. Each must be a unique, standalone `- ` line of at most 1,000 characters.
+Each removal needs one of the following.
+
+- A tracked file with a test or check that catches the mistake.
+- A name from the rule (at least four characters, no whitespace) that `git grep -F` no longer finds
+  on the base commit outside the two rules files.
+- Another existing rule, quoted exactly, that covers it and is outside the proposed removals.
 
 A fresh reviewer session (`TP_REVIEW_AGENT`, `TP_REVIEW_MODEL`) checks the quotes, later comments,
 current code, scope and existing rules. For a description it must also explain the fix and name
-a tracked file. It can keep, narrow or drop each proposal. The runner checks the final wording again.
+a tracked file. It can keep, narrow or drop each addition. The runner checks the final wording again.
+For removals the reviewer argues for keeping each line. Only an explicit vote to remove with a
+reason lets the runner delete it. Missing or unclear answers keep the line.
+
+Even at 20 rules the runner can propose changes. It fits additions in order after confirmed
+removals, naming any it drops to stay within 20 rules total and 8,000 bytes per file.
+A file already over 8,000 bytes stops the run before either session.
+
 Both sessions require the network lock and run without GitHub credentials. Copilot and `external`
 cannot build here. If either is the reviewer or no reviewer is set, the builder challenges in a
 fresh session. The runner reports when both sessions use the same model.
 
 Read the quotes, decisions and reasons in the terminal. If nothing survives, the command succeeds
 without creating a branch. Otherwise the printed run folder holds `rules.patch` and the PR body
-in `pr.md`. No gate runs. Only rule files change. Read the PR, delete any unwanted lines, then
-mark it ready and merge what you agree with. As with tickets, `TP_PR_READY=1` opens it ready.
+in `pr.md`. No gate runs. Only rule files change. Read the PR and delete unwanted additions.
+To keep a rule, put its line back before merging. Recheck both limits after restoring a line.
+Mark the draft ready and merge what you agree with. As with tickets, `TP_PR_READY=1` opens it ready.
 Rules PRs stay out of `status` and `--revise-all`.
 
 Before publishing, the runner fetches the default branch again in its private clone. If the branch

@@ -190,27 +190,35 @@ def records(repo, marker, pulls):
 def metadata(row):
     created = row["created_at"]
     # The runner writes its comment last, below any text of the repo's PR template.
-    found = re.findall(r"^<!-- ticket-to-pr learn: (\S+) (\S+) -->\r?$", row["body"] or "", re.M)
+    found = re.findall(r"^<!-- ticket-to-pr learn: (\S+) (\S+)(?: removals=(.*))? -->\r?$", row["body"] or "", re.M)
     if not found:
-        return created, []
-    mark, payload = found[-1]
+        return created, [], []
+    mark, payload, removals = found[-1]
     try:
         if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", mark) or timestamp(mark) > created:
             mark = created
     except ValueError:
         mark = created
-    return mark, decode_proposals(payload)
+    return mark, decode_proposals(payload), decode_proposals(removals, removal=True)
 
 
-def decode_proposals(payload):
-    if len(payload) > 4900:   # three 300-character UTF-8 lines plus JSON and base64
+def removal_line(line):
+    return (isinstance(line, str) and line.startswith("- ") and len(line) <= 1000
+            and line.splitlines() == [line] and not re.search(r"[\x00\ud800-\udfff]", line))
+
+
+def decode_proposals(payload, removal=False):
+    # Two 1,000-character lines with JSON escapes, or three 300-character UTF-8 additions.
+    if not payload or len(payload) > (16100 if removal else 4900):
         return []
     try:
         lines = json.loads(base64.b64decode(payload, validate=True).decode())
     except (ValueError, RecursionError):
         return []
-    if not isinstance(lines, list) or len(lines) > 3:
+    if not isinstance(lines, list) or len(lines) > (2 if removal else 3):
         return []
+    if removal:
+        return lines if all(map(removal_line, lines)) else []
     for line in lines:
         source = citation(line)
         if not source or invalid_line(line, source):
@@ -237,11 +245,13 @@ def select_history(root, full):
                 elif row["merged_at"] is not None and timestamp(row["merged_at"]) <= settled:
                     merges.append(row)
     trusted.sort(key=lambda row: (timestamp(row["created_at"]), row["number"]), reverse=True)
-    (root / "turned-down.json").write_text(json.dumps(declines(root / "base", trusted), indent=1))
+    declined, kept = declines(root / "base", trusted)
+    (root / "turned-down.json").write_text(json.dumps(declined, indent=1))
+    (root / "kept.json").write_text(json.dumps(kept, indent=1))
     since = ""
     if trusted and not full:
         latest = trusted[0]
-        cutoff, _ = metadata(latest)
+        cutoff = metadata(latest)[0]
         merges = [p for p in merges if timestamp(p["merged_at"]) > cutoff]
         since = f" since rules PR {latest['number']} (--full reads the last 300)"
     selected = newest(merges)
@@ -312,9 +322,12 @@ def wording(line):
 
 def existing(repo, base):
     files = {name: rules.blob(repo, base, name) for name in ("rules.md", "REVIEW.md")}
-    items = [line for _, data in files.values() for line in data.decode(errors="replace").splitlines()
+    return files, bullets(files)
+
+
+def bullets(files):
+    return [line for _, data in files.values() for line in data.decode(errors="replace").splitlines()
              if re.match(r"^\s*-\s", line)]
-    return files, items
 
 
 def historical_lines(repo, commit):
@@ -324,15 +337,17 @@ def historical_lines(repo, commit):
     return lines
 
 
-def missing_lines(repo, commit, proposed):
+def merge_lines(repo, commit, needed):
     if not isinstance(commit, str) or not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", commit):
         raise ValueError("invalid rules merge commit")
     if subprocess.check_output(["git", "-C", repo, "cat-file", "-t", commit]) != b"commit\n":
         raise ValueError("expected a rules merge commit")
-    if not proposed:
-        return []
-    after = historical_lines(repo, commit)
-    before = historical_lines(repo, commit + "^1")
+    if not needed:
+        return [], []
+    return historical_lines(repo, commit + "^1"), historical_lines(repo, commit)
+
+
+def missing_lines(before, after, proposed):
     accepted = set(map(wording, after))
     # Neither an old line nor a surviving sibling is a rewrite of a deleted proposal.
     known = set(map(wording, before + proposed))
@@ -341,14 +356,18 @@ def missing_lines(repo, commit, proposed):
 
 
 def declines(repo, trusted):
-    declined = {}
+    declined, kept = {}, {}
     for row in trusted[:20]:
-        _, proposed = metadata(row)
+        _, proposed, removals = metadata(row)
         if row["merged_at"] is not None:
-            proposed = missing_lines(repo, row["merge_commit_sha"], proposed)
+            before, after = merge_lines(repo, row["merge_commit_sha"], proposed or removals)
+            proposed = missing_lines(before, after, proposed)
+            proposed.extend(line for line in removals if line in before and line not in after)
+            removals = [line for line in removals if line in after]
         for line in proposed:
             declined.setdefault(wording(line), line)
-    return list(declined.values())
+        kept.update(dict.fromkeys(removals))
+    return list(declined.values()), list(kept)
 
 
 def validation_inputs(run, repo, base):
@@ -358,19 +377,21 @@ def validation_inputs(run, repo, base):
 
 
 def capacity(repo, base):
-    files, items = existing(repo, base)
+    files, _ = existing(repo, base)
     for name, (_, data) in files.items():
         if len(data) > rules.LIMIT:
             print(f"{name} already exceeds 8,000 bytes", file=sys.stderr)
             return 0
-    return max(0, min(3, 20 - len(items)))
+    return 3
 
 
-def answer(run, step, key):
+def answer(run, step, *keys):
     obj = json.loads((Path(run) / (step + ".json")).read_bytes())
-    if not isinstance(obj, dict) or not isinstance(obj.get(key), list):
-        raise ValueError(f"expected {key} array")
-    return obj[key]
+    if not isinstance(obj, dict) or not any(k in obj for k in keys) or not all(
+        isinstance(obj.get(k, []), list) for k in keys
+    ):
+        raise ValueError(f"expected arrays for {keys}")
+    return obj
 
 
 def problem(item, evidence):
@@ -393,17 +414,24 @@ def invalid_line(line, pr):
         return "link, markup or invisible character"
 
 
-def append_rule(item, evidence, files, seen):
+def validate_rule(item, evidence, files, seen):
     name = item.get("file")
     if name not in tuple(files):
         return "unknown rules file"
     why = problem(item, evidence)
     if why:
         return why
-    line = item["rule"]
-    key = wording(line)
-    if key in seen:
+    if wording(item["rule"]) in seen:
         return "duplicate rule"
+
+
+def append_rule(item, evidence, files, seen):
+    why = validate_rule(item, evidence, files, seen)
+    if why:
+        return why
+    if len(bullets(files)) >= 20:
+        return "no room within 20 rules"
+    name, line = item["file"], item["rule"]
     mode, data = files[name]
     if data and not data.endswith(b"\n"):
         data += b"\n"
@@ -411,40 +439,115 @@ def append_rule(item, evidence, files, seen):
     if len(data) > rules.LIMIT:
         return f"{name} would exceed 8,000 bytes"
     files[name] = (mode or "100644", data)
-    seen.add(key)
+    seen.add(wording(line))
 
 
 def clipped(reason):
     return reason if len(reason) <= 500 else reason[:494] + " [cut]"
 
 
-def dropped(preview, number, item, why):
+def dropped(preview, number, item, why, removal=False):
     rule = item.get("rule")
     wording = safe(rule)[:300] if isinstance(rule, str) else "no wording"
     pr = item.get("pr") if type(item.get("pr")) is int else "unknown"
-    print(f"Rule {number} dropped: {why}\n  {wording}\n  Cites PR {pr}")
+    label = "Removal" if removal else "Rule"
+    citation = "" if removal else f"\n  Cites PR {pr}"
+    print(f"{label} {number} dropped: {why}\n  {wording}{citation}")
     preview["total"] += 1
     if len(preview["drops"]) < 10:
-        preview["drops"].append(f"Rule {number} dropped: {clipped(why)}\n  {wording}")
+        preview["drops"].append(f"{label} {number} dropped: {clipped(why)}\n  {wording}")
+
+
+def line_index(files):
+    # Keep byte offsets on the host. splitlines() would also treat Unicode separators as newlines.
+    index = {}
+    for name, (_, data) in files.items():
+        rows = list(re.finditer(rb"[^\n]+(?:\n|$)|\n", data))
+        lines = [re.sub(rb"\r?\n\Z", b"", row.group()).decode() for row in rows]
+        for row, line, following in zip(rows, lines, lines[1:] + [""]):
+            if line.startswith("- "):
+                standalone = not following.strip() or following.startswith("- ") or bool(
+                    re.match(r"^ {0,3}#{1,6}(?:\s|$)", following))
+                index.setdefault(line, []).append((name, row.start(), row.end(), standalone))
+    return index
+
+
+def witness_problem(item, repo, base, index, targets):
+    reason = item.get("reason")
+    fields = {"check": "path", "gone": "name", "covered": "cover"}
+    if not isinstance(reason, str) or reason not in fields:
+        return "unknown removal reason"
+    if set(item) != {"rule", "reason", fields[reason]}:
+        return "expected exactly one matching witness"
+    if reason == "check":
+        return None if tracked(repo, base, item["path"]) else "check file is not tracked"
+    if reason == "covered":
+        cover = item["cover"]
+        if not isinstance(cover, str) or cover not in index or cover in targets:
+            return "expected another existing rule outside the removal targets"
+        return None
+    name = item["name"]
+    if not isinstance(name, str) or len(name) < 4 or re.search(r"\s", name) or name not in item["rule"]:
+        return "expected a name from the rule with at least four characters and no whitespace"
+    result = subprocess.run(["git", "-C", repo, "grep", "-q", "-F", "-e", name, base, "--",
+                             ":(top,exclude,literal)rules.md", ":(top,exclude,literal)REVIEW.md"])
+    if result.returncode != 1:
+        return "name still found in the base" if result.returncode == 0 else "git grep failed"
+
+
+def removal_problem(line, index, kept, seen):
+    if not removal_line(line):
+        return "expected a single bullet of at most 1,000 characters"
+    if len(index.get(line, [])) != 1:
+        return "rule must occur exactly once"
+    if not index[line][0][3]:
+        return "rule does not stand alone"
+    if line in kept:
+        return "previously kept by a reviewer"
+    if line in seen:
+        return "duplicate removal"
+    seen.add(line)
+
+
+def removals(run, repo, base, requested, files, preview):
+    if not requested:
+        return []
+    index = line_index(files)
+    kept = json.loads((Path(run) / "kept.json").read_bytes())
+    targets = [obj.get("rule") for obj in requested[:2] if isinstance(obj, dict)]
+    accepted, seen = [], set()
+    for number, obj in enumerate(requested, 4):
+        item = obj if isinstance(obj, dict) else {}
+        line = item.get("rule")
+        why = "over removal quota" if number > 5 else removal_problem(line, index, kept, seen)
+        why = why or witness_problem(item, repo, base, index, targets)
+        if why:
+            dropped(preview, number, item, why, removal=True)
+        else:
+            accepted.append(dict(item, id=number, file=index[line][0][0]))
+    return accepted
 
 
 def proposals(run, repo, base, limit):
     files, seen = validation_inputs(run, repo, base)
     evidence = json.loads((Path(run) / "evidence.json").read_bytes())
     accepted = []
-    preview = dict(rules=[], drops=[], total=0)
-    for number, obj in enumerate(answer(run, "propose", "rules"), 1):
+    preview = dict(rules=[], removals=[], drops=[], total=0)
+    request = answer(run, "propose", "rules", "removals")
+    for number, obj in enumerate(request.get("rules", []), 1):
         item = {k: obj.get(k) for k in ("file", "rule", "pr", "kind", "quote")} if isinstance(obj, dict) else {}
-        why = "over quota" if number > int(limit) else append_rule(item, evidence, files, seen)
+        why = "over quota" if number > int(limit) else validate_rule(item, evidence, files, seen)
         if why:
             dropped(preview, number, item, why)
         else:
+            seen.add(wording(item["rule"]))
             accepted.append(dict(item, id=number))
     cited = {item["pr"] for item in accepted}
-    context = dict(rules=accepted, evidence=[e for e in evidence if e["pr"] in cited])
+    checked = removals(run, repo, base, request.get("removals", []), files, preview)
+    context = dict(rules=accepted, removals=checked, evidence=[e for e in evidence if e["pr"] in cited])
     (Path(run) / "input.json").write_text(json.dumps(context, indent=1))
     (Path(run) / "drops.json").write_text(json.dumps(preview))
-    return len(accepted)
+    return len(accepted) + len(checked)
 
 
 def tracked(repo, base, path):
@@ -456,11 +559,15 @@ def tracked(repo, base, path):
     return entry.startswith((b"100644 ", b"100755 ")) and entry.partition(b"\t")[2] == path.encode() + b"\0"
 
 
+def decision(number, decisions):
+    matches = [d for d in decisions if isinstance(d, dict) and type(d.get("id")) is int and d["id"] == number]
+    return matches[0] if len(matches) == 1 else {}
+
+
 def challenge(item, decisions, repo, base):
-    matches = [d for d in decisions if isinstance(d, dict) and type(d.get("id")) is int and d["id"] == item["id"]]
-    if len(matches) != 1:
+    verdict = decision(item["id"], decisions)
+    if not verdict:
         return "missing or ambiguous decision"
-    verdict = matches[0]
     action, reason = verdict.get("decision"), verdict.get("reason")
     if not isinstance(reason, str) or not safe(reason).strip() or action not in ("keep", "drop", "narrow"):
         return "invalid decision or reason"
@@ -494,11 +601,36 @@ def patch(run, repo, base, files):
         (Path(run) / "pending.patch").write_bytes(diff)
 
 
+def confirmed_removals(context, decisions, files, preview):
+    labels = {"check": "Tracked check", "gone": "Name absent from code", "covered": "Covered by"}
+    index = line_index(files)
+    edits = []
+    for item in context.get("removals", []):
+        number, line = item["id"], item["rule"]
+        verdict = decision(number, decisions)
+        action, reason = verdict.get("decision"), verdict.get("reason")
+        if action != "remove" or not isinstance(reason, str) or not safe(reason).strip():
+            why = "keep: " + safe(reason) if action == "keep" and isinstance(reason, str) else "no clear removal decision"
+            dropped(preview, number, item, why, removal=True)
+            continue
+        name, start, end, _ = index[line][0]
+        edits.append((name, start, end))
+        witness = item.get("path") or item.get("name") or item.get("cover")
+        text = f"Rule {number} from {name}\n{safe(line)}\n{labels[item['reason']]}: {safe(witness)}\nremove: {clipped(safe(reason))}"
+        print(text)
+        preview["removals"].append(dict(rule=line, text=text))
+    for name, start, end in sorted(edits, reverse=True):
+        mode, data = files[name]
+        files[name] = mode, data[:start] + data[end:]
+
+
 def finalize(run, repo, base):
-    decisions = answer(run, "challenge", "decisions")
+    decisions = answer(run, "challenge", "decisions")["decisions"]
     context = json.loads((Path(run) / "input.json").read_bytes())
     files, seen = validation_inputs(run, repo, base)
     preview = json.loads((Path(run) / "drops.json").read_bytes())
+    preview.setdefault("removals", [])
+    confirmed_removals(context, decisions, files, preview)
     for item in context["rules"]:
         original, number = item["rule"], item["id"]
         why = challenge(item, decisions, repo, base) or append_rule(item, context["evidence"], files, seen)
@@ -512,7 +644,7 @@ def finalize(run, repo, base):
         print(title, f"Quote: {quote}", *first, f"{action}: {reason}", item["rule"], sep="\n")
         text = "\n".join([title, item["rule"], *first, "Quote:", quote, action + ":", clipped(reason)])
         preview["rules"].append(dict(pr=item["pr"], rule=item["rule"], text=text))
-    if preview["rules"]:
+    if preview["rules"] or preview["removals"]:
         patch(run, repo, base, files)
     (Path(run) / "preview.json").write_text(json.dumps(preview))
-    return len(preview["rules"])
+    return len(preview["rules"]) + len(preview["removals"])
