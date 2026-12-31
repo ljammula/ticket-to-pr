@@ -4715,13 +4715,15 @@ for bad in [None, {}, "two", [first], [first, None], [first, {}], [first, first]
             [first, dict(prior_source, quote="not the second quote")], five+[first], [old_comment, prior_source]]:
     assert not propose(dict(item, sources=bad)), bad
 assert not propose(dict(file="rules.md", sources=item["sources"]))
-for suffix in ["", " (from PR 2)", " (from PRs 3 and 5)", " (from PR 3, PR 5)"]:
+for suffix in ["", " (from PR 2)", " (from PRs 3 and 5)", " (from PR 3, PR 5)", " (from PR 344, PR 228, PR 215, PR 212)",
+               " (from PRs 3, 5, and 9)", " (From PR #5).", " (from PR 8) ", " (from PR 1) (from PR 8)"]:
     assert propose(dict(item, rule="- Check bounds"+suffix)) == 1
     assert json.loads((run/"input.json").read_bytes())["rules"][0]["rule"] == line
-for text in ["- Check  bounds  ", "- Check bounds (from PR 8) ", line + " (from PR 8)"]:
+for text in ["- Check  bounds  ", "- Check bounds (from PR 8) first", "- Check bounds (from the caller)"]:
     assert propose(dict(item, rule=text)) == 1
-    want = line if text.startswith(line) else text
-    assert json.loads((run/"input.json").read_bytes())["rules"][0]["rule"] == want + " (from PR 1)"
+    assert json.loads((run/"input.json").read_bytes())["rules"][0]["rule"] == text + " (from PR 1)"
+for text in [line + "\n", "- Check bounds" + " "*1000]:
+    assert not propose(dict(item, rule=text))
 
 for count, expected in [(18, 2), (20, 0)]:
     sha = tree(**{"rules.md": b"- Existing\n" * count, "code":b"# fix"})

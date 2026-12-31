@@ -426,10 +426,11 @@ def addition(obj):
 
 
 def attributed(line, pr):
-    if not isinstance(line, str):
+    if not isinstance(line, str) or len(line) > 1000:
         return None
-    suffix = r" \(from (?:PR [0-9]+(?:, PR [0-9]+)?|PRs [0-9]+ and [0-9]+)\)\Z"
-    return re.sub(suffix, "", line) + f" (from PR {pr})"
+    # A session may still write its own, such as "(from PR 3, PR 5, PR 9)." or two in a row.
+    suffix = r"(?: +\(from PRs? *#?[0-9]+(?:(?:,| and|, and) *(?:PR )?#?[0-9]+)*\)\.?)+ *\Z"
+    return re.sub(suffix, "", line, flags=re.IGNORECASE) + f" (from PR {pr})"
 
 
 def invalid_line(line, pr):
