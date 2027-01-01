@@ -69,7 +69,7 @@ STACKS_WHERE=host bash tests/stacks.sh --live  # after a change to stacks/ (go, 
 bash tests/examples.sh   # each example: install, expect, gate (go, uv)
 ```
 
-A new offline test goes in the Makefile and in both of `lint.yml`'s jobs (Linux and a Mac).
+A new offline test goes in the Makefile (`lint.yml`'s Linux job runs `make check`) and in `lint.yml`'s macos job.
 
 The scripts run with a Mac's bash 3.2 and BSD tools: no `case ... in x)` inside `$( )` (write `(x)` or use a function), no
 `awk -v RS='\0'`, no GNU-only options.

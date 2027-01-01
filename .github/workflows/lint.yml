@@ -18,7 +18,7 @@ jobs:
         run: |
           bash <(curl -sSf https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
           ./actionlint -color .github/workflows/*.yml template/.github/workflows/*.yml
-      - name: shellcheck and syntax of the scripts
+      - name: shellcheck (the box's version)
         env:
           # The box's version (local/Dockerfile), so the gate and Lint agree: versions disagree on SC2030/SC2317.
           SHELLCHECK_VERSION: v0.12.0
@@ -27,9 +27,8 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/sc.tgz" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
           echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/sc.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/sc.tgz" -C "$RUNNER_TEMP"
-          export PATH="$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}:$PATH"
-          shellcheck --version
-          make syntax lint
+          "$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}/shellcheck" --version
+          echo "$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}" >> "$GITHUB_PATH"
       - uses: astral-sh/setup-uv@v7
       - name: ruff complexity of the Python (at most 25 decision points a function)
         # The Python gate's ruff pin (stacks/python/check.sh); shell functions are held to 25 by tests/complexity.py.
@@ -46,8 +45,9 @@ jobs:
           chmod +x "$RUNNER_TEMP/jq/jq"
           "$RUNNER_TEMP/jq/jq" --version
           echo "$RUNNER_TEMP/jq" >> "$GITHUB_PATH"
-      - name: runner tests
-        run: bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/prove.sh && bash tests/memory.sh && bash tests/stacks.sh && bash tests/eval.sh && python3 tests/egress.py && python3 tests/relay.py && python3 tests/bestof.py && python3 tests/unasked.py && python3 tests/skills.py && python3 tests/edit_check.py && bash tests/editcheck.sh && bash tests/explore.sh && python3 tests/inject.py && bash scripts/claim/test.sh
+      - name: make check   # syntax, shellcheck and every offline test
+        # By its name, so that a tool that wants proof of `make check` can take this job's result.
+        run: make check
 
   macos:
     # The runner's scripts run with a Mac's own bash 3.2, awk, sed and grep: Linux has none of them.
