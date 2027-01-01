@@ -764,6 +764,65 @@ driver, `container_name`, a `network_mode` other than `none`, a named or externa
 on this machine). A bind mount, `env_file` or secret file must be inside the repo, not the repo itself, and hold
 no `.git`. The refusal names each key; `live.sh` checks the same way.
 
+### What the guard refuses and names
+
+There is one guard, `local/lib/guard.sh`, for this runner and for Actions (`ticket.yml`'s gate job fetches it at
+`kit-ref`, so a change to the guard reaches Actions when `v2` moves; `tests/install.sh` runs that step on refusal
+cases). It reads the change before the gate runs. A refusal stops the change; here the agent gets one retry with
+the guard's reasons in `.ticket-gate.log`, as for a failed gate.
+
+**Refused: files**
+
+- protected paths: `.github/`, `.claude/`, `.ticket-to-pr/`, `scripts/`, `backlog/`, a top-level `AGENTS.md`, `CLAUDE.md`,
+  `rules.md`, `REVIEW.md` or Makefile, and, in any folder, `engineering-standards.md`, `design-guide/`, `.golangci.yml`,
+  `ruff.toml`, `mypy.ini` and ESLint's config (`PROTECTED`);
+- `.gitattributes`, `.gitmodules`, symlinks and gitlinks;
+- a dropped executable bit (`100755` to `100644`; this runner puts the bit back first, `keep_exec`);
+- folders git takes for a bare repository (`HEAD`, `refs`, `objects` in any case, no `.git`), and a nested `.git`;
+- new compiled Python files (`__pycache__`, `.pyc`; the clone's exclude list keeps out those the tests leave, `no_compiled`);
+- file names with a control character, a bidi mark, a line separator, a quote or a backslash.
+
+**Refused: tests taken out or weakened**
+
+- a test file, or code in a test folder, deleted; a Go, Python or JS test taken out of a file the change keeps. Not when it
+  moved to another changed test file by name, or was renamed (80% of its body in a new test);
+- unconditional skips and focused tests, also by a module alias (`@ut.skip`), Go's `b.Skip` and a suite's `T().Skip`,
+  JS's `.skip.each`;
+- `importorskip` outside a new test file;
+- build constraints on existing Go tests;
+- an existing test made to return first;
+- an existing JS test put under more conditions than it had: `if`, `else`, `switch`, `while`, `do`, a `for` or
+  `describe.each`/`.for` not over a literal array, `?`, `&&`, `||`, a `describe.skipIf`/`runIf` or a `{ skip }` option, or a call
+  through another name than `it`/`test`/`describe`, around it. Headers over several lines and Allman braces count; a
+  condition edited in place does not;
+- an existing JS test given a `ctx.skip()`, `this.skip()` or `t.skip()`;
+- a test function bound in a test file to what may be a no-op (`const it = c ? global.it : () => {}`, `skip as it`), or
+  assigned on `global`/`globalThis`;
+- a `TestMain` that no longer runs the tests, or exits 0 after `m.Run()`.
+
+**Refused: settings that quieten a check**
+
+- runner settings, and pytest hooks or plugins, that drop or relabel tests;
+- the Vitest or Jest settings that choose test files (`include`, `exclude`, `roots`, `testMatch`... in a vite, vitest or jest
+  config or `package.json`);
+- a formatter or linter ignore added for a file the change edits.
+
+**Let through, and named on the PR** (`guard_warnings`). The files a reviewer should read go to `TP_GUARD_SHOW`, and their
+diffs onto the PR:
+
+- conditional skips in new tests or blocks;
+- moved, renamed or changed test lines;
+- `TestMain`, `conftest.py` and other test setup, and test helpers;
+- changed expected output (golden, snapshot, test data);
+- formatter and linter settings (`.prettierignore`, `[tool.ruff]` and the like);
+- a lockfile changed without its manifest, or a manifest without its lockfile;
+- a change to a compiled Python file the repo tracks;
+- dev-tool files that run commands on a reviewer's machine;
+- coding-agent settings and instructions: `.mcp.json`, a nested `AGENTS.md`, `CLAUDE.md` or `.claude/`, `GEMINI.md`, `.cursor/`,
+  `.cursorrules`, `opencode.json`, `.opencode/`, `.gemini/`, `.codex/`, `.pi/`, `.deepagents/`, `.zed/` (a top-level `.claude/`,
+  `AGENTS.md` or `CLAUDE.md` stays refused);
+- Go code outside the tests that imports `testing` or sets a `test.` flag.
+
 ### Red on base
 
 After the gate passes, the change's test files run against the base commit. They should fail there: a test that
