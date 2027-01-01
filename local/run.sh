@@ -30,6 +30,8 @@
 #   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
 #                                          (what a commit of the working tree would hold, never
 #                                          ignored files such as .env; compose services up); for installs
+#   ticket-to-pr --gate-only --prove       and once it passes, whether it can fail: once more for each
+#                                          language, with a failing test planted beside yours (no model)
 #   ticket-to-pr history                   local run records, one JSON object per line, including pruned runs
 #   ticket-to-pr status                    what is running and what waits for you, over all repos
 #   ticket-to-pr doctor                    is this Mac and this repo ready? changes nothing
@@ -125,6 +127,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 . "$HERE/lib/memory.sh"
 # shellcheck source=local/lib/bestof.sh
 . "$HERE/lib/bestof.sh"
+# shellcheck source=local/lib/prove.sh
+. "$HERE/lib/prove.sh"
 # shellcheck source=local/lib/repro.sh
 . "$HERE/lib/repro.sh"
 # shellcheck source=local/lib/revise.sh
@@ -360,6 +364,7 @@ gate_infra() {
 # The run in progress, for run_cleanup: its stamp, folder, agent home, compose project and file, and
 # whether the agent's sign-in is out (agent_prepare ran, agent_finish not yet).
 CUR_STAMP="" CUR_RUN="" CUR_HOME="" CUR_PROJ="" CUR_COMPOSE="" CUR_FINISH=0
+PROVE=0   # --prove (local/lib/prove.sh)
 
 # run_cleanup: take down what the run in progress started: the agent's sign-in taken out first,
 # then its containers (each named tp-<what>-<stamp>), the egress proxy and internal network, the
@@ -1720,7 +1725,9 @@ gate_only() {  # gate_only <repo>
   gate_show "$run"
   local infra=""; [ "$status" = 0 ] || infra="$(gate_infra "$status" "$run" 0)"
   if [ "$status" = 0 ]; then say "GATE PASSED in the box, compared with $gb (log $run/gate.log)"; rm_tree "$run/work"
-  else say "GATE FAILED in the box, compared with $gb (exit $status${infra:+; it could not judge the code: $infra}). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
+    [ "$PROVE" = 0 ] || prove "$repo" "$run" "$base" "$tree" || status=1
+  else [ "$PROVE" = 0 ] || say "PROVE NOT RUN: the gate has to pass first"
+    say "GATE FAILED in the box, compared with $gb (exit $status${infra:+; it could not judge the code: $infra}). Log and copy kept in $run"; services_hint "$run/gate.log" "$run/work"; fi
   return "$status"
 }
 
@@ -1898,6 +1905,7 @@ main_opts() {
       --learn) learn=1; shift ;;
       --full) learn_full=1; shift ;;
       --gate-only) gate=1; shift ;;
+      --prove) PROVE=1; shift ;;
       --older-than) older="${2:-}"; shift 2 || die "--older-than takes a number of days, such as 14d" ;;
       -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
       -*) die "unknown option $1" ;;
@@ -1910,6 +1918,7 @@ main_opts() {
 # main_checks: the options and settings that do not go together, or are not known.
 main_checks() {
   [ "${learn_full:-0}" = 0 ] || [ "$learn" = 1 ] || die "--full requires --learn"
+  [ "$PROVE" = 0 ] || [ "$gate" = 1 ] || die "--prove goes with --gate-only"
   [ "${learn:-0}" = 0 ] || [ -z "$sub" ] || die "--learn cannot accompany a subcommand"
   [ -z "$ISSUE" ] || [ -z "$sub" ] || die "--issue does not go with $sub"
   [ "$check" = 0 ] || [ "$sub" = update ] || [ "$sub" = uninstall ] || [ "$sub" = prune ] || die "--check goes with update, uninstall or prune"
@@ -1950,7 +1959,7 @@ main_sub() {
 
 # main_gate_only "$@": ticket-to-pr --gate-only.
 main_gate_only() {
-  [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [<repo-dir>]"
+  [ $# = 0 ] || die "usage: ticket-to-pr --gate-only [--prove] [<repo-dir>]"
   [ -x "$repo/scripts/check.sh" ] || [ -n "$(repo_kit "$repo")" ] || die "no kit in $repo: bash ${HERE%/local}/get.sh --local"
   if [ -n "$tp_a" ]; then
     local tp_b; tp_b="$(git -C "$repo" rev-parse --absolute-git-dir)" || tp_b=
