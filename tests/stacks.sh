@@ -107,7 +107,7 @@ for st in go make; do
       "broken:fail::1:3:0:go test failed in module ." "build:fail::1:1:0:go test failed" "race:fail::1:1:0:go test failed" "timeout:fail::1:1:0:go test failed"; do
     IFS=: read -r md bs tf want runs bruns text <<< "$mode"; rm -f "$TMP/stubgo/count" "$TMP/stubgo/count.base" "$TMP/stubw/t.json"; rm -rf "$TMP/stubw/base"
     out="$(cd "$TMP/stubw" && PATH="$TMP/stubgo:$PATH" STUB_MODE="$md" STUB_BASE="$bs" STUB_COUNT="$TMP/stubgo/count" STUB_TOUCHED="$tf" bash -c \
-      'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^gotest_text()/,/^}/p" -e "/^GO_TEST_RERUNS=/,/^}/p" -e "/^failed_tests()/,/^}/p" -e "/^flaky_ok()/,/^}/p" "$1")"
+      'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^gotest_text()/,/^}/p" -e "/^GO_TEST_RERUNS=/,/^}/p" -e "/^failed_tests()/,/^}/p" -e "/^name_failed()/,/^}/p" -e "/^flaky_ok()/,/^}/p" "$1")"
        base=b; tmp=$PWD; is_base() { false; }; base_tree() { mkdir -p base; : > base/go.mod; }; touched() { echo "$STUB_TOUCHED"; }
        go_test . "$PWD/t.json" ./... || exit $?' _ "$ROOT/stacks/$st/check.sh" 2>&1)"; got=$?
     gr="$(cat "$TMP/stubgo/count")"; br="$(grep -c . "$TMP/stubgo/count.base" 2>/dev/null)"
@@ -135,6 +135,36 @@ JSON
 )"
   if [ "$out" = "$(printf 'p TestA\nq\nr TestC')" ]; then ok "failed_tests ($st): names the test a crash cut short, a package alone, a parent once"
   else fail "failed_tests ($st)"; printf '%s\n' "$out" | sed 's/^/    /'; fi
+done
+# go_test, offline with a stub go: a failure's last lines name the tests that failed, however long the log:
+# a real failure first and 200 passing packages after it, a flaky test that fails in the first run only,
+# twelve failures, and a build failure, which names none.
+mkdir -p "$TMP/stubl/w"
+cat > "$TMP/stubl/go" <<'SH'
+#!/usr/bin/env bash
+n=$(( $(cat "$STUB_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_COUNT"
+bad() { printf '{"Action":"run","Package":"p","Test":"%s"}\n{"Action":"output","Package":"p","Test":"%s","Output":"--- FAIL: %s\\n"}\n{"Action":"fail","Package":"p","Test":"%s"}\n' "$1" "$1" "$1" "$1"; }
+case "$STUB_MODE" in
+  long) bad TestBad; [ "$n" -gt 1 ] || bad TestFlaky ;;
+  many) for i in 01 02 03 04 05 06 07 08 09 10 11 12; do bad "TestM$i"; done ;;
+  build) echo '{"Action":"output","Package":"p","Output":"FAIL\tp [build failed]\n"}' ;;
+esac
+echo '{"Action":"fail","Package":"p"}'
+i=0; while [ "$i" -lt 200 ]; do i=$((i + 1)); printf '{"Action":"output","Package":"q%s","Output":"ok  \\tq%s\\t0.1s\\n"}\n{"Action":"pass","Package":"q%s"}\n' "$i" "$i" "$i"; done
+exit 1
+SH
+chmod +x "$TMP/stubl/go"
+for st in go make; do
+  for mode in $'long:go test failed in module .\nfailed in the last run (package and test):\n  p TestBad' \
+      $'many:  p TestM09\n  p TestM10\n  and 2 more' $'build:go test failed in module .'; do
+    md="${mode%%:*}" want="${mode#*:}"
+    out="$(cd "$TMP/stubl/w" && PATH="$TMP/stubl:$PATH" STUB_MODE="$md" STUB_COUNT="$TMP/stubl/count-$st-$md" bash -c \
+      'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^gotest_text()/,/^}/p" -e "/^GO_TEST_RERUNS=/,/^}/p" -e "/^failed_tests()/,/^}/p" -e "/^name_failed()/,/^}/p" "$1")"
+       base=""; tmp=$PWD; quarantine_skips() { :; }
+       go_test . "$PWD/t.json" ./... || exit $?' _ "$ROOT/stacks/$st/check.sh" 2>&1)"; got=$?
+    if [ "$got" != 0 ] && [ "${out%"$want"}" != "$out" ]; then ok "go_test ($st): the log ends with the tests that failed ($md)"
+    else fail "go_test ($st): the log ends with the tests that failed ($md; status $got)"; printf '%s\n' "$out" | tail -5 | sed 's/^/    /'; fi
+  done
 done
 # go_test with the base's .ticket-to-pr/flaky-tests, offline with a stub go: a run whose only failures
 # are listed tests (failed, or running when a crash that names them killed the package) reruns once
@@ -179,7 +209,7 @@ qcase() {
   for w in "$@"; do case "$w" in changelist=*) echo "${w#changelist=}" >> "$d/.ticket-to-pr/flaky-tests" ;; touch) echo '// edited' >> "$d/q_test.go" ;; nobase) nobase=1 ;; esac; done
   out="$(cd "$d" && PATH="$TMP/stubq:$PATH" STUB_LOG="$d.tmp/go.log" STUB_FIRST="$first" STUB_RERUN="$rerun" NOBASE="$nobase" bash -c \
     'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^at_base()/p" -e "/^touched()/p" -e "/^is_base()/p" -e "/^gotest_text()/,/^}/p" \
-       -e "/^GO_TEST_RERUNS=/,/^}/p" -e "/^failed_tests()/,/^}/p" -e "/^flaky_ok()/,/^}/p" -e "/^quarantine_list()/,/^}/p" \
+       -e "/^GO_TEST_RERUNS=/,/^}/p" -e "/^failed_tests()/,/^}/p" -e "/^name_failed()/,/^}/p" -e "/^flaky_ok()/,/^}/p" -e "/^quarantine_list()/,/^}/p" \
        -e "/^quarantine_skips()/,/^}/p" -e "/^QUARANTINED=/,/^}/p" "$1")"
      base="$(git rev-parse HEAD)"; [ -z "$NOBASE" ] || base=""; tmp="$PWD.tmp"; base_tree() { return 1; }
      go_test . "$tmp/t.json" -race ./... || exit $?
@@ -228,7 +258,7 @@ for st in go make; do
   d="$TMP/stubq/cov"; rm -rf "$d" "$d.tmp"; mkdir -p "$d" "$d.tmp"
   printf 'mode: atomic\np/q.go:1.1,2.2 1 0\np/sub/s.go:1.1,2.2 1 1\no/o.go:1.1,2.2 1 1\n' > "$d/cov.out"
   out="$(cd "$d" && PATH="$TMP/stubq:$PATH" STUB_LOG="$d.tmp/go.log" STUB_RERUN="$q_ok" STUB_COVER=$'mode: atomic\np/q.go:1.1,2.2 1 3\n' bash -c \
-    'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^gotest_text()/,/^}/p" -e "/^failed_tests()/,/^}/p" -e "/^QUARANTINED=/,/^}/p" "$1")"
+    'set -euo pipefail; eval "$(sed -n -e "/^note()/p" -e "/^gotest_text()/,/^}/p" -e "/^failed_tests()/,/^}/p" -e "/^name_failed()/,/^}/p" -e "/^QUARANTINED=/,/^}/p" "$1")"
      tmp="$PWD.tmp"; : > "$tmp/t.json"; quarantine_rerun . "$tmp/t.json" "p TestQ" -race -covermode=atomic -coverprofile=cov.out ./... >/dev/null; cat cov.out' _ "$ROOT/stacks/$st/check.sh" 2>&1)"
   if [ "$out" = "$(printf 'mode: atomic\np/sub/s.go:1.1,2.2 1 1\no/o.go:1.1,2.2 1 1\np/q.go:1.1,2.2 1 3')" ]; then ok "quarantine ($st): the rerun's coverage replaces the failed run's for its package"
   else fail "quarantine ($st): the rerun's coverage replaces the failed run's for its package"; printf '%s\n' "$out" | sed 's/^/    /'; fi
@@ -291,6 +321,10 @@ sh_runner() {
 mk_same() { if [ "$1" = base ]; then sh_runner; printf 'add\nmul\nold\n' > tests.txt; echo old > broken.txt
   else printf 'add\nmul\nold\nsub\n' > tests.txt; fi; }   # a new passing test; the old failure stays
 mk_more() { if [ "$1" = base ]; then mk_same base; else printf 'old\nmul\n' > broken.txt; fi; }   # breaks mul
+mk_long() { if [ "$1" = base ]; then sh_runner; printf 'add\nmul\n' > tests.txt; : > broken.txt   # a green base; the change breaks mul, far above the log's end
+    # shellcheck disable=SC2016  # make's own variables; eslint's count is no test's name
+    printf 'test:\n\t@sh run.sh; st=$$?; echo "✖ 2 problems (2 errors, 0 warnings)"; i=0; while [ $$i -lt 200 ]; do i=$$((i+1)); echo "ok $$i - more"; done; exit $$st\n' > Makefile
+  else echo mul > broken.txt; fi; }
 mk_moved() { if [ "$1" = base ]; then mk_same base; else printf 'new\nadd\nmul\nold\n' > tests.txt; fi; }  # renumbered
 mk_blind() { if [ "$1" = base ]; then printf 'test:\n\t@echo something went wrong; exit 1\n' > Makefile
   else echo change > f.txt; fi; }
@@ -304,6 +338,7 @@ mk_git() { if [ "$1" = base ]; then printf 'test:\n\t@git ls-files --error-unmat
 gate "make, no stack: red base, same failing tests: passes"      0 "TP-NOTE: OLD FAILURE, NOT JUDGED: make test" make: mk_same host
 gate "  ... and names the comparison"                            0 "no new failing test" make: mk_same host
 gate "make, no stack: the change breaks another test: fails"     1 $'fail with this change and pass on the base:\nmul' make: mk_more host
+gate "make, no stack: the change breaks a test of a green base: the log ends with its name" 1 $'make test passes on the base and fails with this change\nmake test names these as failed:\n  mul' make: mk_long host
 gate "make, no stack: renumbered TAP output is not a new failure" 0 "no new failing test" make: mk_moved host
 gate "make, no stack: red base naming no tests: fails, says why"  1 "cannot tell whether this change adds failures" make: mk_blind host
 gate "make, no stack: green base, still green: passes"           0 "ALL CHECKS PASSED" make: mk_green host
@@ -1247,6 +1282,35 @@ for lst in go make; do
 done
 lfn() { sed -n '/^lint_new()/,/^}/p' "$ROOT/stacks/$1/check.sh"; }
 if [ -n "$(lfn go)" ] && [ "$(lfn go)" = "$(lfn make)" ]; then ok "lint_new is the same in the go and the make gate"; else fail "lint_new is the same in the go and the make gate"; fi
+# repo_check: the repo's own scripts/check-repo.sh, here one that names each line with "float" in src/.
+# rcase <want status> <what> <want text> <base setup> <change>
+rfn() { sed -n '/^repo_check()/,/^}/p' "$ROOT/stacks/$1/check.sh"; }
+if [ -n "$(rfn go)" ] && [ "$(rfn go)" = "$(rfn python)" ]; then ok "repo_check is the same in the go and the python gate"; else fail "repo_check is the same in the go and the python gate"; fi
+RC_N=0
+rcase() {
+  local d out got; RC_N=$((RC_N + 1)); d="$TMP/rc/$RC_N"; mkdir -p "$d/src" "$d/scripts" "$d.tmp"; git init -q "$d"
+  (cd "$d" && echo ok > src/a && echo ok > src/b && eval "$4") && git -C "$d" add -A && git -C "$d" commit -qm base
+  (cd "$d" && eval "$5")
+  out="$(cd "$d" && bash -c 'set -euo pipefail; eval "$(sed -n -e "/^step()/p" -e "/^note()/p" -e "/^is_base()/p" -e "/^new_issues()/,/^}/p" -e "/^mirror_into()/,/^}/p" \
+      -e "/^base_tree()/,/^}/p" -e "/^repo_check()/,/^}/p" "$1")"
+    base="$(git rev-parse HEAD)"; tmp="$PWD.tmp"; repo_check || exit 1' _ "$ROOT/stacks/$st/check.sh" 2>&1)"; got=$?
+  if [ "$got" = "$1" ] && case "$out" in *"$3"*) [ -n "$3" ] || [ -z "$out" ] ;; *) false ;; esac; then ok "repo_check ($st): $2"
+  else fail "repo_check ($st): $2 (status $got)"; printf '%s\n' "$out" | sed 's/^/    /'; fi
+}
+rc_add() { printf '#!/bin/sh\n! grep -n float src/* | sed "s/\\(:[0-9]*:\\).*/\\1 use cents/" | grep .\n' > scripts/check-repo.sh; chmod +x scripts/check-repo.sh; }
+for st in go python; do
+  rcase 0 "no such file: no step"                              "" : 'echo float > src/a'
+  rcase 0 "a clean change passes"                              "== scripts/check-repo.sh" rc_add 'echo more > src/a'
+  rcase 1 "a new violation fails, and is named"                $'new since the base (scripts/check-repo.sh):\nsrc/a:1: use cents' rc_add 'echo float > src/a'
+  rcase 1 "one old violation does not excuse a new one elsewhere" $'new since the base (scripts/check-repo.sh):\nsrc/b:1: use cents' 'rc_add; echo float > src/a' 'echo float > src/b'
+  rcase 0 "an old violation alone, moved down, is noted"       "TP-NOTE: OLD FAILURE, NOT JUDGED: scripts/check-repo.sh fails on the base too" 'rc_add; echo float > src/a' 'printf "x\nfloat\n" > src/a'
+  rcase 0 "nothing changed: an old violation is noted"         "TP-NOTE: OLD FAILURE, NOT JUDGED: scripts/check-repo.sh fails on the base." 'rc_add; echo float > src/a' :
+  rcase 0 "a check the base lacks: judged against the base's code" "with nothing new" 'echo float > src/a' rc_add
+  rcase 1 "one that is not executable fails"                   "must be an executable file" 'rc_add; chmod -x scripts/check-repo.sh' 'echo x > src/a'
+  rcase 1 "one that needs a missing command fails, on the base too" "could not run (exit 127)" 'printf "#!/bin/sh\nno-such-tool\n" > scripts/check-repo.sh; chmod +x scripts/check-repo.sh' 'echo x > src/a'
+  rcase 1 "one that fails without a word fails, on the base too" "printed nothing" 'printf "#!/bin/sh\nexit 1\n" > scripts/check-repo.sh; chmod +x scripts/check-repo.sh' 'echo x > src/a'
+  rcase 1 "a local kit's, which git does not see"              $'(scripts/check-repo.sh):\nsrc/b:1: use cents' 'rc_add; echo scripts/check-repo.sh >> .git/info/exclude; echo float > src/a' 'echo float > src/b'
+done
 # lint_mods (make): every module is judged; one with new issues fails the gate though a later one's lint cannot run.
 lmods() {  # lmods <what> <exit in a> <exit in b> <want rc> <want text>: the modules a and b, whose lint cannot run on the base
   local out

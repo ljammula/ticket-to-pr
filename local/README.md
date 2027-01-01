@@ -206,6 +206,7 @@ and changes nothing, except renewing a Copilot app sign-in that has expired. The
 | `--days N` | With `prune`: remove run folders (clone and logs) older than N days. Required, no default. |
 | `--check` | With `prune`, `update` or `uninstall`: list what would change, change nothing. |
 | `--gate-only` | Run the gate on what a commit of the working tree would hold (never files git ignores, such as `.env`), with the repo's services. In a push (the pre-push hook) it judges the commit instead: a repair that is not committed does not hide a failure. On a branch other than origin's default it compares with where the branch left it (the merge-base, after a fetch), so the pushed commits are judged, as the pre-push hook needs; the default branch itself too (in sync with origin it is `HEAD`). With a remote but no base (no `origin`, an empty origin, no common history, a shallow clone) everything counts as new, and the last line names the way out; only a repository with no remote at all compares with `HEAD`, except in a push (the hook sets `TP_PUSH`), where all is new. Its last line says what it compared with. A pre-push hook that is already installed stays as it is: delete `.git/hooks/pre-push` and run `install.sh --hook` again for the new one. It judges the checked-out branch: a push of another one is not judged. Separate from the base gate below. |
+| `--gate-only --prove` | After a passing gate, show that it can fail: it runs once more for each language the repo has (Go, Python, JavaScript or TypeScript), with one failing test planted beside yours, written for `go test`, pytest, Jest, Vitest or `node --test`. `caught` means that the gate failed and the test really ran. `NOT CAUGHT` (exit 1) means that the gate passed: often a test command that names one file or folder. `not tried` says why, such as a gate that stopped at lint before the tests. No model, and your checkout stays as it is |
 
 ### Revise a PR
 
@@ -564,6 +565,11 @@ line in its own `.git/info/exclude`, never in a tracked file, and the run says s
 anything is written or deleted there: through a link, the plan's writes and its clean-up would reach outside the repo.
 The file list the planning agent writes (which paths its plan touches) keeps only plain repository paths: a line
 with anything else (an escape sequence, `<!--`, a space, `..`) is dropped and the plan waits for your review.
+
+After the build of a plan you approved (`--approve`, or `plan-approved` on its PR), a warning at the top of the PR names the files the change touches
+that this list does not hold: at most 10, without tests and lockfiles. It stops nothing. If you edit the plan, edit `plan-files` too. With
+feedback that the build read as well, the warning says that the list is older. A list that is empty or lost a line is not compared, and the PR says so.
+`plan: auto`, `plan: skip` and `--revise` compare nothing.
 
 | `plan:` in the ticket | What happens |
 |---|---|
