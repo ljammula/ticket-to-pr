@@ -986,7 +986,7 @@ def saved_runs(name):
         if r["kind"] in RETRIES:
             continue
         # A replay's text sits in no ticket (search leaves `issue` out), so the ticket is the same without it.
-        yield case, WORDINGS[case.wording].format(ask=ask(case)) if r["kind"] == "fixed" else "", r
+        yield case, WORDINGS[case.wording].format(ask=ask(case)) if case.wording in WORDINGS else "", r
     for case in search_cases() + adaptive_cases():
         for t in tries_of(name, case.id):
             yield case, t["text"] or "", t
