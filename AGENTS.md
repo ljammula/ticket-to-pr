@@ -128,7 +128,7 @@ STACKS_WHERE=host bash tests/stacks.sh --live  # the gates against planted fault
 bash tests/examples.sh   # each example: install, expect, gate (needs go and uv; --no-gate skips the gate)
 ```
 
-CI runs the same (`lint.yml`), on Linux and on a Mac; `stacks.yml` runs the gates against planted faults on a PR that changes them. A new offline test goes in the Makefile and in both of `lint.yml`'s jobs.
+CI runs the same (`lint.yml`), on Linux and on a Mac; `stacks.yml` runs the gates against planted faults on a PR that changes them. A new offline test goes in the Makefile, which the Linux job runs (`make check`), and in `lint.yml`'s macos job.
 
 The scripts run with a Mac's bash 3.2 and BSD tools: no `case ... in x)` inside `$( )` (write `(x)` or use a function), no
 `awk -v RS='\0'`, no GNU-only options.
