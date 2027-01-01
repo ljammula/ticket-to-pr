@@ -633,7 +633,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   CUR_STAMP="$stamp" CUR_RUN="$run" CUR_HOME="$home" CUR_PROJ="" CUR_FINISH=0
   say "== $ticket ($agent) -> $run"
   run_record "$run" "$repo" "$ticket"
-  local t0; t0=$(date +%s)
+  local t0 made; t0=$(date +%s); made="$(made_of)"
 
   # 1. fresh clone at the default branch
   local origin default gitd kit kroot in_repo="" rel
@@ -1372,7 +1372,7 @@ ticket_result() {
   fi
   # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
   spend="$(spend_text "$run/cost.tsv")"
-  spend_rows "$run/cost.tsv" >> "$run/result.tsv"
+  { spend_rows "$run/cost.tsv"; made_rows "$run" "${made:-}"; } >> "$run/result.tsv"
   { review_rows; repro_rows; printf 'size\t%s\ngate_retries\t%s\n' "${size:-medium}" "${GATE_RETRIES:-1}"; } >> "$run/result.tsv"
   # Memory (TP_MEMORY): its mode and how many lessons this run showed, retired and wrote.
   [ -z "$mem" ] || printf 'memory\t%s\nlessons_shown\t%s\nlessons_retired\t%s\nlessons_written\t%s\n' \

@@ -37,19 +37,27 @@ agent_command() {  # agent_command <prompt>
   AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
 }
 
+# claude_results <log>: the lines that can hold a result, capped (see agent_usage).
+claude_results() { tail -c 1073741824 "$1" | LC_ALL=C cut -b 1-8388608 | LC_ALL=C grep -aF '"result"'; }
+
 # agent_usage <log>: the spend in claude -p --output-format json's result line (total_cost_usd and
 # modelUsage, the whole session's; usage, only the last turn's when a background command woke the
 # agent again, where there is no modelUsage; summed if the log holds several), for local/lib/spend.sh. Numbers only. The box
 # wrote the log, of any size: only its last GiB is read, in lines of at most 8 MiB, only those that
 # can hold a result reach jq, and jq sums as it reads (the result line ends the log).
 agent_usage() {
-  tail -c 1073741824 "$1" | LC_ALL=C cut -b 1-8388608 | LC_ALL=C grep -aF '"result"' | jq -R -n -r \
+  claude_results "$1" | jq -R -n -r \
    'def v(f): [(try f catch empty) | numbers | select(. >= 0)] | add;
     def tokens(m; u): v(.modelUsage[] | m) // v(.usage | u);
     def plus($a; $b): if $b == null then $a elif $a == "-" then $b else $a + $b end;
     def sum(f): reduce f as $x (null; [(. // [$x[] | "-"]), $x] | transpose | map(plus(.[0]; .[1])));
     sum(inputs | fromjson? | objects | select(.type == "result") | [tokens(.inputTokens; .input_tokens), tokens(.outputTokens; .output_tokens),
       tokens(.cacheReadInputTokens; .cache_read_input_tokens), tokens(.cacheCreationInputTokens; .cache_creation_input_tokens), v(.total_cost_usd)]) | values | @tsv'
+}
+
+# agent_models <log>: the models the result line names (modelUsage), one per line; from the same lines.
+agent_models() {
+  claude_results "$1" | jq -R -n -r 'inputs | fromjson? | objects | select(.type == "result") | .modelUsage | objects | keys_unsorted[:20][]'
 }
 
 agent_finish() {  # agent_finish <home> <run>
