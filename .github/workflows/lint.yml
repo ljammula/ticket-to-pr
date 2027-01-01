@@ -11,7 +11,7 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 25   # the runner tests alone take 11 to 14
+    timeout-minutes: 40   # the tests take 16 to 23 and more on a slow machine
     steps:
       - uses: actions/checkout@v7
       - name: actionlint
