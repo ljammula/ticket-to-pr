@@ -2,7 +2,7 @@
 # What each agent is told, live: claude, codex, copilot, opencode and pi, at the versions in
 # local/Dockerfile, each in the runner's box behind the network lock, talking to a stand-in for its
 # model (tests/agents-live.py): no sign-in, no tokens spent. Needs docker and the image. Run it after a
-# change to local/agents/, local/lib/skills.py or the versions in local/Dockerfile; agents.yml does on a PR.
+# change to local/agents/, local/hook/, local/lib/skills.py or the versions in local/Dockerfile; agents.yml does on a PR.
 #   bash tests/agents-live.sh            (TP_UPSTREAM_PROXY=host:port behind a corporate proxy)
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -45,12 +45,23 @@ skill_repo "$TMP/colon" .agents/skills; printf -- '---\nname: tides\ndescription
 REPOS="agents claude link both noname colon"
 for r in $REPOS; do git -C "$TMP/$r" add -A; git -C "$TMP/$r" commit -qm base; done
 
-# agent_run <agent> <repo>: one session as run.sh starts it (its adapter, the build prompt, the skill list),
-# with a made-up sign-in and the stand-in's address.
+# A repo with a check of its own, an old problem in the base, for the edit check (TP_EDIT_CHECK).
+git init -q "$TMP/edit"; mkdir "$TMP/edit/scripts"; echo 'bad old' > "$TMP/edit/old.txt"
+cat > "$TMP/edit/scripts/check-repo.sh" <<'CHECK'
+#!/usr/bin/env bash
+cd "$(dirname "$0")/.." || exit 1
+! git grep -n 'bad' -- '*.txt' | sed -E 's/^([^:]*:[0-9]+:).*/\1 WRITE-GOOD here/' | grep .
+CHECK
+chmod +x "$TMP/edit/scripts/check-repo.sh"
+git -C "$TMP/edit" add -A; git -C "$TMP/edit" commit -qm base
+
+# agent_run <agent> <repo> [session]: one session as run.sh starts it (its adapter, the build prompt, the skill list,
+# the edit check when EDIT_CHECK is on), with a made-up sign-in and the stand-in's address.
 agent_run() (
-  local agent="$1" id="$2-$1" env_args=() v skills
+  # shellcheck disable=SC2034  # EDIT_HOOK: read by agent_command
+  local agent="$1" id="$2${3:+-$3}-$1" env_args=() v skills base kit="" EDIT_HOOK="" run="$TMP/r-$2${3:+-$3}-$1"
   local work="$TMP/w-$id" home="$TMP/h-$id"
-  git clone -q "$TMP/$2" "$work"; mkdir -p "$home" "$TMP/m-$id/.codex"
+  git clone -q "$TMP/$2" "$work"; base="$(git -C "$work" rev-parse HEAD)"; mkdir -p "$run" "$home" "$TMP/m-$id/.codex"
   printf '{"auth_mode":"apikey","OPENAI_API_KEY":"made-up"}\n' > "$TMP/m-$id/.codex/auth.json"
   RELAY_ADDR="http://tp-relay:3129/$id"
   export HOME="$TMP/m-$id" CLAUDE_CODE_OAUTH_TOKEN=made-up COPILOT_GITHUB_TOKEN=github_pat_madeup TP_MODEL=""
@@ -65,15 +76,49 @@ agent_run() (
   for v in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$v"); done
   [ "$(id -u)" != 0 ] || env_args+=(-e IS_SANDBOX=1)   # Claude Code refuses to run unattended as root outside a sandbox
   python3 "$HERE/lib/skills.py" "$work" HEAD "$agent" > "$TMP/$id.skills"; IFS= read -r -d '' skills < "$TMP/$id.skills"
+  edit_ready; edit_session "${3:-agent}-1"
   agent_command "$(agent_prompt backlog/T-1.md)$skills"
-  box "tp-agent-$stamp-$id" "$work" "$home" "$net" 120 "${EGRESS_ENV[@]}" ${env_args[@]+"${env_args[@]}"} -- "${AGENT_CMD[@]}" > "$TMP/$id.log" 2>&1 < /dev/null
+  box "tp-agent-$stamp-$id" "$work" "$home" "$net" 120 "${EGRESS_ENV[@]}" ${env_args[@]+"${env_args[@]}"} ${EDIT_BOX[@]+"${EDIT_BOX[@]}"} -- "${AGENT_CMD[@]}" > "$TMP/$id.log" 2>&1 < /dev/null
   echo $? > "$TMP/$id.exit"
+  edit_take "$home"
 )
 
 AGENTS="claude codex copilot opencode pi"
 for r in $REPOS; do
   for a in $AGENTS; do agent_run "$a" "$r" & done; wait
 done
+
+for a in $AGENTS; do EDIT_CHECK=on agent_run "$a" edit agent & done; wait
+for a in $AGENTS; do EDIT_CHECK=on agent_run "$a" edit plan & done; wait
+for a in $AGENTS; do EDIT_CHECK=off agent_run "$a" edit off & done; wait
+
+# heard <run>: each problem of the edit check in the run's last call to the model, in order, and after which step.
+heard() {
+  python3 - "$run/seen/$1" <<'PY'
+import glob, json, re, sys
+calls = [json.load(open(f, encoding="utf-8")) for f in sorted(glob.glob(sys.argv[1] + "/*.json"))]
+calls = [c for c in calls if c.get("tools")]
+seen, step = [], 0
+marks = ('"type": "tool_result"', '"role": "tool"', '"type": "function_call_output"', '"type": "custom_tool_call_output"')
+for item in (calls[-1].get("messages") or calls[-1].get("input")) if calls else []:
+    text = json.dumps(item)
+    step += sum(text.count(m) for m in marks)
+    seen += [f"{step}:{f}" for f in re.findall(r"(?:\\n)?([a-z]+\.txt:\d+): WRITE-GOOD", text)]
+print(f"{step} steps", *seen)
+PY
+}
+for a in $AGENTS; do
+  check "$a: edit check on: each new problem once, after the edit or command that made it, none of the base's" \
+    "$(cat "$TMP/edit-agent-$a.exit"):$(heard "edit-agent-$a")" "0:4 steps 1:bad.txt:1 3:worse.txt:1"
+  check "$a:   it ran after the three changes, not after the read" "$(cut -f1,2,4 "$TMP/r-edit-agent-$a/edit-check.tsv" | paste -sd, - | tr '\t' ' ')" "agent-1 ran 1,agent-1 ran 1,agent-1 ran 0"
+  check "$a:   a planning session has no hook" "$(heard "edit-plan-$a"):$(ls "$TMP/h-edit-plan-$a/.tp-edit-check" 2>/dev/null)" "4 steps:"
+  check "$a:   off: no hook" "$(heard "edit-off-$a"):$(ls -d "$TMP/h-edit-off-$a/.tp-edit-check" "$TMP/r-edit-off-$a/hook" 2>/dev/null)" "4 steps:"
+done
+
+case " $AGENTS " in *" opencode "*)
+  check "opencode: fetches no package at its start, which the edit check would wait for" \
+    "$(grep -c "dependency install" "$TMP/h-edit-agent-opencode/.local/share/opencode/log/opencode.log")" 0 ;;
+esac
 
 # told <run>: how many times the model was given the skill's description, in the call that holds the ticket.
 told() {
