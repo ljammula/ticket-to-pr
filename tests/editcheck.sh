@@ -3,13 +3,13 @@
 # Offline tests of the edit check's runner side (local/lib/editcheck.sh): bash tests/editcheck.sh
 # The hook itself: tests/edit_check.py; the five agents with it: tests/agents-live.sh.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TMP="$(mktemp -d)"; TMP="$(cd "$TMP" && pwd -P)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d)"; TMP="$(cd "$TMP" && pwd -P)"; trap 'set -- $?; rm -rf "$TMP"; [ -n "${TP_END:-}" ] || { echo "STOPPED EARLY: ${0##*/} did not reach its last line"; exit 1; }; exit "$1"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null XDG_CONFIG_HOME="$TMP/xdg" TP_HOME="$TMP/home"
 unset TP_EDIT_CHECK
 . "$ROOT/tests/gitattr.sh"   # a git older than 2.43: the tickets below run as if it were new
 . "$ROOT/local/run.sh"
 old_git_pass
-set +e +u; trap 'rm -rf "$TMP"' EXIT
+set +e +u
 FAILS=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1"; echo "  want: $3"; echo "  got:  $2"; FAILS=$((FAILS + 1)); fi; }
 has() { case "$2" in *"$3"*) echo "ok   $1" ;; *) check "$1" "$2" "...$3..." ;; esac; }
@@ -107,4 +107,6 @@ out="$(ticket)"; has "  on and never ran: the PR warns" "$(cat "$(lastrun)/body.
 EDIT_CHECK=off; out="$(ticket)"; check "off: no box has it" "$(wired)|$(grep '^edit_' "$(lastrun)/result.tsv")" "$(printf 'none none none|edit_check\toff')"
 check "a wrong value stops ticket-to-pr before any ticket" "$(grep -c '^ *edit_setting' "$ROOT/local/run.sh")" 1
 
-echo; echo "$FAILS failed"; [ "$FAILS" = 0 ]
+echo "$FAILS failed"
+TP_END=1
+[ "$FAILS" = 0 ]
