@@ -117,3 +117,24 @@ whole app wrapped in the middleware). With reproduce first, starlette is 0 of 3 
 without it, so leave it off for tickets like it until that is understood. Click is 3 of 3 with it. 2.11M agent
 tokens, about 0.42M a ticket; 9 to 17 minutes a ticket.
 
+**Jan 1, the entry-point line** (#345: at least one test must go in the way a user would): the test-writing session
+alone, no build, on starlette, two sessions with the prompt before #345 and two with it. One Opus model for all four
+(newer than Dec 19's, so do not compare with the tables above), run as subagents with no kit installed. The Dec 19
+miss was rebuilt by hand from the real fix: a whole app wrapped in the middleware answers 500, not 413, to an
+understated or absent `Content-Length`, and only that hidden test fails. Decided before the runs: the line makes a
+difference if both new keys catch it and no old key does; if neither new key does, stop.
+
+| prompt | a test puts the middleware in a whole app | catches the Dec 19 miss |
+|---|---|---|
+| before #345 | 0 of 2 | 0 of 2 |
+| with #345 | 2 of 2 | 0 of 2 |
+
+- The line changed the tests but did not help here: both new keys add the middleware inside an app
+  (`Starlette(middleware=[...])`), and the miss shows only with the middleware around the whole app.
+- Two other planted mistakes (the app limit inside user middleware; a route limit that cannot raise the app's) were
+  caught by all four keys.
+- All four keys also fail on the real fix. The ticket says limits hold through `BaseHTTPMiddleware`; there, the real
+  fix answers 500 when the app reads a body over the limit. So this ticket asks for more than its commit does.
+- 0.72M agent tokens, 0.17 to 0.19M a session. Four sessions on one ticket show no rate.
+- The repo's owner chose to keep the line (Jan 1). It has shown no gain so far.
+
