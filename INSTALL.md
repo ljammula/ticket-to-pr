@@ -152,7 +152,7 @@ How `check-repo.sh` is judged and written:
 - With a local kit it goes in `.ticket-to-pr/kit/scripts/`. Git has no copy of it there; uninstalling the kit keeps it.
 
 Before the gate, the runner's guard refuses what no gate run can judge (the full list is in
-[AGENTS.md](AGENTS.md#rules)), among it: a test taken out, skipped or focused (in JS also by an option,
+[local/README.md](local/README.md#what-the-guard-refuses-and-names)), among it: a test taken out, skipped or focused (in JS also by an option,
 `{ skip | only | todo | fails }`, and `.serial`, `.failing`, `.skipIf`, `.runIf`; an existing test put under more
 conditions than it had (`if`, `else`, `switch`, `while`, `do`, a `for` or `describe.each`/`.for` not over a literal
 array, `?`, `&&`, `describe.skipIf`/`runIf`, a `{ skip }` option, or a call through another name than
