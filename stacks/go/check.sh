@@ -249,6 +249,13 @@ gotest_text() {
          if (a == "fail") { printf "%s", out[k]; fflush() }
          if (a == "pass" || a == "fail" || a == "skip") { delete out[k]; delete loud[k] } }'
 }
+# name_failed <heading>: names on stdin, one per line: the heading and the first 10 (each once), then how
+# many more; nothing when there are none. Printed last, because whoever fixes a failure sees the log's end,
+# and a long run prints its failures far above it. The stacks with this function hold the same one.
+name_failed() {
+  awk -v h="$1" '{ gsub(/[[:cntrl:]]/, "") } NF && !s[$0]++ { if (++n <= 10) l[n] = "  " substr($0, 1, 200) }
+       END { if (n) print h; for (i = 1; i <= n && i <= 10; i++) print l[i]; if (n > 10) print "  and " n - 10 " more" }'
+}
 # go_test <module> <json file> <go test args...>: go test -json in <module>, shown as plain go test
 # output; fails when go test fails, and when any test or package failed though it exited 0 (a
 # TestMain that calls os.Exit(0) after m.Run prints "--- FAIL" and then "ok pkg").
@@ -281,7 +288,8 @@ go_test() {
     fi
     all="$(printf '%s\n%s\n' "$all" "$f" | grep . | sort -u || true)"
     if [ "$n" -ge "$GO_TEST_RERUNS" ] || [ -z "$f" ] || grep -qE '\[(build|setup) failed\]|WARNING: DATA RACE|panic: test timed out' "$out"; then
-      echo "go test failed in module $m"; return "$st"
+      echo "go test failed in module $m"
+      awk 'NF > 1' <<< "$f" | name_failed "failed in the last run (package and test):"; return "$st"   # a package alone: a build failure, or none was named
     fi
     n=$((n + 1)); echo "go test failed in module $m; rerun $n of $GO_TEST_RERUNS, to tell a flaky test from a real failure"
   done
@@ -398,7 +406,8 @@ quarantine_rerun() {
   while read -r p ts; do
     set +e; (cd "$m" && go test -json ${flags[@]+"${flags[@]}"} -skip "^($ts)\$" "$p") | tee "$tmp/quarantine.json" | gotest_text; st="${PIPESTATUS[0]}"; set -e
     if [ "$st" != 0 ] || [ -n "$(failed_tests < "$tmp/quarantine.json")" ]; then
-      echo "go test failed in module $m, in $p, with the tests listed in .ticket-to-pr/flaky-tests skipped: a failure they do not excuse"; return 1
+      echo "go test failed in module $m, in $p, with the tests listed in .ticket-to-pr/flaky-tests skipped: a failure they do not excuse"
+      failed_tests < "$tmp/quarantine.json" | awk 'NF > 1' | name_failed "failed in the last run (package and test):"; return 1
     fi
     { grep -vF "\"Package\":\"$p\"," "$out" || true; cat "$tmp/quarantine.json"; } > "$tmp/quarantine.all"; mv "$tmp/quarantine.all" "$out"
     if [ -n "$cov" ] && [ -f "$tmp/quarantine.cov" ]; then
