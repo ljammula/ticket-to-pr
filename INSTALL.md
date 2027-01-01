@@ -54,7 +54,7 @@ It never overwrites a file that exists. It:
   skill into `~/.claude/skills`, `~/.codex/skills` and `~/.copilot/skills` for the agents present
   (never replacing a folder of that name);
 - adds `scripts/check.sh` (the gate), `AGENTS.md`, `CLAUDE.md` (on Actions or with Claude as reviewer),
-  `docs/engineering-standards.md`, the `tdd` and `before-done` skills in `.claude/`, `backlog/` with
+  `docs/engineering-standards.md`, the `tdd` and `before-done` skills in `.agents/skills/` (`.claude/skills` is a link to it), `backlog/` with
   the ticket template, and `.gitignore` lines (scratch files, `.ticket-to-pr/plans/` where plans wait, and
   `backlog/plans/`, where they waited before). A make gate's `scripts/check.sh` records the targets it was installed
   with, so uninstall keeps one whose `MAKE_TARGETS` you edited. Installing again over an unedited gate from an
@@ -68,7 +68,8 @@ the repo's CI jobs that hold secrets or run the change's code on the open networ
 its `claude.yml` (`@claude` fixes, which can push) runs on neither a draft, a PR from a fork nor a comment
 the runner posted (those start with `<!-- ticket-to-pr` and may quote the agent's words). It gives Claude the
 comments of the person who asked and of the review bots only; to add teammates, pass their logins and the bots' as
-`comments-from` (`with:`, see `fix.yml`). `install.sh --update`
+`comments-from` (`with:`, see `fix.yml`). It does not run on a PR that changes `.agents/`, what a link
+in it leads to, `rules.md` or `REVIEW.md`, whose skills and rules it would follow: it says so on the PR, and a person makes that fix. `install.sh --update`
 names an older `claude.yml` that still does, and replaces it where you never edited it.
 `TP_PR_READY=1` (on Actions, the repo variable `TP_PR_READY`) opens them ready instead: only for a repo whose CI
 holds no secrets and runs nothing on the open network.
@@ -328,6 +329,12 @@ the kit's changes. Matching older versions needs the kit's history: a kit copied
 On Actions, workflows update through the `@v2` tag. A repo on `@v1` changes `@v1` to `@v2` in
 `.github/workflows/ticket.yml` and copies the `agent` and `model` inputs from [the
 template](template/.github/workflows/ticket.yml).
+
+**Skills.** The kit's two are in `.agents/skills`, where older kits had them in `.claude/skills`; both places work. `update`
+moves its own unedited copies there and links `.claude/skills` to it. On Actions, update a repo only once `v2` has this change.
+It never moves the repo's own skills: while `.claude/skills` holds some it prints the commands that do, and makes no link. It
+stops, changing nothing, where `.agents/skills/tdd` or `before-done` is not the kit's. Install, `update` and `doctor` warn when
+the repo's `CLAUDE.md` does not bring in `AGENTS.md` (a line `@AGENTS.md`): Claude Code run by hand then never reads it.
 
 **Uninstall from a repo:** `ticket-to-pr uninstall --check`, then `ticket-to-pr uninstall` (or
 `~/.ticket-to-pr/install.sh --uninstall [--check] <repo>`). It removes the unedited files the kit added (as this

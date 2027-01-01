@@ -24,7 +24,7 @@ jobs:
         with:
           fetch-depth: 1
       - name: The repo's review rules
-        # rules.md and REVIEW.md from the PR's base commit, never the PR's own copy, read as the local
+        # .agents/rules, rules.md and REVIEW.md from the PR's base commit, never the PR's own copy, read as the local
         # runner reads them (local/lib/rules.py). A random word ends the text in GITHUB_ENV.
         env:
           KIT_REF: ${{ inputs.kit-ref }}
@@ -34,11 +34,45 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/ljammula/ticket-to-pr/${KIT_REF}/local/lib/rules.py" -o "$RUNNER_TEMP/rules.py"
           git fetch -q --no-tags --depth 1 origin "$BASE_SHA"
           python3 -I "$RUNNER_TEMP/rules.py" "$GITHUB_WORKSPACE" "$BASE_SHA" > "$RUNNER_TEMP/rules" 2> "$RUNNER_TEMP/rules.err" || {
-            echo "::error::rules.md and REVIEW.md: $(tail -n 1 "$RUNNER_TEMP/rules.err")"; exit 1; }
+            echo "::error::the rules: $(tail -n 1 "$RUNNER_TEMP/rules.err")"; exit 1; }
           { IFS= read -r -d '' _ && IFS= read -r -d '' rules && IFS= read -r -d '' warnings; } < "$RUNNER_TEMP/rules"
           [ -z "$warnings" ] || printf '%s\n' "$warnings" | sed 's/^/::warning::/'
           end="END_$(openssl rand -hex 16)"
           printf 'REVIEW_RULES<<%s\n%s\n%s\n' "$end" "$rules" "$end" >> "$GITHUB_ENV"
+      - name: The repo's skills and rules from the base
+        # The action takes .claude, CLAUDE.md and AGENTS.md from the base branch, but not .agents, where
+        # .claude/skills may lead, nor what a link in either leads to. The PR's own version is still in the diff Claude reads.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # led_to <commit>: where the links in .agents and .claude lead outside them, and on from there.
+          led_to() { python3 -I - "$1" <<'PY'
+          import posixpath, subprocess, sys
+          def git(*args): return subprocess.check_output(["git", *args]).decode("utf-8", "surrogateescape")
+          ref, todo, seen = sys.argv[1], [".agents", ".claude"], set()
+          while todo:
+              at = todo.pop()
+              if at in seen: continue
+              seen.add(at)
+              if at.split("/")[0] not in (".agents", ".claude"): print(at)
+              parts = at.split("/")
+              above = ["/".join(parts[:n + 1]) for n in range(len(parts))]
+              for entry in (git("ls-tree", "-z", ref, "--", *above) + git("ls-tree", "-r", "-z", ref, "--", at)).split("\0"):
+                  if not entry.startswith("120000"): continue
+                  path = entry.split("\t", 1)[1]
+                  to = posixpath.normpath(posixpath.join(posixpath.dirname(path), git("cat-file", "blob", f"{ref}:{path}")))
+                  if to == ".": sys.exit(f"{path} leads to the whole repo")
+                  if not to.startswith(("/", "..")): todo.append(to)
+                  if path != at and path in above: todo.append(path)
+          PY
+          }
+          led="$(led_to "$BASE_SHA")"
+          while IFS= read -r at; do
+            [ -n "$at" ] || continue
+            rm -rf -- "$at"
+            if [ -n "$(git --literal-pathspecs ls-tree "$BASE_SHA" -- "$at")" ]; then git --literal-pathspecs checkout -q "$BASE_SHA" -- "$at"; fi
+          done <<< ".agents
+          $led"
       - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

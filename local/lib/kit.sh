@@ -82,6 +82,20 @@ drop_compiled() {
   sweep_compiled "$1"
 }
 
+# kit_to <work> <base> <kit file>: where that file goes in the clone. A skill goes to .agents/skills, from
+# a kit that still has it in .claude/skills too; to .claude/skills where the repo's .agents/skills is a
+# link. So a link between the two stays, and the agent still finds the repo's own skills through it.
+kit_to() {
+  local home
+  case "$3" in
+    .agents/skills/*|.claude/skills/*)
+      for home in .agents .claude; do
+        git -C "$1" ls-tree "$2" -- "$home" "$home/skills" | grep '^120000 ' >/dev/null || { printf '%s\n' "$home/skills/${3#.*/skills/}"; return 0; }
+      done ;;
+  esac
+  printf '%s\n' "$3"
+}
+
 # kit_in <kit> <repo> <work> <base> [gate]: put the kit into a clone, fresh, over anything there.
 # AGENTS.md: the repo's own (from <base>), then the kit's. A CLAUDE.md the repo has is kept.
 # What the repo does not track goes into the clone's exclude list, so git add never stages it.
@@ -90,6 +104,7 @@ drop_compiled() {
 kit_in() {
   local kit="$1" repo="$2" work="$3" base="$4" only="${5:-}" rel ex
   ex="$(git -C "$work" rev-parse --git-path info/exclude)"; case "$ex" in /*) ;; *) ex="$work/$ex" ;; esac
+  local to
   mkdir -p "$(dirname "$ex")"; touch "$ex"
   for rel in "${SCRATCH[@]}"; do add_ex "$ex" "/$rel"; done
   while IFS= read -r rel; do
@@ -102,8 +117,9 @@ kit_in() {
     [ "$rel" != CLAUDE.md ] || ! tracked "$work" "$base" CLAUDE.md || continue
     # The repo's own lint settings win over the kit's (any name golangci-lint reads).
     case "$rel" in .golangci.*) ! git -C "$work" ls-tree --name-only "$base" | grep '^\.golangci\.' >/dev/null || continue ;; esac
-    clear_path "$work" "$rel"; cp -p "$kit/$rel" "$work/$rel"
-    tracked "$work" "$base" "$rel" || add_ex "$ex" "/$rel"
+    to="$(kit_to "$work" "$base" "$rel")"
+    clear_path "$work" "$to"; cp -p "$kit/$rel" "$work/$to"
+    tracked "$work" "$base" "$to" || add_ex "$ex" "/$to"
   done < <(kit_list "$kit")
   [ -z "$only" ] || return 0
   for rel in "${SETTINGS[@]}"; do
@@ -120,7 +136,7 @@ kit_in() {
 kit_out() {
   local rel p part rest
   while IFS= read -r rel; do
-    p=""; rest="$rel"
+    rel="$(kit_to "$2" "$3" "$rel")"; p=""; rest="$rel"
     while [ "${rest#*/}" != "$rest" ]; do
       part="${rest%%/*}"; rest="${rest#*/}"; p="${p:+$p/}$part"
       if [ "$(git -C "$2" ls-tree "$3" -- "$p" | awk '{print $1}')" = 120000 ]; then

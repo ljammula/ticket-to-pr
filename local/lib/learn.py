@@ -14,6 +14,7 @@ from pathlib import Path
 
 import rules
 
+GENERAL = rules.TOPICS + "/general.md"   # where a rule goes that fits no topic file; people start the others
 FILES = 3000   # GitHub lists no more files of one PR
 
 
@@ -170,7 +171,7 @@ def pull_records(repo, marker, merged, pr):
         if len(files) < FILES:
             raise ValueError("incomplete files")
         return [dict(pr=pr, kind="unread")]
-    if any(f["filename"] in ("rules.md", "REVIEW.md") and (number(f["additions"]) or f.get("status") == "renamed")
+    if any(rules.is_rules(f["filename"]) and (number(f["additions"]) or f.get("status") == "renamed")
            for f in files):
         return []
     rows = [dict(pr=pr, kind="comment", time=time, user=user, text=body)
@@ -326,8 +327,31 @@ def wording(line):
 
 
 def existing(repo, base):
-    files = {name: rules.blob(repo, base, name) for name in ("rules.md", "REVIEW.md")}
+    """{path: (mode, text)} of the lesson files, a mode of None for one that is not there, and their bullets."""
+    files = {name: rules.blob(repo, base, name) for name in ("rules.md", *rules.topics(repo, base), "REVIEW.md")}
+    if rules.has_room(repo, base):
+        files.setdefault(GENERAL, (None, b""))
     return files, bullets(files)
+
+
+def too_long(files):
+    """Which limit of 8,000 bytes the files are over, or nothing: REVIEW.md has one, and the others share one."""
+    if len(files["REVIEW.md"][1]) > rules.LIMIT:
+        return "REVIEW.md"
+    shared = [name for name, (mode, data) in files.items() if name != "REVIEW.md" and mode and data]
+    if sum(len(files[name][1]) for name in shared) > rules.LIMIT:
+        return shared[0] if len(shared) == 1 else "the rule files together"
+
+
+def home(name, files):
+    """The file a new rule goes to, or None. A repo with only a root rules.md keeps it until people move it,
+    and one whose .agents is a link gets one."""
+    there = [path for path, (mode, _) in files.items() if mode]
+    root = "rules.md" in there and not any(p.startswith(rules.TOPICS) for p in there)
+    default = "rules.md" if root or GENERAL not in files else GENERAL
+    if name in ("rules.md", GENERAL):
+        return default
+    return name if name == "REVIEW.md" or name in there else None
 
 
 def bullets(files):
@@ -337,8 +361,8 @@ def bullets(files):
 
 def historical_lines(repo, commit):
     files, lines = existing(repo, commit)
-    if any(len(data) > rules.LIMIT for _, data in files.values()):
-        raise ValueError("historical rules file exceeds 8,000 bytes")
+    if too_long(files):
+        raise ValueError("historical rules files exceed 8,000 bytes")
     return lines
 
 
@@ -383,10 +407,10 @@ def validation_inputs(run, repo, base):
 
 def capacity(repo, base):
     files, _ = existing(repo, base)
-    for name, (_, data) in files.items():
-        if len(data) > rules.LIMIT:
-            print(f"{name} already exceeds 8,000 bytes", file=sys.stderr)
-            return 0
+    over = too_long(files)
+    if over:
+        print(f"{over} already over 8,000 bytes", file=sys.stderr)
+        return 0
     return 3
 
 
@@ -443,9 +467,9 @@ def invalid_line(line, pr):
 
 
 def validate_rule(item, evidence, files, seen, authored=True):
-    name = item.get("file")
-    if name not in tuple(files):
-        return "unknown rules file"
+    item["file"] = home(item.get("file"), files) if isinstance(item.get("file"), str) else None
+    if item["file"] is None:
+        return f"not a rules file that exists, nor {GENERAL}"
     sources = item["sources"]
     if not 2 <= len(sources) <= 5:
         return "expected 2 to 5 sources"
@@ -480,9 +504,10 @@ def append_rule(item, evidence, files, seen):
     if data and not data.endswith(b"\n"):
         data += b"\n"
     data += line.encode() + b"\n"
-    if len(data) > rules.LIMIT:
-        return f"{name} would exceed 8,000 bytes"
-    files[name] = (mode or "100644", data)
+    after = {**files, name: (mode or "100644", data)}
+    if too_long(after):
+        return f"{too_long(after)} would exceed 8,000 bytes"
+    files[name] = after[name]
     seen.add(wording(line))
 
 
@@ -526,7 +551,7 @@ def witness_problem(item, repo, base, index, targets):
     if set(item) != {"rule", "reason", fields[reason]}:
         return "expected exactly one matching witness"
     if reason == "check":
-        found = tracked(repo, base, item["path"]) and item["path"] not in ("rules.md", "REVIEW.md")
+        found = tracked(repo, base, item["path"]) and not rules.is_rules(item["path"])
         return None if found else "check file is not tracked"
     if reason == "covered":
         cover = item["cover"]
@@ -544,11 +569,12 @@ def name_problem(name, rule, repo, base):
         return "expected a whole name from the rule, with at least four characters and no whitespace"
     # Code never joins Order.validate, so each longer word of the name (of a path's last part) must be gone too.
     words = [name, *re.findall(r"\w{4,}", name.rpartition("/")[2])]
-    paths = subprocess.check_output(["git", "-C", repo, "ls-tree", "-r", "-z", "--name-only", base])
-    if any(word.encode() in paths for word in words):
+    paths = subprocess.check_output(["git", "-C", repo, "ls-tree", "-r", "-z", "--name-only", base]).split(b"\0")
+    if any(word.encode() in path for word in words for path in paths if not rules.is_rules(os.fsdecode(path))):
         return "name still found in a file's path"
     result = subprocess.run(["git", "-C", repo, "grep", "-q", "-F", *(arg for word in words for arg in ("-e", word)), base,
-                             "--", ":(top,exclude,literal)rules.md", ":(top,exclude,literal)REVIEW.md"])
+                             "--", ":(top,exclude,literal)rules.md", ":(top,exclude,literal)REVIEW.md",
+                             f":(top,exclude,glob){rules.TOPICS}/*.md"])
     if result.returncode != 1:
         return "name still found in the base" if result.returncode == 0 else "git grep failed"
 

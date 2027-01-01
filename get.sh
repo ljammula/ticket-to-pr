@@ -31,7 +31,7 @@ if [ ! -e "$kit" ]; then
   say "fetching the kit into $kit"
   git clone -q --branch "$ref" "$url" "$kit"
 elif [ -d "$kit/.git" ] || [ -f "$kit/.git" ]; then
-  if [ -z "$(git -C "$kit" status --porcelain)" ] && [ "$(git -C "$kit" branch --show-current)" = "$ref" ]; then
+  if [ -z "$(git -C "$kit" status --porcelain --untracked-files=no)" ] && [ "$(git -C "$kit" branch --show-current)" = "$ref" ]; then
     if git -C "$kit" pull -q --ff-only; then say "kit up to date in $kit"
     else say "kit in $kit could not fast-forward; using it as it is"; fi
   else

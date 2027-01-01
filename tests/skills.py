@@ -41,8 +41,8 @@ def skill(name="x", desc="does x", more=""):
     return f"---\nname: {name}\ndescription: {desc}\n{more}---\nbody\n"
 
 
-def run(d, agent, *kit):
-    p = subprocess.run([sys.executable, f"{ROOT}/local/lib/skills.py", d, "HEAD", agent, *kit], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV)
+def run(d, agent):
+    p = subprocess.run([sys.executable, f"{ROOT}/local/lib/skills.py", d, "HEAD", agent], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV)
     if p.returncode:
         return None, p.stderr.decode().strip()
     text, warnings, end = p.stdout.decode().split("\0")
@@ -50,12 +50,12 @@ def run(d, agent, *kit):
     return text, warnings
 
 
-def listed(d, agent, *kit):
-    return [line for line in run(d, agent, *kit)[0].splitlines() if line.startswith("- ")]
+def listed(d, agent):
+    return [line for line in run(d, agent)[0].splitlines() if line.startswith("- ")]
 
 
-def who(d, *kit):
-    return " ".join(a for a in AGENTS if listed(d, a, *kit))
+def who(d):
+    return " ".join(a for a in AGENTS if listed(d, a))
 
 
 A, C = ".agents/skills/x/SKILL.md", ".claude/skills/x/SKILL.md"
@@ -68,7 +68,6 @@ check("  and .claude/skills", who(old), "codex pi external")
 link = repo({A: skill()}, {".claude/skills": "../.agents/skills"})
 check(".claude/skills as a link: claude lists them itself", who(link), "codex pi external")
 check("  by its path in .agents", listed(link, "pi"), [f"- x: does x ({A})"])
-check("  but not with a local kit, which puts a folder in the link's place", who(link, "kit"), "claude codex pi external")
 check(".claude as a link to .agents", who(repo({A: skill()}, {".claude": ".agents"})), "codex pi external")
 check(".agents/skills as a link to .claude/skills", who(repo({C: skill()}, {".agents/skills": "../.claude/skills"})), "codex pi external")
 check("one skill linked from .claude/skills", who(repo({A: skill()}, {".claude/skills/x": "../../.agents/skills/x"})), "codex pi external")

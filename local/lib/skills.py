@@ -1,8 +1,7 @@
-"""List a repo's skills that an agent is not shown by itself, from a commit: skills.py <repo> <base> <agent> [kit].
+"""List a repo's skills that an agent is not shown by itself, from a commit: skills.py <repo> <base> <agent>.
 
 Emit NUL-separated prompt text and warnings. Skills live in .agents/skills/<name>/SKILL.md, or
 .claude/skills/<name>/SKILL.md in a repo that has not moved them; either folder may be a link to the other.
-"kit": a local kit is copied into the work tree, where .claude/skills is then a real folder, never a link.
 """
 import posixpath
 import re
@@ -117,13 +116,12 @@ def find(tree, place, warnings):
     return skills
 
 
-def main(repo, base, agent, kit=""):
+def main(repo, base, agent):
     warnings = []
     tree = Tree(repo, base)
     shown = {}
     for place in SHOWN.get(agent, ()):
-        if not kit or tree.real(place) == place:
-            shown.update(find(tree, place, []))
+        shown.update(find(tree, place, []))
     skills = {}
     for place in PLACES:
         for path, name in find(tree, place, [] if place in SHOWN.get(agent, ()) else warnings).items():
