@@ -7,6 +7,10 @@ on:
         description: Model for the review, e.g. sonnet; empty keeps the action's default
         type: string
         default: ""
+      kit-ref:
+        description: "This kit's ref, for its helper script (keep it equal to the @ref you call)"
+        type: string
+        default: v2
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -19,6 +23,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: The repo's review rules
+        # rules.md and REVIEW.md from the PR's base commit, never the PR's own copy, read as the local
+        # runner reads them (local/lib/rules.py). A random word ends the text in GITHUB_ENV.
+        env:
+          KIT_REF: ${{ inputs.kit-ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/ljammula/ticket-to-pr/${KIT_REF}/local/lib/rules.py" -o "$RUNNER_TEMP/rules.py"
+          git fetch -q --no-tags --depth 1 origin "$BASE_SHA"
+          python3 -I "$RUNNER_TEMP/rules.py" "$GITHUB_WORKSPACE" "$BASE_SHA" > "$RUNNER_TEMP/rules" 2> "$RUNNER_TEMP/rules.err" || {
+            echo "::error::rules.md and REVIEW.md: $(tail -n 1 "$RUNNER_TEMP/rules.err")"; exit 1; }
+          { IFS= read -r -d '' _ && IFS= read -r -d '' rules && IFS= read -r -d '' warnings; } < "$RUNNER_TEMP/rules"
+          [ -z "$warnings" ] || printf '%s\n' "$warnings" | sed 's/^/::warning::/'
+          end="END_$(openssl rand -hex 16)"
+          printf 'REVIEW_RULES<<%s\n%s\n%s\n' "$end" "$rules" "$end" >> "$GITHUB_ENV"
       - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -61,6 +81,7 @@ jobs:
             Post inline comments only for real problems, each marked BLOCKING or NIT.
             Finish with one PR comment: a verdict line "Verdict: ready for human review" or
             "Verdict: changes needed", then the blocking items.
+            ${{ env.REVIEW_RULES }}
           claude_args: |
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob"
             ${{ inputs.model != '' && format('--model {0}', inputs.model) || '' }}

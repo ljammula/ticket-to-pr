@@ -817,7 +817,9 @@ that taught it.
 The local runner puts `rules.md` in the builder's prompt for planning, plan updates, builds, retries,
 review fixes and PR revisions. The reviewer gets both files on the first review and every re-check.
 The runner drops a line containing only `@rules.md` from `REVIEW.md` to avoid
-repeating the rules. The test writer (`TP_REPRO`) gets neither file. GitHub Actions doesn't load them yet.
+repeating the rules. The test writer (`TP_REPRO`) gets neither file. On GitHub Actions `ticket.yml` puts `rules.md` in the
+builder's prompt, and `review.yml` gives its reviewer both files, each from the base commit and by the same rules. `fix.yml`
+(`@claude`) loads neither: there Claude finds `rules.md` through the line in `AGENTS.md`.
 
 The runner reads the base commit before any agent starts. A link, a directory, any other non-regular
 file or a file it can't read as UTF-8 text stops the ticket. Each file gets 8,000 bytes, cut at the last
