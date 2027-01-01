@@ -192,10 +192,12 @@ agent_prepare() {  # agent_prepare <home> <run>
   AGENT_HOSTS=(api.githubcopilot.com .githubcopilot.com api.github.com)
 }
 
-# The edit check (local/lib/editcheck.sh), as a policy hook: Copilot passes on only what a hook says as JSON.
-agent_hook() {  # agent_hook <hook dir>
+# The edit check (local/lib/editcheck.sh): Copilot passes on only what a hook says as JSON. A hook of the home folder, since
+# one in /etc/github-copilot/policy.d runs only when root owns the file, which no mount from this machine gives it.
+agent_hook() {  # agent_hook <hook dir> <home>
+  mkdir -p "$2/.copilot/hooks"; : > "$2/.copilot/hooks/edit-check.json"   # the mount's place: docker would make it as root
   jq -n '{version: 1, hooks: {postToolUse: [{type: "command", bash: "python3 /tp-hook/edit_check.py copilot", timeoutSec: 60}]}}' > "$1/copilot.json"
-  HOOK_BOX=(-v "$1/copilot.json:/etc/github-copilot/policy.d/edit-check.json:ro")
+  HOOK_BOX=(-v "$1/copilot.json:/home/agent/.copilot/hooks/edit-check.json:ro")
 }
 
 agent_command() {  # agent_command <prompt>

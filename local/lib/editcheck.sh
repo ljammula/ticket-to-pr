@@ -30,7 +30,7 @@ edit_ready() {
     say "edit check: on, but this repo has no scripts/check-repo.sh to run (INSTALL.md, The repo's own checks)"; return 0
   fi
   cp "$HERE/hook/edit_check.py" "$HERE/hook/pi.ts" "$HERE/hook/opencode.js" "$d/"
-  agent_hook "$d"
+  agent_hook "$d" "$home"
   EDIT_DIR="$d"
 }
 # edit_scripts <dir>: scripts/ as the gate will have it: the base commit's, then the local kit's over it.
