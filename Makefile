@@ -8,6 +8,7 @@ check: syntax lint
 	bash tests/install.sh
 	bash tests/run-minors.sh
 	bash tests/gates.sh
+	bash tests/prove.sh
 	bash tests/memory.sh
 	bash tests/stacks.sh
 	bash tests/eval.sh

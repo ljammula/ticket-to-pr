@@ -188,7 +188,8 @@ ticket-to-pr-agent:9` and set `TP_IMAGE`.
 ## 3. Prove the gate passes
 
 Run `ticket-to-pr --gate-only` until it prints `GATE PASSED`, and read its `TP-NOTE` lines in the log: they list
-what the gate did not judge (step 2 says what `--gate-only` proves). If it fails on the default branch as it is, do not
+what the gate did not judge (step 2 says what `--gate-only` proves). Then run `ticket-to-pr --gate-only --prove` once: it plants a failing test for each language and says whether
+the gate caught it. It costs one more gate run per language, and no tokens. Fix a `NOT CAUGHT` before the first ticket. If it fails on the default branch as it is, do not
 hide it: bump a dependency with a new advisory in this PR; anything bigger becomes the first ticket, "make the
 gate pass on main". Run that ticket with `--no-base-gate` (or `TP_BASE_GATE=off`): the base gate would otherwise
 stop every ticket on a red default branch before any agent starts (`BASE GATE FAILED`). A `TP-NOTE` line, and a
