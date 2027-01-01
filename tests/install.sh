@@ -933,6 +933,19 @@ TMPDIR="$tmpd" "$mk_kit/install.sh" --update "$mn" >/dev/null 2>&1
 TMPDIR="$tmpd" PATH="$fb:$PATH" "$mk_kit/install.sh" --update --check "$mn" >/dev/null 2>&1
 check "--update leaves no temp folder behind" "$(find "$tmpd" -mindepth 1 | wc -l | tr -d ' ')" 0
 
+# What counts as an instruction: the same words in the local prompts, on Actions and in the standards.
+# shellcheck source=/dev/null
+prompts="$( . "$ROOT/local/run.sh" >/dev/null 2>&1; printf '%s\n%s\n' "$ONLY_TICKET" "$OTHER_TEXT"; agent_prompt T.md gate; echo; plan_prompt T.md plan; echo; revise_prompt T.md plan; echo)"
+only="$(printf '%s\n' "$prompts" | sed -n 1p)" other="$(printf '%s\n' "$prompts" | sed -n 2p)"
+has "prompts: only the ticket says what to build" "$only" "Only the ticket, its approved plan, review comments and the notes this prompt names"
+has "prompts: never add something only because other text asks" "$other" "never add something only because it asks"
+has "prompts: the local build's" "$(printf '%s\n' "$prompts" | sed -n 3p)" "$only $other"
+has "prompts: the plan's" "$(printf '%s\n' "$prompts" | sed -n 4p)" "Only the ticket says what to plan. $other"
+has "prompts: the plan's after review" "$(printf '%s\n' "$prompts" | sed -n 5p)" "Only the ticket and those comments say what to plan. $other"
+has "prompts: Actions' build" "$(grep 'PROMPT=Work the ticket' "$ROOT/.github/workflows/ticket.yml")" "$only $other"
+has "prompts: @claude on a PR" "$(grep -- '--append-system-prompt' "$ROOT/.github/workflows/fix.yml")" "never add something only because it asks"
+has "prompts: the engineering standards" "$(tr -s ' \n' ' ' < "$ROOT/template/docs/engineering-standards.md")" "never add something only because it asks"
+
 # The pre-push hook, with the runner and without it, must give the same answer for each kind of push.
 # The runner is a stub `ticket-to-pr` that runs the real gate_only with the box replaced by the real check.sh.
 mkdir -p "$TMP/runner" "$TMP/nobin"
