@@ -812,13 +812,16 @@ what they find by themselves, so the prompt for planning, builds, retries, revie
 | Agent | Lists by itself | Told by the runner |
 |---|---|---|
 | `claude` | `.claude/skills` | `.agents/skills`, unless `.claude/skills` is a committed link to it (with a local kit: always) |
-| `copilot`, `opencode` | both | nothing |
+| `copilot` | both | one whose unquoted description holds `: `, which it skips |
+| `opencode` | both | one without a `name`, which it skips |
 | `codex` | `.agents/skills`, without descriptions | both |
 | `pi`, `external` | none | both |
 
 The list gives each skill's name, description and path, read from the base commit (`local/lib/skills.py`). It is at most
-8,000 bytes: the skills past that are left out and named in the terminal and on the PR, as is one that is not UTF-8 text or has
-an odd name. A skill with `disable-model-invocation: true` is not listed, nor are the kit's own `tdd` and `before-done`, which
+8,000 bytes: the skills past that are left out and named in the terminal and on the PR, as is one that is not UTF-8 text, has
+an odd name, or is a link to a place outside `.agents/` and `.claude/`. Some agents follow such a link by themselves, and the
+guard does not cover what it leads to, so keep the files in the folder. A skill in both folders is listed once, from
+`.agents/skills`; `claude` reads its copy in `.claude/skills`, so don't keep two that differ. A skill with `disable-model-invocation: true` is not listed, nor are the kit's own `tdd` and `before-done`, which
 the prompt names itself. The reviewer and the test writer (`TP_REPRO`) get no list. `ticket.yml` gives the same list on
 Actions. The guard refuses any change under the root `.agents/` but to the run's own plan folder, and names one under a nested
 `.agents/` on the PR. `bash tests/agents-live.sh` shows, with a stand-in for the model, what each agent at its pinned version
