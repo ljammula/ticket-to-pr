@@ -278,7 +278,7 @@ for s in go python; do
   out="$(learn "gate-$s" --no-pr)"; r="$(run_of "gate-$s")"
   hasnt "the $s gate: takes a check" "$out" "rules only"
   rm -rf "$TMP/after"; git clone -q "$TMP/origin.git" "$TMP/after"; git -C "$TMP/after" apply "$r/check.patch"
-  check "  the repo's own check still fails, beside it" "$(cd "$TMP/after" && ./scripts/check-repo.sh | paste -sd'|' -; cd "$TMP/after" && ./scripts/check-repo.sh >/dev/null; echo "rc=$?")" \
+  check "  the repo's own check still fails, beside it" "$(cd "$TMP/after" && ./scripts/check-repo.sh | LC_ALL=C sort | paste -sd'|' -; cd "$TMP/after" && ./scripts/check-repo.sh >/dev/null; echo "rc=$?")" \
     "api/view.py:1: old one|store/left.py:1: pass the value in, store does not import api|store/old.py:1: pass the value in, store does not import api
 rc=4"
 done
