@@ -136,4 +136,5 @@ difference if both new keys catch it and no old key does; if neither new key doe
 - All four keys also fail on the real fix. The ticket says limits hold through `BaseHTTPMiddleware`; there, the real
   fix answers 500 when the app reads a body over the limit. So this ticket asks for more than its commit does.
 - 0.72M agent tokens, 0.17 to 0.19M a session. Four sessions on one ticket show no rate.
+- The repo's owner chose to keep the line (Jan 1). It has shown no gain so far.
 
