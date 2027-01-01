@@ -69,10 +69,12 @@ for n in 1 2 3; do for id in $(cd eval/hard/tasks && ls | sed 's/.json$//'); do
 eval/hard/run.sh compare --a factory-best --b factory
 ```
 
-## Reproduce first (TP_REPRO, `local/lib/repro.sh`)
+## Reproduce first (TP_TESTS_FIRST, `local/lib/repro.sh`)
 
-The same factory arm with `TP_REPRO=on`: a session writes tests from the ticket alone before the build, and the
-build must make them pass. Run with `TP_REPRO=on eval/hard/run.sh factory <id> <n>` (or set it in your config).
+The setting was called `TP_REPRO` until January 1, 2027. The runs below were made under that name, which still works.
+
+The same factory arm with `TP_TESTS_FIRST=on`: a session writes tests from the ticket alone before the build, and the
+build must make them pass. Run with `TP_TESTS_FIRST=on eval/hard/run.sh factory <id> <n>` (or set it in your config).
 
 **Dec 19 run** (click and starlette only, the two tickets the factory missed on Dec 17; Opus 5.5 subagents through
 `--agent external`, the sandbox image of the best of N run; tickets unchanged):

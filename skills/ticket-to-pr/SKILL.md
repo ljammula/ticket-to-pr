@@ -35,7 +35,7 @@ that work yourself skips those checks.
    Use the agent and model the user names; otherwise leave them out (the defaults are `TP_AGENT` and
    `TP_MODEL`, from the user's shell or settings files). `opencode` and `pi` drive a model the user
    serves (`TP_LOCAL_MODEL_URL`). Never pick `external`: it waits for someone to edit the run's clone.
-   Other settings (`TP_BEST_OF=3`, `TP_REVIEW_AGENT=codex`, `TP_REPRO=on`; the list is under Settings in
+   Other settings (`TP_BEST_OF=3`, `TP_REVIEW_AGENT=codex`, `TP_TESTS_FIRST=on`; the list is under Settings in
    the kit's `local/README.md`) go before the command, and only when the user asks. A run takes 3 to 20 minutes per ticket: start it as a background job if your
    terminal can, and check back when it ends, not every few seconds. Give it a timeout of at
    least 30 minutes per ticket.

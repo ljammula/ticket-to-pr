@@ -107,8 +107,8 @@ for c in "0|:|none: it wrote no note" "1|$NOTE|none: its session did not finish 
 done
 out="$(EXP_RC=1 ticket)"; check "  and its prompt is the one without the explorer" "$(tail -1 "$TMP/log/prompts")" "$plain"
 
-out="$(REPRO_ON=on; export TP_REPRO=on; EXP_DO="$NOTE" ticket)"
-check "with TP_REPRO=on the test writer never sees the note, and its tests are kept" "$(sed 's/ x=.*//' "$TMP/log/boxes" | paste -sd, -)|$(row repro_files result.tsv)" \
+out="$(REPRO_ON=on; export TP_TESTS_FIRST=on; EXP_DO="$NOTE" ticket)"
+check "with TP_TESTS_FIRST=on the test writer never sees the note, and its tests are kept" "$(sed 's/ x=.*//' "$TMP/log/boxes" | paste -sd, -)|$(row repro_files result.tsv)" \
   "repro note=,explore limit=300,build note=x.py: holds X|1"
 
 cp "$xr/backlog/T-1.md" "$TMP/T-9.md"; sed -i.bak 's/T-1/T-9/' "$TMP/T-9.md"; out="$(EXP_DO="$NOTE" ticket "$TMP/T-9.md")"

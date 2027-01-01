@@ -29,7 +29,9 @@
 # ticket's own plan: line wins over it (plan_mode, local/lib/plan.sh).
 #
 # Adding a setting is one line here: "<variable>|<default>|<name on the terminal>|<flag, if any>|
-# <defaults per size, for a setting that depends on the size>".
+# <defaults per size, for a setting that depends on the size>|<its old name, if it was renamed>". An old name
+# still works, in every layer and per size (only a setting that depends on the size can have one so far). Within a layer
+# the size's own key wins, then the new name over the old; a file that sets both names of one key is refused.
 CONFIG=(
   "TP_AGENT|claude|agent|--agent"
   "TP_MODEL||model|--model"
@@ -43,7 +45,7 @@ CONFIG=(
   "TP_REVIEW|on|review||easy=on medium=on hard=on"
   "TP_REVIEW_FIX|1|review fix rounds||easy=0 medium=1 hard=2"
   "TP_GATE_RETRIES|1|gate retries||easy=1 medium=1 hard=1"
-  "TP_REPRO|off|reproduce first||easy=off medium=off hard=off"
+  "TP_TESTS_FIRST|off|reproduce first||easy=off medium=off hard=off|TP_REPRO"
   "TP_AGENT_TIMEOUT|3600|agent timeout|"
   "TP_GATE_TIMEOUT|1800|gate timeout|"
   "TP_BOX_MEMORY|3g|box memory|"
@@ -58,17 +60,34 @@ CONFIG=(
 SIZES="easy medium hard"
 
 # config_keys: the variables a file may set, one a line: each setting, and for one that depends on the
-# size, its <KEY>_EASY, _MEDIUM and _HARD too.
+# size, its <KEY>_EASY, _MEDIUM and _HARD too; then the same for its old name.
 config_keys() {
-  local c k z
+  local c k z sized old
   for c in "${CONFIG[@]}"; do
-    k="${c%%|*}"; printf '%s\n' "$k"
-    case "$c" in *'|'*'|'*'|'*'|'?*) for z in $SIZES; do printf '%s_%s\n' "$k" "$(printf '%s' "$z" | tr '[:lower:]' '[:upper:]')"; done ;; esac
+    IFS='|' read -r k _ _ _ sized old <<< "$c"
+    for k in "$k" $old; do
+      printf '%s\n' "$k"
+      [ -z "$sized" ] || for z in $SIZES; do printf '%s_%s\n' "$k" "$(printf '%s' "$z" | tr '[:lower:]' '[:upper:]')"; done
+    done
   done
 }
 
+# config_old <KEY>: the setting's old name; nothing for one that was never renamed.
+config_old() { local c k old; for c in "${CONFIG[@]}"; do IFS='|' read -r k _ _ _ _ old <<< "$c"; [ "$k" != "$1" ] || { printf '%s' "$old"; return; }; done; }
+
+# config_now <key>: the key under its setting's name now (TP_REPRO_HARD: TP_TESTS_FIRST_HARD); any other key as it is.
+config_now() {
+  local c k old
+  for c in "${CONFIG[@]}"; do
+    IFS='|' read -r k _ _ _ _ old <<< "$c"
+    [ -n "$old" ] || continue
+    case "$1" in "$old"|"$old"_EASY|"$old"_MEDIUM|"$old"_HARD) printf '%s' "$k${1#"$old"}"; return ;; esac
+  done
+  printf '%s' "$1"
+}
+
 # config_sized <KEY>: the setting's defaults per size ("easy=0 medium=1 hard=2"); nothing for one that does not depend on it.
-config_sized() { local c; for c in "${CONFIG[@]}"; do [ "${c%%|*}" != "$1" ] || { IFS='|' read -r _ _ _ _ c <<< "$c"; printf '%s' "$c"; return; }; done; }
+config_sized() { local c; for c in "${CONFIG[@]}"; do [ "${c%%|*}" != "$1" ] || { IFS='|' read -r _ _ _ _ c _ <<< "$c"; printf '%s' "$c"; return; }; done; }
 
 # config_global: the path of your own settings file.
 config_global() { printf '%s/ticket-to-pr/config' "${XDG_CONFIG_HOME:-$HOME/.config}"; }
@@ -92,18 +111,21 @@ config_line() {
 
 # config_read <file> <prefix> <links 0|1>: each setting of <file> into <prefix><KEY> (CFG_REPO_TP_MODEL).
 # Dies on a file that is not a file (or a link, unless <links> is 1), a line it cannot take, or a key
-# given twice. No file: nothing.
+# given twice, by its old name too. No file: nothing.
 # shellcheck disable=SC2094  # config_line only names the file, in its errors
 config_read() {
-  local f="$1" n=0 line kv k seen=" "
+  local f="$1" n=0 line kv k now seen=" "
   [ -e "$f" ] || [ -L "$f" ] || return 0
   { [ -f "$f" ] && { [ "$3" = 1 ] || [ ! -L "$f" ]; }; } || die "$f is not a plain file"
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1)); kv="$(config_line "$f" "$n" "$line")" || exit 1
     [ -n "$kv" ] || continue
-    k="${kv%%$'\t'*}"
-    case "$seen" in *" $k "*) die "$f line $n: $k is set twice" ;; esac
-    seen="$seen$k "
+    k="${kv%%$'\t'*}"; now="$(config_now "$k")"
+    case "$seen" in
+      *" $k "*) die "$f line $n: $k is set twice" ;;
+      *" $now="*) die "$f line $n: $now is set twice, once by its old name: keep $now" ;;
+    esac
+    seen="$seen$k $now= "
     printf -v "$2$k" '%s' "${kv#*$'\t'}"
   done < "$f"
 }
@@ -117,7 +139,7 @@ config_resolve() {
   [ -z "$1" ] || config_read "$1/.ticket-to-pr/config" CFG_REPO_ 0
   config_read "$(config_global)" CFG_GLOBAL_ 1
   for c in "${CONFIG[@]}"; do
-    IFS='|' read -r k def _ flag sized <<< "$c"
+    IFS='|' read -r k def _ flag sized _ <<< "$c"
     [ -z "$sized" ] || continue   # resolved for each ticket, by its size (config_size)
     v="$def" src=default
     for p in "${2:-FLAG_}$k:$flag flag" "$k:your shell" "CFG_REPO_$k:repo config" "CFG_GLOBAL_$k:global config"; do
@@ -148,7 +170,7 @@ cfg_to() { local s="CFG_SRC_$2"; [ "${!s:-default}" = default ] || printf -v "$1
 config_say() {
   local c k name src v sized
   for c in "${CONFIG[@]}"; do
-    IFS='|' read -r k _ name _ sized <<< "$c"
+    IFS='|' read -r k _ name _ sized _ <<< "$c"
     [ -z "$sized" ] || continue   # said for each ticket (config_size)
     case "$k" in TP_REVIEW_BLOCK|TP_REVIEW_TIMEOUT|TP_REVIEW_MODEL|TP_REVIEW_FENCE*) [ -n "${TP_REVIEW_AGENT:-}" ] || continue ;; esac
     src="CFG_SRC_$k"; src="${!src:-default}"; v="${!k:-}"
@@ -168,18 +190,20 @@ ticket_size() {
 
 # config_value <KEY> <size>: "<value><tab><source>" for a setting that depends on the size, for a
 # ticket of that size: from the first layer that sets it (your shell, the repo's file, yours; in each,
-# <KEY>_<SIZE> before <KEY>), else the size's default. The files are config_resolve's.
+# <KEY>_<SIZE> before <KEY>, and each before its old name), else the size's default. The source names the key
+# as it was set. The files are config_resolve's.
 config_value() {
-  local k="$1" z="$2" Z v src p var n
+  local k="$1" z="$2" Z old p var n
   Z="$(printf '%s' "$z" | tr '[:lower:]' '[:upper:]')"
-  v="$(config_sized "$k" | tr ' ' '\n' | sed -n "s/^$z=//p")" src="default for $z"
-  for p in "${k}_$Z:your shell" "$k:your shell" "CFG_REPO_${k}_$Z:repo config" "CFG_REPO_$k:repo config" \
-           "CFG_GLOBAL_${k}_$Z:global config" "CFG_GLOBAL_$k:global config"; do
-    var="${p%%:*}"
-    [ -n "${!var+x}" ] || continue
-    n="${var#CFG_REPO_}"; v="${!var}" src="from ${p#*:}: ${n#CFG_GLOBAL_}"; break
+  old="$(config_old "$k")"
+  for p in ":your shell" "CFG_REPO_:repo config" "CFG_GLOBAL_:global config"; do
+    for n in "${k}_$Z" ${old:+"${old}_$Z"} "$k" $old; do
+      var="${p%%:*}$n"
+      [ -n "${!var+x}" ] || continue
+      printf '%s\t%s\n' "${!var}" "from ${p#*:}: $n"; return
+    done
   done
-  printf '%s\t%s\n' "$v" "$src"
+  printf '%s\t%s\n' "$(config_sized "$k" | tr ' ' '\n' | sed -n "s/^$z=//p")" "default for $z"
 }
 
 # config_size <size> [<from>]: each setting that depends on the size, for a ticket of that size, into
@@ -190,7 +214,7 @@ config_size() {
   local z="$1" c k name sized vs v
   say "size: $z (${2:-from the ticket})"
   for c in "${CONFIG[@]}"; do
-    IFS='|' read -r k _ name _ sized <<< "$c"
+    IFS='|' read -r k _ name _ sized _ <<< "$c"
     [ -n "$sized" ] || continue
     vs="$(config_value "$k" "$z")"; v="${vs%%$'\t'*}"
     config_sized_set "$k" "$v" || return 1
@@ -206,10 +230,10 @@ config_sized_set() {
     TP_REVIEW\|on|TP_REVIEW\|off) REVIEW_ON="$2" ;;
     TP_REVIEW_FIX\|[0-3]) REVIEW_FIX="$2" ;;
     TP_GATE_RETRIES\|[0-2]) GATE_RETRIES="$2" ;;
-    TP_REPRO\|on|TP_REPRO\|off) REPRO_ON="$2" ;;
+    TP_TESTS_FIRST\|on|TP_TESTS_FIRST\|off) REPRO_ON="$2" ;;
     TP_PLAN\|review|TP_PLAN\|auto|TP_PLAN\|skip) ;;   # read by plan_mode, for each ticket
     TP_PLAN\|*) CONFIG_ERR="TP_PLAN takes review, auto or skip, not '$2'"; return 1 ;;
-    TP_REPRO\|*) CONFIG_ERR="TP_REPRO takes on or off, not '$2'"; return 1 ;;
+    TP_TESTS_FIRST\|*) CONFIG_ERR="TP_TESTS_FIRST (old name: TP_REPRO) takes on or off, not '$2'"; return 1 ;;
     TP_REVIEW\|*) CONFIG_ERR="TP_REVIEW takes on or off, not '$2'"; return 1 ;;
     TP_REVIEW_FIX\|*) CONFIG_ERR="TP_REVIEW_FIX takes 0 to 3 rounds, not '$2'"; return 1 ;;
     *) CONFIG_ERR="TP_GATE_RETRIES takes 0 to 2, not '$2'"; return 1 ;;

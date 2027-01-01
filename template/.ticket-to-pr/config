@@ -24,7 +24,7 @@
 # TP_PLAN_EASY=review
 # on: before the build, a session writes tests from the ticket alone, in new test files; they must fail
 # on the base, and the building agent must make them pass without changing them. By size, default off.
-# TP_REPRO_HARD=on
+# TP_TESTS_FIRST_HARD=on
 # By size: gate retries after the first attempt (0 to 2). Default 1 for every size.
 # TP_GATE_RETRIES_HARD=2
 

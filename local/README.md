@@ -882,7 +882,7 @@ The list gives each skill's name, description and path, read from the base commi
 an odd name, or is a link to a place outside `.agents/` and `.claude/`. Some agents follow such a link by themselves, and the
 guard does not cover what it leads to, so keep the files in the folder. A skill in both folders is listed once, from
 `.agents/skills`; `claude` reads its copy in `.claude/skills`, so don't keep two that differ. A skill with `disable-model-invocation: true` is not listed, nor are the kit's own `tdd` and `before-done`, which
-the prompt names itself. The reviewer and the test writer (`TP_REPRO`) get no list. `ticket.yml` gives the same list on
+the prompt names itself. The reviewer and the test writer (`TP_TESTS_FIRST`) get no list. `ticket.yml` gives the same list on
 Actions. The guard refuses any change under the root `.agents/` but to the run's own plan folder, and names one under a nested
 `.agents/` on the PR. `bash tests/agents-live.sh` shows, with a stand-in for the model, what each agent at its pinned version
 is told.
@@ -899,7 +899,7 @@ nowhere.
 - **Its box:** a checkout and a home of its own, and no host but its model's API, as the cross-model review has. Nothing it
   changes is kept but the note.
 - **The note:** at most 60 lines and 6,000 bytes, each `<path>: <why>` or `searched: <what>`. A line whose path the base commit
-  lacks is dropped. The prompt calls it hints, not part of the ticket. With `TP_REPRO` the test writer never sees it.
+  lacks is dropped. The prompt calls it hints, not part of the ticket. With `TP_TESTS_FIRST` the test writer never sees it.
 - **If it fails** or takes over 5 minutes, the build goes on without it, and the run says so.
 
 Its tokens are the `explore` row of `cost.tsv`; `result.tsv` and the PR's details say what came of it. Whether it saves more than
@@ -947,7 +947,7 @@ read. No agent reads `.agents/rules/` by itself: it is the kit's own place. To m
 The local runner puts the rules in the builder's prompt for planning, plan updates, builds, retries,
 review fixes and PR revisions. The reviewer gets them and `REVIEW.md` on the first review and every re-check.
 The runner drops a line containing only `@rules.md` from `REVIEW.md` to avoid
-repeating the rules. The test writer (`TP_REPRO`) gets none of them. On GitHub Actions `ticket.yml` puts the rules in the
+repeating the rules. The test writer (`TP_TESTS_FIRST`) gets none of them. On GitHub Actions `ticket.yml` puts the rules in the
 builder's prompt, and `review.yml` gives its reviewer `REVIEW.md` too, each from the base commit and by the same rules. `fix.yml`
 (`@claude`) loads none: there Claude finds the rules through the line in `AGENTS.md`.
 
@@ -1110,7 +1110,7 @@ How many rounds depends on the ticket's size (`TP_REVIEW_FIX`). Each is a `revie
 
 **By the ticket's size.** A ticket's `size:` line (`easy`, `medium` or `hard`; `medium` when it has none) picks
 `TP_REVIEW` and `TP_REVIEW_FIX` (fix rounds: easy 0, medium 1, hard 2), as it does `TP_PLAN`, `TP_GATE_RETRIES` and
-`TP_REPRO`; a file or your shell may set each for every size or for one (`TP_REVIEW_FIX_HARD=3`). Defaults and
+`TP_TESTS_FIRST`; a file or your shell may set each for every size or for one (`TP_REVIEW_FIX_HARD=3`). Defaults and
 ranges: [Settings](#settings).
 
 With best of N (`TP_BEST_OF`), each attempt is reviewed on its own, with its own fix rounds, so the review's cost
@@ -1121,7 +1121,7 @@ and the person reading the draft PR stay the checks that hold.
 
 ### Reproduce first
 
-`TP_REPRO_HARD=on` (or `TP_REPRO=on` for every size; off by default) adds one session before the build: it reads
+`TP_TESTS_FIRST_HARD=on` (or `TP_TESTS_FIRST=on` for every size; off by default) adds one session before the build: it reads
 the ticket alone and writes tests for its acceptance criteria and examples, in **new test files only**, while the
 code is still the base. That is the builder/verifier pattern: the tests are the ticket's answer key, written
 apart from the code and before it exists, so they are not shaped by the code they check, as tests the builder
@@ -1183,9 +1183,9 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_AGENT` | file | `claude` | the agent that plans and builds (`--agent`): `claude`, `codex`, `copilot`, `opencode`, `pi` or `external` ([agents](agents/README.md)) |
 | `TP_MODEL` | file | the agent's own | its model (`--model`), such as `sonnet` |
 | `TP_PLAN` | file, by size | `skip` for easy, `review` for medium and hard | for a ticket with no `plan:` line (its own line wins): `review` (the plan waits for you), `auto` (built at once unless it touches `.ticket-to-pr/plan-paths`) or `skip` (no plan); such as `TP_PLAN_EASY=review` ([Plan before code](#plan-before-code)) |
-| `TP_GATE_RETRIES` | file, by size | `1` | more attempts after a failed guard or gate (0 to 2) |
-| `TP_REPRO` | file, by size | `off` | `on`: tests from the ticket before the build ([Reproduce first](#reproduce-first)), such as `TP_REPRO_HARD=on` |
-| `TP_REVIEW_AGENT` | file | none | an agent that reviews each change after the gate (see [Cross-model review](#cross-model-review)) |
+| `TP_GATE_RETRIES` | file, by size | `1` | more attempts after a failed guard or gate (0 to 2). The reflection pattern, with the gate as the code check |
+| `TP_TESTS_FIRST` | file, by size | `off` | `on`: tests from the ticket before the build ([Reproduce first](#reproduce-first)), such as `TP_TESTS_FIRST_HARD=on`. The builder and verifier pattern. The old name, `TP_REPRO`, still works, per size too: a file that sets both for the same size is refused, and in your shell the new name wins |
+| `TP_REVIEW_AGENT` | file | none | an agent that reviews each change after the gate (see [Cross-model review](#cross-model-review)). The reflection pattern's critic |
 | `TP_REVIEW_MODEL` | file | the reviewer's own | the reviewer's model |
 | `TP_REVIEW` | file, by size | `on` | `off`: no review for that size, when `TP_REVIEW_AGENT` is set |
 | `TP_REVIEW_BLOCK` | file | `high` | `off`: findings only go in the PR; `strict`: a review that did not finish stops the ticket too |

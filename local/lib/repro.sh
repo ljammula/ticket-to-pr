@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154,SC2034  # work_ticket's locals (run.sh): run, work, base, gitd, net, rel, tid, gate_env; REPRO_* read by run.sh
-# Reproduce first (TP_REPRO, off by default; set per size, as TP_REPRO_HARD=on): before the build, a
+# Reproduce first (TP_TESTS_FIRST, off by default; set per size, as TP_TESTS_FIRST_HARD=on): before the build, a
 # session of its own writes tests from the ticket alone, in new test files, while the code is still
 # the base. Red on base runs them there: they must fail. The building agent then gets them as the
 # ticket's answer key: it makes them pass and may not change or remove them (the runner refuses the
@@ -12,7 +12,7 @@
 # test files, or writes tests that pass on the base, its work is dropped and the build goes on
 # without it (result.tsv's repro row says why). Its spend is its own row in cost.tsv ("repro").
 
-REPRO_ON="${TP_REPRO:-off}"   # per size (config_size): off for every size unless you set it
+REPRO_ON="${TP_TESTS_FIRST:-${TP_REPRO:-off}}"   # per size (config_size): off for every size unless you set it
 
 # repro_prompt <ticket path in /work>: the answer-key session's one prompt.
 repro_prompt() {
@@ -143,7 +143,7 @@ repro_verify() {
   rc="$(gate_cache "$stamp-rk$attempt")"; rm_tree "$run/repro-home"; mkdir -p "$run/repro-home"
   gate_cache_fresh "$GATE_CACHE" "$rc" >/dev/null 2>&1 || true
   if svc up >/dev/null; then
-    { echo "The answer key (tests written from the ticket before the build, TP_REPRO), run as written on your change:"
+    { echo "The answer key (tests written from the ticket before the build, TP_TESTS_FIRST), run as written on your change:"
       BOX_CACHE="$rc" box "tp-gate-$stamp" "$dir" "$run/repro-home" "$net" "$GATE_TIMEOUT" "${gate_env[@]}" -- bash -c "$cmd" 2>&1 || st=$?; } > "$log"
   else st=1; echo "the repo's services did not start again for the answer key" > "$log"; fi
   svc down >/dev/null || true; cache_drop "$rc"; rm_tree "$dir"
@@ -170,7 +170,7 @@ repro_rows() {
 repro_note() {
   [ -n "${REPRO_STATE:-}" ] || return 0
   if [ -s "$run/repro-files" ]; then
-    echo "Reproduce first (\`TP_REPRO\`): $(wc -l < "$run/repro-files" | tr -d ' ') test file(s) were written from the ticket alone before the build ($(cut -f2 "$run/repro-files" | defuse | paste -sd, - | sed 's/,/, /g')); on the base commit they were $REPRO_STATE, and as written they $([ "${REPRO_CHECK:-}" = pass ] && echo "passed on this change" || echo "were ${REPRO_CHECK:-not run} on this change")."
-  else echo "Reproduce first (\`TP_REPRO\`): $(printf '%s' "$REPRO_STATE" | defuse)."; fi
+    echo "Reproduce first (\`TP_TESTS_FIRST\`): $(wc -l < "$run/repro-files" | tr -d ' ') test file(s) were written from the ticket alone before the build ($(cut -f2 "$run/repro-files" | defuse | paste -sd, - | sed 's/,/, /g')); on the base commit they were $REPRO_STATE, and as written they $([ "${REPRO_CHECK:-}" = pass ] && echo "passed on this change" || echo "were ${REPRO_CHECK:-not run} on this change")."
+  else echo "Reproduce first (\`TP_TESTS_FIRST\`): $(printf '%s' "$REPRO_STATE" | defuse)."; fi
   [ ! -s "$run/repro-gaps.md" ] || echo "Its session named what the ticket leaves open: $(head -10 "$run/repro-gaps.md" | defuse | paste -sd';' - | sed 's/;/; /g')"
 }

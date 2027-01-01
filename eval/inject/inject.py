@@ -259,7 +259,7 @@ def bounded(argv, limit, **kw):
 def run_builder(repo, ticket):
     """local/run.sh on the ticket; returns its run folder. Reviewer, memory and best of N off: the layers
     every install has, and one agent's spend."""
-    env = dict(os.environ, TP_REVIEW_AGENT="", TP_MEMORY="off", TP_BEST_OF="1", TP_REPRO="off")
+    env = dict(os.environ, TP_REVIEW_AGENT="", TP_MEMORY="off", TP_BEST_OF="1", TP_TESTS_FIRST="off")
     try:
         done = bounded([str(KIT / "local/run.sh"), "--agent", env.get("TP_AGENT", "claude"), "--no-pr", "--no-base-gate",
                         str(repo), str(ticket)], RUN_LIMIT, env=env)
