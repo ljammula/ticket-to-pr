@@ -49,7 +49,9 @@ When an agent fails with a refused host in `<run>/egress/summary.txt`, its CLI s
 1. `../Dockerfile`: add its install to `AGENT_PACKAGES` (npm) or a `RUN` line; then `run.sh --rebuild`.
 2. `<name>.sh` here, following `codex.sh` (sign-in in a file), `claude.sh` (in an env var) or `pi.sh` (a
    model you serve). Find its sign-in location, unattended flag and API hosts (`AGENT_HOSTS`) in its docs.
-3. Prove it: `run.sh --agent <name> --no-pr <repo> <ticket>`; check the Mac is still signed in.
+3. `SHOWN` in `../lib/skills.py`: the skill folders it lists by itself, if any. Add it to `tests/agents-live.sh`, which
+   runs it against a stand-in model and shows it is told of the repo's skills.
+4. Prove it: `run.sh --agent <name> --no-pr <repo> <ticket>`; check the Mac is still signed in.
 
 Actions (`.github/workflows/ticket.yml`) has its own steps per agent: an added agent runs on the Mac only until
 it gets one.
