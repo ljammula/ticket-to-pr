@@ -2,4 +2,5 @@
 gate: make check test
 stack: go
 docs: doc
+lessons: .agents/rules/errors.md
 template: .github/pull_request_template.md

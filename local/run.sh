@@ -127,6 +127,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 . "$HERE/lib/memory.sh"
 # shellcheck source=local/lib/editcheck.sh
 . "$HERE/lib/editcheck.sh"
+# shellcheck source=local/lib/explore.sh
+. "$HERE/lib/explore.sh"
 # shellcheck source=local/lib/bestof.sh
 . "$HERE/lib/bestof.sh"
 # shellcheck source=local/lib/prove.sh
@@ -185,7 +187,7 @@ keep_exec() {
 
 # The runner's note files in a work tree. The box had the work tree: one there may be a symlink
 # that would make this Mac read or write a file outside it.
-NOTES=(.ticket-summary.md .ticket-gate.log .ticket.md .ticket-plan-files .ticket-plan-feedback.md .ticket-needs-human.md .ticket-lessons.md)
+NOTES=(.ticket-summary.md .ticket-gate.log .ticket.md .ticket-plan-files .ticket-plan-feedback.md .ticket-needs-human.md .ticket-lessons.md .ticket-explore.md)
 
 # notes_safe <work>: after a box, each note file is a plain file or gone.
 notes_safe() {
@@ -965,11 +967,11 @@ ticket_rules() {
   local err
   if ! err="$(python3 "$HERE/lib/rules.py" "$work" "$base" 2>&1 > "$run/rules")" ||
      ! { IFS= read -r -d '' build_rules && IFS= read -r -d '' review_rules && IFS= read -r -d '' rule_warnings; } < "$run/rules"; then
-    end_run; ticket_end not-done "$tid: ${err:-could not load rules.md and REVIEW.md}"; return 1
+    end_run; ticket_end not-done "$tid: ${err:-could not load the rules}"; return 1
   fi
   # The repo's own skills that this agent does not list by itself, for the same sessions as the rules.
   local skills="" skill_warnings=""
-  if ! err="$(python3 "$HERE/lib/skills.py" "$work" "$base" "$agent" ${kit:+kit} 2>&1 > "$run/skills")" ||
+  if ! err="$(python3 "$HERE/lib/skills.py" "$work" "$base" "$agent" 2>&1 > "$run/skills")" ||
      ! { IFS= read -r -d '' skills && IFS= read -r -d '' skill_warnings; } < "$run/skills"; then
     end_run; ticket_end not-done "$tid: ${err:-could not list the skills}"; return 1
   fi
@@ -1135,6 +1137,7 @@ plan_new() {
 # ticket_build: work_ticket's steps 3-5, the build, guard and gate, with one retry.
 ticket_build() {
   ticket_repro || return 1   # the answer key first, when TP_REPRO is on for the ticket's size
+  ticket_explore || return 1   # after it, so those tests come from the ticket alone (local/lib/explore.sh, TP_EXPLORE)
   # The first attempt, and as many more as the ticket's size allows (GATE_RETRIES, config_size).
   for attempt in $(seq 1 $(( ${GATE_RETRIES:-1} + 1 ))); do
     local prompt quick=()
@@ -1143,7 +1146,7 @@ ticket_build() {
       [ -z "$unended" ] || printf '\n%s; the last output was the lines above. Without your change the same checks end in %ss. Something in it may never end, or be so slow, or fail and be run again, that the time ran out.\n' "$unended" "$BASE_GATE_SECS" >> "$work/.ticket-gate.log"; }
     prompt="$(agent_prompt "$rel" "${retry:+$why}")"
     [ -z "$pdir" ] || prompt="$prompt$(build_with_plan "$pdir")"
-    prompt="$prompt$(mem_prompt)$(repro_build_prompt)$(revise_prompt_part)"
+    prompt="$prompt$(mem_prompt)$(repro_build_prompt)$(explore_build_prompt)$(revise_prompt_part)"
     # The gate tests everything, so the agent's own check may test only what it changed
     # (stacks/go/check.sh), while a failed gate leaves another attempt. Never after the gate failed: a
     # failure in a package the change does not touch would look fixed.
@@ -1151,6 +1154,7 @@ ticket_build() {
       quick=(-e TICKET_AUTHOR_CHECK=quick)
       prompt="$prompt In this session ./scripts/check.sh may test only the packages you changed; the runner's gate tests all of them. Where your change can break code in another package, run that package's tests too."
     fi
+    explore_back
     session "agent-$attempt" "$prompt" ${quick[@]+"${quick[@]}"} || return 1
     attempt_check && break
     notes_safe "$work"   # the box ran the agent's code: a note file left as a link goes before any write
@@ -1186,7 +1190,7 @@ agent_error() {
 # refusal or a failed gate, retry naming the log), else 0.
 attempt_check() {
   local refused=""
-  rm -f "$work/.ticket-gate.log" "$work/.ticket-plan-files" "$work/.ticket-lessons.md" "$work/.ticket-review-findings.md" "$work/.ticket-repro.md" "$work/.ticket-repro-gaps.md"
+  rm -f "$work/.ticket-gate.log" "$work/.ticket-plan-files" "$work/.ticket-lessons.md" "$work/.ticket-review-findings.md" "$work/.ticket-repro.md" "$work/.ticket-repro-gaps.md" "$work/.ticket-explore.md"
   take .ticket-summary.md "$run/summary.md"
   mv "$work/.ticket-plan-feedback.md" "$run/.feedback.tmp" 2>/dev/null || true
   [ "$rel" != .ticket.md ] || mv "$work/.ticket.md" "$run/.ticket.tmp"
@@ -1392,7 +1396,7 @@ ticket_result() {
   # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
   spend="$(spend_text "$run/cost.tsv")"
   { spend_rows "$run/cost.tsv"; made_rows "$run" "${made:-}"; } >> "$run/result.tsv"
-  { review_rows; repro_rows; edit_rows; printf 'size\t%s\ngate_retries\t%s\n' "${size:-medium}" "${GATE_RETRIES:-1}"; } >> "$run/result.tsv"
+  { review_rows; repro_rows; edit_rows; explore_rows; printf 'size\t%s\ngate_retries\t%s\n' "${size:-medium}" "${GATE_RETRIES:-1}"; } >> "$run/result.tsv"
   # Memory (TP_MEMORY): its mode and how many lessons this run showed, retired and wrote.
   [ -z "$mem" ] || printf 'memory\t%s\nlessons_shown\t%s\nlessons_retired\t%s\nlessons_written\t%s\n' \
     "$(mem_mode)" "$(echo "$MEM_SHOWN" | wc -w | tr -d ' ')" "$MEM_RETIRED" "$MEM_WRITTEN" >> "$run/result.tsv"
@@ -1576,7 +1580,7 @@ $warn}"
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
     "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md" "$run/read-first.md" "$run/unasked.md"
   [ -z "$spend" ] || { echo; echo "Model spend: $spend."; } >> "$run/body/verify"
-  { review_details; edit_details; } >> "$run/body/verify"
+  { review_details; edit_details; explore_details; } >> "$run/body/verify"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change
   pr_body "$run/body" "$run/template.md" > "$run/body.md"
 }
@@ -1860,10 +1864,11 @@ sub_prune() {
     else remove_run "$r" || return 1; say "removed $r"; fi
   done <<< "$old"
 }
+# A file git does not track is no local change: a merge stops by itself before it would overwrite one.
 sub_update() {
   local kit="${HERE%/local}" behind new=""
   if ! git -C "$kit" rev-parse --git-dir >/dev/null 2>&1; then say "kit in $kit is not a git checkout: not updated"
-  elif [ -n "$(git -C "$kit" status --porcelain)" ]; then say "kit in $kit has local changes: not updated"
+  elif [ -n "$(git -C "$kit" status --porcelain --untracked-files=no)" ]; then say "kit in $kit has local changes: not updated"
   elif ! git -C "$kit" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then say "kit in $kit follows no GitHub branch: not updated"
   elif ! git -C "$kit" fetch -q; then say "could not reach GitHub: kit not updated"
   else
@@ -1871,7 +1876,8 @@ sub_update() {
     if [ "$behind" = 0 ]; then say "kit is current ($(git -C "$kit" rev-parse --short HEAD))"
     elif [ "$3" = 1 ]; then say "kit is $behind commit(s) behind: ticket-to-pr update takes them. This repo's kit files, against that new kit:"
       new="$(git -C "$kit" rev-parse '@{u}')"
-    else git -C "$kit" merge -q --ff-only '@{u}' && say "kit updated to $(git -C "$kit" rev-parse --short HEAD)"; fi
+    elif git -C "$kit" merge -q --ff-only '@{u}'; then say "kit updated to $(git -C "$kit" rev-parse --short HEAD)"
+    else say "kit not updated: git could not move it forward (its message is above)"; fi
   fi
   if [ -z "$1" ]; then say "not in a git repo: only the kit was checked"; return 0; fi
   # A git worktree with no kit of its own uses its main checkout's local kit (repo_kit): update that.
@@ -2107,7 +2113,7 @@ main() {
   preflight_step="agent and reviewer sign-in"
   load_agent "$agent"
   agent_check
-  edit_setting
+  edit_setting; explore_setting
   review_check   # the reviewer's settings and sign-in (local/lib/review.sh), before any ticket
   preflight_step="Docker and image setup"
   need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild" "$EGRESS"

@@ -619,8 +619,8 @@ printf 'services: {}\n' > "$lr/.ticket-to-pr/compose.yml"
 kit="$(kit_dir "$lr")"
 check "kit_dir finds the local kit" "$kit" "$lr/.ticket-to-pr/kit"
 check "kit_missing: a fresh local kit lacks nothing" "$(kit_missing "$kit")" ""
-cp -R "$kit" "$TMP/kit-moved"; mkdir "$TMP/kit-moved/.agents"; mv "$TMP/kit-moved/.claude/skills" "$TMP/kit-moved/.agents/skills"
-check "kit_missing: nor one with its skills in .agents/skills" "$(kit_missing "$TMP/kit-moved")" ""
+cp -R "$kit" "$TMP/kit-moved"; mkdir "$TMP/kit-moved/.claude"; mv "$TMP/kit-moved/.agents/skills" "$TMP/kit-moved/.claude/skills"
+check "kit_missing: nor one with its skills in .claude/skills, from an older kit" "$(kit_missing "$TMP/kit-moved")" ""
 lw="$TMP/lk-work"; git clone -q "$lr" "$lw"; lb="$(git -C "$lw" rev-parse HEAD)"
 kit_in "$kit" "$lr" "$lw" "$lb"
 check "kit_in: the gate is in the clone, executable" "$([ -x "$lw/scripts/check.sh" ] && echo yes)" "yes"
@@ -644,13 +644,13 @@ git -C "$lw" read-tree "$lt"; git -C "$lw" -c user.name=t -c user.email=t@t comm
 check "the commit carries only the change" "$(git -C "$lw" show --name-only --format= HEAD)" "x.go"
 # An agent's symlinks cannot aim the host's copy outside the work tree.
 victim="$TMP/victim"; echo mine > "$victim"; mkdir -p "$TMP/victim-dir"
-rm -rf "$lw/scripts" "$lw/.claude"; mkdir -p "$lw/scripts"
-ln -s "$victim" "$lw/scripts/check.sh"; ln -s "$TMP/victim-dir" "$lw/.claude"; ln -sf "$victim" "$lw/.ticket-to-pr/compose.yml"
+rm -rf "$lw/scripts" "$lw/.agents"; mkdir -p "$lw/scripts"
+ln -s "$victim" "$lw/scripts/check.sh"; ln -s "$TMP/victim-dir" "$lw/.agents"; ln -sf "$victim" "$lw/.ticket-to-pr/compose.yml"
 kit_in "$kit" "$lr" "$lw" "$lb"
 check "kit_in: a symlinked gate does not write through" "$(cat "$victim")" "mine"
 check "kit_in: a symlinked folder does not write through" "$(find "$TMP/victim-dir" -type f | wc -l | tr -d ' ')" "0"
 check "kit_in: the gate is a real file again" "$([ -f "$lw/scripts/check.sh" ] && [ ! -L "$lw/scripts/check.sh" ] && echo yes)" "yes"
-check "kit_in: the skills are in a real folder" "$([ -d "$lw/.claude" ] && [ ! -L "$lw/.claude" ] && echo yes)" "yes"
+check "kit_in: the skills are in a real folder" "$([ -d "$lw/.agents" ] && [ ! -L "$lw/.agents" ] && echo yes)" "yes"
 gc="$TMP/lk-copy"; mkdir -p "$gc"; kit_copy "$kit" "$gc"
 check "kit_copy: the gate-only copy gets the gate" "$([ -x "$gc/scripts/check.sh" ] && echo yes)" "yes"
 check "kit_copy: not the agent's notes" "$([ -e "$gc/AGENTS.md" ] && echo there)" ""
@@ -1969,21 +1969,30 @@ else
 fi
 
 # --- review 4: kit_out never removes through a link the agent planted ------------------------------
-# The repo tracks .claude/skills as a link; the agent swaps .claude for a link to a folder of this Mac.
+# The repo tracks .claude/skills as a link; the agent swaps .agents for a link to a folder of this Mac.
 sr3="$(cd "$TMP" && pwd -P)/lk-sym3"; git init -q "$sr3"; mkdir -p "$sr3/.agents/skills/x" "$sr3/.claude"
 echo s > "$sr3/.agents/skills/x/SKILL.md"; ln -s ../.agents/skills "$sr3/.claude/skills"
 printf 'test:\n\ttrue\n' > "$sr3/Makefile"; touch "$sr3/go.mod"; git -C "$sr3" add -A; git -C "$sr3" commit -qm init
 "$ROOT/install.sh" --local --review none "$sr3" >/dev/null 2>&1
 k3="$(kit_dir "$sr3")"; w3="$TMP/lk-sym3-work"; git clone -q "$sr3" "$w3"; b3="$(git -C "$w3" rev-parse HEAD)"
 kit_in "$k3" "$sr3" "$w3" "$b3"
+check "kit_in: a tracked .claude/skills link stays, and both the repo's skills and the kit's are behind it" \
+  "$(readlink "$w3/.claude/skills")|$([ -f "$w3/.claude/skills/x/SKILL.md" ] && [ -f "$w3/.claude/skills/tdd/SKILL.md" ] && echo both)|$(git -C "$w3" status --porcelain)" "../.agents/skills|both|"
 vh="$TMP/victim-home/.claude"; mkdir -p "$vh/skills/mine"; echo precious > "$vh/skills/mine/notes.md"
-rm -rf "$w3/.claude"; ln -s "$vh" "$w3/.claude"
+rm -rf "$w3/.agents"; ln -s "$vh" "$w3/.agents"
 out="$(kit_out "$k3" "$w3" "$b3" 2>&1)"; st=$?
 check "kit_out: a kit folder swapped for a link stops the run" "$st" 1
-has   "kit_out: says why" "$out" "the agent replaced the folder .claude with a link"
+has   "kit_out: says why" "$out" "the agent replaced the folder .agents with a link"
 check "kit_out: the folder it points to is untouched" "$(cat "$vh/skills/mine/notes.md")" "precious"
-rm -f "$w3/.claude"; mkdir -p "$w3/.claude"; kit_in "$k3" "$sr3" "$w3" "$b3"
-check "kit_out: without the link, the tracked link comes back" "$(kit_out "$k3" "$w3" "$b3"; readlink "$w3/.claude/skills")" "../.agents/skills"
+rm -f "$w3/.agents"; kit_in "$k3" "$sr3" "$w3" "$b3"
+check "kit_out: without the link it goes on" "$(kit_out "$k3" "$w3" "$b3"; echo "$?")" 0
+# A local kit from before .agents/skills, and a repo whose .agents/skills leads to .claude/skills.
+ko="$TMP/kit-older"; cp -R "$k3" "$ko"; mkdir -p "$ko/.claude"; mv "$ko/.agents/skills" "$ko/.claude/skills"; rmdir "$ko/.agents"
+w4="$TMP/lk-older-work"; git clone -q "$sr3" "$w4"; kit_in "$ko" "$sr3" "$w4" "$b3"
+check "kit_in: an older local kit's skills go to .agents/skills, and the link stays" "$(readlink "$w4/.claude/skills")|$([ -f "$w4/.agents/skills/tdd/SKILL.md" ] && echo yes)|$(git -C "$w4" status --porcelain)" "../.agents/skills|yes|"
+sr5="$TMP/lk-sym5"; git init -q "$sr5"; mkdir -p "$sr5/.claude/skills/x" "$sr5/.agents"; echo s > "$sr5/.claude/skills/x/SKILL.md"; ln -s ../.claude/skills "$sr5/.agents/skills"; git -C "$sr5" add -A; git -C "$sr5" commit -qm init
+w5="$TMP/lk-sym5-work"; git clone -q "$sr5" "$w5"; kit_in "$k3" "$sr5" "$w5" HEAD
+check "kit_in: .agents/skills as a link to .claude/skills stays too" "$(readlink "$w5/.agents/skills")|$([ -f "$w5/.agents/skills/tdd/SKILL.md" ] && [ -f "$w5/.agents/skills/x/SKILL.md" ] && echo both)|$(git -C "$w5" status --porcelain)" "../.claude/skills|both|"
 
 # --- review 4: the gate's checkout holds the commit's tree and the gate, none of the agent's files --
 gk="$TMP/gate-kit"; git clone -q "$lr" "$gk"; gb="$(git -C "$gk" rev-parse HEAD)"
@@ -2801,14 +2810,24 @@ git clone -q --bare "$uk/kit" "$uk/origin.git"; git -C "$uk/kit" remote add orig
 git -C "$uk/kit" fetch -q origin; git -C "$uk/kit" branch -q -u origin/main
 git init -q "$uk/repo"; printf 'test:\n\ttrue\n' > "$uk/repo/Makefile"; git -C "$uk/repo" add -A; git -C "$uk/repo" commit -qm a
 "$uk/kit/install.sh" --local --review none "$uk/repo" >/dev/null 2>&1
-git clone -q "$uk/origin.git" "$uk/next"; echo '<!-- new -->' >> "$uk/next/template/.claude/skills/tdd/SKILL.md"
+git clone -q "$uk/origin.git" "$uk/next"; echo '<!-- new -->' >> "$uk/next/template/.agents/skills/tdd/SKILL.md"
 git -C "$uk/next" commit -qam new && git -C "$uk/next" push -q origin HEAD:main
 out="$("$uk/kit/local/run.sh" update --check "$uk/repo" 2>&1)"; st=$?
 has   "update --check, kit behind: says so" "$out" "kit is 1 commit(s) behind"
-has   "update --check, kit behind: the repo's file is stale against the new kit" "$out" "stale     .claude/skills/tdd/SKILL.md"
+has   "update --check, kit behind: the repo's file is stale against the new kit" "$out" "stale     .agents/skills/tdd/SKILL.md"
 hasnt "update --check, kit behind: not called current" "$out" "Kit files are current."
 check "update --check, kit behind: exits 1" "$st" 1
 check "update --check, kit behind: the kit stays where it was" "$(git -C "$uk/kit" rev-list --count 'HEAD..@{u}')" 1
+
+# A stray file in the kit's checkout (an agent's own .agents/ folder) does not hold it back; one in the way does.
+mkdir -p "$uk/kit/.agents"; echo stray > "$uk/kit/.agents/stray"; echo "# edit" >> "$uk/kit/README.md"
+has   "update: a tracked file edited in the kit holds it back" "$("$uk/kit/local/run.sh" update "$uk/repo" 2>&1)" "has local changes: not updated"
+git -C "$uk/kit" checkout -q README.md
+echo n > "$uk/next/inway"; git -C "$uk/next" add inway; git -C "$uk/next" commit -qm more; git -C "$uk/next" push -q origin HEAD:main; echo mine > "$uk/kit/inway"
+has   "update: a stray file in the new kit's way: not updated, and it says so" "$("$uk/kit/local/run.sh" update "$uk/repo" 2>&1)" "kit not updated: git could not move it forward"
+check "  and the file is as it was" "$(cat "$uk/kit/inway")" mine
+rm "$uk/kit/inway"; out="$("$uk/kit/local/run.sh" update "$uk/repo" 2>&1)"
+check "update: a stray file elsewhere does not hold the kit back" "$(git -C "$uk/kit" rev-list --count 'HEAD..@{u}')|$(cat "$uk/kit/.agents/stray")|$(grep -c '^updated   .agents/skills/tdd/SKILL.md' <<<"$out")" "0|stray|1"
 
 # --- #85: copilot signs in with a GitHub App user token, kept and refreshed in the keychain -----------
 cp_t="$TMP/copilot"; mkdir -p "$cp_t"; cp_none='{"total_count":0,"installations":[]}'
@@ -3636,6 +3655,51 @@ for text in "$out" "$(cat "$r/body.md")"; do
 done
 rule_warnings='rules.md truncated'; plan_parts "$TMP/lesson-parts" "$lesson_repo/backlog/T-4.md" backlog/T-4.md T-4 /dev/null ext ""; unset rule_warnings
 has "lessons: plan draft warns too" "$(pr_body "$TMP/lesson-parts" /dev/null)" "rules.md truncated"
+# Rules by topic: after the root rules.md, by name, within its 8,000 bytes; only the .md files directly in the folder.
+topics() { python3 "$ROOT/local/lib/rules.py" "$lesson_repo" HEAD 2>&1 | tr '\0' '\n'; }
+rm -f "$lesson_repo/rules.md" "$lesson_repo/REVIEW.md"; mkdir -p "$lesson_repo/.agents/rules/sub"
+echo '- topic b' > "$lesson_repo/.agents/rules/b.md"; echo '- topic a' > "$lesson_repo/.agents/rules/a.md"
+echo '- a note' > "$lesson_repo/.agents/rules/note.txt"; echo '- deeper' > "$lesson_repo/.agents/rules/sub/c.md"; lesson_commit
+out="$(lesson_run)"
+for log in "$bp" "$rp_log"; do
+  check "rules by topic: only the folder, in name order" "$(grep -e '^- ' -e '^\.agents/rules' "$log" | grep -e topic -e note -e deeper -e '^\.agents' | paste -sd'|' -)" ".agents/rules/a.md:|- topic a|.agents/rules/b.md:|- topic b"
+done
+out="$(rw="$lesson_repo" REPRO_DO=: BUILD_DO='echo "- injected" > "$2/.agents/rules/a.md"' repro_ticket)"
+check "  a retry keeps the base's" "$(grep -c -e '- topic a' "$TMP/rp-prompts"),$(grep -c injected "$TMP/rp-prompts")" "2,0"
+has "  and a ticket that changes one is refused" "$out" ".agents/rules/a.md"
+echo '- root' > "$lesson_repo/rules.md"; echo '- reviewers' > "$lesson_repo/REVIEW.md"; lesson_commit
+check "rules by topic: with a root rules.md, which comes first" "$(topics | grep '^- ' | paste -sd'|' -)" "- root|- topic a|- topic b|- root|- topic a|- topic b|- reviewers"
+{ printf '%07000d\n' 0; echo '- last in root'; } > "$lesson_repo/rules.md"
+printf '%07999d\n' 1 > "$lesson_repo/REVIEW.md"
+{ printf '%0990d\n' 0; echo '- cut'; } > "$lesson_repo/.agents/rules/a.md"; lesson_commit
+out="$(topics)"
+has "rules by topic: one limit for all of them" "$out" "- last in root"
+hasnt "  what is past it is not shown" "$out" "- topic b"
+has "  the file it falls in is named" "$out" ".agents/rules/a.md left out at 8,000 bytes, which the rule files share"
+has "  and each one after it" "$out" ".agents/rules/b.md left out at 8,000 bytes, which the rule files share"
+hasnt "  REVIEW.md has a limit of its own" "$(grep 8,000 <<<"$out")" "REVIEW.md"
+{ echo '- fits'; printf '%0980d\n' 0; } > "$lesson_repo/.agents/rules/a.md"; lesson_commit; out="$(topics)"
+has "  a file cut at a line" "$out" "- fits"
+has "    is named too" "$out" ".agents/rules/a.md truncated at 8,000 bytes, which the rule files share"
+for kind in link folder agents chain outside odd nul; do
+  rm -rf "$lesson_repo/.agents" "$lesson_repo/REVIEW.md" "$lesson_repo/elsewhere"; mkdir -p "$lesson_repo/.agents/rules" "$lesson_repo/elsewhere/rules"
+  echo '- x' > "$lesson_repo/elsewhere/rules/x.md"; echo '- y' > "$lesson_repo/rules.md"
+  case "$kind" in
+    link) want=".agents/rules/a.md is a symbolic link"; ln -s ../../rules.md "$lesson_repo/.agents/rules/a.md" ;;
+    folder) want=".agents/rules is a symbolic link"; rmdir "$lesson_repo/.agents/rules"; ln -s ../elsewhere/rules "$lesson_repo/.agents/rules" ;;
+    agents) want=".agents is a symbolic link"; rm -r "$lesson_repo/.agents"; ln -s elsewhere "$lesson_repo/.agents" ;;
+    chain) want=".agents is a symbolic link"; rm -r "$lesson_repo/.agents"; ln -s elsewhere "$lesson_repo/.agents"; mv "$lesson_repo/elsewhere" "$lesson_repo/far"; ln -s far "$lesson_repo/elsewhere" ;;
+    outside) want=".agents is a symbolic link"; rm -r "$lesson_repo/.agents"; ln -s ../elsewhere "$lesson_repo/.agents" ;;
+    odd) want="a rule file in .agents/rules left out, its name is not plain: 'a b.md'"; echo x > "$lesson_repo/.agents/rules/a b.md" ;;
+    nul) want=".agents/rules/a.md contains a NUL byte"; printf 'a\0b' > "$lesson_repo/.agents/rules/a.md" ;;
+  esac
+  lesson_commit; has "rules by topic: $kind is named" "$(topics)" "$want"
+  [ "$kind" != odd ] || has "  and the other rules stay" "$(topics)" "- y"
+  rm -rf "$lesson_repo/far"
+done
+rm -rf "$lesson_repo/.agents" "$lesson_repo/elsewhere/rules"; ln -s elsewhere "$lesson_repo/.agents"; echo f > "$lesson_repo/elsewhere/f"; lesson_commit
+check "rules by topic: .agents as a link with no rules behind it is fine" "$(topics | grep '^- ' | paste -sd'|' -)" "- y|- y"
+rm -rf "$lesson_repo/.agents" "$lesson_repo/elsewhere"; lesson_commit
 for kind in link directory nul invalid; do
   rm -rf "$lesson_repo/REVIEW.md"
   case "$kind" in
@@ -3654,7 +3718,8 @@ for broken in missing-tree HEAD; do
   fi
   out="$(python3 "$ROOT/local/lib/rules.py" "$lesson_repo" "$broken" 2>&1 >/dev/null)"; st=$?
   check "lessons: failed Git read at $broken" "$st" 1
-  has "lessons: names the unreadable file at $broken" "$out" rules.md
+  want=rules.md; [ "$broken" = HEAD ] || want=".agents could not be read"   # no tree at all: the first path asked for
+  has "lessons: names what could not be read at $broken" "$out" "$want"
 done
 
 REPRO_DO='mkdir -p "$2/tests"; echo "def test_new(): assert 0" > "$2/tests/test_t4.py"; echo "test_new: criterion 1" > "$2/.ticket-repro.md"; echo "is 0 allowed?" > "$2/.ticket-repro-gaps.md"'
@@ -4692,6 +4757,13 @@ assert time.monotonic() - start < 5
 renamed = lambda repo, path, pages=False: [[{"filename":"rules.md", "additions":0, "status":"renamed"}]] if pages else {"changed_files":1}
 with patch.object(learn, "api", renamed):
     assert learn.pull_records("o/r", "m", "", 9) == []
+def topical(name):
+    return lambda repo, path, pages=False: [[{"filename":name, "additions":1}]] if pages and "/files" in path else [] if pages else {"changed_files":1, "user":None, "head":{"ref":"x"}}
+with patch.object(learn, "api", topical(".agents/rules/database.md")):
+    assert learn.pull_records("o/r", "m", "", 9) == []
+with patch.object(learn, "api", topical(".agents/rules/sub/database.md")), patch.object(learn, "collaborator", lambda *a: False, create=True):
+    try: learn.pull_records("o/r", "m", "", 9)
+    except (KeyError, TypeError, ValueError): pass   # it went on to read the PR: not a rules PR
 huge = lambda repo, path, pages=False: [[{"filename":"a", "additions":1}] * learn.FILES] if pages else {"changed_files":learn.FILES + 1}
 with patch.object(learn, "api", huge):
     assert learn.pull_records("o/r", "m", "", 9) == [dict(pr=9, kind="unread")]
@@ -4717,6 +4789,7 @@ else fail "learn: history"; fi
 # The host checks one retained span per quote, then starts over after the challenge.
 if python3 -IB - "$ROOT/local/lib" "$TMP/learn-checks" <<'PY'
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -4740,8 +4813,11 @@ def tree(**files):
     rows = []
     for name, data in files.items():
         oid = git("hash-object", "-w", "--stdin", data=data)
-        rows.append(b"100644 blob " + oid + b"\t" + name.encode() + b"\n")
-    return git("mktree", data=b"".join(rows)).decode()
+        rows.append(b"100644 " + oid + b"\t" + name.encode() + b"\n")
+    env = dict(os.environ, GIT_INDEX_FILE=str(run / "tree-index"))
+    (run / "tree-index").unlink(missing_ok=True)
+    subprocess.run(["git", "-C", repo, "update-index", "--add", "--index-info"], input=b"".join(rows), env=env, check=True)
+    return subprocess.check_output(["git", "-C", repo, "write-tree"], env=env, text=True).strip()
 
 def write(name, value):
     (run / (name + ".json")).write_text(json.dumps(value))
@@ -4755,7 +4831,8 @@ write("evidence", records)
 first = dict(pr=1, kind="comment", quote="x"*20)
 prior_source = dict(pr=5, kind="comment", quote=older["text"])
 line = "- Check bounds (from PR 1)"
-item = dict(file="rules.md", sources=[prior_source, first], rule=line)
+general = ".agents/rules/general.md"
+item = dict(file=general, sources=[prior_source, first], rule=line)
 second = dict(item, file="REVIEW.md", rule="- Check input (from PR 1)")
 third = dict(item, sources=[prior_source, dict(pr=2, kind="description", quote=desc["text"])], rule="- Check output (from PR 2)")
 base = tree(**{"REVIEW.md": b"- Older (from PR 5)", "code": b"# fix"})
@@ -4851,10 +4928,23 @@ assert not finish(dict(keep, id=3, file="code"))
 assert finish(keep, dict(narrow, rule=second["rule"]), dict(proof, file="code")) == 3
 git("read-tree", "--reset", "-u", base)
 git("apply", "--index", str(run / "pending.patch"))
-assert git("diff", "--cached", "--name-only", base) == b"REVIEW.md\nrules.md"
+assert git("diff", "--cached", "--name-only", base) == b".agents/rules/general.md\nREVIEW.md"   # no rules.md: a new repo
 assert (repo/"REVIEW.md").read_bytes() == b"- Older (from PR 5)\n- Check input (from PR 1)\n"
-assert (repo/"rules.md").read_bytes() == (line + "\n" + third["rule"] + "\n").encode()
+assert (repo/general).read_bytes() == (line + "\n" + third["rule"] + "\n").encode()
 assert git("write-tree") == (run / "tree").read_bytes().strip()
+
+# Where .agents is a link, or .agents/rules a file, no rule file can be added there: the root rules.md takes it.
+index = git("write-tree").decode()
+for path, target in ((".agents", b"elsewhere"), (".agents/rules", b"../elsewhere")):
+    git("read-tree", base)
+    git("update-index", "--add", "--cacheinfo", "120000" if path == ".agents" else "100644", git("hash-object", "-w", "--stdin", data=target).decode().strip(), path)
+    git("update-index", "--add", "--cacheinfo", "100644", git("hash-object", "-w", "--stdin", data=b"x").decode().strip(), "elsewhere/f")
+    odd = git("commit-tree", git("write-tree").decode().strip(), "-m", "odd").decode().strip()
+    assert propose(item, sha=odd) == 1
+    write("challenge", dict(decisions=[keep]))
+    assert learn.finalize(run, repo, odd) == 1
+    assert b"+++ b/rules.md\n" in (run / "pending.patch").read_bytes()
+git("read-tree", index)
 
 # Run the renderer on a synthetic batch larger than the box's answer limit.
 import contextlib
@@ -5008,7 +5098,6 @@ for text in ('{"id":4,"decision":"keep","decision":"remove","reason":"obsolete"}
         assert not learn.finalize(run, repo, fixture), text   # two answers in one are no clear answer
 assert not decide(dict(remove, id=4.0, decision="keep"), remove)
 # Only grep's no-match result can justify a deletion.
-import os
 fake_git = run / "git"
 fake_git.write_text('#!/bin/sh\nif [ "$3" = grep ]; then exit 2; fi\nexec "$REAL_GIT" "$@"\n')
 fake_git.chmod(0o755)
@@ -5048,6 +5137,60 @@ for before, after, requests in [
     assert (repo/"rules.md").read_bytes() == after
     assert git("ls-files", "-s", "rules.md").startswith(b"100755 ")
     assert git("write-tree") == (run/"tree").read_bytes().strip()
+
+# Rules by topic, in .agents/rules. Only people start a topic, so any other new name is refused.
+topic = ".agents/rules/database.md"
+old, data = b"- Older (from PR 5)\n", b"- Use a transaction\n"
+def added(name, **files):
+    """Where a rule proposed for <name> lands in a repo with these files, or why it is refused."""
+    sha = tree(**files, code=b"# fix")
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        if not propose(dict(item, file=name), sha=sha):
+            return out.getvalue()
+    write("challenge", dict(decisions=[dict(id=1, decision="keep", reason="ok")]))
+    assert learn.finalize(run, repo, sha) == 1
+    git("read-tree", "--reset", "-u", sha)
+    git("apply", "--index", str(run/"pending.patch"))
+    return git("diff", "--cached", "--name-only", sha).decode()
+both = {"rules.md": old, topic: data}
+for name, files, lands in [
+    (topic, {topic: data}, topic), (general, {topic: data}, general), ("rules.md", {topic: data}, general),
+    (general, {"rules.md": old}, "rules.md"), ("rules.md", both, general), (topic, both, topic),
+    ("REVIEW.md", both, "REVIEW.md"), (general, {}, general),
+]:
+    assert added(name, **files) == lands, (name, list(files), added(name, **files))
+for name in (".agents/rules/new.md", "new.md", ".agents/rules/../../code", "code", ".agents/skills/x/SKILL.md", [], None):
+    assert "not a rules file" in added(name, **both), name
+# One limit of 8,000 bytes for the folder and rules.md together, and another for REVIEW.md.
+for a, b, room in [(4000, 4000, 3), (4001, 4000, 0)]:
+    sha = tree(**{"rules.md": b"x"*a, topic: b"x"*b, "REVIEW.md": b"x"*8000})
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        assert learn.capacity(repo, sha) == room
+    assert ("the rule files together already over" in err.getvalue()) == (not room)
+for more, expected in [(0, 1), (1, 0)]:
+    sha = tree(**{topic: b"x"*3999+b"\n", "rules.md": b"x"*(3999-len(line)-1+more)+b"\n", "code": b"x"})
+    assert propose(dict(item, file=topic), sha=sha) == 1
+    write("challenge", dict(decisions=[dict(id=1, decision="keep", reason="ok")]))
+    assert learn.finalize(run, repo, sha) == expected
+# 20 rules, counted over every file; a rule that is in any of them is not proposed again.
+sha = tree(**{"rules.md": b"- A\n"*10, topic: b"- B\n"*9, "REVIEW.md": b"- C\n", "code": b"x"})
+assert propose(item, sha=sha) == 1
+write("challenge", dict(decisions=[dict(id=1, decision="keep", reason="ok")]))
+assert not learn.finalize(run, repo, sha)
+assert not propose(item, sha=tree(**{topic: (line+"\n").encode(), "code": b"x"}))
+# A rule in a topic file is removed there; a lesson file is no check, and the rule's own text is no use of a name.
+sha = tree(**{topic: (target+"\n"+other+"\n").encode(), ".agents/rules/oldFunc.md": b"- More\n", "code": b"liveName"})
+with contextlib.redirect_stdout(io.StringIO()):
+    assert not retire(dict(check, path=topic), sha=sha)
+assert retire(gone, sha=sha) == 1 and decide(remove, sha=sha) == 1
+git("read-tree", "--reset", "-u", sha)
+git("apply", "--index", str(run/"pending.patch"))
+assert (repo/topic).read_bytes() == (other+"\n").encode()
+assert not retire(gone, sha=tree(**{topic: target.encode(), ".agents/rules/note.txt": b"oldFunc"}))
+# Moving rules.md into the folder takes no rule away: nothing in it counts as turned down.
+move = merged(line, second["rule"], name=topic)
+assert learn.declines(repo, [move]) == ([], [])
+assert learn.declines(repo, [dict(removal_merge(prior), merge_commit_sha=merged(prior, name=topic)["merge_commit_sha"])]) == ([], [prior])
 
 long_rule = "- "+"é"*40
 packed = tree(**{"rules.md":b"x"*7900+b"\n"+long_rule.encode()+b"\n", "code":b"x"})
@@ -5146,9 +5289,9 @@ learn_publication() (
   printf '#!/bin/sh\nexit 1\n' > "$d/hooks/pre-push"
   chmod +x "$d/hooks/pre-push"
   export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1="$d/hooks"
-  for mode in open lookup invalid full empty none dropped propose-leak challenge-leak late late-error rules.md REVIEW.md rewind fetch signing push collision huge draft ready other pr-error; do
+  for mode in open lookup invalid full empty none dropped propose-leak challenge-leak late late-error rules.md REVIEW.md .agents/rules/api.md rewind fetch signing push collision huge draft ready other pr-error; do
     echo "learn publication: $mode"
-    export MODE="$mode" TP_HOME="$d/pub-$mode" TP_PR_READY=0 GIT_CONFIG_COUNT=2
+    export MODE="$mode" TP_HOME="$d/pub-${mode//\//-}" TP_PR_READY=0 GIT_CONFIG_COUNT=2
     learn_prepare_origin
     git -C "$origin" for-each-ref refs/heads/ticket > "$d/before"
     : > "$d/calls"; rc=0
@@ -5163,7 +5306,7 @@ learn_publication() (
     esac
     case "$mode" in
       open|late) grep -q 'project/pull/90' "$d/log" ;;
-      rules.md|REVIEW.md) grep -qi rules "$d/log" ;;
+      rules.md|REVIEW.md|.agents/*) grep -q "rules changed" "$d/log" ;;
       rewind) grep -q "checked commit" "$d/log" ;;
       fetch|push) grep -qi "$mode" "$d/log" ;;
       signing) grep -qi commit "$d/log" ;;
@@ -5200,7 +5343,7 @@ learn_prepare_origin() {
   git remote set-url --push origin "$origin"
   git config commit.gpgsign false
   case "$mode" in
-    rules.md|REVIEW.md|other) ADVANCE="$(learn_advance "$origin" "$mode" changed)"; export ADVANCE ;;
+    rules.md|REVIEW.md|.agents/*|other) ADVANCE="$(learn_advance "$origin" "$mode" changed)"; export ADVANCE ;;
     rewind)
       git -C "$origin" update-ref refs/heads/main "$(learn_advance "$origin" app.py changed)"
       export ADVANCE="$start" ;;
@@ -5407,7 +5550,7 @@ case "$*" in
       lookup-1|late-error-2) exit 1 ;;
       invalid-1) echo '{}'; exit ;;
       open-1|late-2) found=true ;;
-      rules.md-2|REVIEW.md-2|other-2|rewind-2) git -C "$FIXTURE/origin.git" update-ref refs/heads/main "$ADVANCE" ;;
+      rules.md-2|REVIEW.md-2|.agents/rules/api.md-2|other-2|rewind-2) git -C "$FIXTURE/origin.git" update-ref refs/heads/main "$ADVANCE" ;;
       fetch-2) git remote remove origin ;;
       collision-2)
         stamp="$(basename "$(dirname "$PWD")")"
@@ -5592,7 +5735,7 @@ BOX
   test -z "$(git ls-files --others)"
   git clone -q "$d/origin.git" "$d/apply"
   git -C "$d/apply" apply "$run/rules.patch"
-  printf '%s\n' '- Check errors (from PR 7)' '- Check returns (from PR 7)' | cmp "$d/apply/rules.md" -
+  printf '%s\n' '- Check errors (from PR 7)' '- Check returns (from PR 7)' | cmp "$d/apply/.agents/rules/general.md" -
   test -f "$d/removed"
   learn_replay "$d" "$run"
   for opt in '--issue 3' --approve --revise --revise-all --plan-pr --gate-only T-1 '--agent copilot' '--agent external'; do

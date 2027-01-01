@@ -1,0 +1,1 @@
+- Wrap an error with what was being done when it happened. (from PR 1)

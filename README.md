@@ -90,12 +90,12 @@ Every option, setting and output: [Run tickets](local/README.md#run-tickets). Ol
 
 ### Keep lessons from reviews
 
-When a correction should apply to future tickets, merge it into one of two optional files at the repo root.
-Builders and reviewers get `rules.md`. Only reviewers get `REVIEW.md`. The local runner reads them from
-the base commit. The guard stops tickets from changing either file. GitHub Actions loads them for tickets
+When a correction should apply to future tickets, merge it into a rules file. Builders and reviewers get
+every `.agents/rules/<topic>.md`, one file per topic, and a root `rules.md` if the repo has one. Only reviewers get the
+root `REVIEW.md`. The local runner reads them from the base commit. The guard stops tickets from changing any of them. GitHub Actions loads them for tickets
 and reviews, not for `@claude` fixes.
 
-The runner takes at most 8,000 bytes per file, ending on a whole line, and warns in the terminal and PR
+The runner takes at most 8,000 bytes of the rules together and 8,000 of `REVIEW.md`, ending on a whole line, and warns in the terminal and PR
 if it cuts anything. A link, another non-file or unreadable text stops the ticket before an agent starts.
 These [shared rules](local/README.md#lessons-from-reviews) are separate from `TP_MEMORY`'s record of failed
 checks on one machine and the next steps in a plan folder's `REVIEW.md`.
