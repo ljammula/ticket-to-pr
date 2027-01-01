@@ -456,8 +456,8 @@ golden files, test setup, dev-tool files that run commands on your machine when 
 `.vscode/`, `.idea/`, `.devcontainer/`, `.husky/`, `.mvn/`, `.envrc`, `.pre-commit-config.yaml`, `mise.toml`,
 `.tool-versions`, `.npmrc`, `.yarnrc*`, `.cargo/config*`, `.gitpod.yml`; coding-agent settings and instructions that
 an agent run in the branch obeys: `.mcp.json`, a nested `AGENTS.md`, `CLAUDE.md` or `.claude/`, `GEMINI.md`, `.cursor/`,
-`.cursorrules`, `opencode.json`, `.opencode/`, `.gemini/`, `.codex/`, `.zed/` (a top-level `.claude/`, `AGENTS.md` or
-`CLAUDE.md` stays refused); Go code outside the tests that imports `testing`;
+`.cursorrules`, `opencode.json`, `.opencode/`, `.gemini/`, `.codex/`, `.pi/`, `.deepagents/`, `.zed/` (a top-level
+`.claude/`, `AGENTS.md` or `CLAUDE.md` stays refused); Go code outside the tests that imports `testing`;
 collapsed and cut to size), then the gate's result and the hosts the network lock let through and
 refused, by name. The agent's summary follows as quoted text in a code block, so nothing in it (an HTML comment,
 `Fixes #N`, an @mention) can hide the rest or act; the gate log's end is shown the same way. If the default
