@@ -181,11 +181,51 @@ plan_protected() {
   rm -f "$ok"
 }
 
+# plan_list_clean <list> <out>: the list's plain paths (plan_files) into <out>, ending in a line that says how many
+# others were left out. That line is no path: whoever reads the list again counts it, so a list that lost a
+# line never passes for a whole one (plan_outside).
+plan_list_clean() {
+  local odd; odd="$(plan_files "$1" "$2")" || return 1
+  [ "$odd" = 0 ] || echo "($odd line(s) left out: not plain repository paths)" >> "$2"
+}
+
+# plan_approved <run> <list> <feedback>: a person approved this plan: its file list, and whether the build
+# reads feedback written after that list, kept in the run folder for plan_outside. Before any agent runs.
+plan_approved() {
+  : > "$1/approved-files"; [ ! -f "$2" ] || [ -L "$2" ] || cp "$2" "$1/approved-files"
+  [ ! -s "$3" ] || : > "$1/approved-feedback"
+}
+
+LOCKFILE='(^|/)(go\.(sum|work\.sum)|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|uv\.lock|poetry\.lock|pdm\.lock|Pipfile\.lock|Cargo\.lock|Gemfile\.lock|composer\.lock)$'
+# plan_outside <run> <work> <base> <the ticket's own path>: one line for the PR that names the files the change
+# touches and the approved plan did not list; nothing when no person approved a plan. Only a pointer for the
+# reader: it stops nothing. Tests and lockfiles are left out (the guard names what matters in them). A
+# renamed file counts as both its paths; a listed folder covers what is in it.
+plan_outside() {
+  local run="$1" odd names n late="" TP_AVA
+  [ -f "$run/approved-files" ] || return 0
+  odd="$(plan_files "$run/approved-files" "$run/approved-files.ok")" || odd=1
+  if [ "$odd" != 0 ] || [ ! -s "$run/approved-files.ok" ]; then
+    echo "The change was not compared with the approved plan: its file list is empty or had lines that are not plain paths."; return 0
+  fi
+  TP_AVA="$(ava_repo "$2" "$3")"
+  git -C "$2" -c core.quotePath=false diff --no-renames --name-only "$3" HEAD \
+    | awk -v self="$4" 'NR == FNR { sub(/\/$/, ""); ok[$0] = 1; next }
+        $0 == self { next }
+        { p = $0; while (!(p in ok) && sub(/\/[^\/]*$/, "", p)) ; if (!(p in ok)) print }' "$run/approved-files.ok" - \
+    | grep -vE "$LOCKFILE" | while IFS= read -r n; do is_test_file "$n" || printf '%s\n' "$n"; done > "$run/outside-plan" || true
+  n="$(wc -l < "$run/outside-plan" | tr -d ' ')"
+  [ "$n" != 0 ] || return 0
+  [ ! -e "$run/approved-feedback" ] || late=" The plan's list is older than the feedback this build also read, which may have asked for them."
+  names="$(head -10 "$run/outside-plan" | while IFS= read -r n; do printf ', %s' "$(code_span "$n")"; done)"
+  echo "Not in the approved plan's file list: ${names#, }$([ "$n" -le 10 ] || echo " and $((n - 10)) more").$late"
+}
+
 # plan_list <list> <plan folder>: the list's plain paths (plan_files) into the folder as PLAN_LIST,
 # which a plan PR carries; no list leaves the folder's own.
 plan_list() {
   [ -s "$1" ] || return 0
-  rm -f "$2/$PLAN_LIST"; plan_files "$1" "$2/$PLAN_LIST" >/dev/null
+  rm -f "$2/$PLAN_LIST"; plan_list_clean "$1" "$2/$PLAN_LIST"
 }
 
 # plan_protected_stop <tid> <protected files> <dir>: the not-done outcome's text when a plan needs a person.
@@ -254,7 +294,7 @@ save_plan() {
   keep="$(mktemp -d)"; plan_cost "$4" "$3" "$keep/cost.tsv"
   rm -rf "$4"; mkdir -p "$(dirname "$4")"; cp -R "$1/$2" "$4"
   if [ -s "$3/plan-summary.md" ]; then cp "$3/plan-summary.md" "$keep/summary.md" && plan_put "$keep/summary.md" "$4/summary.md"; fi
-  if [ -s "$3/plan-files" ]; then plan_files "$3/plan-files" "$keep/plan-files" >/dev/null && plan_put "$keep/plan-files" "$4/plan-files"; fi
+  if [ -s "$3/plan-files" ]; then plan_list_clean "$3/plan-files" "$keep/plan-files" && plan_put "$keep/plan-files" "$4/plan-files"; fi
   [ ! -f "$keep/cost.tsv" ] || plan_put "$keep/cost.tsv" "$4/cost.tsv"; rm -rf "$keep"
 }
 
@@ -327,12 +367,12 @@ plan_in() {
 
 PLAN_REVIEW=REVIEW.md   # in a waiting plan's folder: its next steps (plan_review); no agent or PR sees it
 
-# plan_review <me> <t> <tid>: a waiting plan's next steps, for its REVIEW.md.
+# plan_review <me> <t> <tid> <list>: a waiting plan's next steps and its file list, for its REVIEW.md.
 plan_review() {
   cat <<EOF
 # $3: plan waiting for review
 
-1. Edit the plan files in this folder.
+1. Edit the plan files in this folder. If that changes which files it touches, edit \`plan-files\` too.
 2. Build it (opens a draft PR with the code):
 
     $1 --approve $2
@@ -344,6 +384,10 @@ Other options:
 | Build with notes | add feedback.md here, then \`$1 --approve $2\` |
 | Agent rewrites the plan | add feedback.md here, then \`$1 $2\` |
 | Coworker review | \`$1 --plan-pr $2\` |
+
+Files this plan will touch (\`plan-files\`). The PR names any other file the build changes:
+
+$(if [ -s "$4" ]; then sed 's/^/    /' "$4"; else echo "    (the plan lists none, so the build cannot be compared with it)"; fi)
 
 Written by the runner. Agents and PRs never see this file.
 EOF
@@ -361,7 +405,7 @@ plan_next() {
   fi
   # A fresh file renamed into place: a link planted at REVIEW.md is replaced, never followed.
   if [ -d "$1" ] && [ ! -L "$1" ] && f="$(mktemp "$1/.review.XXXXXX")"; then
-    plan_review "$me" "$t" "$4" > "$f" && chmod 644 "$f" && plan_put "$f" "$1/$PLAN_REVIEW"
+    plan_review "$me" "$t" "$4" "$1/plan-files" > "$f" && chmod 644 "$f" && plan_put "$f" "$1/$PLAN_REVIEW"
   fi
   [ ! -s "$1/summary.md" ] || { echo; term_text < "$1/summary.md"; } >&2
   cat >&2 <<EOF
