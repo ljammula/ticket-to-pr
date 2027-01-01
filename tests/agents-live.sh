@@ -81,8 +81,8 @@ agent_run() (
   # with what it left.
   if [ "${3:-}" = explore ]; then
     relay_up() { RELAY_ENV=("${env_args_of[@]}"); }; relay_down() { :; }; egress_allow() { :; }
-    review_agent_load() { agent_check() { :; }; }   # no question to GitHub about a made-up sign-in
-    local env_args_of=("${env_args[@]}") rel=.ticket.md ticket="$TMP/T-1.md" REVISE=0 pdir="" SECRETS=() EXPLORE=on
+    svc() { :; }   # no services in these repos
+    local env_args_of=("${env_args[@]}") rel=.ticket.md ticket="$TMP/T-1.md" REVISE=0 pdir="" AGENT_OUTSIDE=0 SECRETS=() EXPLORE=on
     stamp="$stamp-$id"; ticket_explore 2> "$TMP/$id.log"; return
   elif [ "${3:-}" = note ]; then cp "$TMP/r-edit-explore-$1/explore.md" "$run/" 2>/dev/null; explore_back; fi
   agent_command "$(agent_prompt backlog/T-1.md)$(explore_build_prompt)$skills"
