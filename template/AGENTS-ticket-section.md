@@ -15,7 +15,7 @@ one (the guide wins where they differ). A change that works but breaks them is n
 ## Protected files
 
 Never edit, add or delete anything under these paths. The workflow refuses a change that does:
-`.github/`, `.claude/`, `.ticket-to-pr/`, `scripts/`, `backlog/`, `AGENTS.md`, `CLAUDE.md`,
+`.github/`, `.claude/`, `.agents/`, `.ticket-to-pr/`, `scripts/`, `backlog/`, `AGENTS.md`, `CLAUDE.md`,
 `docs/engineering-standards.md`, `docs/design-guide/`, `Makefile`, and lint settings in any folder:
 `.golangci.yml`, `ruff.toml`, `.ruff.toml`, `mypy.ini`, `.eslintrc*`, `eslint.config.*`.
 

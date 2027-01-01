@@ -78,6 +78,12 @@ check "base_missing: gate committed without the executable bit" \
 git -C "$TMP/repo" update-index --chmod=+x scripts/check.sh && git -C "$TMP/repo" commit -qm exec
 git -C "$TMP/repo" push -q origin main
 check "base_missing: installed base lacks nothing" "$(base_missing "$TMP/repo" HEAD)" ""
+# The same kit with its skills moved to .agents/skills, .claude/skills a link to it.
+git clone -q "$TMP/repo" "$TMP/moved"; mkdir "$TMP/moved/.agents"; git -C "$TMP/moved" mv .claude/skills .agents/skills
+mkdir -p "$TMP/moved/.claude"; ln -s ../.agents/skills "$TMP/moved/.claude/skills"; git -C "$TMP/moved" add -A; git -C "$TMP/moved" commit -qm moved
+check "base_missing: nor do skills moved to .agents/skills" "$(base_missing "$TMP/moved" HEAD)" ""
+git -C "$TMP/moved" rm -rq .agents/skills/tdd; git -C "$TMP/moved" commit -qm half
+check "base_missing: one in neither folder is named" "$(base_missing "$TMP/moved" HEAD)" ".claude/skills/tdd/SKILL.md"
 # Past the preflight, the next check (the ticket is not status: ready) stops it before any agent.
 out="$(work_ticket claude "$TMP/repo" "$TMP/repo/backlog/T-1.md" 0 2>&1)"
 has   "work_ticket: installed base passes the preflight" "$out" "is not status: ready"
@@ -287,6 +293,8 @@ printf 'local/run.sh\ntests/local.sh\n' > "$TMP/pf-ok"
 pbad="$(plan_protected "$TMP/pf-bad")"
 check "plan_protected: names the protected files only" "$pbad" $'.github/workflows/ticket.yml\nscripts/check.sh'
 check "plan_protected: a plan with none gives nothing" "$(plan_protected "$TMP/pf-ok")" ""
+printf '.agents/skills/x/SKILL.md\n.agents/artifacts/t-1/plan.md\nsub/.agents/x\n' > "$TMP/pf-skill"
+check "plan_protected: a skill, not the plan's own folder" "$(plan_protected "$TMP/pf-skill")" ".agents/skills/x/SKILL.md"
 check "plan_protected: no list gives nothing" "$(plan_protected "$TMP/none")" ""
 printf 'ok.go\n.gitattributes\n%s\n' $'\033[2Jscripts/x' > "$TMP/pf-odd"
 check "plan_protected: GIT_META too, and only plain paths are named" "$(plan_protected "$TMP/pf-odd")" ".gitattributes"
@@ -611,6 +619,8 @@ printf 'services: {}\n' > "$lr/.ticket-to-pr/compose.yml"
 kit="$(kit_dir "$lr")"
 check "kit_dir finds the local kit" "$kit" "$lr/.ticket-to-pr/kit"
 check "kit_missing: a fresh local kit lacks nothing" "$(kit_missing "$kit")" ""
+cp -R "$kit" "$TMP/kit-moved"; mkdir "$TMP/kit-moved/.agents"; mv "$TMP/kit-moved/.claude/skills" "$TMP/kit-moved/.agents/skills"
+check "kit_missing: nor one with its skills in .agents/skills" "$(kit_missing "$TMP/kit-moved")" ""
 lw="$TMP/lk-work"; git clone -q "$lr" "$lw"; lb="$(git -C "$lw" rev-parse HEAD)"
 kit_in "$kit" "$lr" "$lw" "$lb"
 check "kit_in: the gate is in the clone, executable" "$([ -x "$lw/scripts/check.sh" ] && echo yes)" "yes"
@@ -3592,7 +3602,24 @@ check "lessons: gate retry" "$(grep -Fc -- "$literal" "$TMP/gate-prompts"),$(gre
 sed 's/plan: skip/plan: review/' "$rw/backlog/T-4.md" > "$lesson_repo/backlog/T-4.md"; lesson_commit
 out="$(lesson_run)"
 check "lessons: planning" "$(grep -Fc -- "$literal" "$bp"),$(grep -c only-review "$bp")" "1,0"
-cp "$rw/backlog/T-4.md" "$lesson_repo/backlog/T-4.md"; rm "$lesson_repo/REVIEW.md"
+# The repo's own skills go to the same sessions, from the base commit; not to the reviewer or the test writer.
+mkdir -p "$lesson_repo/.agents/skills/tides"; printf -- '---\ndescription: tide tables\n---\n' > "$lesson_repo/.agents/skills/tides/SKILL.md"; lesson_commit
+tides='- tides: tide tables (.agents/skills/tides/SKILL.md)'
+out="$(lesson_run)"
+check "skills: planning is told" "$(grep -Fc -- "$tides" "$bp")" 1
+cp "$rw/backlog/T-4.md" "$lesson_repo/backlog/T-4.md"; lesson_commit
+REVIEW_OUT='{"findings":[{"severity":"high","confidence":"high","category":"security","file":"x.py","line":1,"title":"mistake","detail":"x"}]}'
+out="$(REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true,"note":"fixed"}]}' lesson_run)"
+check "skills: build and fix are told, the reviewer is not" "$(grep -Fc -- "$tides" "$bp"),$(grep -Fc -- "$tides" "$rp_log")" "2,0"
+out="$(rw="$lesson_repo" REPRO_DO=: BUILD_DO='echo injected > "$2/.agents/skills/tides/SKILL.md"' repro_ticket)"
+check "skills: the test writer is not told, and a retry keeps the base's list" \
+  "$(sed '/^---$/,$d' "$TMP/rp-prompts" | grep -Fc -- "$tides"),$(grep -Fc -- "$tides" "$TMP/rp-prompts"),$(grep -c injected "$TMP/rp-prompts")" "0,2,0"
+has "skills: a ticket that changes one is refused" "$out" ".agents/skills/tides/SKILL.md"
+printf '\377' > "$lesson_repo/.agents/skills/tides/SKILL.md"; lesson_commit
+out="$(REVIEW_OUT='{"findings":[]}' lesson_run)"; r="$(rrun)"
+for text in "$out" "$(cat "$r/body.md")"; do has "skills: terminal and PR say which was left out" "$text" "skill left out"; done
+rm -rf "$lesson_repo/.agents"
+rm "$lesson_repo/REVIEW.md"
 printf '%07996dLAST' 0 > "$lesson_repo/rules.md"; lesson_commit
 REVIEW_OUT='{"findings":[]}'; out="$(lesson_run)"
 for log in "$bp" "$rp_log"; do has "lessons: rules alone at exactly 8000 bytes" "$(cat "$log")" "000LAST"; done

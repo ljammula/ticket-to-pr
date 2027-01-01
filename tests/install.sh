@@ -959,7 +959,7 @@ wfrules() {
   local s="$WF_RULES_B" t; [ "$1" = build ] || s="$WF_RULES_R"
   s="${s//https:\/\/raw.githubusercontent.com\/ljammula\/ticket-to-pr\/\$\{KIT_REF\}/file://$ROOT}"
   t="$(mktemp -d "$TMP/wfr.XXXXXX")"; : > "$t/env"
-  (cd "$2" && RUNNER_TEMP="$t" GITHUB_ENV="$t/env" GITHUB_WORKSPACE="$2" KIT_REF=test BASE_SHA="$3" TICKET=T.md bash --noprofile --norc -eo pipefail -c "$s") 2>&1 || { echo "step failed"; return; }
+  (cd "$2" && AGENT=codex RUNNER_TEMP="$t" GITHUB_ENV="$t/env" GITHUB_WORKSPACE="$2" KIT_REF=test BASE_SHA="$3" TICKET=T.md bash --noprofile --norc -eo pipefail -c "$s") 2>&1 || { echo "step failed"; return; }
   python3 - "$t/env" "$4" <<'PY'
 import sys
 lines, got = open(sys.argv[1], encoding="utf-8").read().split("\n"), {}
@@ -990,6 +990,14 @@ has "  REVIEW.md too" "$out" $'REVIEW.md:\n- Only for reviewers'
 has "  and no other variable is set" "$out" $'\nset: REVIEW_RULES'
 hasnt "  nor the PR's own copy" "$out" "the PR brought this"
 check "  nothing in a rule ran" "$([ -e "$wr/ran" ] && echo ran)" ""
+# The repo's skills that the agent does not list by itself, as the local runner gives them.
+mkdir -p "$wr/.agents/skills/tides"; printf -- '---\ndescription: tide tables\n---\n' > "$wr/.agents/skills/tides/SKILL.md"
+git -C "$wr" add -A; git -C "$wr" commit -qm skill; skilled="$(git -C "$wr" rev-parse HEAD)"
+printf -- '---\ndescription: the PR brought this\n---\n' > "$wr/.agents/skills/tides/SKILL.md"; git -C "$wr" commit -qam "a PR's own skill"
+out="$(wfrules build "$wr" "$skilled" PROMPT)"
+has "skills on Actions: the builder is told, from the base commit" "$out" "- tides: tide tables (.agents/skills/tides/SKILL.md)"
+has "  after the rules" "$out" "$(git -C "$wr" show "$skilled:rules.md")"
+hasnt "skills on Actions: not the reviewer" "$(wfrules review "$wr" "$skilled" REVIEW_RULES)" "tide tables"
 rm "$wr/rules.md"; ln -s f "$wr/rules.md"; git -C "$wr" add -A; git -C "$wr" commit -qm link; link="$(git -C "$wr" rev-parse HEAD)"
 for w in build review; do check "rules on Actions: a file that can't be used stops the job, with why ($w)" "$(wfrules "$w" "$wr" "$link" X | paste -sd'|' -)" \
   "::error::rules.md and REVIEW.md: rules.md is a symbolic link|step failed"; done
