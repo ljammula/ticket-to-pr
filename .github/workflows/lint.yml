@@ -47,7 +47,7 @@ jobs:
           "$RUNNER_TEMP/jq/jq" --version
           echo "$RUNNER_TEMP/jq" >> "$GITHUB_PATH"
       - name: runner tests
-        run: bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/prove.sh && bash tests/memory.sh && bash tests/stacks.sh && bash tests/eval.sh && python3 tests/egress.py && python3 tests/relay.py && python3 tests/bestof.py && python3 tests/unasked.py && python3 tests/skills.py && python3 tests/edit_check.py && bash tests/editcheck.sh && python3 tests/inject.py && bash scripts/claim/test.sh
+        run: bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/prove.sh && bash tests/memory.sh && bash tests/stacks.sh && bash tests/eval.sh && python3 tests/egress.py && python3 tests/relay.py && python3 tests/bestof.py && python3 tests/unasked.py && python3 tests/skills.py && python3 tests/edit_check.py && bash tests/editcheck.sh && bash tests/explore.sh && python3 tests/inject.py && bash scripts/claim/test.sh
 
   macos:
     # The runner's scripts run with a Mac's own bash 3.2, awk, sed and grep: Linux has none of them.
@@ -63,7 +63,7 @@ jobs:
           /bin/bash --version | grep -F 'version 3.2'
           PATH="$RUNNER_TEMP/mac:$PATH" make syntax
       - name: runner tests
-        run: bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/prove.sh && bash tests/memory.sh && bash tests/stacks.sh && bash tests/eval.sh && python3 tests/egress.py && python3 tests/relay.py && python3 tests/bestof.py && python3 tests/unasked.py && python3 tests/skills.py && python3 tests/edit_check.py && bash tests/editcheck.sh && python3 tests/inject.py && bash scripts/claim/test.sh
+        run: bash tests/local.sh && bash tests/install.sh && bash tests/run-minors.sh && bash tests/gates.sh && bash tests/prove.sh && bash tests/memory.sh && bash tests/stacks.sh && bash tests/eval.sh && python3 tests/egress.py && python3 tests/relay.py && python3 tests/bestof.py && python3 tests/unasked.py && python3 tests/skills.py && python3 tests/edit_check.py && bash tests/editcheck.sh && bash tests/explore.sh && python3 tests/inject.py && bash scripts/claim/test.sh
 
   examples:
     # Installs the kit into each example repo (examples/) and runs the gate it installs.

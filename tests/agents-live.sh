@@ -77,20 +77,31 @@ agent_run() (
   [ "$(id -u)" != 0 ] || env_args+=(-e IS_SANDBOX=1)   # Claude Code refuses to run unattended as root outside a sandbox
   python3 "$HERE/lib/skills.py" "$work" HEAD "$agent" > "$TMP/$id.skills"; IFS= read -r -d '' skills < "$TMP/$id.skills"
   edit_ready; edit_session "${3:-agent}-1"
-  agent_command "$(agent_prompt backlog/T-1.md)$skills"
+  # The explorer as the runner calls it (TP_EXPLORE), the stand-in in the login relay's place; then, as "note", a builder
+  # with what it left.
+  if [ "${3:-}" = explore ]; then
+    relay_up() { RELAY_ENV=("${env_args_of[@]}"); }; relay_down() { :; }; egress_allow() { :; }
+    review_agent_load() { agent_check() { :; }; }   # no question to GitHub about a made-up sign-in
+    local env_args_of=("${env_args[@]}") rel=.ticket.md ticket="$TMP/T-1.md" REVISE=0 pdir="" SECRETS=() EXPLORE=on
+    stamp="$stamp-$id"; ticket_explore 2> "$TMP/$id.log"; return
+  elif [ "${3:-}" = note ]; then cp "$TMP/r-edit-explore-$1/explore.md" "$run/" 2>/dev/null; explore_back; fi
+  agent_command "$(agent_prompt backlog/T-1.md)$(explore_build_prompt)$skills"
   box "tp-agent-$stamp-$id" "$work" "$home" "$net" 120 "${EGRESS_ENV[@]}" ${env_args[@]+"${env_args[@]}"} ${EDIT_BOX[@]+"${EDIT_BOX[@]}"} -- "${AGENT_CMD[@]}" > "$TMP/$id.log" 2>&1 < /dev/null
   echo $? > "$TMP/$id.exit"
   edit_take "$home"
 )
 
 AGENTS="claude codex copilot opencode pi"
-for r in $REPOS; do
-  for a in $AGENTS; do agent_run "$a" "$r" & done; wait
-done
-
-for a in $AGENTS; do EDIT_CHECK=on agent_run "$a" edit agent & done; wait
-for a in $AGENTS; do EDIT_CHECK=on agent_run "$a" edit plan & done; wait
-for a in $AGENTS; do EDIT_CHECK=off agent_run "$a" edit off & done; wait
+# all <repo> [session]: every agent at once, in the background; two of these run side by side (a box takes up to a core).
+all() { local a; for a in $AGENTS; do agent_run "$a" "$@" & done; }
+all agents; all claude; wait
+all link; all both; wait
+all noname; all colon; wait
+EDIT_CHECK=on; all edit agent; all edit plan; wait
+EDIT_CHECK=off; all edit off; wait
+mkdir "$TMP/edit/doc"; echo tides > "$TMP/edit/doc/tides.md"; git -C "$TMP/edit" add -A; git -C "$TMP/edit" commit -qm doc; echo 'id: T-1' > "$TMP/T-1.md"
+all edit explore; wait
+all edit note; wait
 
 # heard <run>: each problem of the edit check in the run's last call to the model, in order, and after which step.
 heard() {
@@ -119,6 +130,13 @@ case " $AGENTS " in *" opencode "*)
   check "opencode: fetches no package at its start, which the edit check would wait for" \
     "$(grep -c "dependency install" "$TMP/h-edit-agent-opencode/.local/share/opencode/log/opencode.log")" 0 ;;
 esac
+
+# given <run> <text>: how many times the last call to the model holds the text.
+given() { local f; f="$(find "$run/seen/$1" -name '*.json' | sort | tail -1)"; grep -oF -- "$2" "$f" | wc -l | tr -d ' '; }
+for a in $AGENTS; do
+  check "$a: the explorer is asked to explore, and what holds of its note is kept" "$(given "edit-explore-$a" 'You only explore')|$(cat "$TMP/r-edit-explore-$a/explore.md")" "1|doc/tides.md: explains the tide tables"
+  check "$a:   the builder is told of the note and reads it" "$(given "edit-note-$a" 'They are hints, not part of the ticket'),$(given "edit-note-$a" 'explains the tide tables')" "1,1"
+done
 
 # told <run>: how many times the model was given the skill's description, in the call that holds the ticket.
 told() {
