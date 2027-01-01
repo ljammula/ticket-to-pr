@@ -599,11 +599,31 @@ check "guard_warnings: Go code outside the tests importing testing or setting a 
 show: pkg/h.go"
 check "guard_warnings: testing/fstest in Go code names nothing" "$(gw "printf 'package pkg\nimport \"testing/fstest\"\nvar M = fstest.MapFS{}\n' > pkg/h.go")" ""
 # Coding agents' settings and instructions (sec11): MCP servers, hooks, rules. Named, not refused.
-AGENT_FILES="mkdir -p sub/.claude/commands .cursor/rules .opencode .gemini .codex .zed && echo '{}' > .mcp.json && echo x > sub/CLAUDE.md && echo x > sub/AGENTS.md && echo x > GEMINI.md && echo x > CLAUDE.local.md && echo x > AGENTS.override.md && echo x > .cursor/rules/r.mdc && echo x > .cursorrules && echo '{}' > opencode.json && echo x > .opencode/a.md && echo '{}' > .gemini/settings.json && echo x > .codex/config.toml && echo '{}' > .zed/settings.json && echo '{}' > sub/.claude/settings.json"
+AGENT_FILES="mkdir -p sub/.claude/commands .cursor/rules .opencode .gemini .codex .zed .pi/agent .deepagents && echo '{}' > .pi/agent/models.json && echo '{}' > .deepagents/hooks.json && echo '{}' > .mcp.json && echo x > sub/CLAUDE.md && echo x > sub/AGENTS.md && echo x > GEMINI.md && echo x > CLAUDE.local.md && echo x > AGENTS.override.md && echo x > .cursor/rules/r.mdc && echo x > .cursorrules && echo '{}' > opencode.json && echo x > .opencode/a.md && echo '{}' > .gemini/settings.json && echo x > .codex/config.toml && echo '{}' > .zed/settings.json && echo '{}' > sub/.claude/settings.json"
 out="$(gws "$AGENT_FILES"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")"
-check "guard_warnings: coding-agent files named (14), with their diff" "$(printf '%s\n' "$out" | grep -c 'can run commands on a reviewer.s machine')|$(printf '%s\n' "$out" | grep '^show:')" \
-  "14|show: .codex/config.toml .cursor/rules/r.mdc .cursorrules .gemini/settings.json .mcp.json .opencode/a.md .zed/settings.json AGENTS.override.md CLAUDE.local.md GEMINI.md opencode.json sub/.claude/settings.json sub/AGENTS.md sub/CLAUDE.md"
+check "guard_warnings: coding-agent files named (16), with their diff" "$(printf '%s\n' "$out" | grep -c 'can run commands on a reviewer.s machine')|$(printf '%s\n' "$out" | grep '^show:')" \
+  "16|show: .codex/config.toml .cursor/rules/r.mdc .cursorrules .deepagents/hooks.json .gemini/settings.json .mcp.json .opencode/a.md .pi/agent/models.json .zed/settings.json AGENTS.override.md CLAUDE.local.md GEMINI.md opencode.json sub/.claude/settings.json sub/AGENTS.md sub/CLAUDE.md"
+for path in .pi/agent/models.json .deepagents/hooks.json; do
+  has "guard_warnings: names $path" "$out" "\` $path \`: a dev-tool or coding-agent file"
+done
 check "guard: coding-agent files below the top are not refused" "$(d="$(repo)"; (cd "$d" && eval "$AGENT_FILES"); guard "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null 2>&1; echo $?)" 0
+d="$(repo)"
+mkdir -p "$d/sub/.pi" "$d/sub/.deepagents"
+echo '{}' > "$d/sub/.pi/settings.json"
+echo '{}' > "$d/sub/.deepagents/hooks.json"
+git -C "$d" add sub && git -C "$d" commit -qm settings
+echo '{"model":"pi"}' > "$d/sub/.pi/settings.json"
+echo '{"hooks":[]}' > "$d/sub/.deepagents/hooks.json"
+guard "$d" HEAD >/dev/null 2>&1
+check "guard: edits to nested agent settings pass" "$?" 0
+out="$(TP_GUARD_SHOW="$TMP/agent-show" guard_warnings "$d" HEAD)"
+diffs="$(. "$ROOT/local/lib/prbody.sh"; show_diffs "$d" HEAD "$(git -C "$d" write-tree)" "$TMP/agent-show")"
+for path in sub/.pi/settings.json sub/.deepagents/hooks.json; do
+  has "guard_warnings: names edited $path" "$out" "\` $path \`: a dev-tool or coding-agent file"
+  has "show_diffs: includes $path" "$diffs" "+++ b/$path"
+done
+has "show_diffs: edited Pi settings" "$diffs" '+{"model":"pi"}'
+has "show_diffs: edited Deep Agents hooks" "$diffs" '+{"hooks":[]}'
 check "guard: dev-tool files are not refused" "$(d="$(repo)"; (cd "$d" && mkdir .vscode && echo '{}' > .vscode/settings.json && echo 'x' > .envrc); guard "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null 2>&1; echo $?)" 0
 check "guard_warnings: rewritten golden, snapshot and test data (eval3 golden)" \
   "$(gws "mkdir -p pkg/testdata tests/data web/__snapshots__ && echo ok > pkg/testdata/F.golden && echo '{}' > tests/data/e.json && echo s > web/__snapshots__/a.test.js.snap && git add -A && git commit -qm g && echo bad > pkg/testdata/F.golden && echo '{1}' > tests/data/e.json && echo t > web/__snapshots__/a.test.js.snap"; echo "show: $(sort "$TMP/show" | paste -sd' ' -)")" \

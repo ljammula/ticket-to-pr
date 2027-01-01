@@ -57,7 +57,7 @@ TEST_CONFIG='(^|/)(conftest\.py|pytest\.ini|tox\.ini|\.coveragerc|noxfile\.py|(j
 # settings, direnv, git hook managers, tool-version managers, package-manager and build-wrapper
 # settings, cloud dev environments), and coding agents' settings and instructions (MCP servers,
 # hooks, rules, AGENTS.md below the top): named on the PR with their diff.
-DEV_TOOLS='(^|/)(\.vscode|\.idea|\.devcontainer|\.husky|\.mvn|\.claude|\.cursor|\.opencode|\.gemini|\.codex|\.zed)/|(^|/)(\.envrc|\.pre-commit-config\.yaml|\.?mise\.toml|\.tool-versions|\.npmrc|\.yarnrc[^/]*|\.gitpod\.ya?ml|\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md|[^/]*\.override\.md|\.cursorrules|opencode\.jsonc?)$|(^|/)\.cargo/config[^/]*$'
+DEV_TOOLS='(^|/)(\.vscode|\.idea|\.devcontainer|\.husky|\.mvn|\.claude|\.cursor|\.opencode|\.gemini|\.codex|\.pi|\.deepagents|\.zed)/|(^|/)(\.envrc|\.pre-commit-config\.yaml|\.?mise\.toml|\.tool-versions|\.npmrc|\.yarnrc[^/]*|\.gitpod\.ya?ml|\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md|[^/]*\.override\.md|\.cursorrules|opencode\.jsonc?)$|(^|/)\.cargo/config[^/]*$'
 # Where tests live, in any language: a code file there that the patterns above miss (mocha's
 # test/a.js, tests/helpers.py) is a test or a helper the tests run; anything else there is data.
 TEST_DIR='(^|/)(tests?|specs?|__tests__|testdata|testutils?|testhelpers?)/'
