@@ -17,6 +17,9 @@ check: syntax lint
 	python3 tests/bestof.py
 	python3 tests/unasked.py
 	python3 tests/skills.py
+	python3 tests/edit_check.py
+	bash tests/editcheck.sh
+	bash tests/explore.sh
 	python3 tests/inject.py
 	bash scripts/claim/test.sh
 

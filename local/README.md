@@ -865,12 +865,13 @@ runner. The files named are worked out on the Mac, never read from the test's ou
 ### The repo's own skills
 
 A skill is a folder with a `SKILL.md`: its front matter says what it is for, the rest how to do it. A repo keeps its own in
-`.agents/skills/<name>/SKILL.md`. `.claude/skills` still works, and either folder may be a link to the other. Agents differ in
+`.agents/skills/<name>/SKILL.md`, where the kit's `tdd` and `before-done` are too, and `install.sh` makes `.claude/skills` a link
+to it. Skills still in `.claude/skills` work, and either folder may be a link to the other. Agents differ in
 what they find by themselves, so the prompt for planning, builds, retries, review fixes and PR revisions lists the rest:
 
 | Agent | Lists by itself | Told by the runner |
 |---|---|---|
-| `claude` | `.claude/skills` | `.agents/skills`, unless `.claude/skills` is a committed link to it (with a local kit: always) |
+| `claude` | `.claude/skills` | `.agents/skills`, unless `.claude/skills` is a committed link to it |
 | `copilot` | both | one whose unquoted description holds `: `, which it skips |
 | `opencode` | both | one without a `name`, which it skips |
 | `codex` | `.agents/skills`, without descriptions | both |
@@ -886,28 +887,75 @@ Actions. The guard refuses any change under the root `.agents/` but to the run's
 `.agents/` on the PR. `bash tests/agents-live.sh` shows, with a stand-in for the model, what each agent at its pinned version
 is told.
 
+### The explorer
+
+A plan already tells its builder where to look. A ticket without one (easy by default, or `plan: skip`) leaves the builder to
+search for itself, which fills its context before the first edit. With `TP_EXPLORE=on` (off by default) one short session of the
+same agent looks first, and leaves the builder a note: files to change, code to reuse, tests that cover it, searches that led
+nowhere.
+
+- **When:** once, before the first build of a ticket with no plan. Never with `--revise`. Retries get the same note. With
+  `TP_BEST_OF` each attempt runs its own.
+- **Its box:** a checkout and a home of its own, and no host but its model's API, as the cross-model review has. Nothing it
+  changes is kept but the note.
+- **The note:** at most 60 lines and 6,000 bytes, each `<path>: <why>` or `searched: <what>`. A line whose path the base commit
+  lacks is dropped. The prompt calls it hints, not part of the ticket. With `TP_REPRO` the test writer never sees it.
+- **If it fails** or takes over 5 minutes, the build goes on without it, and the run says so.
+
+Its tokens are the `explore` row of `cost.tsv`; `result.tsv` and the PR's details say what came of it. Whether it saves more than
+it costs is not known. Before you leave it on, build the same tickets with `TP_PLAN_EASY=auto` too: that researches easy tickets
+already, and waits for you only when the plan touches a risky path. [Best of N](#best-of-n) is another way to spend the tokens.
+
+### The edit check
+
+A builder is told to run `scripts/check.sh` before it finishes, so it hears of a repo's own rule only then. With
+`TP_EDIT_CHECK=on` (off by default) the repo's own [`scripts/check-repo.sh`](../INSTALL.md) runs in the box after each edit or
+command that changed a file, and the agent is told of each new problem once, in the script's words. It only tells: the gate
+decides, as without it.
+
+- **Which sessions:** builds, retries, `--revise` and review fixes. A plan, reproduce first, a review and `--learn` have no hook.
+- **What is new:** a line the script does not print on the base commit, line numbers aside, as the gate judges it.
+- **What runs:** `scripts/` as the base commit has it (with a local kit, the kit's), on a copy of the working files. It is mounted
+  read-only outside `/work`, so an agent that edits the script changes nothing here. What the script writes stays in the copy.
+- **Slow or broken scripts:** a check is stopped after 10 seconds. After two that were stopped or could not run, or after 3
+  minutes of checks together, the hook is off for that session. The build goes on.
+- **No script, or the `external` agent:** the run says so once and goes on without it.
+
+`result.tsv` has how often it ran, its seconds and how many problems it told, and the PR's details say the same. The box reports
+these numbers, so nothing depends on them. The PR warns when the check was on and never ran. `local/hook/edit_check.py` does the
+work, and each agent's file wires it in (`agent_hook`).
+
 ### Lessons from reviews
 
-To keep a correction for future tickets, put it in one of these optional files at the repo root.
+To keep a correction for future tickets, put it in one of these optional files.
 Review and merge each rule yourself. Write one `- ` item per line in one or two sentences and name the PR
 that taught it.
 
 | File | Who gets it | Example |
 |---|---|---|
-| `rules.md` | Builder and reviewer | `- Return 400 for a malformed cursor. (from PR 41)` |
-| `REVIEW.md` | Reviewer only | `- Rate a missing timeout on an external call as high. (from PR 52)` |
+| `.agents/rules/<topic>.md` | Builder and reviewer | `- Return 400 for a malformed cursor. (from PR 41)` |
+| `rules.md` at the root | The same: the older place, still read | |
+| `REVIEW.md` at the root | Reviewer only | `- Rate a missing timeout on an external call as high. (from PR 52)` |
 
-The local runner puts `rules.md` in the builder's prompt for planning, plan updates, builds, retries,
-review fixes and PR revisions. The reviewer gets both files on the first review and every re-check.
+Name the topics yourself, such as `database.md` or `api.md`, in letters, digits, `.`, `_` and `-`; a file
+with another character in its name is left out, with a warning. The runner reads every
+`.md` file directly in `.agents/rules/`, in name order, after the root `rules.md`; folders in it and other files are not
+read. No agent reads `.agents/rules/` by itself: it is the kit's own place. To move `rules.md` there, `git mv` it to
+`.agents/rules/general.md`. A repo on GitHub Actions waits until the `v2` tag has this, or its builder there gets no rules.
+`REVIEW.md` stays at the root, where Claude's own code review reads it.
+
+The local runner puts the rules in the builder's prompt for planning, plan updates, builds, retries,
+review fixes and PR revisions. The reviewer gets them and `REVIEW.md` on the first review and every re-check.
 The runner drops a line containing only `@rules.md` from `REVIEW.md` to avoid
-repeating the rules. The test writer (`TP_REPRO`) gets neither file. On GitHub Actions `ticket.yml` puts `rules.md` in the
-builder's prompt, and `review.yml` gives its reviewer both files, each from the base commit and by the same rules. `fix.yml`
-(`@claude`) loads neither: there Claude finds `rules.md` through the line in `AGENTS.md`.
+repeating the rules. The test writer (`TP_REPRO`) gets none of them. On GitHub Actions `ticket.yml` puts the rules in the
+builder's prompt, and `review.yml` gives its reviewer `REVIEW.md` too, each from the base commit and by the same rules. `fix.yml`
+(`@claude`) loads none: there Claude finds the rules through the line in `AGENTS.md`.
 
 The runner reads the base commit before any agent starts. A link, a directory, any other non-regular
-file or a file it can't read as UTF-8 text stops the ticket. Each file gets 8,000 bytes, cut at the last
-whole line that fits. If the first line is too long, none of that file is used. Any cut gets a warning
-in the terminal and on the PR. The guard refuses changes to either root file in any letter case.
+file or a file it can't read as UTF-8 text stops the ticket, and so does `.agents` or `.agents/rules` as a link to a folder with rules. `rules.md` and the topic
+files share 8,000 bytes, and `REVIEW.md` has 8,000 of its own, cut at the last whole line that fits; the files after
+the cut are left out. A warning in the terminal and on the PR names each file that was cut or left out.
+The guard refuses changes to all of them, in any letter case.
 Lessons can only add requirements. They cannot weaken the prompt, guard or gate, skip checks, hide
 findings or make a reviewer approve a change.
 
@@ -941,12 +989,12 @@ merges for late comments, recurring mistakes or lessons beyond the three additio
 Closing without merging declines all additions and keeps every rule proposed for removal.
 Merging declines omitted additions unless a new line cites the same source and appears
 to reword a proposal. A rule removed in the merge counts as turned down. If the exact
-line survives, both agents and the runner know to keep it. The runner checks both rule files
-at the merge and its first parent in the private clone. Unreadable commits or files over 8,000
+line survives, both agents and the runner know to keep it. The runner checks the rule files
+at the merge and its first parent in the private clone. Unreadable commits or rules over 8,000
 bytes stop the comparison. The runner filters repeated wording, but the agents can miss a paraphrase.
 
 The runner skips a PR entirely if it added
-any line to the root `rules.md` or `REVIEW.md`. Only people with write access count. Comments and
+any line to `rules.md`, `REVIEW.md` or a file in `.agents/rules/`. Only people with write access count. Comments and
 descriptions an agent writes from a person's account count as that person's.
 
 | Source | What goes to the builder | Character budget |
@@ -965,13 +1013,16 @@ links every source beside its quote in the terminal and draft. It cites the PR t
 in the rule itself, even after rewording. It rejects duplicates and limits each rule to 300
 characters including the bullet and citation.
 
+A new rule goes into the topic file it fits, or else `.agents/rules/general.md`. The runner refuses any other new
+name: people start topics. In a repo that has only a root `rules.md`, it goes there.
+
 The builder can also propose up to two removals, even without additions. Handwritten rules
 qualify too. Each must be a unique, standalone `- ` line of at most 1,000 characters.
 Each removal needs one of the following.
 
 - A tracked file with a test or check that catches the mistake.
 - A whole name from the rule (at least four characters, no whitespace) that `git grep -F` no longer finds
-  on the base commit outside the two rules files, and that is in no file's path.
+  on the base commit outside the rule files, and that is in no file's path.
   Each word of it with four or more letters must be gone too, for a path those of its last part.
 - Another existing rule, quoted exactly, that covers it and is outside the proposed removals.
 
@@ -982,8 +1033,8 @@ For removals the reviewer argues for keeping each line. Only an explicit vote to
 reason lets the runner delete it. Missing or unclear answers keep the line.
 
 Even at 20 rules the runner can propose changes. It fits additions in order after confirmed
-removals, naming any it drops to stay within 20 rules total and 8,000 bytes per file.
-A file already over 8,000 bytes stops the run before either session.
+removals, naming any it drops to stay within 20 rules total and the two limits of 8,000 bytes.
+Rules already over a limit stop the run before either session.
 
 Both sessions require the network lock and run without GitHub credentials. Copilot and `external`
 cannot build here. If either is the reviewer or no reviewer is set, the builder challenges in a
@@ -997,7 +1048,7 @@ Mark the draft ready and merge what you agree with. As with tickets, `TP_PR_READ
 Rules PRs stay out of `status` and `--revise-all`.
 
 Before publishing, the runner fetches the default branch again in its private clone. If the branch
-no longer contains the checked commit or either rule file changed, the runner stops without
+no longer contains the checked commit or a rule file changed, the runner stops without
 pushing. Review the saved patch against the new base before using it. Otherwise the runner
 commits on the printed base and pushes a new `ticket/learn-<stamp>` branch. If opening the PR
 fails, use the printed branch name and saved `pr.md` to open it yourself. The runner leaves
@@ -1159,6 +1210,8 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_CA_DIR` | shell | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
 | `TP_IMAGE` | shell | `ticket-to-pr-agent:9` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_HOME` | shell | `~/.cache/ticket-to-pr` | where runs and logs go |
+| `TP_EDIT_CHECK` | file | `off` | `on`: after each edit or command of the building agent, the repo's own `scripts/check-repo.sh` runs in the box and the agent hears of each new problem at once ([The edit check](#the-edit-check)) |
+| `TP_EXPLORE` | file | `off` | `on`: before the build of a ticket with no plan, a short session finds the code it needs and leaves the builder a note of at most 60 lines ([The explorer](#the-explorer)). Compare it with `TP_PLAN_EASY=auto` first |
 | `TP_MEMORY_DIR` | shell | `$TP_HOME/memory` | where the lessons live: one `lessons.jsonl` per repo |
 | `TP_LOCAL_MODEL_URL` | shell | none | `opencode` and `pi`: your model server ([agents](agents/README.md)), with `TP_LOCAL_MODEL_KEY` if it takes one |
 | `TP_EXTERNAL_SECRETS` | shell | none | `external`: the names of env vars (space-separated) whose values the runner checks the commit and the PR for |

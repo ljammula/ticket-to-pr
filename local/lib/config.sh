@@ -51,6 +51,8 @@ CONFIG=(
   "TP_BOX_CPUS||box cpus|"
   "TP_RED_ON_BASE|warn|red on base|"
   "TP_MEMORY|off|lessons|"
+  "TP_EDIT_CHECK|off|edit check|"
+  "TP_EXPLORE|off|explorer|"
 )
 
 SIZES="easy medium hard"
@@ -133,7 +135,7 @@ config_resolve() {
 config_apply() {
   cfg_to AGENT_TIMEOUT TP_AGENT_TIMEOUT; cfg_to GATE_TIMEOUT TP_GATE_TIMEOUT
   cfg_to BOX_MEMORY TP_BOX_MEMORY; cfg_to ROOM_WAIT TP_BOX_WAIT; cfg_to BOX_CPUS TP_BOX_CPUS
-  cfg_to RED_ON_BASE TP_RED_ON_BASE; cfg_to MEMORY TP_MEMORY
+  cfg_to RED_ON_BASE TP_RED_ON_BASE; cfg_to MEMORY TP_MEMORY; cfg_to EDIT_CHECK TP_EDIT_CHECK; cfg_to EXPLORE TP_EXPLORE
   cfg_to REVIEW_AGENT TP_REVIEW_AGENT; cfg_to REVIEW_BLOCK TP_REVIEW_BLOCK; cfg_to REVIEW_TIMEOUT TP_REVIEW_TIMEOUT
   cfg_to REVIEW_FENCE TP_REVIEW_FENCE; cfg_to REVIEW_FENCE_SLACK TP_REVIEW_FENCE_SLACK
 }

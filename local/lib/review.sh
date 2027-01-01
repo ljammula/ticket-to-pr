@@ -59,7 +59,7 @@ review_check() {
 # builder's functions go first, so an optional one the reviewer's lacks (agent_usage, agent_secrets)
 # is never the builder's.
 review_agent_load() {
-  unset -f agent_check agent_prepare agent_command agent_finish agent_secrets agent_usage agent_models agent_login
+  unset -f agent_check agent_prepare agent_command agent_finish agent_secrets agent_usage agent_models agent_login agent_hook
   load_agent "$REVIEW_AGENT"
 }
 
@@ -262,7 +262,10 @@ review_session() {
     [ "$step" = review ] || TP_MODEL="$5"
     local rh="$run/review/home" rs="$run/review/state" ast=0 env_args=() AGENT_RELAY=() RELAY_ENV=() n
     local AGENT_TIMEOUT=$((10#$REVIEW_TIMEOUT))   # how long its sign-in must last (codex.sh)
-    review_agent_load && agent_check || exit 1
+    review_agent_load || exit 1
+    # The explorer runs the ticket's own agent, whose sign-in main has checked and, for a Copilot app, renewed:
+    # again here would take time outside the limit, and a renewal would end the token the builder has.
+    if [ "$step" = explore ]; then unset COPILOT_FROM_APP; else agent_check || exit 1; fi
     mkdir -p "$rh" "$rs" && chmod 700 "$run/review" || exit 1
     agent_prepare "$rh" "$rs" || exit 1
     relay_take

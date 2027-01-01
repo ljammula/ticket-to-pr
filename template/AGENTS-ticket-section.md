@@ -12,6 +12,10 @@ It uses no secrets: mock external services in unit tests. Tests that need real A
 Every change meets `docs/engineering-standards.md` and the repository's own design guide if it has
 one (the guide wins where they differ). A change that works but breaks them is not done.
 
+## Skills
+
+The repo's skills are in `.agents/skills/<name>/SKILL.md`: read the one that fits before you start.
+
 ## Protected files
 
 Never edit, add or delete anything under these paths. The workflow refuses a change that does:
@@ -39,7 +43,7 @@ Tickets are markdown files in `backlog/`.
    what changed and why, the test that covers each acceptance criterion, and any assumption or open
    question. Do not restate the ticket or the gate result; the PR shows both.
 
-Lessons from past reviews are at the repo root, if present: `rules.md` for builders and reviewers, `REVIEW.md` for reviewers only. When your prompt already holds them (a ticket-to-pr run), follow that text, not the files.
+Lessons from past reviews, if present: `.agents/rules/*.md` (or a root `rules.md`) for builders and reviewers, the root `REVIEW.md` for reviewers only. When your prompt already holds them (a ticket-to-pr run), follow that text, not the files.
 
 ## Code Review Rules
 

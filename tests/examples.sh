@@ -119,6 +119,7 @@ for name in "${names[@]}"; do
       lessons)
         for lesson in $want; do
           check "$name: install preserves $lesson" "$(cmp -s "$ex/$lesson" "$repo/$lesson" && echo same)" same
+          check "$name: a run reads $lesson" "$(python3 "$ROOT/local/lib/rules.py" "$repo" HEAD | tr '\0' '\n' | grep -Fc -- "$(tail -n 1 "$ex/$lesson")" | sed 's/^[1-9][0-9]*$/yes/')" yes
         done ;;
       template)
         got="$(pr_template "$repo" HEAD)"

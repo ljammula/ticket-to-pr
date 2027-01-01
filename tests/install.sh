@@ -156,10 +156,13 @@ check "a repo with doc/ and no docs/: the standards in doc/" "$([ -f "$d/doc/eng
 check "  and no docs/ folder made" "$([ -e "$d/docs" ] && echo made)" ""
 check "  AGENTS.md names doc/" "$(grep -c 'doc/engineering-standards.md' "$d/AGENTS.md")" "$(grep -c 'docs/engineering-standards.md' "$ROOT/template/AGENTS-ticket-section.md")"
 check "  AGENTS.md never names docs/" "$(grep -c 'docs/' "$d/AGENTS.md")" 0
-check "  the skills name doc/" "$(cat "$d/.claude/skills/tdd/SKILL.md" "$d/.claude/skills/before-done/SKILL.md" | grep -c 'docs/')" 0
+check "  the skills name doc/" "$(cat "$d/.agents/skills/tdd/SKILL.md" "$d/.agents/skills/before-done/SKILL.md" | grep -c 'docs/')" 0
 check "  Claude's deny rules name doc/" "$(grep -c '(doc/engineering-standards.md)' "$d/.claude/settings.json")" 2
 out="$("$ROOT/install.sh" --update --check "$d" 2>&1)"; st=$?
 check "  --update finds doc/ and calls it current" "$st" 0
+hasnt "  and has nothing to add to the deny list" "$out" "deny list"
+grep -v '\.agents/' "$d/.claude/settings.json" > "$TMP/deny" && cp "$TMP/deny" "$d/.claude/settings.json"
+has   "update: deny rules from before .agents/skills: says what to add" "$("$ROOT/install.sh" --update --check "$d" 2>&1)" "deny list lacks Edit and Write for .agents/skills/** and .agents/rules/**"
 has   "  --update reports the doc/ standards" "$out" "current   doc/engineering-standards.md"
 
 d="$(repo pickdocs '' go.mod)"
@@ -287,6 +290,54 @@ has   "  nor does its linter's install" "$FIX" "skip-cache: true"
 has   "fix.yml refuses a fork's PR itself" "$FIX" 'allow_fork_prs: "false"'
 # shellcheck disable=SC2016  # the workflow's own text
 has   "fix.yml gives Claude the asker's comments and comments-from's" "$FIX" 'include_comments_by_actor: "${{ github.actor }},${{ inputs.comments-from }}"'
+# wf_step <workflow> <step name>: that step's script.
+wf_step() {
+  awk -v n="      - name: $2" '$0 == n { on = 1; next } on && /^        run: \|$/ { r = 1; next }
+    r && /^          / { print substr($0, 11); next } r && !/^$/ { exit }' "$ROOT/.github/workflows/$1.yml"
+}
+# A PR against a base that has a skill, on a server of its own, as both workflows see it.
+ag="$(mktemp -d "$TMP/ag.XXXXXX")"; mkdir "$ag/bin"; git init -q --bare "$ag/up"; git init -q "$ag/w"
+# shellcheck disable=SC2016  # the stand-in's own text
+printf '%s\n' '#!/bin/sh' 'case "$2" in */pulls/7) echo main ;; *) printf "%s\n" "$*" >> "$SAID" ;; esac' > "$ag/bin/gh"; chmod +x "$ag/bin/gh"
+ag_git() { git -C "$ag/w" "$@"; }
+ag_git checkout -q -b main; ag_git remote add origin "$ag/up"
+mkdir -p "$ag/w/.agents/skills/kept" "$ag/w/.claude"; echo base > "$ag/w/.agents/skills/kept/SKILL.md"; ln -s ../.agents/skills "$ag/w/.claude/skills"
+ag_git add -A; ag_git commit -qm base; ag_git push -q origin main; ag_base="$(ag_git rev-parse HEAD)"
+# ag_pr <change>: the PR's head, checked out and on the server as pull/7/head.
+ag_pr() { ag_git checkout -q -f -B pr "$ag_base"; ag_git clean -qfd; (cd "$ag/w" && eval "$1"); ag_git add -A; ag_git commit -q --allow-empty -m pr; ag_git push -q -f origin pr:refs/pull/7/head; }
+ag_fix() { rm -f "$ag/said"; (cd "$ag/w" && SAID="$ag/said" PATH="$ag/bin:$PATH" PR=7 GITHUB_REPOSITORY=o/r bash -e -c "$(wf_step fix 'Refuse a PR that changes what Claude follows')") > "$ag/out" 2>&1; echo "$?|$(grep -c 'issues/7/comments.*does not run on it' "$ag/said" 2>/dev/null)"; }
+ag_review() { (cd "$ag/w" && BASE_SHA="$ag_base" bash -e -c "$(wf_step review "The repo's skills and rules from the base")"); echo "$?|$(cat "$ag/w/.claude/skills/kept/SKILL.md" 2>&1)|$(find "$ag/w/.agents/" -type f | wc -l | tr -d ' ')"; }
+for c in "a skill changed|echo mine > .agents/skills/kept/SKILL.md" "a skill added|mkdir .agents/skills/new && echo mine > .agents/skills/new/SKILL.md" \
+         "a rule added|mkdir .agents/rules && echo mine > .agents/rules/go.md" "the skills deleted|rm -r .agents/skills" \
+         ".agents made a link|mkdir -p mine/skills/kept && echo mine > mine/skills/kept/SKILL.md && rm -r .agents && ln -s mine .agents"; do
+  ag_pr "${c#*|}"
+  check "@claude on a PR with ${c%%|*}: refused, and the PR says why" "$(ag_fix)" "1|1"
+  check "  its review reads the base's" "$(ag_review)" "0|base|1"
+done
+ag_pr "echo mine > rules.md"; check "@claude on a PR with a root rules.md: refused" "$(ag_fix)" "1|1"
+ag_pr "echo mine > REVIEW.md"; check "@claude on a PR with a REVIEW.md: refused" "$(ag_fix)" "1|1"
+ag_pr "echo x > code.txt"
+check "@claude on a PR that leaves .agents alone: runs" "$(ag_fix)" "0|"
+check "  its review reads the same skills" "$(ag_review)" "0|base|1"
+ag_git checkout -q main; echo newer > "$ag/w/.agents/skills/kept/SKILL.md"; ag_git commit -qam newer; ag_git push -q origin main
+check "  also when main's skills moved on since" "$(ag_fix)" "0|"
+# Skills kept elsewhere in the repo, behind links: what they lead to counts as well, by way of more than one.
+ag_git checkout -q main; was="$ag_base"
+(cd "$ag/w" && mkdir -p ai/store && mv .agents/skills/kept ai/store/kept && echo base > ai/store/kept/SKILL.md && ln -s store ai/skills && rmdir .agents/skills && ln -s ../ai/skills .agents/skills)
+ag_git add -A; ag_git commit -qm linked; ag_git push -q origin main; ag_base="$(ag_git rev-parse HEAD)"
+ag_pr "echo mine > ai/store/kept/SKILL.md"
+check "@claude on a PR that changes what .agents/skills links to: refused" "$(ag_fix)" "1|1"
+ag_review >/dev/null; check "  its review reads the base's" "$(cat "$ag/w/.claude/skills/kept/SKILL.md")" "base"
+ag_pr "rm ai/skills && mkdir -p ai/skills/kept && echo mine > ai/skills/kept/SKILL.md"
+check "@claude on a PR that puts a folder in a link's place: refused" "$(ag_fix)" "1|1"
+ag_review >/dev/null; check "  its review reads the base's" "$(cat "$ag/w/.claude/skills/kept/SKILL.md")" "base"
+ag_pr "echo x > ai/other"; check "@claude on a PR beside them: runs" "$(ag_fix)" "0|"
+ag_base="$was"; ag_pr true
+ag_git checkout -q -f pr; ag_git rm -rq --cached .agents; rm -rf "$ag/w/.agents"; ag_git commit -qm none; ag_base="$(ag_git rev-parse HEAD)"; ag_pr "mkdir -p .agents/skills/new && echo mine > .agents/skills/new/SKILL.md"
+(cd "$ag/w" && BASE_SHA="$ag_base" bash -e -c "$(wf_step review "The repo's skills and rules from the base")")
+check "a review where the base has no .agents: the PR's is gone" "$?|$([ -e "$ag/w/.agents" ] && echo there)" "0|"
+# shellcheck disable=SC2016  # the workflow's own text
+check "both steps come before Claude starts" "$(for f in "fix:Refuse a PR" "review:The repo's skills"; do awk -v n="${f#*:}" 'index($0, n) { a = NR } /uses: anthropics\/claude-code-action/ { b = NR } END { print (a && a < b) }' "$ROOT/.github/workflows/${f%%:*}.yml"; done | paste -sd' ' -)" "1 1"
 # stub_secrets <stub>, wf_secrets <workflow>: the secrets a stub passes, and those its workflow declares.
 stub_secrets() { sed -nE 's/^      ([A-Z_]+): \$\{\{ secrets\.([A-Z_]+) \}\}$/\1=\2/p' "$ROOT/template/.github/workflows/$1.yml" | sort | paste -sd' ' -; }
 wf_secrets() { awk '/^    secrets:$/ { on = 1; next } on && /^[^ ]/ { exit } on' "$ROOT/.github/workflows/$1.yml" | sed -nE 's/^      ([A-Z_]+):$/\1=\1/p' | sort | paste -sd' ' -; }
@@ -444,15 +495,79 @@ check "uninstall removes an AGENTS.md that was only the kit's stub" "$(git -C "$
 # Edited files stay, and are named; the person's tickets and settings stay.
 d="$(repo un-edit 'check:\n\ttrue\n' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
 install "$d" >/dev/null
-echo "# my tweak" >> "$d/scripts/check.sh"; echo "more" >> "$d/.claude/skills/tdd/SKILL.md"
+echo "# my tweak" >> "$d/scripts/check.sh"; echo "more" >> "$d/.agents/skills/tdd/SKILL.md"
 mkdir -p "$d/.ticket-to-pr"; echo 6g > "$d/.ticket-to-pr/memory"; printf 'id: T-1\n' > "$d/backlog/T-001-x.md"
 out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
 has   "uninstall keeps an edited gate and says so" "$out" "kept      scripts/check.sh"
-has   "uninstall keeps an edited skill" "$out" "kept      .claude/skills/tdd/SKILL.md"
+has   "uninstall keeps an edited skill" "$out" "kept      .agents/skills/tdd/SKILL.md"
+has   "  and the link that leads to it" "$out" "kept      .claude/skills (a link to your skills"
 check "  the edited gate is still there" "$(tail -1 "$d/scripts/check.sh")" "# my tweak"
 check "uninstall keeps .ticket-to-pr/ settings" "$(cat "$d/.ticket-to-pr/memory")" "6g"
 check "uninstall keeps tickets" "$([ -f "$d/backlog/T-001-x.md" ] && echo yes)" "yes"
 check "  but removes the kit's ticket template" "$([ -e "$d/backlog/TEMPLATE.md" ] && echo there)" ""
+
+# The skills: .agents/skills, with .claude/skills a link to it. moved <repo>: where each of them is.
+skills_at() { (cd "$1" && for p in .agents/skills/tdd .agents/skills/before-done .claude/skills/tdd .claude/skills/before-done; do [ -L "${p%/*}" ] || [ ! -f "$p/SKILL.md" ] || printf '%s ' "$p"; done; readlink .claude/skills); }
+NEW_SKILLS=".agents/skills/tdd .agents/skills/before-done"
+# old_repo <name>: a repo with the kit as older kits installed it, committed: its skills in .claude/skills.
+old_repo() { local d; d="$(repo "$1" 'check:\n\ttrue\n' go.mod)"; install "$d" >/dev/null; rm "$d/.claude/skills"; mv "$d/.agents/skills" "$d/.claude/skills"; rmdir "$d/.agents"; git -C "$d" add -A; git -C "$d" commit -qm kit; echo "$d"; }
+d="$(repo sk-new 'check:\n\ttrue\n' go.mod)"; out="$(install "$d")"
+check "skills: install puts them in .agents/skills and links .claude/skills" "$(skills_at "$d")" "$NEW_SKILLS ../.agents/skills"
+check "  current at once" "$("$ROOT/install.sh" --update --check "$d" >/dev/null 2>&1; echo $?)" 0
+d="$(old_repo sk-old)"; out="$("$ROOT/install.sh" --update --check "$d" 2>&1)"; st=$?
+check "skills: a repo still on .claude/skills passes update --check" "$st|$(skills_at "$d")" "0|.claude/skills/tdd .claude/skills/before-done "
+has   "  which says update moves them" "$out" "current   .claude/skills/tdd/SKILL.md (--update moves it"
+"$ROOT/install.sh" --update "$d" >/dev/null 2>&1
+check "  update moves them and adds the link" "$(skills_at "$d")" "$NEW_SKILLS ../.agents/skills"
+"$ROOT/install.sh" --update "$d" > "$TMP/again" 2>&1
+check "  and once is enough" "$(grep -cE '^(linked|removed|updated|added)' "$TMP/again")" 0
+d="$(old_repo sk-own)"; mkdir "$d/.claude/skills/tides"; echo t > "$d/.claude/skills/tides/SKILL.md"; git -C "$d" add -A; git -C "$d" commit -qm own
+out="$("$ROOT/install.sh" --update "$d" 2>&1)"
+check "skills: the repo's own in .claude/skills stay, with no link" "$(skills_at "$d")|$(cat "$d/.claude/skills/tides/SKILL.md")" "$NEW_SKILLS |t"
+git -C "$d" add -A; (cd "$d" && eval "$(grep -A1 'move them in this repo' <<<"$out" | tail -1)")
+check "  the commands it prints move them" "$(skills_at "$d")|$(cat "$d/.agents/skills/tides/SKILL.md")" "$NEW_SKILLS ../.agents/skills|t"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+check "  uninstall then takes the kit's two and keeps the link" "$(skills_at "$d")|$(ls "$d/.agents/skills")" "../.agents/skills|tides"
+d="$(old_repo sk-dot)"; mkdir "$d/.claude/skills/my tides"; echo t > "$d/.claude/skills/my tides/SKILL.md"; touch "$d/.claude/skills/.gitkeep"
+out="$("$ROOT/install.sh" --update "$d" 2>&1)"; (cd "$d" && eval "$(grep -A1 'move them in this repo' <<<"$out" | tail -1)")
+check "  a dotfile and a name with a space move too" "$(skills_at "$d")|$(cat "$d/.agents/skills/my tides/SKILL.md")" "$NEW_SKILLS ../.agents/skills|t"
+d="$(repo sk-gone 'check:\n\ttrue\n' go.mod)"; install "$d" >/dev/null; mv "$d/.agents" "$TMP/shared-agents"; ln -s "$TMP/shared-agents" "$d/.agents"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+check "skills: uninstall removes nothing through a link that leads out of the repo" "$(find "$TMP/shared-agents" -name SKILL.md | wc -l | tr -d ' ')" 2
+has   "  and says so" "$out" "kept      .agents/skills/tdd/SKILL.md (a link leads out of this repo to it)"
+d="$(old_repo sk-edit)"; echo mine >> "$d/.claude/skills/tdd/SKILL.md"; out="$("$ROOT/install.sh" --update "$d" 2>&1)"
+has   "skills: an edited copy in the old place stays and is named" "$out" "kept      .claude/skills/tdd/SKILL.md (not the kit's copy"
+check "  beside the kit's" "$(skills_at "$d")|$(tail -1 "$d/.claude/skills/tdd/SKILL.md")" "$NEW_SKILLS .claude/skills/tdd |mine"
+has   "  the move says which name both have" "$out" "first rename or delete what .agents/skills has too: tdd"
+d="$(old_repo sk-taken)"; mkdir -p "$d/.agents/skills/tdd"; echo "my tdd" > "$d/.agents/skills/tdd/SKILL.md"; git -C "$d" add -A; git -C "$d" commit -qm mine
+for how in "--update" "--review none"; do
+  # shellcheck disable=SC2086  # two words
+  out="$("$ROOT/install.sh" $how "$d" 2>&1)"; st=$?
+  check "skills: another tdd where the kit's goes stops install.sh $how, with nothing changed" "$st|$(git -C "$d" status --porcelain)" "1|"
+  has "  and is named" "$out" ".agents/skills/tdd/SKILL.md is not the kit's copy"
+done
+out="$("$ROOT/install.sh" --update --check "$d" 2>&1)"
+has "  --update --check names it too" "$out" "edited    .agents/skills/tdd/SKILL.md is not the kit's copy"
+has "    and reports on the rest" "$out" "current   docs/engineering-standards.md"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"; check "  uninstall leaves it" "$(cat "$d/.agents/skills/tdd/SKILL.md")|$(skills_at "$d")" "my tdd|.agents/skills/tdd "
+for l in "agents:.agents:.claude" "claude:.claude:.agents" "skills:.agents/skills:../.claude/skills"; do IFS=: read -r n at to <<<"$l"
+  d="$(repo "sk-l-$n" 'check:\n\ttrue\n' go.mod)"; mkdir -p "$d/$(cd "$d" && basename "$to")" "$d/$(dirname "$at")"; [ "$n" != skills ] || { rmdir "$d/skills"; mkdir -p "$d/.claude/skills"; }
+  ln -s "$to" "$d/$at"; git -C "$d" add -A; out="$(install "$d")"; "$ROOT/install.sh" --update "$d" >/dev/null 2>&1
+  check "skills: $at already a link to $to stays so, and both places work" "$(readlink "$d/$at")|$([ -f "$d/.agents/skills/tdd/SKILL.md" ] && [ -f "$d/.claude/skills/tdd/SKILL.md" ] && echo both)|$(grep -cE '^(linked|removed)' <<<"$out")" "$to|both|0"
+  git -C "$d" add -A; "$ROOT/install.sh" --uninstall "$d" >/dev/null 2>&1
+  check "  uninstall takes the skills, not the link" "$(readlink "$d/$at")|$(find "$d" -name SKILL.md | wc -l | tr -d ' ')" "$to|0"
+done
+d="$(repo sk-out 'check:\n\ttrue\n' go.mod)"; mkdir "$TMP/elsewhere"; ln -s "$TMP/elsewhere" "$d/.agents"; out="$(install "$d" 2>&1)"; st=$?
+check "skills: an .agents that leads out of the repo stops install" "$st|$(find "$TMP/elsewhere" -type f | wc -l | tr -d ' ')|$([ -e "$d/scripts" ] && echo there)" "1|0|"
+for c in "without the import|# Notes, see AGENTS.md|1" "with it|@AGENTS.md|0" "with it among other lines|See @./AGENTS.md first|0"; do IFS='|' read -r n text want <<<"$c"
+  d="$(repo "cl-$want-${#text}" 'check:\n\ttrue\n' go.mod)"; echo "$text" > "$d/CLAUDE.md"
+  check "a CLAUDE.md $n: install warns $want times" "$(install "$d" | grep -c '^warning   CLAUDE.md does not bring in')" "$want"
+  check "  a local install too" "$(d2="$(repo "cll-$want-${#text}" 'check:\n\ttrue\n' go.mod)"; echo "$text" > "$d2/CLAUDE.md"; "$ROOT/install.sh" --local "$d2" 2>&1 | grep -c '^warning   CLAUDE.md does not bring in')" "$want"
+done
+d="$(repo sk-loc 'check:\n\ttrue\n' go.mod)"; "$ROOT/install.sh" --local "$d" > "$TMP/loc" 2>&1; lk="$d/.ticket-to-pr/kit"
+has   "skills: a local install prints the line for the repo's AGENTS.md" "$(cat "$TMP/loc")" "The repo's skills are in .agents/skills/<name>/SKILL.md"
+mkdir "$lk/.claude"; mv "$lk/.agents/skills" "$lk/.claude/skills"; echo old > "$lk/.claude/skills/tdd/SKILL.md"; "$ROOT/install.sh" --update "$d" >/dev/null 2>&1
+check "  update moves them in a local kit, whatever the old copy says" "$(skills_at "$lk")" "$NEW_SKILLS "
 
 # review 11: a make gate whose only edit is MAKE_TARGETS is the repo's own, not the kit's copy.
 d="$(repo un-targets 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before
@@ -716,12 +831,12 @@ mkdir -p "$d/backlog"; echo "status: ready" > "$d/backlog/T-001-x.md"
 check "local kit: a ticket stays out of git status" "$(git -C "$d" status --porcelain)" ""
 out="$("$ROOT/install.sh" --update --check "$d" 2>&1)"; st=$?
 check "local kit: update --check finds it current" "$st" 0
-echo stale > "$d/.ticket-to-pr/kit/.claude/skills/tdd/SKILL.md"
+echo stale > "$d/.ticket-to-pr/kit/.agents/skills/tdd/SKILL.md"
 out="$("$ROOT/install.sh" --update "$d" 2>&1)"
-has   "local kit: update refreshes the kit's copy" "$out" "updated   .claude/skills/tdd/SKILL.md"
+has   "local kit: update refreshes the kit's copy" "$out" "updated   .agents/skills/tdd/SKILL.md"
 hasnt "local kit: update asks for no commit or PR (the kit is never committed)" "$out" "open a PR"
 has   "local kit: update says there is nothing to commit" "$out" "nothing to commit"
-echo stale > "$d/.ticket-to-pr/kit/.claude/skills/tdd/SKILL.md"
+echo stale > "$d/.ticket-to-pr/kit/.agents/skills/tdd/SKILL.md"
 hasnt "local kit: a stale --check asks for no PR" "$("$ROOT/install.sh" --update --check "$d" 2>&1)" "open a PR"
 "$ROOT/install.sh" --update "$d" >/dev/null 2>&1
 check "local kit: update leaves git clean" "$(git -C "$d" status --porcelain)" ""
@@ -998,9 +1113,14 @@ out="$(wfrules build "$wr" "$skilled" PROMPT)"
 has "skills on Actions: the builder is told, from the base commit" "$out" "- tides: tide tables (.agents/skills/tides/SKILL.md)"
 has "  after the rules" "$out" "$(git -C "$wr" show "$skilled:rules.md")"
 hasnt "skills on Actions: not the reviewer" "$(wfrules review "$wr" "$skilled" REVIEW_RULES)" "tide tables"
+mkdir -p "$wr/.agents/rules"; echo '- by topic' > "$wr/.agents/rules/db.md"; git -C "$wr" add -A; git -C "$wr" commit -qm topic; topic="$(git -C "$wr" rev-parse HEAD)"
+echo '- a later PR wrote this' > "$wr/.agents/rules/db.md"; git -C "$wr" commit -qam "a PR's own rule"
+for w in "build PROMPT" "review REVIEW_RULES"; do out="$(wfrules "${w% *}" "$wr" "$topic" "${w#* }")"
+  has "rules on Actions: the folder's rules too (${w% *})" "$out" $'.agents/rules/db.md:\n- by topic'
+  hasnt "  from the base commit" "$out" "a later PR wrote this"; done
 rm "$wr/rules.md"; ln -s f "$wr/rules.md"; git -C "$wr" add -A; git -C "$wr" commit -qm link; link="$(git -C "$wr" rev-parse HEAD)"
 for w in build review; do check "rules on Actions: a file that can't be used stops the job, with why ($w)" "$(wfrules "$w" "$wr" "$link" X | paste -sd'|' -)" \
-  "::error::rules.md and REVIEW.md: rules.md is a symbolic link|step failed"; done
+  "::error::the rules: rules.md is a symbolic link|step failed"; done
 
 # What counts as an instruction: the same words in the local prompts, on Actions and in the standards.
 # shellcheck source=/dev/null
