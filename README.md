@@ -92,7 +92,8 @@ Every option, setting and output: [Run tickets](local/README.md#run-tickets). Ol
 
 When a correction should apply to future tickets, merge it into one of two optional files at the repo root.
 Builders and reviewers get `rules.md`. Only reviewers get `REVIEW.md`. The local runner reads them from
-the base commit. The guard stops tickets from changing either file. GitHub Actions doesn't load them yet.
+the base commit. The guard stops tickets from changing either file. GitHub Actions loads them for tickets
+and reviews, not for `@claude` fixes.
 
 The runner takes at most 8,000 bytes per file, ending on a whole line, and warns in the terminal and PR
 if it cuts anything. A link, another non-file or unreadable text stops the ticket before an agent starts.
