@@ -14,6 +14,8 @@ on:
       - 'local/lib/relay.sh'
       - 'local/hook/**'
       - 'local/lib/editcheck.sh'
+      - 'local/lib/explore.*'
+      - 'local/lib/review.sh'
       - 'local/lib/skills.py'
       - 'tests/agents-live.*'
       - '.github/workflows/agents.yml'

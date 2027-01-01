@@ -17,22 +17,34 @@ USAGE = {"input_tokens": 1, "output_tokens": 1}
 
 
 # An edit with a mistake, a look at the file, a second mistake made by a command that then fails, an edit without one.
-STEPS = [("bad.txt", "bad one\n"), "cat bad.txt", "echo 'bad two' > worse.txt; exit 1", ("fine.txt", "good\n")]
+# The explorer's note (TP_EXPLORE), and the builder reading what it was given of it.
+STEPS = {
+    "edit": [("bad.txt", "bad one\n"), "cat bad.txt", "echo 'bad two' > worse.txt; exit 1", ("fine.txt", "good\n")],
+    "explore": [(".ticket-explore.md", "doc/tides.md: explains the tide tables\nnone.md: made up\n")],
+    "note": ["cat .ticket-explore.md"],
+}
 RESULTS = ('"type": "tool_result"', '"role": "tool"', '"type": "function_call_output"', '"type": "custom_tool_call_output"')
 
 
-def call(body):
-    """(tool, input) for the next of STEPS, by how many results the agent has sent back; None when there is none left."""
+def steps_of(run):
+    """A run is named <repo>-<agent> or <repo>-<session>-<agent>."""
+    repo, session = run.split("-")[:2]
+    return STEPS.get(session) or STEPS.get(repo) or []
+
+
+def call(body, steps):
+    """(tool, input) for the next of <steps>, by how many results the agent has sent back; None when there is none left."""
     done = sum(json.dumps(body.get("messages") or body.get("input") or []).count(mark) for mark in RESULTS)
-    if not body.get("tools") or done >= len(STEPS):
+    if not body.get("tools") or done >= len(steps):
         return None
-    step = STEPS[done]
+    step = steps[done]
     if isinstance(step, str):
         offers = {"Bash": {"command": step, "description": "a step"}, "exec_command": {"cmd": step}}
         offers["bash"] = offers["Bash"]
     else:
         path, text = f"/work/{step[0]}", step[1]
-        patch = f"*** Begin Patch\n*** Add File: {step[0]}\n+{text}*** End Patch\n"
+        added = "".join("+" + line for line in text.splitlines(True))
+        patch = f"*** Begin Patch\n*** Add File: {step[0]}\n{added}*** End Patch\n"
         offers = {"Write": {"file_path": path, "content": text}, "write": {"path": path, "filePath": path, "content": text},
                   "create": {"path": path, "file_text": text}, "apply_patch": patch}
     for tool in body["tools"]:
@@ -116,7 +128,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.answer("application/json", '{"input_tokens": 1}')
             return
         reply = messages if path.endswith("/messages") else responses if path.endswith("/responses") else completions
-        events = [(f"event: {e['type']}\n" if "type" in e else "") + f"data: {json.dumps(e)}\n\n" for e in reply(body.get("model"), call(body) if run.startswith("edit-") else None, n)]
+        events = [(f"event: {e['type']}\n" if "type" in e else "") + f"data: {json.dumps(e)}\n\n" for e in reply(body.get("model"), call(body, steps_of(run)), n)]
         self.answer("text/event-stream", "".join(events) + ("data: [DONE]\n\n" if reply is completions else ""))
 
 

@@ -886,6 +886,25 @@ Actions. The guard refuses any change under the root `.agents/` but to the run's
 `.agents/` on the PR. `bash tests/agents-live.sh` shows, with a stand-in for the model, what each agent at its pinned version
 is told.
 
+### The explorer
+
+A plan already tells its builder where to look. A ticket without one (easy by default, or `plan: skip`) leaves the builder to
+search for itself, which fills its context before the first edit. With `TP_EXPLORE=on` (off by default) one short session of the
+same agent looks first, and leaves the builder a note: files to change, code to reuse, tests that cover it, searches that led
+nowhere.
+
+- **When:** once, before the first build of a ticket with no plan. Never with `--revise`. Retries get the same note. With
+  `TP_BEST_OF` each attempt runs its own.
+- **Its box:** a checkout and a home of its own, and no host but its model's API, as the cross-model review has. Nothing it
+  changes is kept but the note.
+- **The note:** at most 60 lines and 6,000 bytes, each `<path>: <why>` or `searched: <what>`. A line whose path the base commit
+  lacks is dropped. The prompt calls it hints, not part of the ticket. With `TP_REPRO` the test writer never sees it.
+- **If it fails** or takes over 5 minutes, the build goes on without it, and the run says so.
+
+Its tokens are the `explore` row of `cost.tsv`; `result.tsv` and the PR's details say what came of it. Whether it saves more than
+it costs is not known. Before you leave it on, build the same tickets with `TP_PLAN_EASY=auto` too: that researches easy tickets
+already, and waits for you only when the plan touches a risky path. [Best of N](#best-of-n) is another way to spend the tokens.
+
 ### The edit check
 
 A builder is told to run `scripts/check.sh` before it finishes, so it hears of a repo's own rule only then. With
@@ -1179,6 +1198,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_IMAGE` | shell | `ticket-to-pr-agent:9` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_HOME` | shell | `~/.cache/ticket-to-pr` | where runs and logs go |
 | `TP_EDIT_CHECK` | file | `off` | `on`: after each edit or command of the building agent, the repo's own `scripts/check-repo.sh` runs in the box and the agent hears of each new problem at once ([The edit check](#the-edit-check)) |
+| `TP_EXPLORE` | file | `off` | `on`: before the build of a ticket with no plan, a short session finds the code it needs and leaves the builder a note of at most 60 lines ([The explorer](#the-explorer)). Compare it with `TP_PLAN_EASY=auto` first |
 | `TP_MEMORY_DIR` | shell | `$TP_HOME/memory` | where the lessons live: one `lessons.jsonl` per repo |
 | `TP_LOCAL_MODEL_URL` | shell | none | `opencode` and `pi`: your model server ([agents](agents/README.md)), with `TP_LOCAL_MODEL_KEY` if it takes one |
 | `TP_EXTERNAL_SECRETS` | shell | none | `external`: the names of env vars (space-separated) whose values the runner checks the commit and the PR for |
