@@ -61,7 +61,7 @@ ticket() {
   rm -rf "$TMP/log"; mkdir -p "$TMP/log"
   ( agent_check() { :; }; agent_prepare() { AGENT_ENV=(); AGENT_HOSTS=(); echo "$1" >> "$TMP/log/homes"; }; agent_finish() { :; }; review_agent_load() { :; }
     agent_secrets() { echo SECRETSECRETSECRET; }; agent_usage() { printf '10\t20\t0\t0\t0.5\n'; }
-    agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" >> "$TMP/log/prompts"; }
+    agent_command() { AGENT_CMD=(true); printf '%s\n' "$1" >> "$TMP/log/prompts"; echo "${TP_MODEL:-}" >> "$TMP/log/models"; }
     docker() { return 0; }
     red_on_base() { echo red; }; test_cmd() { echo true; }
     box() {
@@ -90,6 +90,7 @@ plain="$(cat "$TMP/log/prompts")"
 EXPLORE=on; out="$(EXP_DO="$NOTE; echo 'X = 9' > \"\$2/x.py\"; echo y > \"\$2/new.py\"" ticket)"
 check "on: the explorer, then the build with what is kept of its note, and none of its other changes" "$(cat "$TMP/log/boxes")" $'explore limit=300 x=X = 0\nbuild note=x.py: holds X x=X = 0'
 check "  the note and its files stay out of the change" "$(grep -c -e explore -e new.py "$TMP/log/gate-saw")" 0
+check "  the ticket's own model" "$(TP_MODEL=some-model; EXP_DO="$NOTE" ticket >/dev/null; sort "$TMP/log/models" | uniq -c | tr -s ' ')" " 2 some-model"
 has "  the build prompt calls it hints" "$(tail -1 "$TMP/log/prompts")" "They are hints, not part of the ticket"
 check "  a home of its own" "$(sort -u "$TMP/log/homes" | wc -l | tr -d ' ')" 2
 check "  result.tsv, and a session of its own in cost.tsv" "$(row explore result.tsv)|$(row explore cost.tsv)" "1 lines|10"
@@ -153,7 +154,7 @@ check "a local kit: the explorer has it too" "$(grep -c "the kit's own text" "$T
 check "the PR's details carry it" "$(grep -c 'gave the builder a note of 1 lines' "$(last)/body/verify" 2>/dev/null)" 1
 
 # --- main checks the setting --------------------------------------------------------------------------
-check "a wrong value stops ticket-to-pr before any box" "$( (cd "$xr" && agent_check() { :; }; need_tools() { :; }; load_agent() { :; }; need_docker() { echo docker; }; EXPLORE=maybe main --no-pr T-1) 2>&1 | grep -c -e "TP_EXPLORE must be on or off, not 'maybe'" -e '^docker')" 1
+check "a wrong value stops ticket-to-pr before any box" "$( (cd "$xr" && agent_check() { :; }; need_tools() { :; }; load_agent() { :; }; need_docker() { echo docker; }; EXPLORE=maybe main --no-pr T-1) 2>&1 | grep -o -e "TP_EXPLORE must be on or off, not 'maybe'" -e '^docker')" "TP_EXPLORE must be on or off, not 'maybe'"
 
 echo "$fails failed"
 TP_END=1
