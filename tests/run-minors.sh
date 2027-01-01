@@ -142,6 +142,7 @@ has   "  naming the risky path" "$out" "PLAN READY T-5: it needs your review (a.
 check "  the plan waits in .ticket-to-pr/plans/T-5, nothing in backlog/plans" \
   "$([ -f "$lk/.ticket-to-pr/plans/T-5/structure-outline.md" ] && echo saved)|$([ -e "$lk/backlog/plans" ] && echo old)" "saved|"
 check "  with the planning session's spend" "$(cut -f1,6,7 "$lk/.ticket-to-pr/plans/T-5/cost.tsv" | paste -sd'|' -)" "step	usd	reported|plan	0.010000	yes|total	0.010000	1 of 1"
+has   "  REVIEW.md shows the files it will touch" "$(cat "$lk/.ticket-to-pr/plans/T-5/REVIEW.md")" $'Files this plan will touch (`plan-files`). The PR names any other file the build changes, so edit\n`plan-files` too if your edit changes which files it touches:\n\n    a.go\n'
 # review 10: --approve builds the waiting plan; a test file the build leaves in the plan folder
 # reaches neither the gate nor red on base, as the commit leaves the plan out.
 : > "$TMP/boxes"
@@ -156,6 +157,8 @@ out="$(PLAN_APPROVE=1 PLAN_TO_PR=0 RED_ON_BASE=warn; work_ticket ext "$lk" "$lk/
 check "--approve: built in one session" "$st|$(grep -c '^tp-agent' "$TMP/boxes")" "0|1"
 check "  the gate and red on base never see the plan folder" "$(grep -c '^plan folder' "$TMP/boxes")" 0
 has   "  red on base judges the commit: no test changed" "$out" "red on base: none"
+# shellcheck disable=SC2012  # run folder names are the runner's own
+hasnt "  a change the approved plan's list names: nothing about it in the PR" "$(cat "$(ls -td "$TP_HOME"/runs/*-t-5 | head -1)/body.md")" "approved plan"
 # review 11: the build's spend covers the plan's session, run earlier in another run folder.
 # shellcheck disable=SC2012  # run folder names are the runner's own
 ar="$(ls -td "$TP_HOME"/runs/*-t-5 | head -1)"
@@ -227,6 +230,24 @@ out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-8.md" 1
 check "a repo with no draft PRs: not done, no ready PR behind your back" "$st|$(grep -c '^gh pr create' "$TMP/gh.log")" "1|1"
 has   "  says how to open ready PRs" "$out" "TP_PR_READY=1 opens them ready"
 
+# plan_outside: what of a change the approved plan's list does not name.
+po="$TMP/po"; git init -q "$po"; mkdir -p "$po/web" "$po/docs"; echo 1 > "$po/a.go"; printf 'one\ntwo\nthree\n' > "$po/old.go"; echo t > "$po/T.md"
+git -C "$po" add -A; git -C "$po" commit -qm base; pob="$(git -C "$po" rev-parse HEAD)"
+git -C "$po" mv old.go new.go; echo 2 > "$po/a.go"; echo built > "$po/T.md"; for f in a_test.go web/x.test.ts go.sum docs/a.md; do echo x > "$po/$f"; done
+git -C "$po" add -A; git -C "$po" commit -qm change
+outside() {  # outside <list> [<feedback>]: the line for that approved list
+  local d; d="$(mktemp -d "$TMP/po.XXXXXX")"; printf '%b' "$1" > "$d/list"; printf '%s' "${2:-}" > "$d/fb"
+  plan_list_clean "$d/list" "$d/saved"; plan_approved "$d" "$d/saved" "$d/fb"; plan_outside "$d" "$po" "$pob" T.md
+}
+check "plan_outside: all listed, a folder too; tests, a lockfile and the ticket are not named" "$(outside 'a.go\nold.go\nnew.go\ndocs/\n')" ""
+check "plan_outside: a renamed file counts as both its paths" "$(outside 'a.go\ndocs\n')" "Not in the approved plan's file list: \` new.go \`, \` old.go \`."
+has   "plan_outside: with feedback, the list is older" "$(outside 'a.go\nold.go\ndocs\n' 'rename it')" "\` new.go \`. The plan's list is older than the feedback"
+has   "plan_outside: an empty list: not compared, says so" "$(outside '')" "was not compared with the approved plan"
+has   "plan_outside: a list that lost a line: the same" "$(outside 'a.go\nmy file.go\n')" "was not compared with the approved plan"
+check "plan_outside: no approved plan: nothing" "$(mkdir "$TMP/po-none"; plan_outside "$TMP/po-none" "$po" "$pob" T.md)" ""
+for i in 01 02 03 04 05 06 07 08 09 10 11 12; do echo x > "$po/f$i.go"; done; git -C "$po" add -A; git -C "$po" commit -qm many
+has   "plan_outside: ten names, then a count" "$(outside 'a.go\nold.go\nnew.go\ndocs\n')" "\` f10.go \` and 2 more."
+
 # A plan still waiting in backlog/plans/ (where plans waited before) moves to .ticket-to-pr/plans/.
 printf 'id: T-9\ntitle: nine\ntype: feature\nstatus: ready\n' > "$lk/backlog/T-9.md"
 mkdir -p "$lk/backlog/plans/T-9"; echo '# Outline' > "$lk/backlog/plans/T-9/05-structure-outline.md"
@@ -286,6 +307,7 @@ has   "  and says so" "$out" "https://github.com/o/r/pull/9 was marked ready for
 has   "  the DONE line: a draft, and how to mark it ready" "$out" "DONE T-7 in "
 has   "  ..." "$out" "https://github.com/o/r/pull/9 (a draft: read it, then mark it ready with gh pr ready 9 or its Ready for review button)"
 check "  the PR body's summary carries no raw mention" "$(grep -c '@claude' "$TMP/gh-pr-edit.md")" 0
+has   "  the PR names the file the approved plan did not list" "$(cat "$TMP/gh-pr-edit.md")" "Not in the approved plan's file list: \` a.go \`."
 plan1="$(git -C "$lo2" rev-parse refs/heads/ticket/t-7-plan)"; : > "$TMP/gh.log"; GH_UNDO=1
 out="$(PLAN_APPROVE=0 PLAN_TO_PR=0; work_ticket ext "$lk" "$lk/backlog/T-7.md" 1 2>&1)"; st=$?
 check "  it cannot go back to a draft: not done, nothing pushed" "$st|$(git -C "$lo2" rev-parse refs/heads/ticket/t-7-plan)|$(grep -c '^gh pr edit' "$TMP/gh.log")" "1|$plan1|0"

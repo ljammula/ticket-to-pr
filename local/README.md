@@ -566,6 +566,11 @@ anything is written or deleted there: through a link, the plan's writes and its 
 The file list the planning agent writes (which paths its plan touches) keeps only plain repository paths: a line
 with anything else (an escape sequence, `<!--`, a space, `..`) is dropped and the plan waits for your review.
 
+After the build of a plan you approved (`--approve`, or `plan-approved` on its PR), a warning at the top of the PR names the files the change touches
+that this list does not hold: at most 10, without tests and lockfiles. It stops nothing. If you edit the plan, edit `plan-files` too. With
+feedback that the build read as well, the warning says that the list is older. A list that is empty or lost a line is not compared, and the PR says so.
+`plan: auto`, `plan: skip` and `--revise` compare nothing.
+
 | `plan:` in the ticket | What happens |
 |---|---|
 | none | `TP_PLAN` for the ticket's size decides: by default an easy ticket gets no plan, a medium or hard one waits for you. |

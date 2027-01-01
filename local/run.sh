@@ -985,6 +985,7 @@ plan_from_pr() {
   pr_comments "$work" "$ppr" \
     || { end_run; ticket_end not-done "$tid: could not read the comments on $purl"; return 1; }
   if [ "$approved" = 1 ]; then
+    plan_approved "$run" "$work/$pdir/$PLAN_LIST" "$work/.ticket-plan-feedback.md"
     # A plan that changes a protected path is never built, approved or not: a person makes that change.
     risky="$(plan_protected "$work/$pdir/$PLAN_LIST")"; rm -f "$work/$pdir/$PLAN_LIST"
     if [ -n "$risky" ]; then end_run; ticket_end not-done "$(plan_protected_stop "$tid" "$risky" "$purl")"; return 1; fi
@@ -1040,6 +1041,7 @@ plan_from_saved() {
   mkdir -p "$work/$(dirname "$pdir")"; rm -rf "${work:?}/$pdir"; cp -R "$saved" "$work/$pdir"; rm -f "$work/$pdir/cost.tsv" "$work/$pdir/plan-files" "$work/$pdir/$PLAN_REVIEW"
   if [ "$PLAN_APPROVE" = 1 ]; then
     [ ! -s "$saved/feedback.md" ] || cp "$saved/feedback.md" "$work/.ticket-plan-feedback.md"
+    plan_approved "$run" "$saved/plan-files" "$saved/feedback.md"
     risky="$(plan_protected "$saved/plan-files")"
     if [ -n "$risky" ]; then end_run; ticket_end not-done "$(plan_protected_stop "$tid" "$risky" "$saved")"; return 1; fi
     spend_seed "$saved/cost.tsv" "$run"; bo_own || ledger="$saved"   # what planning (and earlier builds) cost, so the ticket's spend covers it
@@ -1510,6 +1512,9 @@ ticket_body() {
   [ -z "${rule_warnings:-}" ] || warn="${warn:+$warn
 }$rule_warnings"
   gw="$(guard_warnings "$work" "$base" "$tree" | defuse | pr_guard_warnings "$run/guard-warnings")"
+  [ -z "$gw" ] || warn="${warn:+$warn
+}$gw"
+  gw="$(plan_outside "$run" "$work" "$base" "$in_repo")"
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
   # What the stack gate skipped or downgraded (its TP-NOTE: lines), as inline code (local/lib/prbody.sh).
