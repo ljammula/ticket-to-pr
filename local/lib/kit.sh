@@ -21,6 +21,7 @@ kit_missing() {
   local f
   [ -x "$1/scripts/check.sh" ] || echo "scripts/check.sh$([ -e "$1/scripts/check.sh" ] && echo ' (not executable)')"
   for f in $KIT_FILES; do [ -f "$1/$f" ] || echo "$f"; done
+  for f in $KIT_SKILLS; do [ -f "$1/.agents/skills/$f/SKILL.md" ] || [ -f "$1/.claude/skills/$f/SKILL.md" ] || echo ".claude/skills/$f/SKILL.md"; done
 }
 
 kit_list() { (cd "$1" && find . -type f | sed 's#^\./##' | sort); }  # kit_list <kit dir>

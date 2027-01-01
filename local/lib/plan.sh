@@ -170,14 +170,14 @@ plan_files() {
 }
 
 # plan_protected <files list>: the files in the plan's list that the guard refuses outright (guard.sh's
-# PROTECTED and GIT_META), from its plain paths only (plan_files: the names reach your terminal), in
+# protected_names), from its plain paths only (plan_files: the names reach your terminal), in
 # any letter case (on macOS .GITHUB/x is .github/x).
 plan_protected() {
   local ok
   [ -s "$1" ] || return 0
   # A failure is named like a protected file: the callers stop on any name, an empty answer would pass.
   ok="$(mktemp)" || { echo "(the runner could not write a temp file to check the plan's names)"; return 0; }
-  { plan_files "$1" "$ok" >/dev/null && fold_match "$PROTECTED|$GIT_META" < "$ok"; } || echo "(the runner could not check the plan's names)"
+  { plan_files "$1" "$ok" >/dev/null && protected_names .agents/artifacts < "$ok"; } || echo "(the runner could not check the plan's names)"
   rm -f "$ok"
 }
 
