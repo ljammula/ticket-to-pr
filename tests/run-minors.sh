@@ -142,7 +142,7 @@ has   "  naming the risky path" "$out" "PLAN READY T-5: it needs your review (a.
 check "  the plan waits in .ticket-to-pr/plans/T-5, nothing in backlog/plans" \
   "$([ -f "$lk/.ticket-to-pr/plans/T-5/structure-outline.md" ] && echo saved)|$([ -e "$lk/backlog/plans" ] && echo old)" "saved|"
 check "  with the planning session's spend" "$(cut -f1,6,7 "$lk/.ticket-to-pr/plans/T-5/cost.tsv" | paste -sd'|' -)" "step	usd	reported|plan	0.010000	yes|total	0.010000	1 of 1"
-has   "  REVIEW.md shows the files it will touch" "$(cat "$lk/.ticket-to-pr/plans/T-5/REVIEW.md")" $'Files this plan will touch (`plan-files`). The PR names any other file the build changes:\n\n    a.go\n'
+has   "  REVIEW.md shows the files it will touch" "$(cat "$lk/.ticket-to-pr/plans/T-5/REVIEW.md")" $'Files this plan will touch (`plan-files`). The PR names any other file the build changes, so edit\n`plan-files` too if your edit changes which files it touches:\n\n    a.go\n'
 # review 10: --approve builds the waiting plan; a test file the build leaves in the plan folder
 # reaches neither the gate nor red on base, as the commit leaves the plan out.
 : > "$TMP/boxes"

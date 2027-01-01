@@ -372,7 +372,7 @@ plan_review() {
   cat <<EOF
 # $3: plan waiting for review
 
-1. Edit the plan files in this folder. If that changes which files it touches, edit \`plan-files\` too.
+1. Edit the plan files in this folder.
 2. Build it (opens a draft PR with the code):
 
     $1 --approve $2
@@ -385,7 +385,8 @@ Other options:
 | Agent rewrites the plan | add feedback.md here, then \`$1 $2\` |
 | Coworker review | \`$1 --plan-pr $2\` |
 
-Files this plan will touch (\`plan-files\`). The PR names any other file the build changes:
+Files this plan will touch (\`plan-files\`). The PR names any other file the build changes, so edit
+\`plan-files\` too if your edit changes which files it touches:
 
 $(if [ -s "$4" ]; then sed 's/^/    /' "$4"; else echo "    (the plan lists none, so the build cannot be compared with it)"; fi)
 
