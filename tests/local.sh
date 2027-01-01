@@ -4685,8 +4685,8 @@ case "$*" in
   *issues/1/comments*)
     echo '[[{"user":{"type":"User","login":"guest"},"body":"guest","created_at":"2025-01-01T00:00:00Z"},{"user":{"type":"Bot","login":"human"},"body":"bot","created_at":"2025-01-01T00:00:00Z"}],[{"user":{"type":"User","login":"human"},"body":"<!-- ticket-to-pr reply","created_at":"2025-01-01T00:00:00Z"}]]' ;;
   *issues/2/comments*) echo '[[{"user":{"type":"User","login":"human"},"body":"ticket comment","created_at":"2025-01-02T00:00:00Z"}]]' ;;
-  *pulls/1/reviews*) echo '[[{"id":1,"user":{"type":"User","login":"human"},"body":"review","submitted_at":"2025-01-01T10:00:00Z"}]]' ;;
-  *pulls/1/comments*) echo '[[{"pull_request_review_id":1,"user":{"type":"User","login":"human"},"body":"inline","created_at":"2025-01-01T09:00:00Z"}]]' ;;
+  *pulls/1/reviews*) echo '[[{"id":1,"commit_id":"c1","user":{"type":"User","login":"human"},"body":"review","submitted_at":"2025-01-01T10:00:00Z"}]]' ;;
+  *pulls/1/comments*) echo '[[{"pull_request_review_id":1,"commit_id":"c9","original_commit_id":"c0","user":{"type":"User","login":"human"},"body":"inline","created_at":"2025-01-01T09:00:00Z"}]]' ;;
   *pulls/2/reviews*|*pulls/2/comments*) [ "$BAD" != malformed ] && echo '[[]]' || echo '[{}]' ;;
   *) exit 1 ;;
 esac
@@ -4738,6 +4738,7 @@ assert sorted((r["pr"], r["text"]) for r in records) == [
     (1, "Fixed two bugs:\n\n- lost a row\n  in a join\n- stale data"),
     (1, "inline"), (1, "review"), (2, "ticket comment")]
 assert all(r["time"] == "2025-01-01T10:00:00Z" for r in records if r["pr"] == 1 and r["kind"] == "comment")
+assert {r["text"]: r["commit"] for r in records if r.get("commit")} == {"review": "c1", "inline": "c0"}   # where each was said
 history = [{"number":n, "merged_at":"2025-01-01T00:00:00Z"} for n in range(1,302)]
 history[0]["merged_at"] = "2026-01-01T00:00:00Z"
 for negative in ("No bugs were found.", "This fixed nothing.", "Found no problems.", "Nothing was caught.", "No errors caught.", "Found: none", "No defects.", "Use a fixed width for the sidebar.",

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+import checks
 import rules
 
 GENERAL = rules.TOPICS + "/general.md"   # where a rule goes that fits no topic file; people start the others
@@ -155,13 +156,13 @@ def comments(repo, pr, marker):
     sent = {r["id"]: timestamp(r["submitted_at"]) for r in reviews if r.get("submitted_at")}
     for row in reviews:
         if row["id"] in sent and (login := author(row, marker)):
-            yield sent[row["id"]], login, unix(row["body"])
+            yield sent[row["id"]], login, unix(row["body"]), row.get("commit_id") or ""
     for path in ("issues", "pulls"):
         for row in items(repo, f"{path}/{pr}/comments"):
             login = author(row, marker)
             if login:
                 time = max(timestamp(row["created_at"]), sent.get(row.get("pull_request_review_id"), ""))
-                yield time, login, unix(row["body"])
+                yield time, login, unix(row["body"]), row.get("original_commit_id") or ""
 
 
 def pull_records(repo, marker, merged, pr):
@@ -174,8 +175,8 @@ def pull_records(repo, marker, merged, pr):
     if any(rules.is_rules(f["filename"]) and (number(f["additions"]) or f.get("status") == "renamed")
            for f in files):
         return []
-    rows = [dict(pr=pr, kind="comment", time=time, user=user, text=body)
-            for time, user, body in sorted(comments(repo, pr, marker), reverse=True)]
+    rows = [dict(pr=pr, kind="comment", time=time, user=user, text=body, commit=commit)
+            for time, user, body, commit in sorted(comments(repo, pr, marker), reverse=True)]
     if not detail["head"]["ref"].startswith("ticket/") and (user := author(detail, marker)):
         rows += [dict(pr=pr, kind="description", time=merged, user=user, text=text)
                  for text in descriptions(unix(detail["body"]))]
@@ -245,6 +246,8 @@ def select_history(root, full):
                     trusted.append(row)
                 elif row["merged_at"] is not None and timestamp(row["merged_at"]) <= settled:
                     merges.append(row)
+    if (root / "check-open.json").exists():   # an open check PR: its evidence is read, and its lesson taken
+        trusted.append(json.loads((root / "check-open.json").read_bytes()))
     trusted.sort(key=lambda row: (timestamp(row["created_at"]), row["number"]), reverse=True)
     declined, kept = declines(root / "base", trusted)
     (root / "turned-down.json").write_text(json.dumps(declined, indent=1))
@@ -443,10 +446,11 @@ def addition(obj):
     if not isinstance(obj, dict):
         return {}
     sources = obj.get("sources")
+    check = {"check": obj["check"]} if obj.get("check") else {}
     return dict(file=obj.get("file"), rule=obj.get("rule"), sources=[
         {k: row.get(k) for k in ("pr", "kind", "quote")} if isinstance(row, dict) else {}
         for row in sources
-    ] if isinstance(sources, list) else [])
+    ] if isinstance(sources, list) else [], **check)
 
 
 def attributed(line, pr):
@@ -493,10 +497,13 @@ def validate_rule(item, evidence, files, seen, authored=True):
         return "duplicate rule"
 
 
-def append_rule(item, evidence, files, seen):
+def append_rule(item, evidence, files, seen, write=True):
     why = validate_rule(item, evidence, files, seen, authored=item["challenge"][0] == "narrow")
     if why:
         return why
+    if not write:
+        seen.add(wording(item["rule"]))
+        return None
     if len(bullets(files)) >= 20:
         return "no room within 20 rules"
     name, line = item["file"], item["rule"]
@@ -515,10 +522,10 @@ def clipped(reason):
     return reason if len(reason) <= 500 else reason[:494] + " [cut]"
 
 
-def dropped(preview, number, item, why, removal=False):
+def dropped(preview, number, item, why, removal=False, label="Rule"):
     rule = item.get("rule")
     wording = safe(rule)[:300] if isinstance(rule, str) else "no wording"
-    label = "Removal" if removal else "Rule"
+    label = "Removal" if removal else label
     citation = ""
     if not removal:
         prs = ", ".join(f"PR {s['pr']}" for s in item.get("sources", []) if type(s.get("pr")) is int)
@@ -612,7 +619,16 @@ def removals(run, repo, base, requested, files, preview):
     return accepted
 
 
-def proposals(run, repo, base, limit):
+def check_problem(item, accepted, allowed):
+    """Why the check that comes with a rule is not tested, or nothing. The rule stays either way."""
+    if allowed != "1":
+        return "not asked for"
+    if any(other.get("check") for other in accepted):
+        return "one check a run"
+    return checks.code_problem(item["check"])
+
+
+def proposals(run, repo, base, limit, allowed="0"):
     files, seen = validation_inputs(run, repo, base)
     evidence = json.loads((Path(run) / "evidence.json").read_bytes())
     accepted = []
@@ -625,6 +641,9 @@ def proposals(run, repo, base, limit):
             dropped(preview, number, item, why)
         else:
             seen.add(wording(item["rule"]))
+            if "check" in item and (why := check_problem(item, accepted, allowed)):
+                dropped(preview, number, item, why, label="Check for rule")
+                del item["check"]
             accepted.append(dict(item, id=number))
     cited = {source["pr"] for item in accepted for source in item["sources"]}
     checked = removals(run, repo, base, request.get("removals", []), files, preview)
@@ -669,7 +688,7 @@ def challenge(item, decisions, repo, base):
     item["challenge"] = action, safe(reason)
 
 
-def patch(run, repo, base, files):
+def patch(run, repo, base, files, tree="tree", saved="pending.patch"):
     # Use Git's native missing-newline markers and preserve executable modes.
     with tempfile.TemporaryDirectory(dir=run) as directory:
         env = dict(os.environ, GIT_INDEX_FILE=os.path.abspath(os.path.join(directory, "index")))
@@ -683,8 +702,8 @@ def patch(run, repo, base, files):
                 oid = git("hash-object", "-w", "--stdin", data=data).strip().decode()
                 git("update-index", "--add", "--cacheinfo", mode, oid, name)
         diff = git("diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, "--", *files)
-        (Path(run) / "tree").write_bytes(git("write-tree"))
-        (Path(run) / "pending.patch").write_bytes(diff)
+        (Path(run) / tree).write_bytes(git("write-tree"))
+        (Path(run) / saved).write_bytes(diff)
 
 
 def confirmed_removals(context, decisions, files, preview):
@@ -710,6 +729,19 @@ def confirmed_removals(context, decisions, files, preview):
         files[name] = mode, data[:start] + data[end:]
 
 
+def check_kept(repo, base, item, verdict, preview):
+    """Whether a rule becomes a check: the second session kept both, and check-repo.sh can take it. Otherwise it
+    is a rule like the others."""
+    if not item.get("check"):
+        return False
+    why = None if verdict.get("check") == "keep" else "the second session did not keep it"
+    if why is None and not checks.parses(checks.whole(repo, base, item)):
+        why = f"bash could not read {checks.PATH} with it"
+    if why:
+        dropped(preview, item["id"], item, why, label="Check for rule")
+    return why is None
+
+
 def finalize(run, repo, base, url=""):
     decisions = answer(run, "challenge", "decisions")["decisions"]
     context = json.loads((Path(run) / "input.json").read_bytes())
@@ -719,11 +751,13 @@ def finalize(run, repo, base, url=""):
     confirmed_removals(context, decisions, files, preview)
     for item in context["rules"]:
         original, number = item["rule"], item["id"]
-        why = challenge(item, decisions, repo, base) or append_rule(item, context["evidence"], files, seen)
+        why = challenge(item, decisions, repo, base)
+        check = not why and check_kept(repo, base, item, decision(number, decisions), preview)
+        why = why or append_rule(item, context["evidence"], files, seen, write=not check)
         if why:
             dropped(preview, number, item, why)
             continue
-        title = f"Rule {number} for {item['file']}"
+        title = f"Rule {number} as a check in {checks.PATH}" if check else f"Rule {number} for {item['file']}"
         action, reason = item["challenge"]
         first = [f"Original: {original}"] if original != item["rule"] else []
         quotes = []
@@ -736,6 +770,10 @@ def finalize(run, repo, base, url=""):
             quotes.extend([label + ":", quote])
         print(*first, f"{action}: {reason}", item["rule"], sep="\n")
         text = "\n".join([title, item["rule"], *first, *quotes, action + ":", clipped(reason)])
+        if check:
+            print(item["check"])
+            checks.save(run, repo, base, item, text)
+            continue
         preview["rules"].append(dict(prs=[s["pr"] for s in item["sources"]], rule=item["rule"], text=text))
     if preview["rules"] or preview["removals"]:
         patch(run, repo, base, files)

@@ -148,6 +148,7 @@ How `check-repo.sh` is judged and written:
 - It fails the gate on a line that the base's output lacks, line numbers aside. What fails on the base too is a `TP-NOTE`. So
   print one line for each violation, and no count, time or other text that changes from run to run.
 - The agent reads that line and fixes from it: name the file and line, and say what to write instead.
+- `ticket-to-pr --learn` can suggest one from your merged PRs, in a draft PR of its own.
 - Make it executable (`chmod +x`). One that can't run, lacks a command or fails without a word fails the gate.
 - Keep its helper files under `scripts/` too: a ticket can't change anything there, and it can elsewhere.
 - With a local kit it goes in `.ticket-to-pr/kit/scripts/`. Git has no copy of it there; uninstalling the kit keeps it.

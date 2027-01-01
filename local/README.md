@@ -1026,6 +1026,8 @@ Each removal needs one of the following.
   Each word of it with four or more letters must be gone too, for a path those of its last part.
 - Another existing rule, quoted exactly, that covers it and is outside the proposed removals.
 
+One of the rules may come with a check: see [below](#a-check-in-place-of-a-rule).
+
 A fresh reviewer session (`TP_REVIEW_AGENT`, `TP_REVIEW_MODEL`) checks the quotes, later comments,
 current code, scope and existing rules. For a description it must also explain the fix and name
 a tracked file. It can keep, narrow or drop each addition. The runner checks the final wording again.
@@ -1053,6 +1055,30 @@ pushing. Review the saved patch against the new base before using it. Otherwise 
 commits on the printed base and pushes a new `ticket/learn-<stamp>` branch. If opening the PR
 fails, use the printed branch name and saved `pr.md` to open it yourself. The runner leaves
 the branch in place and does not retry.
+
+##### A check in place of a rule
+
+A rule works only when the agent follows it. When code can see the mistake, such as a package that must not import
+another, `--learn` may draft a check for `scripts/check-repo.sh` instead, at most one a run. The gate then catches
+the mistake every time, and the check's message says what to write instead. It comes as a PR of its own:
+
+- **Tested first.** The runner runs the check in a box, with no network and no sign-in, on the code of each PR the
+  rule cites. It must flag the mistake in the commit a comment was made on, one of the PR's newest 10 commits or the code
+  before it, in a file the PR changed. The PR as merged must no longer have it, nor add anything the check flags.
+  The new `check-repo.sh` must also print, on today's code, what the old one and the check print on their own. A check
+  that fails this, changes a file, prints no file name or runs past a minute is dropped with the reason, and so is one
+  the second session does not keep. Its rule is then suggested as a rule.
+- **Your checks stay as they were.** They run first, as a process of their own, with the same exit status; the new
+  one goes beside them. A repo with no `check-repo.sh` gets one.
+- **Old violations do not fail the gate**, which stops only new ones. The PR lists up to 20 of them.
+- **Always a draft**, also with `TP_PR_READY=1`, because a model wrote the code. Read it, then merge or close it.
+  Once closed, it is not suggested again, as a check or as a rule. A private repo with no draft PRs can't have it
+  opened: the run says which branch it pushed.
+- The rules PR goes first. If it fails, no check PR is opened, and the next run starts from the same place.
+- While a check PR is open, later runs suggest rules only. An open rules PR still stops the run.
+
+Saved as `check.patch` and `check.md` in the run folder. A repo whose gate has no `check-repo.sh` step (Node, a
+Makefile) or whose gate is not in git (a local kit) gets rules only, and the run says so.
 
 ### Cross-model review
 
