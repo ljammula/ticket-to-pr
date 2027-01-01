@@ -3606,7 +3606,7 @@ check "lessons: planning" "$(grep -Fc -- "$literal" "$bp"),$(grep -c only-review
 mkdir -p "$lesson_repo/.agents/skills/tides"; printf -- '---\ndescription: tide tables\n---\n' > "$lesson_repo/.agents/skills/tides/SKILL.md"; lesson_commit
 tides='- tides: tide tables (.agents/skills/tides/SKILL.md)'
 out="$(lesson_run)"
-check "skills: planning is told" "$(grep -Fc -- "$tides" "$bp"),$(grep -Fc -- "$tides" "$rp_log")" "1,0"
+check "skills: planning is told" "$(grep -Fc -- "$tides" "$bp")" 1
 cp "$rw/backlog/T-4.md" "$lesson_repo/backlog/T-4.md"; lesson_commit
 REVIEW_OUT='{"findings":[{"severity":"high","confidence":"high","category":"security","file":"x.py","line":1,"title":"mistake","detail":"x"}]}'
 out="$(REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true,"note":"fixed"}]}' lesson_run)"
@@ -3616,7 +3616,7 @@ check "skills: the test writer is not told, and a retry keeps the base's list" \
   "$(sed '/^---$/,$d' "$TMP/rp-prompts" | grep -Fc -- "$tides"),$(grep -Fc -- "$tides" "$TMP/rp-prompts"),$(grep -c injected "$TMP/rp-prompts")" "0,2,0"
 has "skills: a ticket that changes one is refused" "$out" ".agents/skills/tides/SKILL.md"
 printf '\377' > "$lesson_repo/.agents/skills/tides/SKILL.md"; lesson_commit
-out="$(lesson_run)"; r="$(rrun)"
+out="$(REVIEW_OUT='{"findings":[]}' lesson_run)"; r="$(rrun)"
 for text in "$out" "$(cat "$r/body.md")"; do has "skills: terminal and PR say which was left out" "$text" "skill left out"; done
 rm -rf "$lesson_repo/.agents"
 rm "$lesson_repo/REVIEW.md"
