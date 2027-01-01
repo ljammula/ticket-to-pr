@@ -63,6 +63,20 @@ for lesson in rules.md REVIEW.md rUlEs.MD RevIew.Md; do
   gcase "moving $lesson is refused" 1 "$seed && mv $lesson pkg/"
   gcase "adding pkg/$lesson passes" 0 "echo x > pkg/$lesson"
 done
+# .agents/ holds the skills later agents follow: refused but for the run's own plan folder.
+SKILL="mkdir -p .agents/skills/x && echo old > .agents/skills/x/SKILL.md && git add .agents && git commit -qm skill -- .agents"
+gcase "adding .agents/skills/x/SKILL.md is refused"     1 "mkdir -p .agents/skills/x && echo x > .agents/skills/x/SKILL.md"
+gcase "editing .agents/skills/x/SKILL.md is refused"    1 "$SKILL && echo new > .agents/skills/x/SKILL.md"
+gcase "deleting .agents/skills/x/SKILL.md is refused"   1 "$SKILL && rm -r .agents"
+gcase "adding .agents/other is refused"                 1 "mkdir .agents && echo x > .agents/other"
+gcase "a file named .agents is refused"                 1 "echo x > .agents"
+gcase ".Agents/skills/x in another letter case is refused" 1 "mkdir -p .Agents/skills/x && echo x > .Agents/skills/x/SKILL.md"
+gcase "a plan folder no run asked for is refused"       1 "mkdir -p .agents/artifacts/t-1 && echo x > .agents/artifacts/t-1/plan.md"
+gcase "a nested .agents/ passes (guard_warnings names it)" 0 "mkdir -p sub/.agents/skills/x && echo x > sub/.agents/skills/x/SKILL.md"
+d="$(repo)"; echo x >> "$d/pkg/code.txt"; mkdir -p "$d/.agents/artifacts/t-1" "$d/.agents/artifacts/t-10"; echo p > "$d/.agents/artifacts/t-1/plan.md"
+check "guard: the run's own plan folder is fine" "$( (guard "$d" HEAD .agents/artifacts/t-1) >/dev/null 2>&1; echo $?)" 0
+echo p > "$d/.agents/artifacts/t-10/plan.md"
+check "guard: another ticket's is refused" "$( (guard "$d" HEAD .agents/artifacts/t-1) >/dev/null 2>&1; echo $?)" 1
 gcase "a Go test renamed to .bak is refused"            1 'git mv pkg/f_test.go pkg/f_test.go.bak'
 gcase "a Python test renamed out of pytest's sight"     1 'git mv tests/test_a.py tests/a_check.py'
 gcase "a deleted Go test is refused"                    1 'git rm -q pkg/f_test.go'
@@ -606,6 +620,7 @@ check "guard_warnings: coding-agent files named (16), with their diff" "$(printf
 for path in .pi/agent/models.json .deepagents/hooks.json; do
   has "guard_warnings: names $path" "$out" "\` $path \`: a dev-tool or coding-agent file"
 done
+has "guard_warnings: names a nested .agents/" "$(gws "mkdir -p sub/.agents/skills/x && echo x > sub/.agents/skills/x/SKILL.md")" "\` sub/.agents/skills/x/SKILL.md \`: a dev-tool or coding-agent file"
 check "guard: coding-agent files below the top are not refused" "$(d="$(repo)"; (cd "$d" && eval "$AGENT_FILES"); guard "$d" "$(git -C "$d" rev-parse HEAD)" >/dev/null 2>&1; echo $?)" 0
 d="$(repo)"
 mkdir -p "$d/sub/.pi" "$d/sub/.deepagents"

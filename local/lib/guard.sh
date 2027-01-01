@@ -5,6 +5,8 @@
 
 # Paths the agent may not change: the kit's, the runner's config, the lint and type settings.
 PROTECTED='^(\.github/|\.claude/|\.ticket-to-pr/|scripts/|backlog/|(AGENTS|CLAUDE|rules|REVIEW)\.md$|(GNU)?[Mm]akefile$)|(^|/)(engineering-standards\.md|design-guide/.*|\.golangci\.yml|\.?ruff\.toml|mypy\.ini|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'
+# The agents' own folder, whose skills every later agent follows: refused but for the run's plan folder (protected_names).
+AGENTS_HOME='^\.agents(/|$)'
 # Git's own settings, refused: an attribute can hide a file's diff or mark it generated,
 # a submodule can swap in other code.
 GIT_META='(^|/)\.gitattributes$|^\.gitmodules$'
@@ -57,7 +59,7 @@ TEST_CONFIG='(^|/)(conftest\.py|pytest\.ini|tox\.ini|\.coveragerc|noxfile\.py|(j
 # settings, direnv, git hook managers, tool-version managers, package-manager and build-wrapper
 # settings, cloud dev environments), and coding agents' settings and instructions (MCP servers,
 # hooks, rules, AGENTS.md below the top): named on the PR with their diff.
-DEV_TOOLS='(^|/)(\.vscode|\.idea|\.devcontainer|\.husky|\.mvn|\.claude|\.cursor|\.opencode|\.gemini|\.codex|\.pi|\.deepagents|\.zed)/|(^|/)(\.envrc|\.pre-commit-config\.yaml|\.?mise\.toml|\.tool-versions|\.npmrc|\.yarnrc[^/]*|\.gitpod\.ya?ml|\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md|[^/]*\.override\.md|\.cursorrules|opencode\.jsonc?)$|(^|/)\.cargo/config[^/]*$'
+DEV_TOOLS='(^|/)(\.vscode|\.idea|\.devcontainer|\.husky|\.mvn|\.claude|\.agents|\.cursor|\.opencode|\.gemini|\.codex|\.pi|\.deepagents|\.zed)/|(^|/)(\.envrc|\.pre-commit-config\.yaml|\.?mise\.toml|\.tool-versions|\.npmrc|\.yarnrc[^/]*|\.gitpod\.ya?ml|\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS\.md|GEMINI\.md|[^/]*\.override\.md|\.cursorrules|opencode\.jsonc?)$|(^|/)\.cargo/config[^/]*$'
 # Where tests live, in any language: a code file there that the patterns above miss (mocha's
 # test/a.js, tests/helpers.py) is a test or a helper the tests run; anything else there is data.
 TEST_DIR='(^|/)(tests?|specs?|__tests__|testdata|testutils?|testhelpers?)/'
@@ -122,6 +124,14 @@ guard() {
 }
 
 
+# protected_names [plan dir]: the names on stdin (one a line) that no change may touch, in any letter case: PROTECTED,
+# GIT_META, and the root .agents/ outside the run's own plan dir.
+protected_names() {
+  local names; names="$(cat)"
+  printf '%s\n' "$names" | fold_match "$PROTECTED|$GIT_META" || return 1
+  printf '%s\n' "$names" | OWN="${1:-}/" awk 'index($0, ENVIRON["OWN"]) != 1' | fold_match "$AGENTS_HOME"
+}
+
 # guard_paths: guard's refusals by path and file mode (guard's locals).
 guard_paths() {
   # A control character (a newline, an escape) in a path: every list of names here, and the host's
@@ -132,7 +142,7 @@ guard_paths() {
      || git -C "$work" diff --cached --no-renames --name-only -z "$base" | tr '\0' '\n' | LC_ALL=C has_line "$UNI_CTRL"; then
     say "the agent added paths with a control character (a newline, an escape) in the name, or a bidi mark, a quote or a backslash: $(git -C "$work" -c core.quotePath=true diff --cached --no-renames --name-only "$base" | grep '^"' | head -3 | paste -sd, -)"; return 1
   fi
-  bad="$(printf '%s\n' "$changed" | fold_match "$PROTECTED|$GIT_META")" || { say "the runner could not compare the changed names with the protected ones"; return 1; }
+  bad="$(printf '%s\n' "$changed" | protected_names "$pdir")" || { say "the runner could not compare the changed names with the protected ones"; return 1; }
   [ -z "$bad" ] || { say "the agent changed protected paths: $bad"; return 1; }
   bad="$(gitn -C "$work" diff --cached --no-renames --name-only --diff-filter=A "$base" | fold_match "$COMPILED_PY")" \
     || { say "the runner could not look for compiled Python files"; return 1; }
