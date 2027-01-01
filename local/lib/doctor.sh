@@ -290,6 +290,9 @@ doctor_repo() {
     fi
   fi
   doctor_kit_files
+  if [ -f "$repo/CLAUDE.md" ] && ! [ "$repo/CLAUDE.md" -ef "$repo/AGENTS.md" ] && ! grep -qE '(^|[[:space:]])@(\./)?AGENTS\.md' "$repo/CLAUDE.md"; then
+    warn "CLAUDE.md does not bring in AGENTS.md: Claude Code run by hand never reads it"; hint "add a line @AGENTS.md to CLAUDE.md"
+  fi
   # A committed gate reaches tickets once merged: the default branch's is the one they get.
   if [ "${gate_src#git:}" != "$gate_src" ] && [ -f "$repo/scripts/check.sh" ] \
      && ! git -C "$repo" show "${gate_src#git:}:scripts/check.sh" 2>/dev/null | cmp -s - "$repo/scripts/check.sh"; then

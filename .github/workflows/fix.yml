@@ -30,6 +30,47 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Refuse a PR that changes what Claude follows
+        # Claude follows the skills and rules in .agents, rules.md and REVIEW.md, and can push. The action takes
+        # .claude, CLAUDE.md and AGENTS.md from the base branch, but not those, nor what a link in .agents or
+        # .claude leads to, and checks the PR out after every step here. So such a PR is a person's to change. A push after the comment cannot slip past: the action refuses it.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          # led_to <commit>: where the links in .agents and .claude lead outside them, and on from there.
+          led_to() { python3 -I - "$1" <<'PY'
+          import posixpath, subprocess, sys
+          def git(*args): return subprocess.check_output(["git", *args]).decode("utf-8", "surrogateescape")
+          ref, todo, seen = sys.argv[1], [".agents", ".claude"], set()
+          while todo:
+              at = todo.pop()
+              if at in seen: continue
+              seen.add(at)
+              if at.split("/")[0] not in (".agents", ".claude"): print(at)
+              parts = at.split("/")
+              above = ["/".join(parts[:n + 1]) for n in range(len(parts))]
+              for entry in (git("ls-tree", "-z", ref, "--", *above) + git("ls-tree", "-r", "-z", ref, "--", at)).split("\0"):
+                  if not entry.startswith("120000"): continue
+                  path = entry.split("\t", 1)[1]
+                  to = posixpath.normpath(posixpath.join(posixpath.dirname(path), git("cat-file", "blob", f"{ref}:{path}")))
+                  if to == ".": sys.exit(f"{path} leads to the whole repo")
+                  if not to.startswith(("/", "..")): todo.append(to)
+                  if path != at and path in above: todo.append(path)
+          PY
+          }
+          base="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref)"
+          git fetch -q --no-tags origin "+refs/heads/$base:refs/tp/base" "+refs/pull/$PR/head:refs/tp/head"
+          fork="$(git merge-base refs/tp/base refs/tp/head)"
+          led="$(led_to "$fork")"; led="$led
+          $(led_to refs/tp/base)"
+          follows=(.agents rules.md REVIEW.md); while IFS= read -r at; do [ -z "$at" ] || follows+=("$at"); done <<< "$led"
+          changed="$(git --literal-pathspecs diff --no-ext-diff --no-renames --name-only "$fork" refs/tp/head -- "${follows[@]}")"
+          [ -n "$changed" ] || exit 0
+          why="This PR changes the skills or rules Claude follows here (\`.agents/\` and what its links lead to, \`rules.md\`, \`REVIEW.md\`), so \`@claude\` does not run on it. Make the fix by hand, or move that change to a PR of its own."
+          echo "::error::$why"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="<!-- ticket-to-pr -->$why" > /dev/null || true
+          exit 1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ inputs.go-version }}

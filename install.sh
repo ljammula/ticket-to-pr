@@ -127,8 +127,8 @@ echo "docs      $docs/ (the standards: $docs/engineering-standards.md)"
 # once edited (gate_state: an unedited one is the kit's, of some version).
 KIT_OWNED=(
   "$docs/engineering-standards.md"
-  .claude/skills/tdd/SKILL.md
-  .claude/skills/before-done/SKILL.md
+  .agents/skills/tdd/SKILL.md
+  .agents/skills/before-done/SKILL.md
   backlog/TEMPLATE.md
   backlog/README.md
 )
@@ -248,6 +248,101 @@ gate_diff() {
   esac
 }
 
+# kit_was <rel>: the kit's copies of a template file, from every version in the kit's history (an
+# unedited install from an older kit counts too), in $gen/was/, rendered for --docs as tpl is. The
+# kit's skills were in .claude/skills before .agents/skills.
+kit_was() {
+  local rel="$1" trel="$1" c b n=0
+  case "$rel" in "$docs"/*) trel="docs/${rel#"$docs"/}" ;; esac
+  rm -rf "${gen:?}/was"; mkdir -p "$gen/was"
+  while read -r c b; do
+    [ -n "$b" ] || continue
+    n=$((n + 1)); git -C "$here" cat-file blob "$b" > "$gen/was/$n"
+    [ "$docs" = docs ] || sed -i.bak -e "s#docs/engineering-standards\.md#$docs/engineering-standards.md#g" -e "s#docs/design-guide#$docs/design-guide#g" "$gen/was/$n"
+    echo "$gen/was/$n"
+  done < <(gate_versions "template/$trel"; case "$trel" in .agents/skills/*) gate_versions "template/.claude/${trel#.agents/}" ;; esac)
+}
+
+# The kit's skills live in .agents/skills, with .claude/skills a link to it, so that every agent lists
+# them. The repo's own skills are never moved or overwritten here: install says what to run.
+SKILLS=(tdd before-done)
+# kit_skill <name> <file>: the file is the kit's copy of that skill, of this version or an older one.
+kit_skill() {
+  local w
+  [ -f "$2" ] || return 1
+  cmp -s "$tpl/.agents/skills/$1/SKILL.md" "$2" && return 0
+  while IFS= read -r w; do cmp -s "$w" "$2" && return 0; done < <(kit_was ".agents/skills/$1/SKILL.md")
+  return 1
+}
+
+# skills_free: stop, before anything is changed, when .agents/skills leads out of the repo or holds a
+# tdd or before-done that the kit did not write (--check only names that one, and reports on).
+skills_free() {
+  local n d top
+  top="$(cd "$target" && pwd -P)"
+  for d in .agents .agents/skills .agents/skills/tdd .agents/skills/before-done; do
+    [ -e "$dest/$d" ] || [ -L "$dest/$d" ] || continue
+    case "$(cd "$dest/$d" 2>/dev/null && pwd -P)/" in "$top"/*) ;; *) echo "stopped: $d is not a folder of this repo; the kit's skills go there. Nothing was changed." >&2; exit 1 ;; esac
+  done
+  [ "$kit_mode" = commit ] || return 0   # a local kit's folder is the kit's alone: update puts its files right
+  for n in "${SKILLS[@]}"; do
+    d="$dest/.agents/skills/$n/SKILL.md"
+    if { [ -e "$d" ] || [ -L "$d" ]; } && ! kit_skill "$n" "$d"; then
+      if [ "$check" = 1 ]; then echo "edited    .agents/skills/$n/SKILL.md is not the kit's copy: --update stops until you rename yours, or delete an edited copy of the kit's"; continue; fi
+      echo "stopped: .agents/skills/$n/SKILL.md is not the kit's copy, and the kit's goes there. Rename yours; or delete it if it is an edited copy of the kit's, and this puts the kit's back. Nothing was changed." >&2
+      hist_note >&2; exit 1
+    fi
+  done
+}
+
+# old_skills <check 0|1>: the kit's unedited copies out of .claude/skills, where older kits put them.
+old_skills() {
+  local n f old="$dest/.claude/skills"
+  ! [ "$old" -ef "$dest/.agents/skills" ] || return 0
+  for n in "${SKILLS[@]}"; do
+    f="$old/$n/SKILL.md"; [ -e "$f" ] || continue
+    if [ -L "$dest/.claude" ] || [ -L "$old" ] || [ -L "$old/$n" ] || [ -L "$f" ] || { [ "$kit_mode" = commit ] && ! kit_skill "$n" "$f"; }; then
+      echo "kept      .claude/skills/$n/SKILL.md (not the kit's copy, and Claude lists it: remove it by hand for the one in .agents/skills)"
+    elif [ "$1" = 0 ]; then
+      rm -f "${old:?}/${n:?}/SKILL.md"; rmdir "${old:?}/${n:?}" 2>/dev/null || true; echo "removed   .claude/skills/$n/SKILL.md (now in .agents/skills)"
+    fi
+  done
+  [ "$1" = 1 ] || rmdir "${dest:?}/.claude/skills" "${dest:?}/.claude" 2>/dev/null || true
+}
+
+# move_skills: the commands that move the repo's own skills to .agents/skills, and link .claude/skills there.
+move_skills() {
+  local f n names="" taken="" old="$dest/.claude/skills"
+  while IFS= read -r f; do
+    n="${f##*/}"
+    if [ -e "$dest/.agents/skills/$n" ] || [ -L "$dest/.agents/skills/$n" ]; then taken="$taken $n"; else names="$names $(printf '%q' ".claude/skills/$n")"; fi
+  done < <(find "$old" -mindepth 1 -maxdepth 1 | sort)
+  echo "kept      .claude/skills (the repo's own skills). To share them with every agent, move them in this repo:"
+  [ -z "$taken" ] || echo "          first rename or delete what .agents/skills has too:$taken; then run --update again for the commands"
+  [ -n "$taken" ] || echo "            mv$names .agents/skills/ && rmdir .claude/skills && ln -s ../.agents/skills .claude/skills"
+}
+
+# link_skills: .claude/skills as a link to .agents/skills, where the repo has no skills of its own in it;
+# else the commands that move them. A local kit has none: it is not where an agent looks.
+link_skills() {
+  local old="$dest/.claude/skills"
+  [ "$kit_mode" = commit ] && ! [ "$old" -ef "$dest/.agents/skills" ] || return 0
+  if [ -L "$dest/.claude" ] || [ -L "$old" ] || { [ -e "$old" ] && [ ! -d "$old" ]; }; then
+    echo "kept      .claude/skills (it leads elsewhere, so Claude does not list the skills in .agents/skills by itself)"
+  elif [ -z "$(find "$old" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
+    [ ! -d "$old" ] || rmdir "${dest:?}/.claude/skills"
+    mkdir -p "$dest/.claude"; ln -s ../.agents/skills "$old"; echo "linked    .claude/skills to .agents/skills"
+  else move_skills; fi
+}
+
+# claude_reads: a warning when the repo's CLAUDE.md does not bring in AGENTS.md: Claude then reads only CLAUDE.md.
+claude_reads() {
+  local c="$target/CLAUDE.md"
+  [ -f "$c" ] || return 0
+  if [ "$c" -ef "$target/AGENTS.md" ] || grep -qE '(^|[[:space:]])@(\./)?AGENTS\.md' "$c"; then return 0; fi
+  echo "warning   CLAUDE.md does not bring in AGENTS.md, so Claude Code run by hand never reads it: add a line @AGENTS.md"
+}
+
 # hist_note: why an unedited file from an older kit may not be recognised (it is matched against the
 # kit's git history), or nothing when the kit has its whole history.
 hist_note() {
@@ -325,6 +420,7 @@ make_targets() {
 
 if [ "$update" = 1 ]; then
   [ -f "$dest/scripts/check.sh" ] || { echo "no kit in $target: run install.sh without --update first" >&2; exit 1; }
+  skills_free
   changed=0 said=0
   # An update that ends early for any reason but the deliberate exits below says so.
   # shellcheck disable=SC2329  # runs from the EXIT trap below
@@ -332,7 +428,9 @@ if [ "$update" = 1 ]; then
   trap on_exit EXIT
   for rel in "${KIT_OWNED[@]}"; do
     src="$tpl/$rel"; dst="$dest/$rel"
-    if [ ! -e "$dst" ]; then
+    if [ "$check" = 1 ] && [ ! -e "$dst" ] && [ "${rel#.agents/}" != "$rel" ] && cmp -s "$src" "$dest/.claude/${rel#.agents/}"; then
+      echo "current   .claude/${rel#.agents/} (--update moves it to .agents/skills)"   # both places work
+    elif [ ! -e "$dst" ]; then
       changed=1
       if [ "$check" = 1 ]; then echo "missing   $rel"; else mkdir -p "$(dirname "$dst")"; cp "$src" "$dst"; echo "added     $rel"; fi
     elif ! cmp -s "$src" "$dst"; then
@@ -342,6 +440,9 @@ if [ "$update" = 1 ]; then
       echo "current   $rel"
     fi
   done
+  old_skills "$check"
+  [ "$check" = 1 ] || link_skills
+  claude_reads
   ignore_lines "$check" || changed=1
   add_config "$check" || changed=1
   [ "$check" = 1 ] || [ "$kit_mode" != local ] || global_config
@@ -387,6 +488,9 @@ if [ "$update" = 1 ]; then
     esac
     if [ -e "$dest/$rel" ] && ! cmp -s "$src" "$dest/$rel"; then
       echo "differs   $rel (tuned per repo; compare with ${src#"$here"/} by hand)"
+      if [ "$rel" = .claude/settings.json ] && ! grep -qF '.agents/skills/**' "$dest/$rel"; then
+        echo "          its deny list lacks Edit and Write for .agents/skills/** and .agents/rules/**: add the four"
+      fi
     fi
   done
   # The Actions stubs are the repo's own files: one still as an older kit wrote it is replaced, as the
@@ -461,9 +565,13 @@ fi
 if [ "$uninstall" = 1 ]; then
   [ -f "$dest/scripts/check.sh" ] || grep -q 'ticket-to-pr:begin' "$dest/AGENTS.md" 2>/dev/null \
     || { echo "no kit in $target (no scripts/check.sh, no ticket-to-pr block in AGENTS.md)" >&2; exit 1; }
-  kept=0
+  kept=0; top="$(cd "$target" && pwd -P)"
+  inside() {  # inside <rel>: its folder is in this repo, not behind a link that leads out of it
+    case "$(cd "$(dirname "$dest/$1")" 2>/dev/null && pwd -P)/" in "$top"/*) ;; *) return 1 ;; esac
+  }
   gone() {  # gone <rel>: remove a file the kit put there, or say it would
-    if [ "$check" = 1 ]; then echo "would remove $1"; else rm -f "$dest/$1"; echo "removed   $1"; fi
+    if ! inside "$1"; then echo "kept      $1 (a link leads out of this repo to it)"; kept=1
+    elif [ "$check" = 1 ]; then echo "would remove $1"; else rm -f "$dest/$1"; echo "removed   $1"; fi
   }
   drop() {  # drop <rel> <the kit's copy>...: remove <rel> when it matches one of them, else keep it
     local rel="$1" want; shift
@@ -473,24 +581,23 @@ if [ "$uninstall" = 1 ]; then
     done
     echo "kept      $rel (not the kit's copy: yours, or edited since install; remove it by hand if you want)"; kept=1
   }
-  # kit_was <rel>: the kit's copies of a template file, from every version in the kit's history (an
-  # unedited install from an older kit goes too), in $gen/was/, rendered for --docs as tpl is.
-  kit_was() {
-    local rel="$1" trel="$1" c b n=0
-    case "$rel" in "$docs"/*) trel="docs/${rel#"$docs"/}" ;; esac
-    rm -rf "$gen/was"; mkdir -p "$gen/was"
-    while read -r c b; do
-      [ -n "$b" ] || continue
-      n=$((n + 1)); git -C "$here" cat-file blob "$b" > "$gen/was/$n"
-      [ "$docs" = docs ] || sed -i.bak -e "s#docs/engineering-standards\.md#$docs/engineering-standards.md#g" -e "s#docs/design-guide#$docs/design-guide#g" "$gen/was/$n"
-      echo "$gen/was/$n"
-    done < <(gate_versions "template/$trel")
-  }
   # The template's files (workflow stubs, skills, standards, backlog template, settings, lint config).
   while read -r rel; do
     was=(); while IFS= read -r w; do was+=("$w"); done < <(kit_was "$rel")
     drop "$rel" "$tpl/$rel" ${was[@]+"${was[@]}"}
   done < <(cd "$tpl" && find . -type f ! -name AGENTS-ticket-section.md | sed 's#^\./##' | sort)
+  # The skills where older kits put them, and the link, unless the repo's own skills are behind it.
+  if ! [ "$dest/.claude/skills" -ef "$dest/.agents/skills" ]; then
+    for n in "${SKILLS[@]}"; do
+      if [ ! -L "$dest/.claude/skills" ] && kit_skill "$n" "$dest/.claude/skills/$n/SKILL.md"; then gone ".claude/skills/$n/SKILL.md"; else drop ".claude/skills/$n/SKILL.md"; fi
+    done
+  fi
+  if [ "$(readlink "$dest/.claude/skills")" = ../.agents/skills ]; then
+    own="$(cd "$dest/.agents/skills" 2>/dev/null && find . ! -type d | while IFS= read -r f; do
+      n="${f#./}"; n="${n%%/*}"; { [ "$f" = "./$n/SKILL.md" ] && case " ${SKILLS[*]} " in (*" $n "*) kit_skill "$n" "$dest/.agents/skills/$n/SKILL.md" ;; (*) false ;; esac; } || echo "$f"
+    done)" || own=""
+    if [ -n "$own" ]; then echo "kept      .claude/skills (a link to your skills in .agents/skills)"; else gone .claude/skills; fi
+  fi
   # The gate: a stack's, or a make gate as install.sh wrote it, of this kit version or an older one.
   if [ -f "$dest/scripts/check.sh" ]; then
     gate_state "$dest/scripts/check.sh" ""
@@ -530,8 +637,8 @@ if [ "$uninstall" = 1 ]; then
   fi
   # Folders the kit made, when they are empty now (rmdir removes nothing else).
   if [ "$check" = 0 ]; then
-    for dir in .claude/skills/tdd .claude/skills/before-done .claude/skills .claude .github/workflows .github scripts "$docs" backlog .ticket-to-pr; do
-      rmdir "$dest/$dir" 2>/dev/null || true
+    for dir in .agents/skills/tdd .agents/skills/before-done .agents/skills .agents .claude/skills/tdd .claude/skills/before-done .claude/skills .claude .github/workflows .github scripts "$docs" backlog .ticket-to-pr; do
+      ! inside "$dir" || rmdir "$dest/$dir" 2>/dev/null || true
     done
   fi
   # What is the repo's own and stays.
@@ -567,6 +674,7 @@ if [ -n "$targets" ]; then
     *) echo "warning   no check or lint target, so this gate does not lint: add the repo's lint to MAKE_TARGETS, or --make none for the kit's gate" ;; esac
 else echo "gate      the kit's $stack gate (stacks/$stack/check.sh)"; fi
 
+skills_free
 copy() {  # copy <relative path>
   local rel="$1" src="$tpl/$1" dst="$dest/$1"
   if [ "$rel" = scripts/check.sh ]; then  # the gate: the repo's make targets, or the kit's for the stack
@@ -598,6 +706,8 @@ copy() {  # copy <relative path>
   esac
   copy "$rel"
 done
+old_skills 0
+link_skills
 copy scripts/check.sh
 chmod +x "$dest/scripts/check.sh"
 
@@ -619,6 +729,7 @@ if [ -f "$dest/CLAUDE.md" ]; then :
 elif [ "$local_only" = 0 ] || [ "$kit_mode" = local ] || reviews claude; then echo '@AGENTS.md' > "$dest/CLAUDE.md"; echo "added     CLAUDE.md"
 else echo "skipped   CLAUDE.md (Claude not in use; if someone uses Claude Code here: echo @AGENTS.md > CLAUDE.md)"; fi
 
+claude_reads
 ignore_lines 0 || true
 add_config 0 || true
 [ "$local_only" = 0 ] || global_config
@@ -720,6 +831,8 @@ Next, in this order:
   4. .ticket-to-pr/kit/AGENTS.md: the agent reads the repo's own AGENTS.md (if any), then this one.
      Describe the repo there if the repo has no AGENTS.md of its own.
   5. Run tickets, from the repo: ticket-to-pr T-001   (and ticket-to-pr doctor, any time)
+For agents you run by hand, a line for the repo's own AGENTS.md (the local kit does not touch it):
+  The repo's skills are in .agents/skills/<name>/SKILL.md: read the one that fits before you start.
 To share the kit with the team instead, reinstall with --commit and merge it (INSTALL.md).
 MSG
 exit 0

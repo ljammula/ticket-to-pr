@@ -967,11 +967,11 @@ ticket_rules() {
   local err
   if ! err="$(python3 "$HERE/lib/rules.py" "$work" "$base" 2>&1 > "$run/rules")" ||
      ! { IFS= read -r -d '' build_rules && IFS= read -r -d '' review_rules && IFS= read -r -d '' rule_warnings; } < "$run/rules"; then
-    end_run; ticket_end not-done "$tid: ${err:-could not load rules.md and REVIEW.md}"; return 1
+    end_run; ticket_end not-done "$tid: ${err:-could not load the rules}"; return 1
   fi
   # The repo's own skills that this agent does not list by itself, for the same sessions as the rules.
   local skills="" skill_warnings=""
-  if ! err="$(python3 "$HERE/lib/skills.py" "$work" "$base" "$agent" ${kit:+kit} 2>&1 > "$run/skills")" ||
+  if ! err="$(python3 "$HERE/lib/skills.py" "$work" "$base" "$agent" 2>&1 > "$run/skills")" ||
      ! { IFS= read -r -d '' skills && IFS= read -r -d '' skill_warnings; } < "$run/skills"; then
     end_run; ticket_end not-done "$tid: ${err:-could not list the skills}"; return 1
   fi
@@ -1864,10 +1864,11 @@ sub_prune() {
     else remove_run "$r" || return 1; say "removed $r"; fi
   done <<< "$old"
 }
+# A file git does not track is no local change: a merge stops by itself before it would overwrite one.
 sub_update() {
   local kit="${HERE%/local}" behind new=""
   if ! git -C "$kit" rev-parse --git-dir >/dev/null 2>&1; then say "kit in $kit is not a git checkout: not updated"
-  elif [ -n "$(git -C "$kit" status --porcelain)" ]; then say "kit in $kit has local changes: not updated"
+  elif [ -n "$(git -C "$kit" status --porcelain --untracked-files=no)" ]; then say "kit in $kit has local changes: not updated"
   elif ! git -C "$kit" rev-parse -q --verify '@{u}' >/dev/null 2>&1; then say "kit in $kit follows no GitHub branch: not updated"
   elif ! git -C "$kit" fetch -q; then say "could not reach GitHub: kit not updated"
   else
@@ -1875,7 +1876,8 @@ sub_update() {
     if [ "$behind" = 0 ]; then say "kit is current ($(git -C "$kit" rev-parse --short HEAD))"
     elif [ "$3" = 1 ]; then say "kit is $behind commit(s) behind: ticket-to-pr update takes them. This repo's kit files, against that new kit:"
       new="$(git -C "$kit" rev-parse '@{u}')"
-    else git -C "$kit" merge -q --ff-only '@{u}' && say "kit updated to $(git -C "$kit" rev-parse --short HEAD)"; fi
+    elif git -C "$kit" merge -q --ff-only '@{u}'; then say "kit updated to $(git -C "$kit" rev-parse --short HEAD)"
+    else say "kit not updated: git could not move it forward (its message is above)"; fi
   fi
   if [ -z "$1" ]; then say "not in a git repo: only the kit was checked"; return 0; fi
   # A git worktree with no kit of its own uses its main checkout's local kit (repo_kit): update that.
