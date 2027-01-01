@@ -1112,7 +1112,10 @@ and the person reading the draft PR stay the checks that hold.
 the ticket alone and writes tests for its acceptance criteria and examples, in **new test files only**, while the
 code is still the base. That is the builder/verifier pattern: the tests are the ticket's answer key, written
 apart from the code and before it exists, so they are not shaped by the code they check, as tests the builder
-writes for its own change can be. Then:
+writes for its own change can be. Where people reach the feature through an app, a command or an API, the session is
+told to write at least one test that goes in that way, not only tests of the new piece on its own. What this adds
+has not been measured; an earlier, similar wording did not help on the one ticket it was tried on
+([eval/hard](../eval/hard/README.md)). Then:
 
 1. the guard checks the new tests, and the runner that the session only added test files (no `conftest.py` or
    `__init__.py`, which would change how every other test runs);
