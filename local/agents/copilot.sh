@@ -197,7 +197,7 @@ agent_prepare() {  # agent_prepare <home> <run>
 agent_hook() {  # agent_hook <hook dir> <home>
   box_path_ok "$2" .copilot/hooks/edit-check.json || die "$2/.copilot leads through a link: not written"
   mkdir -p "$2/.copilot/hooks"; : > "$2/.copilot/hooks/edit-check.json"   # the mount's place: docker would make it as root
-  jq -n '{version: 1, hooks: {postToolUse: [{type: "command", bash: "python3 /tp-hook/edit_check.py copilot", timeoutSec: 60}]}}' > "$1/copilot.json"
+  jq -n '{version: 1, hooks: {postToolUse: [{type: "command", bash: "python3 -I /tp-hook/edit_check.py copilot", timeoutSec: 60}]}}' > "$1/copilot.json"
   HOOK_BOX=(-v "$1/copilot.json:/home/agent/.copilot/hooks/edit-check.json:ro")
 }
 

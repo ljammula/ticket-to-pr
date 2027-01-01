@@ -44,7 +44,7 @@ for s in plan-1 repro-1 review-1 recheck-1 learn-1 explore-1; do edit_session "$
 settings() { agent_command hello; printf '%s\n' "${AGENT_CMD[@]}" | grep -A1 -x -- --settings | tail -1; }
 relay_on() { return 1; }; EDIT_HOOK=""; check "claude: neither: no --settings" "$(settings)" ""
 relay_on() { return 0; }; check "claude: the relay alone, as before" "$(settings)" '{"skipWebFetchPreflight":true}'
-EDIT_HOOK=/tp-hook; check "claude: both" "$(settings | jq -r '[.skipWebFetchPreflight, .hooks.PostToolUse[0].hooks[0].command] | @tsv')" "$(printf 'true\tpython3 /tp-hook/edit_check.py stderr')"
+EDIT_HOOK=/tp-hook; check "claude: both" "$(settings | jq -r '[.skipWebFetchPreflight, .hooks.PostToolUse[0].hooks[0].command] | @tsv')" "$(printf 'true\tpython3 -I /tp-hook/edit_check.py stderr')"
 EDIT_HOOK=""
 
 # A link on the base where the kit has a file: the kit's file goes in its place, never through it.
