@@ -889,6 +889,10 @@ mkdir -p "$TMP/gh1" "$TMP/gh2" "$TMP/fakelinux"
 # On a Mac the real uname would send get.sh to Homebrew and a real colima start.
 printf '#!/bin/sh\necho Linux\n' > "$TMP/fakelinux/uname"; chmod +x "$TMP/fakelinux/uname"
 has   "get.sh, Linux, bash: the PATH line goes to ~/.bashrc" "$(gget "$TMP/gh1" /bin/bash "$TMP/fakelinux")" ">> ~/.bashrc"
+kp="$TMP/kit-pull"; git init -q -b none "$kp-up"; printf '#!/bin/sh\n' > "$kp-up/install.sh"; chmod +x "$kp-up/install.sh"
+git -C "$kp-up" add -A; git -C "$kp-up" commit -qm 1; git clone -q "$kp-up" "$kp"; git -C "$kp-up" commit -q --allow-empty -m 2; touch "$kp/leftover"
+has   "get.sh: an untracked file in the kit does not stop its update" "$(KIT_AT="$kp" gget "$TMP/gh1" /bin/bash "$TMP/fakelinux")" "kit up to date in $kp"
+check "  it has the newer commit" "$(git -C "$kp" log -1 --format=%s)" 2
 has   "get.sh, zsh: to ~/.zshrc" "$(gget "$TMP/gh2" /usr/bin/zsh "$TMP/fakelinux")" ">> ~/.zshrc"
 fb="$TMP/fakemac"; mkdir -p "$fb" "$TMP/brew/lib/docker/cli-plugins" "$TMP/gm/.colima/ticket-to-pr"
 touch "$TMP/gm/.colima/ticket-to-pr/colima.yaml"
