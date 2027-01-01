@@ -265,6 +265,16 @@ wfstep() {
   awk -v n="      - name: $2" '$0 == n { on = 1; next } on && /^        run: \|$/ { r = 1; next }
     r && /^          / { print substr($0, 11); next } r && !/^$/ { exit }' "$1"
 }
+# The agent job's first step refuses a name Actions has no agent for, before the checkout and the tool installs.
+check "the agent job checks the agent's name first" \
+  "$(awk '/^  agent:$/ { job = 1 } job && /^      - / { print; exit }' "$WF")" "      - name: Check the agent is one Actions supports"
+WF_AGENT="$(wfstep "$WF" "Check the agent is one Actions supports")"
+# wfagent <agent>: what the step prints, then its exit status.
+wfagent() { local out st=0; out="$(AGENT="$1" bash -eo pipefail -c "$WF_AGENT" 2>&1)" || st=$?; echo "$out$st"; }
+for a in claude codex copilot; do check "  $a passes" "$(wfagent "$a")" 0; done
+for a in opencode ""; do
+  check "  '$a' is refused, with the names that work" "$(wfagent "$a")" "::error::unsupported agent '$a': use claude, codex or copilot1"
+done
 for f in ticket fix review; do
   check "$f.yml pins every action by commit, its version beside it" \
     "$(grep -E '^ +(- )?uses: ' "$ROOT/.github/workflows/$f.yml" | grep -vcE 'uses: [A-Za-z0-9_./-]+@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+(;|$)')" 0
