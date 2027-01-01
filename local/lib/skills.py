@@ -13,7 +13,7 @@ LIMIT = 8000
 PLACES = (".agents/skills", ".claude/skills")
 KIT = ("tdd", "before-done")  # the build prompt names these itself
 # The folders whose skills each agent lists by name and description on its own (the versions in
-# local/Dockerfile; tests/skills-live.sh checks it). Codex lists .agents/skills too, but with no description.
+# local/Dockerfile; tests/agents-live.sh checks it). Codex lists .agents/skills too, but with no description.
 SHOWN = {"claude": (".claude/skills",), "copilot": PLACES, "opencode": PLACES}
 INTRO = (
     "\n\nThis repo's skills, from the base commit. When one fits what you are about to do, read its file first and "
@@ -50,7 +50,8 @@ class Tree:
             done = posixpath.join(done, parts.pop(0))
             if self.modes.get(done) == "120000":
                 hops -= 1
-                target = posixpath.normpath(posixpath.join(posixpath.dirname(done), self.text(done), *parts))
+                to = self.run("cat-file", "blob", f"{self.base}:{done}").decode("utf-8", "surrogateescape")
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(done), to, *parts))
                 return self.real(target, hops) if hops and not target.startswith(("/", "..")) else None
         return done if done in self.modes else None
 
@@ -69,6 +70,8 @@ def front(text):
         if found:
             key = found[1].lower()
             value = (found[2] or "").strip()
+            if value[:1] not in ("'", '"'):
+                value = re.sub(r"(^|\s+)#.*", "", value)  # a comment
             fields[key] = "" if re.fullmatch(r"[>|][+-]?\d*", value) else value
         elif key and (not line.strip() or line[0].isspace()):
             fields[key] += " " + line.strip()
@@ -82,13 +85,30 @@ def plain(value):
     return value
 
 
+def shows(agent, text):
+    """Whether an agent that lists the folder lists this skill: OpenCode needs a name, and Copilot wants
+    strict YAML, so no ": " inside an unquoted value."""
+    if agent == "opencode":
+        return bool(front(text).get("name"))
+    head = text.split("\n---", 1)[0]
+    return agent != "copilot" or not re.search(r"^[A-Za-z_-]+:[ \t]+[^\s'\">|#][^#\n]*:[ \t]", head, re.M)
+
+
 def find(tree, place, warnings):
     """{real path of its SKILL.md: folder name} for each skill in <place>."""
     home = tree.real(place)
     skills = {}
+    for link in (posixpath.dirname(place), place) if home is None else ():
+        if tree.modes.get(link) == "120000":
+            warnings.append(f"skills left out, {link} is a link that leads out of .agents and .claude")
     for name in sorted(tree.names.get(home, ())) if home else ():
         path = tree.real(f"{home}/{name}/SKILL.md")
         if path is None:
+            if tree.modes.get(f"{home}/{name}") == "120000" and tree.real(f"{home}/{name}") is None:
+                warnings.append(f"skill left out, {ascii(f'{home}/{name}')} is a link that leads out of .agents and .claude")
+            continue
+        if not tree.modes[path].startswith("100"):
+            warnings.append(f"skill left out, its SKILL.md is not a file: {ascii(name)}")
             continue
         if not re.fullmatch(r"[A-Za-z0-9._/-]+", f"{name}/{path}"):
             warnings.append(f"skill left out, its name is not plain: {ascii(name)}")
@@ -100,22 +120,24 @@ def find(tree, place, warnings):
 def main(repo, base, agent, kit=""):
     warnings = []
     tree = Tree(repo, base)
-    shown = set()
+    shown = {}
     for place in SHOWN.get(agent, ()):
         if not kit or tree.real(place) == place:
-            shown |= set(find(tree, place, []))
+            shown.update(find(tree, place, []))
     skills = {}
     for place in PLACES:
-        for path, name in find(tree, place, warnings).items():
+        for path, name in find(tree, place, [] if place in SHOWN.get(agent, ()) else warnings).items():
             if name not in KIT and name not in skills:
                 skills[name] = path
     text = ""
     dropped = []
     for name, path in sorted(skills.items()):
-        if path in shown:
-            continue
         try:
-            fields = front(tree.text(path))
+            text_of = tree.text(path)
+            fields = front(text_of)
+            # Its name too: a copy in the other folder, which the agent lists.
+            if (path in shown or name in shown.values()) and shows(agent, text_of):
+                continue
         except UnicodeDecodeError:
             warnings.append(f"skill left out, {path} is not UTF-8 text")
             continue

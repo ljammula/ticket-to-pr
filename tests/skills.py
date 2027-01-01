@@ -73,13 +73,29 @@ check(".claude as a link to .agents", who(repo({A: skill()}, {".claude": ".agent
 check(".agents/skills as a link to .claude/skills", who(repo({C: skill()}, {".agents/skills": "../.claude/skills"})), "codex pi external")
 check("one skill linked from .claude/skills", who(repo({A: skill()}, {".claude/skills/x": "../../.agents/skills/x"})), "codex pi external")
 check("in both folders: .agents wins, once", listed(repo({A: skill(desc="new"), C: skill(desc="old")}), "pi"), [f"- x: new ({A})"])
-check("a link out of the repo is not followed", run(repo({"f": "x"}, {".agents/skills": "/etc", ".claude/skills": "../../up"}), "pi"), ("", ""))
-check("a link in a circle ends", run(repo({"f": "x"}, {".agents/skills": "../.claude/skills", ".claude/skills": "../.agents/skills"}), "pi"), ("", ""))
+check("a link out of the repo is not followed", run(repo({"f": "x"}, {".agents/skills": "/etc", ".claude/skills": "../../up"}), "pi"),
+      ("", "\n".join(f"skills left out, {p} is a link that leads out of .agents and .claude" for p in (".agents/skills", ".claude/skills"))))
+check("a link in a circle ends", run(repo({"f": "x"}, {".agents/skills": "../.claude/skills", ".claude/skills": "../.agents/skills"}), "pi")[0], "")
+out = repo({"docs/y/SKILL.md": skill("y"), A: skill()}, {".agents/skills/y": "../../docs/y"})
+check("a skill linked from elsewhere in the repo: left out with a warning", (len(listed(out, "pi")), run(out, "pi")[1]),
+      (1, "skill left out, '.agents/skills/y' is a link that leads out of .agents and .claude"))
+check("  not for an agent that follows it itself", run(out, "copilot"), ("", ""))
+both = repo({A: skill(), C: skill()})
+check("the same skill in both folders: claude lists one itself", who(both), "codex pi external")
+odd = repo({f"{A}/a": "x", ".agents/skills/y/SKILL.md": skill("y")}, {b".agents/skills/z".decode(): os.fsdecode(b"caf\xe9")})
+check("a SKILL.md that is a folder, and a link that is not UTF-8: left out, the rest listed", (listed(odd, "pi"), run(odd, "pi")[1].count("\n")),
+      (["- y: does x (.agents/skills/y/SKILL.md)"], 1))
+noname = repo({A: "---\ndescription: does x\n---\n"})
+check("no name: opencode does not list it, so it is told", who(noname), "claude codex opencode pi external")
+colon = repo({A: skill(desc="Tides: use it")})
+check("a colon in an unquoted description: nor does copilot", who(colon), "claude codex copilot pi external")
+check("  quoted: it does", who(repo({A: skill(desc='"Tides: use it"')})), "claude codex pi external")
 check("the kit's own two are the prompt's to name", listed(repo({f".agents/skills/{n}/SKILL.md": skill(n) for n in ("tdd", "before-done", "z")}), "pi"),
       ["- z: does x (.agents/skills/z/SKILL.md)"])
 check("disable-model-invocation: not listed", run(repo({A: skill(more="disable-model-invocation: true\n")}), "pi"), ("", ""))
+check("  with a comment after it", run(repo({A: skill(more="disable-model-invocation: true # by hand\n")}), "pi"), ("", ""))
 check("  false: listed", len(listed(repo({A: skill(more="disable-model-invocation: false\n")}), "pi")), 1)
-for name, desc, want in (("folded", ">-\n  one\n  two", "one two"), ("block", "|\n  one\n\n  two", "one two"), ("quoted", '"a: \\"b\\""', 'a: "b"'),
+for name, desc, want in (("with a comment", "one #2 # a note", "one"), ("folded with a comment", "> # a note\n  one", "one"), ("folded", ">-\n  one\n  two", "one two"), ("block", "|\n  one\n\n  two", "one two"), ("quoted", '"a: \\"b\\""', 'a: "b"'),
                          ("single-quoted", "'it''s'", "it's"), ("over two lines", "one\n  two", "one two"), ("with a control character", "a\x1b[2Jb", "a [2Jb"),
                          ("none", "", "no description")):
     check(f"description, {name}", listed(repo({A: skill(desc=desc)}), "pi"), [f"- x: {want} ({A})"])
@@ -94,6 +110,9 @@ many = repo({f".agents/skills/s{i}/SKILL.md": skill(f"s{i}", "d" * 2500) for i i
 text, warnings = run(many, "pi")
 check("past 8,000 bytes: cut at a whole skill", (len(text.encode()) <= 8000, text.count("\n- "), text.endswith("s2/SKILL.md)")), (True, 3, True))
 check("  and the ones left out are named", warnings, "skills not listed for the agent, past 8,000 bytes: s3, s4")
+edge = repo({f".agents/skills/s{i}/SKILL.md": skill(f"s{i}", "d" * 3880) for i in range(2)})
+text, warnings = run(edge, "pi")
+check("  the words before the list count too", (len(text.encode()) <= 8000, text.count("\n- ")), (True, 1))
 with open(f"{new}/{A}", "w") as f:
     f.write(skill(desc="changed since"))
 check("read from the commit, not the work tree", listed(new, "pi"), [f"- x: does x ({A})"])

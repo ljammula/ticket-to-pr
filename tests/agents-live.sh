@@ -29,7 +29,8 @@ docker run -d --rm --name "tp-relay-$stamp" --network "$net" --network-alias tp-
   || { echo "the stand-in model did not start"; exit 1; }
 for _ in $(seq 1 50); do docker logs "tp-relay-$stamp" 2>&1 | grep listening >/dev/null && break; sleep 0.2; done
 
-# The repos: a skill in .agents/skills, one still in .claude/skills, and .claude/skills as a link.
+# The repos: a skill in .agents/skills, one still in .claude/skills, .claude/skills as a link, a copy in both, and two
+# that one agent or another does not list: no name, and a colon in the description.
 DESC="Use for a change to the tide tables"
 skill_repo() {  # skill_repo <dir> <folder of the skill>
   git init -q "$1"; mkdir -p "$1/$2/tides"
@@ -38,7 +39,11 @@ skill_repo() {  # skill_repo <dir> <folder of the skill>
 skill_repo "$TMP/agents" .agents/skills
 skill_repo "$TMP/claude" .claude/skills
 skill_repo "$TMP/link" .agents/skills; mkdir "$TMP/link/.claude"; ln -s ../.agents/skills "$TMP/link/.claude/skills"
-for r in agents claude link; do git -C "$TMP/$r" add -A; git -C "$TMP/$r" commit -qm base; done
+skill_repo "$TMP/both" .agents/skills; skill_repo "$TMP/both" .claude/skills
+skill_repo "$TMP/noname" .agents/skills; printf -- '---\ndescription: %s\n---\nx\n' "$DESC" > "$TMP/noname/.agents/skills/tides/SKILL.md"
+skill_repo "$TMP/colon" .agents/skills; printf -- '---\nname: tides\ndescription: Tides: %s\n---\nx\n' "$DESC" > "$TMP/colon/.agents/skills/tides/SKILL.md"
+REPOS="agents claude link both noname colon"
+for r in $REPOS; do git -C "$TMP/$r" add -A; git -C "$TMP/$r" commit -qm base; done
 
 # A repo with a check of its own, an old problem in the base, for the edit check (TP_EDIT_CHECK).
 git init -q "$TMP/edit"; mkdir "$TMP/edit/scripts"; echo 'bad old' > "$TMP/edit/old.txt"
@@ -79,7 +84,7 @@ agent_run() (
 )
 
 AGENTS="claude codex copilot opencode pi"
-for r in agents claude link; do
+for r in $REPOS; do
   for a in $AGENTS; do agent_run "$a" "$r" & done; wait
 done
 
@@ -125,7 +130,7 @@ print(calls[0].count(sys.argv[2]) if calls else "no call")
 PY
 }
 for a in $AGENTS; do
-  for r in agents claude link; do
+  for r in $REPOS; do
     check "$a: is told of the repo's skill once, by name and description ($r)" "$(cat "$TMP/$r-$a.exit" 2>/dev/null):$(told "$r-$a")" "0:1"
     check "$a:   and the session leaves no file behind" "$(git -C "$TMP/w-$r-$a" status --porcelain --ignored)" ""
   done
