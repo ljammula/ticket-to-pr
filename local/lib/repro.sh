@@ -12,7 +12,7 @@
 # test files, or writes tests that pass on the base, its work is dropped and the build goes on
 # without it (result.tsv's repro row says why). Its spend is its own row in cost.tsv ("repro").
 
-REPRO_ON="${TP_TESTS_FIRST:-${TP_REPRO:-off}}"   # per size (config_size): off for every size unless you set it
+REPRO_ON=off   # config_size sets it for each ticket, by its size, from TP_TESTS_FIRST
 
 # repro_prompt <ticket path in /work>: the answer-key session's one prompt.
 repro_prompt() {

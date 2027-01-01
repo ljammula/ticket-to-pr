@@ -71,7 +71,7 @@ eval/hard/run.sh compare --a factory-best --b factory
 
 ## Reproduce first (TP_TESTS_FIRST, `local/lib/repro.sh`)
 
-The setting was called `TP_REPRO` until January 1, 2027. The runs below were made under that name, which still works.
+The setting was called `TP_REPRO` until January 1, 2027. The December 19 runs below were made under that name, which still works.
 
 The same factory arm with `TP_TESTS_FIRST=on`: a session writes tests from the ticket alone before the build, and the
 build must make them pass. Run with `TP_TESTS_FIRST=on eval/hard/run.sh factory <id> <n>` (or set it in your config).
