@@ -1247,6 +1247,35 @@ for lst in go make; do
 done
 lfn() { sed -n '/^lint_new()/,/^}/p' "$ROOT/stacks/$1/check.sh"; }
 if [ -n "$(lfn go)" ] && [ "$(lfn go)" = "$(lfn make)" ]; then ok "lint_new is the same in the go and the make gate"; else fail "lint_new is the same in the go and the make gate"; fi
+# repo_check: the repo's own scripts/check-repo.sh, here one that names each line with "float" in src/.
+# rcase <want status> <what> <want text> <base setup> <change>
+rfn() { sed -n '/^repo_check()/,/^}/p' "$ROOT/stacks/$1/check.sh"; }
+if [ -n "$(rfn go)" ] && [ "$(rfn go)" = "$(rfn python)" ]; then ok "repo_check is the same in the go and the python gate"; else fail "repo_check is the same in the go and the python gate"; fi
+RC_N=0
+rcase() {
+  local d out got; RC_N=$((RC_N + 1)); d="$TMP/rc/$RC_N"; mkdir -p "$d/src" "$d/scripts" "$d.tmp"; git init -q "$d"
+  (cd "$d" && echo ok > src/a && echo ok > src/b && eval "$4") && git -C "$d" add -A && git -C "$d" commit -qm base
+  (cd "$d" && eval "$5")
+  out="$(cd "$d" && bash -c 'set -euo pipefail; eval "$(sed -n -e "/^step()/p" -e "/^note()/p" -e "/^is_base()/p" -e "/^new_issues()/,/^}/p" -e "/^mirror_into()/,/^}/p" \
+      -e "/^base_tree()/,/^}/p" -e "/^repo_check()/,/^}/p" "$1")"
+    base="$(git rev-parse HEAD)"; tmp="$PWD.tmp"; repo_check || exit 1' _ "$ROOT/stacks/$st/check.sh" 2>&1)"; got=$?
+  if [ "$got" = "$1" ] && case "$out" in *"$3"*) [ -n "$3" ] || [ -z "$out" ] ;; *) false ;; esac; then ok "repo_check ($st): $2"
+  else fail "repo_check ($st): $2 (status $got)"; printf '%s\n' "$out" | sed 's/^/    /'; fi
+}
+rc_add() { printf '#!/bin/sh\n! grep -n float src/* | sed "s/\\(:[0-9]*:\\).*/\\1 use cents/" | grep .\n' > scripts/check-repo.sh; chmod +x scripts/check-repo.sh; }
+for st in go python; do
+  rcase 0 "no such file: no step"                              "" : 'echo float > src/a'
+  rcase 0 "a clean change passes"                              "== scripts/check-repo.sh" rc_add 'echo more > src/a'
+  rcase 1 "a new violation fails, and is named"                $'new since the base (scripts/check-repo.sh):\nsrc/a:1: use cents' rc_add 'echo float > src/a'
+  rcase 1 "one old violation does not excuse a new one elsewhere" $'new since the base (scripts/check-repo.sh):\nsrc/b:1: use cents' 'rc_add; echo float > src/a' 'echo float > src/b'
+  rcase 0 "an old violation alone, moved down, is noted"       "TP-NOTE: OLD FAILURE, NOT JUDGED: scripts/check-repo.sh fails on the base too" 'rc_add; echo float > src/a' 'printf "x\nfloat\n" > src/a'
+  rcase 0 "nothing changed: an old violation is noted"         "TP-NOTE: OLD FAILURE, NOT JUDGED: scripts/check-repo.sh fails on the base." 'rc_add; echo float > src/a' :
+  rcase 0 "a check the base lacks: judged against the base's code" "with nothing new" 'echo float > src/a' rc_add
+  rcase 1 "one that is not executable fails"                   "must be an executable file" 'rc_add; chmod -x scripts/check-repo.sh' 'echo x > src/a'
+  rcase 1 "one that needs a missing command fails, on the base too" "could not run (exit 127)" 'printf "#!/bin/sh\nno-such-tool\n" > scripts/check-repo.sh; chmod +x scripts/check-repo.sh' 'echo x > src/a'
+  rcase 1 "one that fails without a word fails, on the base too" "printed nothing" 'printf "#!/bin/sh\nexit 1\n" > scripts/check-repo.sh; chmod +x scripts/check-repo.sh' 'echo x > src/a'
+  rcase 1 "a local kit's, which git does not see"              $'(scripts/check-repo.sh):\nsrc/b:1: use cents' 'rc_add; echo scripts/check-repo.sh >> .git/info/exclude; echo float > src/a' 'echo float > src/b'
+done
 # lint_mods (make): every module is judged; one with new issues fails the gate though a later one's lint cannot run.
 lmods() {  # lmods <what> <exit in a> <exit in b> <want rc> <want text>: the modules a and b, whose lint cannot run on the base
   local out

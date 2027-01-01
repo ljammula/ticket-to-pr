@@ -27,7 +27,7 @@ An agent that the runner started, or that was asked on a PR, works on something 
 |---|---|---|
 | `.github/workflows/ticket.yml`, `review.yml`, `fix.yml` | Reusable workflows: ticket to PR, Claude review, `@claude` fixes | repos on Actions, through `@v2` |
 | `template/` | What `install.sh` copies into every repo: workflow stubs, skills, standards, ticket template | `install.sh` |
-| `stacks/<stack>/check.sh` | The gate per stack (`go`, `python`, `node`), copied to the repo's `scripts/check.sh`; `stacks/make/` is the gate for a repo with a Makefile: its make targets, then the stack's audit | `install.sh --stack`, `--make` |
+| `stacks/<stack>/check.sh` | The gate per stack (`go`, `python`, `node`), copied to the repo's `scripts/check.sh`; `stacks/make/` is the gate for a repo with a Makefile: its make targets, then the stack's audit. The Go and Python gates also run the repo's own `scripts/check-repo.sh` (`repo_check`), if it has one | `install.sh --stack`, `--make` |
 | `skills/ticket-to-pr/SKILL.md` | The skill an agent in a person's terminal uses to start runs and report them; it never does the work | `get.sh --local` links it |
 | `get.sh` | One-command install: fetches the kit to `~/.ticket-to-pr`; with `--local` on a Mac brews the runner's tools, makes its VM, then runs `install.sh` on the current folder | `curl ... \| bash` |
 | `install.sh` | Install (`--local`, `--commit`, `--stack`), refresh (`--update`: kit files, and a gate still as an older kit wrote it), health check (`--update --check`), removal (`--uninstall`) | people and agents |

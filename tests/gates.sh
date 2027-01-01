@@ -74,6 +74,7 @@ gcase "an xfail marker is refused"                      1 "printf 'import pytest
 gcase "collect_ignore in conftest is refused"           1 "printf 'collect_ignore=[\"tests/test_a.py\"]\n' > conftest.py"
 gcase "pytest addopts in pyproject is refused"          1 "printf '[tool.pytest.ini_options]\naddopts=\"-k not test_a\"\n' >> pyproject.toml"
 gcase "a deleted Java test is refused"                  1 'git rm -q src/test/java/x/FooTest.java'
+gcase "editing the repo's own check is refused"           1 "mkdir -p scripts && echo 'exit 0' > scripts/check-repo.sh"
 # review 9: a path with a control character, such as a repository-shaped folder named with a newline.
 gcase "a folder named with a newline is refused"        1 "d=\"x\$(printf '\nq')\"; mkdir -p \"\$d/refs\" \"\$d/objects\"; echo 'ref: refs/heads/main' > \"\$d/HEAD\"; touch \"\$d/refs/k\" \"\$d/objects/k\""
 gcase "a file named with an escape is refused"          1 "echo x > \"a\$(printf '\033')[2Jb.txt\""
