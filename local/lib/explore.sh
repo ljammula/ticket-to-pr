@@ -29,12 +29,23 @@ explore_back() { [ ! -s "$run/explore.md" ] || { clear_path "$work" .ticket-expl
 
 explore_none() { EXPLORE_STATE="none: $1"; say "explore: $1; the build goes on without a note"; }
 
-# ticket_explore: ticket_build's step before the first attempt. Never fails.
+# explore_skip: why this ticket gets no explorer, or nothing.
+explore_skip() {
+  if [ "$REVISE" = 1 ]; then echo "a revision"
+  elif [ -n "$pdir" ]; then echo "the ticket has a plan"
+  elif [ "$AGENT_OUTSIDE" = 1 ]; then echo "the agent works outside the box"
+  # Its refresh token works once: a box that renewed the sign-in would leave the builder's copy dead.
+  elif [ "$agent" = codex ] && ! relay_on; then echo "without the login relay codex has one sign-in to renew, and the builder needs it"; fi
+}
+
+# ticket_explore: ticket_build's step before the first attempt. Fails only where the ticket must stop: the
+# clone's git could not be masked again (svc down, git_home).
 ticket_explore() {
   EXPLORE_STATE=""; [ "$EXPLORE" = on ] || return 0
-  if [ "$REVISE" = 1 ]; then EXPLORE_STATE="skipped: a revision"; say "explore: not for --revise"; return 0; fi
-  if [ -n "$pdir" ]; then EXPLORE_STATE="skipped: the ticket has a plan"; say "explore: not needed, the ticket has a plan"; return 0; fi
-  local tree="$run/explore-tree" REVIEW_TIMEOUT="$EXPLORE_SECS" st
+  local tree="$run/explore-tree" REVIEW_TIMEOUT="$EXPLORE_SECS" st why
+  why="$(explore_skip)"
+  if [ -n "$why" ]; then EXPLORE_STATE="skipped: $why"; say "explore: skipped, $why"; return 0; fi
+  svc down || { git_stop; return 1; }   # the repo's services: the builder gets them fresh, and this box must not reach them
   say "explore: a session looks for the code the ticket needs, before the build"
   if ! checkout_tree "$work" "$base" "$base^{tree}" "$tree"; then rm_tree "$tree" || true; explore_none "could not check out the base"; return 0; fi
   [ -z "$kit" ] || kit_in "$kit" "$kroot" "$tree" "$base" || true
@@ -45,7 +56,7 @@ ticket_explore() {
   st="$(cat "$run/explore.status" 2>/dev/null || echo 1)"
   if [ -f "$run/explore-leak" ]; then explore_none "its note held its own credential"
   elif [ "$st" = 124 ] || [ "$st" = 137 ]; then explore_none "stopped after $((EXPLORE_SECS / 60)) minutes"
-  elif [ "$st" != 0 ]; then explore_none "its session did not finish (exit $st; explore.log)"
+  elif [ "$st" != 0 ]; then explore_none "its session did not finish (exit $st$([ ! -f "$run/explore.log" ] || echo "; explore.log"))"
   elif [ ! -s "$run/explore.json" ]; then explore_none "it wrote no note"
   elif ! python3 "$HERE/lib/explore.py" "$work" "$base" < "$run/explore.json" > "$run/explore.md"; then explore_none "no line of its note names a path in the repo"
   else EXPLORE_STATE="$(wc -l < "$run/explore.md" | tr -d ' ') lines"; say "explore: a note of $EXPLORE_STATE for the builder"; fi

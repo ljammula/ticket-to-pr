@@ -115,9 +115,45 @@ check "a ticket that is not in the repo: the explorer gets it too" "$(grep -cx '
 
 mkdir -p "$xr/.ticket-to-pr/plans/T-1"; echo '# plan' > "$xr/.ticket-to-pr/plans/T-1/plan.md"; echo x.py > "$xr/.ticket-to-pr/plans/T-1/plan-files"
 out="$(APPROVE=1 EXP_DO="$NOTE" ticket)"
-has "a saved plan, on a ticket that says plan: skip: said and skipped" "$out" "explore: not needed, the ticket has a plan"
+has "a saved plan, on a ticket that says plan: skip: said and skipped" "$out" "explore: skipped, the ticket has a plan"
 check "  no session" "$(grep -c '^explore' "$TMP/log/boxes")|$(row explore result.tsv)" "0|skipped: the ticket has a plan"
-check "--revise: skipped" "$(REVISE=1 pdir=""; ticket_explore 2>&1; echo "$EXPLORE_STATE")" $'explore: not for --revise\nskipped: a revision'
+rm -rf "$xr/.ticket-to-pr/plans"
+skip() { ( REVISE=0 pdir="" AGENT_OUTSIDE=0 agent=ext EGRESS=on AGENT_RELAY=(a b c d); eval "$1"; explore_skip ); }
+check "--revise: skipped" "$(run=x REVISE=1 pdir=""; ticket_explore 2>&1; echo "$EXPLORE_STATE")" $'explore: skipped, a revision\nskipped: a revision'
+check "an agent outside the box: skipped" "$(skip AGENT_OUTSIDE=1)" "the agent works outside the box"
+check "codex: only with the login relay" "$(skip agent=codex)|$(skip 'agent=codex TP_LOGIN_RELAY=off' | cut -c1-29)|$(skip 'agent=codex EGRESS=off' | cut -c1-29)|$(skip 'agent=claude EGRESS=off')" "|without the login relay codex|without the login relay codex|"
+
+# --- what the explorer's box is given -----------------------------------------------------------------
+# given <step>: review_session for that step, and what it asked for.
+given() {
+  ( run="$TMP/given" stamp=s net=n REVIEW_TIMEOUT=300 EGRESS=on COPILOT_FROM_APP=1; rm -rf "$run"; mkdir -p "$run/t"
+    review_agent_load() { :; }; agent_check() { echo checked; }; agent_prepare() { AGENT_ENV=(); echo "from app: ${COPILOT_FROM_APP:-}"; }; agent_finish() { :; }; agent_secrets() { :; }; agent_usage() { :; }
+    agent_command() { AGENT_CMD=(true); echo "model: $TP_MODEL"; }; egress_allow() { echo "hosts: $2"; }; relay_up() { :; }; relay_down() { :; }; box() { :; }
+    review_session "$run" "$run/t" p ext some-model "$1" .note 2>&1 | paste -sd, - )
+}
+check "explorer: its model's API only, the ticket's model, no second look at the sign-in and no renewal" "$(given explore)" "from app: ,model: some-model,hosts: review"
+check "  the cross-model review checks its own sign-in" "$(given review)" "checked,from app: 1,model: some-model,hosts: review"
+
+# The repo's services are down while it looks: the builder's are fresh, and this box can't reach them.
+out="$( (run="$TMP/given" work="$xr" base=HEAD kit="" rel=backlog/T-1.md pdir="" REVISE=0 AGENT_OUTSIDE=0 agent=ext; mkdir -p "$run"
+  svc() { echo "svc $1"; }; review_session() { echo explorer; }; say() { :; }; ticket_explore) | paste -sd, -)"
+check "the repo's services go down before the explorer starts" "$out" "svc down,explorer"
+out="$( (run="$TMP/given" pdir="" REVISE=0 AGENT_OUTSIDE=0 agent=ext; svc() { return 1; }; git_stop() { echo stopped; }; review_session() { echo explorer; }; say() { :; }; ticket_explore; echo "rc=$?") | paste -sd, -)"
+check "  and where the clone's git could not be masked after them, the ticket stops" "$out" "stopped,rc=1"
+
+# --- a local kit, a note the base holds, a link in the note's place -------------------------------------
+echo 'x.py: from the base' > "$xr/.ticket-explore.md"; git -C "$xr" add -f .ticket-explore.md; git -C "$xr" commit -qm note
+out="$(ticket)"; check "a note the base holds is not taken for the explorer's" "$(row explore result.tsv)" "none: it wrote no note"
+git -C "$xr" rm -q .ticket-explore.md; git -C "$xr" commit -qm "no note"
+nl="$TMP/nl"; mkdir "$nl"; ln -s /etc/passwd "$nl/.ticket-explore.md"; notes_safe "$nl"; check "a link where the note goes is cleared after a box" "$([ -L "$nl/.ticket-explore.md" ] && echo there)" ""
+lk="$xr/.ticket-to-pr/kit"; mkdir -p "$lk/scripts" "$lk/.agents/skills/tdd" "$lk/.agents/skills/before-done"; cp "$xr/scripts/check.sh" "$lk/scripts/"; echo "the kit's own text" > "$lk/AGENTS.md"
+for s in tdd before-done; do echo "$s" > "$lk/.agents/skills/$s/SKILL.md"; done; echo /.ticket-to-pr/ >> "$xr/.git/info/exclude"
+out="$(EXP_DO='cp "$2/AGENTS.md" "$TMP/log/agents"; '"$NOTE" ticket)"
+check "a local kit: the explorer has it too" "$(grep -c "the kit's own text" "$TMP/log/agents" 2>/dev/null)|$(row explore result.tsv)" "1|1 lines"
+check "the PR's details carry it" "$(grep -c 'gave the builder a note of 1 lines' "$(last)/body/verify" 2>/dev/null)" 1
+
+# --- main checks the setting --------------------------------------------------------------------------
+check "a wrong value stops ticket-to-pr before any box" "$( (cd "$xr" && agent_check() { :; }; need_tools() { :; }; load_agent() { :; }; need_docker() { echo docker; }; EXPLORE=maybe main --no-pr T-1) 2>&1 | grep -c -e "TP_EXPLORE must be on or off, not 'maybe'" -e '^docker')" 1
 
 echo "$fails failed"
 TP_END=1

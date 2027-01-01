@@ -1137,7 +1137,7 @@ plan_new() {
 # ticket_build: work_ticket's steps 3-5, the build, guard and gate, with one retry.
 ticket_build() {
   ticket_repro || return 1   # the answer key first, when TP_REPRO is on for the ticket's size
-  ticket_explore   # after it, so those tests come from the ticket alone (local/lib/explore.sh, TP_EXPLORE)
+  ticket_explore || return 1   # after it, so those tests come from the ticket alone (local/lib/explore.sh, TP_EXPLORE)
   # The first attempt, and as many more as the ticket's size allows (GATE_RETRIES, config_size).
   for attempt in $(seq 1 $(( ${GATE_RETRIES:-1} + 1 ))); do
     local prompt quick=()
