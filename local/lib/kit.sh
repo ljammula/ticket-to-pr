@@ -90,7 +90,7 @@ kit_to() {
   case "$3" in
     .agents/skills/*|.claude/skills/*)
       for home in .agents .claude; do
-        git -C "$1" ls-tree "$2" -- "$home" "$home/skills" | grep -q '^120000 ' || { printf '%s\n' "$home/skills/${3#.*/skills/}"; return 0; }
+        git -C "$1" ls-tree "$2" -- "$home" "$home/skills" | grep '^120000 ' >/dev/null || { printf '%s\n' "$home/skills/${3#.*/skills/}"; return 0; }
       done ;;
   esac
   printf '%s\n' "$3"
