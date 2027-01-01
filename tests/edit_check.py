@@ -255,11 +255,11 @@ def killed():
     time.sleep(1.5)
     check("  and its check ends with it", os.path.exists(f"{r.dir}/home/ended"), False)
     s = Repo("#!/bin/sh\nsleep 0.3\n")
-    s.env["TP_EDIT_TOTAL"] = "0.8"
+    s.env["TP_EDIT_TOTAL"] = "0.5"  # the first takes 0.6 or more: the base and the change
     for n in range(4):
         s.write("new.txt", f"{n}\n")
         s.said()
-    check("all checks of a session have a limit together", len(s.runs()), 2)
+    check("all checks of a session have a limit together", len(s.runs()), 1)
 
 
 def broken():
