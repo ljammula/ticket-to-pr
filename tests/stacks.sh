@@ -735,7 +735,7 @@ if [ "${1:-}" = --live ]; then
   # shellcheck source=local/lib/box.sh
   . "$ROOT/local/lib/box.sh"
   BOX_CACHE=tp-stacks-test   # IMAGE: box.sh's (TP_IMAGE, else the current tag)
-  ensure_cache "$BOX_CACHE" >/dev/null 2>&1 || fail "live: docker volume"
+  [ "${STACKS_WHERE:-box}" = host ] || ensure_cache "$BOX_CACHE" >/dev/null 2>&1 || fail "live: docker volume"
 
   gomod() { printf 'module ex.com/%s\n\ngo 1.22\n' "$1" > "$2"; }
   go_two() {   # a root module and a nested one, sub/, each with a passing test
