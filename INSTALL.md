@@ -129,6 +129,28 @@ its body's lines): it moved where the gate does not run it; otherwise it is take
 Every check that is skipped or downgraded (an old failure not judged, a stand-in, a missing tool, an advisory that
 failed or did not run, make targets with no lint target) prints one line starting `TP-NOTE: `, which the runner copies into the PR's top warning.
 
+**The repo's own checks.** A shared gate can't know a rule like "amounts are never floats". Don't edit `scripts/check.sh` for
+it: an edited gate no longer gets the kit's fixes. Where it goes:
+
+- **Go and Python (the kit's gate):** `scripts/check-repo.sh`, which the gate runs as a step. For example:
+
+  ```bash
+  #!/usr/bin/env bash
+  cd "$(dirname "$0")/.." || exit 1
+  ! grep -rnE --include='*.py' 'amount.*float' src | sed -E 's/^([^:]*:[0-9]+:).*/\1 use an int of cents, as in src\/money.py/' | grep .
+  ```
+
+- **Node:** the `lint` script. **A repo with a Makefile:** a target in `MAKE_TARGETS`.
+
+How `check-repo.sh` is judged and written:
+
+- It fails the gate on a line that the base's output lacks, line numbers aside. What fails on the base too is a `TP-NOTE`. So
+  print one line for each violation, and no count, time or other text that changes from run to run.
+- The agent reads that line and fixes from it: name the file and line, and say what to write instead.
+- Make it executable (`chmod +x`). One that can't run, lacks a command or fails without a word fails the gate.
+- Keep its helper files under `scripts/` too: a ticket can't change anything there, and it can elsewhere.
+- With a local kit it goes in `.ticket-to-pr/kit/scripts/`. Git has no copy of it there; uninstalling the kit keeps it.
+
 Before the gate, the runner's guard refuses what no gate run can judge (the full list is in
 [AGENTS.md](AGENTS.md#rules)), among it: a test taken out, skipped or focused (in JS also by an option,
 `{ skip | only | todo | fails }`, and `.serial`, `.failing`, `.skipIf`, `.runIf`; an existing test put under more

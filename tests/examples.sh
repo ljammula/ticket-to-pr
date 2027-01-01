@@ -57,7 +57,15 @@ debt() {
   printf '%b' "$bad" >> "$repo/$f"
   out="$(cd "$repo" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
   check "$name: a new lint issue fails the gate" "$([ "$st" != 0 ] && echo failed)" failed
-  git -C "$repo" checkout -q -- "$f"; git -C "$repo" reset -q --hard HEAD~1
+  git -C "$repo" checkout -q -- "$f"
+  if [ -f "$repo/scripts/check-repo.sh" ]; then   # the example's own check: no print() in the package
+    printf '\n\ndef shout() -> None:\n    """Print it."""\n    print("HELLO")\n' >> "$repo/$f"
+    out="$(cd "$repo" && LINT_BASE=HEAD ./scripts/check.sh 2>&1)"; st=$?
+    check "$name: its own check fails the gate, in its own words" \
+      "$st/$(printf '%s\n' "$out" | tail -1 | grep -c "^$f:[0-9]*: no print() in the package: return the text")" 1/1
+    git -C "$repo" checkout -q -- "$f"
+  fi
+  git -C "$repo" reset -q --hard HEAD~1
 }
 
 fails=0

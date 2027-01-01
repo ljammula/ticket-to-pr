@@ -208,6 +208,30 @@ compared() {
   [ "$wst" != 0 ] || { echo "'$*' in module $m passes on the base and fails with this change"; return 1; }
   note "OLD FAILURE, NOT JUDGED: '$*' in module $m fails on the base too, with nothing new. Fix it in its own ticket."
 }
+# repo_check: the repo's own check, scripts/check-repo.sh, when it has one: what the kit cannot know ("amounts
+# are never floats"). A change cannot edit it (scripts/ is protected). When it fails, today's check runs on the
+# base too, and a line the base lacks (line numbers aside) fails the gate: an old violation never switches
+# it off. The same function is in the Go and the Python gate: change both (tests/stacks.sh compares them).
+repo_check() {
+  local f=scripts/check-repo.sh st=0 wst=0 new
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  step "$f (this repo's own check; failures new since the base)"
+  [ -f "$f" ] && [ -x "$f" ] || { echo "$f cannot be run: it must be an executable file (chmod +x $f, and commit that)"; return 1; }
+  "./$f" > "$tmp/now" 2>&1 < /dev/null || st=$?
+  cat "$tmp/now"; [ "$st" != 0 ] || return 0
+  # never an old failure: it judged nothing
+  case "$st" in 126|127) echo "$f could not run (exit $st): a command it needs is missing or cannot be run"; return 1 ;; esac
+  [ -s "$tmp/now" ] || { echo "$f failed and printed nothing: make it print a line for each violation (file:line: what to write instead)"; return 1; }
+  if [ -n "$base" ] && is_base; then note "OLD FAILURE, NOT JUDGED: $f fails on the base. Fix it in its own ticket."; return 0; fi
+  : > "$tmp/was"   # no base: every line is new
+  if [ -n "$base" ] && base_tree && mkdir -p "$tmp/base/scripts" && cp -p "$f" "$tmp/base/$f"; then
+    (cd "$tmp/base" && "./$f" < /dev/null) 2>&1 | sed "s#$tmp/base#$PWD#g" > "$tmp/was" || wst=$?
+  fi
+  new="$(new_issues "$tmp/was" "$tmp/now")"
+  if [ -n "$new" ]; then echo "new since the base ($f):"; printf '%s\n' "$new"; return 1; fi
+  [ "$wst" != 0 ] || { echo "$f passes on the base and fails with this change"; return 1; }
+  note "OLD FAILURE, NOT JUDGED: $f fails on the base too, with nothing new. Fix it in its own ticket."
+}
 # lint_new <module>: golangci-lint on the issues new since the base. When it cannot run at all
 # (exit above 1: most often a config this golangci-lint cannot load, like a v1 config under v2) and
 # fails the same way on the base, that is an old failure, not this change's: noted, not judged.
@@ -650,6 +674,8 @@ else
   step "unused code in the changed packages (whole packages, new since the base)"
   for m in "${mods[@]}"; do in_mod "$m"; unused_new "$m"; done
 fi
+
+repo_check || exit 1
 
 step "go build"
 for m in "${mods[@]}"; do in_mod "$m"; (cd "$m" && go build ./...) || exit 1; done

@@ -434,11 +434,15 @@ if [ "$uninstall" = 1 ] && [ "$kit_mode" = local ]; then
     cfg_goes=1
     if [ "$check" = 1 ]; then echo "would remove .ticket-to-pr/config (unedited)"; else rm -f "$cfg"; echo "removed   .ticket-to-pr/config (unedited)"; fi
   elif [ -e "$cfg" ] || [ -L "$cfg" ]; then echo "kept      .ticket-to-pr/config (your settings: remove it by hand if you are done with them)"; fi
+  # The repo's own check and its helpers, beside the gate: git has no copy of them.
+  own="$(cd "$dest/scripts" 2>/dev/null && find . -type f ! -path ./check.sh | sed 's#^\./##' | sort)" || own=""
+  [ -z "$own" ] || printf '%s\n' "$own" | sed 's#^#kept      .ticket-to-pr/kit/scripts/#'
   if [ "$check" = 1 ]; then echo "would remove .ticket-to-pr/kit/ (the local kit${keep:+, but its edited $keep})"
   else
-    [ -z "$keep" ] || mv "$dest/$keep" "$gen/kept-check.sh"
+    [ -n "$keep" ] || rm -f "$dest/scripts/check.sh"
+    [ -z "$keep$own" ] || mv "$dest/scripts" "$gen/kept-scripts"
     rm -rf "$dest"; echo "removed   .ticket-to-pr/kit/ (the local kit${keep:+, but its edited $keep})"
-    [ -z "$keep" ] || { mkdir -p "$dest/scripts"; mv "$gen/kept-check.sh" "$dest/$keep"; }
+    [ -z "$keep$own" ] || { mkdir -p "$dest"; mv "$gen/kept-scripts" "$dest/scripts"; }
     rmdir "$target/.ticket-to-pr" 2>/dev/null || true
   fi
   [ -z "$keep" ] || echo "kept      .ticket-to-pr/kit/$keep (not the kit's copy: edited since install; remove it by hand if you want)"
@@ -446,7 +450,7 @@ if [ "$uninstall" = 1 ] && [ "$kit_mode" = local ]; then
     grep -qxF "$line" "$ign_file" 2>/dev/null || continue
     dir="$target/${line//\//}"
     if [ -n "$(find "$dir" -mindepth 1 -maxdepth 1 ! -name kit ! -path "$([ "$cfg_goes" = 1 ] && echo "$cfg" || echo /)" 2>/dev/null | head -1)" ]; then echo "kept      $ign_label line $line (${line#/} has your files)"; continue; fi
-    if [ -n "$keep" ] && [ "$line" = /.ticket-to-pr/ ]; then echo "kept      $ign_label line $line (the edited gate is there)"; continue; fi
+    if [ -n "$keep$own" ] && [ "$line" = /.ticket-to-pr/ ]; then echo "kept      $ign_label line $line (the repo's own gate files are there)"; continue; fi
     if [ "$check" = 1 ]; then echo "would drop $ign_label line $line"
     else grep -vxF "$line" "$ign_file" > "$gen/exclude" || true; cp "$gen/exclude" "$ign_file"; echo "dropped   $ign_label line $line"; fi
   done

@@ -94,6 +94,30 @@ base_tree() {
   mirror_into "$tmp/b" .venv
   mv "$tmp/b" "$tmp/base"
 }
+# repo_check: the repo's own check, scripts/check-repo.sh, when it has one: what the kit cannot know ("amounts
+# are never floats"). A change cannot edit it (scripts/ is protected). When it fails, today's check runs on the
+# base too, and a line the base lacks (line numbers aside) fails the gate: an old violation never switches
+# it off. The same function is in the Go and the Python gate: change both (tests/stacks.sh compares them).
+repo_check() {
+  local f=scripts/check-repo.sh st=0 wst=0 new
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  step "$f (this repo's own check; failures new since the base)"
+  [ -f "$f" ] && [ -x "$f" ] || { echo "$f cannot be run: it must be an executable file (chmod +x $f, and commit that)"; return 1; }
+  "./$f" > "$tmp/now" 2>&1 < /dev/null || st=$?
+  cat "$tmp/now"; [ "$st" != 0 ] || return 0
+  # never an old failure: it judged nothing
+  case "$st" in 126|127) echo "$f could not run (exit $st): a command it needs is missing or cannot be run"; return 1 ;; esac
+  [ -s "$tmp/now" ] || { echo "$f failed and printed nothing: make it print a line for each violation (file:line: what to write instead)"; return 1; }
+  if [ -n "$base" ] && is_base; then note "OLD FAILURE, NOT JUDGED: $f fails on the base. Fix it in its own ticket."; return 0; fi
+  : > "$tmp/was"   # no base: every line is new
+  if [ -n "$base" ] && base_tree && mkdir -p "$tmp/base/scripts" && cp -p "$f" "$tmp/base/$f"; then
+    (cd "$tmp/base" && "./$f" < /dev/null) 2>&1 | sed "s#$tmp/base#$PWD#g" > "$tmp/was" || wst=$?
+  fi
+  new="$(new_issues "$tmp/was" "$tmp/now")"
+  if [ -n "$new" ]; then echo "new since the base ($f):"; printf '%s\n' "$new"; return 1; fi
+  [ "$wst" != 0 ] || { echo "$f passes on the base and fails with this change"; return 1; }
+  note "OLD FAILURE, NOT JUDGED: $f fails on the base too, with nothing new. Fix it in its own ticket."
+}
 # py_compare <hidden|skipped|added> <junit xml> <base node ids> [<base copy> <base collect junit> [<gone junit>]]: the
 # JUnit report (pytest names a test there by its node id: the path's / as dots, .py dropped, the :: parts
 # as classname then name) against the base's node ids. A base test the report lacks by id is matched to
@@ -423,6 +447,8 @@ while IFS= read -r f; do
 done <<< "$files"
 [ -z "$old" ] || note "ruff format not judged for files already not ruff-formatted on the base:$old"
 [ "$bad" = 0 ] || exit 1
+
+repo_check || exit 1
 
 step "mypy (if the repo configures it; errors new since the base)"
 if [ -z "$(mypy_conf)" ] && [ -n "$(mypy_conf base)" ]; then

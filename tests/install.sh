@@ -461,6 +461,14 @@ has   "uninstall: an older install's unedited gate goes" "$out" "removed   scrip
 d="$(repo lk-targets 'check:\n\ttrue\ntest:\n\ttrue\n' go.mod)"; "$ROOT/install.sh" --local "$d" >/dev/null 2>&1
 sed -i.bak 's/^MAKE_TARGETS=.*/MAKE_TARGETS="check"/' "$d/.ticket-to-pr/kit/scripts/check.sh"; rm -f "$d/.ticket-to-pr/kit/scripts/check.sh.bak"
 has   "local kit: uninstall keeps a gate whose MAKE_TARGETS was edited" "$("$ROOT/install.sh" --uninstall "$d" 2>&1)" "kept      .ticket-to-pr/kit/scripts/check.sh"
+# The repo's own check in a local kit: git has no copy, so uninstall keeps it, and its helpers.
+d="$(repo un-own '' go.mod)"; git -C "$d" add -A; git -C "$d" commit -qm before; "$ROOT/install.sh" --local --review none "$d" >/dev/null 2>&1
+k="$d/.ticket-to-pr/kit/scripts"; printf '#!/bin/sh\n' > "$k/check-repo.sh"; chmod +x "$k/check-repo.sh"; mkdir "$k/lib"; echo x > "$k/lib/rule.py"
+has   "update: the gate beside the repo's own check is still the kit's" "$("$ROOT/install.sh" --update --check "$d" 2>&1)" "current   scripts/check.sh"
+out="$("$ROOT/install.sh" --uninstall "$d" 2>&1)"
+has   "local kit: uninstall keeps the repo's own check and says so" "$out" "kept      .ticket-to-pr/kit/scripts/check-repo.sh"
+check "  with its helpers, and without the kit's gate" "$(cd "$k" && find . -type f | sort | paste -sd' ' -) $([ -x "$k/check-repo.sh" ] && echo runs)" "./check-repo.sh ./lib/rule.py runs"
+check "  still out of git's sight" "$(git -C "$d" status --porcelain)" ""
 # Waiting plans live in .ticket-to-pr/plans/, which the committed kit's .gitignore lists.
 has   "a committed kit ignores .ticket-to-pr/plans/" "$(cat "$TMP/un-targets/.gitignore" 2>/dev/null; d="$(repo ig-plans 'test:\n\ttrue\n' go.mod)"; install "$d" >/dev/null; cat "$d/.gitignore")" ".ticket-to-pr/plans/"
 
