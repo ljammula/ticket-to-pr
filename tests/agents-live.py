@@ -16,8 +16,8 @@ COUNT = itertools.count(1)
 USAGE = {"input_tokens": 1, "output_tokens": 1}
 
 
-# An edit with a mistake, a look at the file, a second mistake made by a command, an edit without one.
-STEPS = [("bad.txt", "bad one\n"), "cat bad.txt", "echo 'bad two' > worse.txt", ("fine.txt", "good\n")]
+# An edit with a mistake, a look at the file, a second mistake made by a command that then fails, an edit without one.
+STEPS = [("bad.txt", "bad one\n"), "cat bad.txt", "echo 'bad two' > worse.txt; exit 1", ("fine.txt", "good\n")]
 RESULTS = ('"type": "tool_result"', '"role": "tool"', '"type": "function_call_output"', '"type": "custom_tool_call_output"')
 
 

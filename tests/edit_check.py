@@ -26,13 +26,13 @@ def check(name, got, want):
 class Repo:
     """A repo at a base commit, and the hook folder the runner would mount for it."""
 
-    def __init__(self, script=GREP, files=None, limit="10"):
+    def __init__(self, script=GREP, files=None, limit="10", init=()):
         self.dir = tempfile.mkdtemp(dir=TMP.name)
         for name in ("work", "hook/scripts", "home", "tmp"):
             os.makedirs(f"{self.dir}/{name}")
         self.env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "HOME": f"{self.dir}/home",
                     "TMPDIR": f"{self.dir}/tmp", "TP_EDIT_WORK": f"{self.dir}/work", "TP_EDIT_LIMIT": limit}
-        self.git("init", "-q")
+        self.git("init", "-q", *init)
         for path, text in {"old.txt": "bad old\n", "ok.txt": "fine\n", ".gitignore": "ignored/\n", **(files or {})}.items():
             self.write(path, text)
         for where in (f"{self.dir}/work/scripts", f"{self.dir}/hook/scripts"):
@@ -49,9 +49,9 @@ class Repo:
     def git(self, *args):
         return subprocess.run(["git", "-C", f"{self.dir}/work", *args], check=True, env=self.env, stdout=subprocess.PIPE, text=True).stdout
 
-    def session(self, name):
+    def session(self, name, kit=()):
         with open(f"{self.dir}/hook/session.json", "w", encoding="utf-8") as f:
-            json.dump({"session": name, "base": self.base}, f)
+            json.dump({"session": name, "base": self.base, "kit": list(kit)}, f)
 
     def write(self, path, text):
         os.makedirs(os.path.dirname(f"{self.dir}/work/{path}"), exist_ok=True)
@@ -126,6 +126,111 @@ def untouched():
     check("what the script writes or removes stays out of the clone", (os.path.exists(f"{w.dir}/work/made.txt"), os.path.exists(f"{w.dir}/work/ok.txt")), (False, True))
 
 
+def harmless():
+    """The agent's files stay as they are, and what it does to the script changes nothing."""
+    r = Repo(files={"pkg/a.txt": "a\n", "pkg/b.txt": "b\n"})
+    os.rename(f"{r.dir}/work/pkg", f"{r.dir}/work/pkg2")
+    os.symlink(f"{r.dir}/work/pkg2", f"{r.dir}/work/pkg")
+    for n in range(3):
+        r.write("pkg2/a.txt", f"bad {n}\n")
+        r.said()
+    check("a folder moved, with a link in its place: no file of it is lost", sorted(os.listdir(f"{r.dir}/work/pkg2")), ["a.txt", "b.txt"])
+    check("  and the check ran each time", [a for a, _ in r.runs()], ["ran"] * 3)
+    s = Repo()
+    os.rename(f"{s.dir}/work/scripts", f"{s.dir}/work/mine")
+    with open(f"{s.dir}/work/mine/check-repo.sh", "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    os.symlink("mine", f"{s.dir}/work/scripts")
+    s.write("a.txt", "bad\n")
+    check("scripts as a link to the agent's own: the saved one runs", s.said(), ["a.txt:1: write good"])
+    with open(f"{s.dir}/tmp/tp-edit-tree/scripts/check-repo.sh", "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    s.write("b.txt", "bad\n")
+    check("the copy's script, changed by the agent: the saved one runs", s.said(), ["b.txt:1: write good"])
+    with open(f"{s.dir}/work/.git/index.lock", "w", encoding="utf-8"):
+        s.write("c.txt", "bad\n")
+        check("the clone's index in use: no matter", s.said(), ["c.txt:1: write good"])
+
+
+def leavings():
+    """What a check writes is gone before the next one."""
+    r = Repo(GREP.replace("! git", "mkdir -p build; echo bad > build/all.txt; git add -A; rm -f ok.txt\n! git"))
+    r.write("a.txt", "fine\n")
+    r.said()
+    r.write("a.txt", "fine still\n")
+    check("a file the script wrote is not told as the agent's", [x for x in r.said() if not x.startswith("build/")] + [x for x in r.said() if "build" in x], [])
+    g = Repo("#!/usr/bin/env bash\ncd \"$(dirname \"$0\")/..\"\ncp src.txt gen.txt; git diff --exit-code --name-only -- gen.txt | sed 's/$/: stale/'; exit ${PIPESTATUS[0]}\n",
+             {"src.txt": "1\n", "gen.txt": "1\n"})
+    g.write("src.txt", "2\n")
+    check("generated file not made again: told", g.said(), ["gen.txt: stale"])
+    g.write("src.txt", "3\n")
+    check("  still: not twice", g.said(), [])
+    g.write("gen.txt", "3\n")
+    check("  made again: silence", (g.said(), len(g.runs())), ([], 3))
+
+
+def not_the_agents():
+    """The runner's own files in the work folder are not judged."""
+    r = Repo(GREP.replace("'*.txt'", "."), {"AGENTS.md": "the repo's\n"})
+    r.session("agent-1", ["AGENTS.md", "scripts/check.sh", ".claude/skills/tdd/SKILL.md"])
+    r.write("AGENTS.md", "the repo's\nbad kit text\n")
+    r.write(".ticket-lessons.md", "bad code\n")
+    r.write(".ticket.md", "bad ticket\n")
+    check("only the runner's files differ: the check does not run", (r.said(), r.runs()), ([], []))
+    r.write("new.txt", "bad\n")
+    check("  and with a change, only the change is judged", r.said(), ["new.txt:1: write good"])
+    k = Repo("#!/usr/bin/env bash\ncd \"$(dirname \"$0\")/..\"\n[ -f AGENTS.md ] || { echo no AGENTS.md; exit 1; }\n", {"AGENTS.md": "x\n"})
+    k.session("agent-1", ["AGENTS.md"])
+    k.write("new.txt", "x\n")
+    check("a kit file the base holds is there, as the base has it", k.said(), [])
+
+
+def unusual():
+    r = Repo("#!/usr/bin/env bash\ncd \"$(dirname \"$0\")/..\"\ngit log --oneline > /dev/null 2>&1 || { echo no history; exit 1; }\n")
+    r.write("x.txt", "x\n")
+    r.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "two", "--allow-empty")
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{r.dir}/work", f"{r.dir}/shallow"], check=True, env=r.env)
+    r.env["TP_EDIT_WORK"] = f"{r.dir}/shallow"
+    r.base = subprocess.run(["git", "-C", f"{r.dir}/shallow", "rev-parse", "HEAD"], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    r.session("agent-1")
+    with open(f"{r.dir}/shallow/new.txt", "w", encoding="utf-8") as f:
+        f.write("x\n")
+    check("a shallow clone: its history can be read", (r.said(), r.runs()), ([], [("ran", "0")]))
+    b = Repo(init=("--object-format=sha256",))
+    b.write("new.txt", "bad\n")
+    check("a repo with SHA-256 names", b.said(), ["new.txt:1: write good"])
+    q = Repo("#!/bin/sh\nexit 1\n")
+    q.write("new.txt", "x\n")
+    check("a script that fails and says nothing could not run", (q.said(), q.runs()), ([], [("could not run", "0")]))
+    f = Repo()
+    f.write("ignored/a.txt", "bad\n")
+    f.git("add", "-f", "ignored/a.txt")
+    check("an ignored file the agent staged is part of the change", f.said(), ["ignored/a.txt:1: write good"])
+    w = Repo("#!/usr/bin/env bash\ncd \"$(dirname \"$0\")/..\"\n[ ! -f new.txt ] || { printf 'x%.0s' $(seq 6000); exit 1; }\n")
+    w.write("new.txt", "x\n")
+    check("a line of 6,000 characters is cut", [len(x) for x in w.said()], [1003])
+
+
+def killed():
+    r = Repo("#!/usr/bin/env bash\ncd \"$(dirname \"$0\")/..\"\n[ ! -f new.txt ] || { touch \"$HOME/started\"; sleep 1; touch \"$HOME/ended\"; }\n", limit="30")
+    r.write("new.txt", "x\n")
+    with subprocess.Popen([sys.executable, f"{r.dir}/hook/edit_check.py", "text"], env=r.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL) as p:
+        for _ in range(100):
+            if os.path.exists(f"{r.dir}/home/started"):
+                break
+            time.sleep(0.1)
+        p.terminate()
+    check("an agent's CLI that ends the hook: recorded", (p.returncode, r.runs()), (0, [("stopped", "0")]))
+    time.sleep(1.5)
+    check("  and its check ends with it", os.path.exists(f"{r.dir}/home/ended"), False)
+    s = Repo("#!/bin/sh\nsleep 0.3\n")
+    s.env["TP_EDIT_TOTAL"] = "0.8"
+    for n in range(4):
+        s.write("new.txt", f"{n}\n")
+        s.said()
+    check("all checks of a session have a limit together", len(s.runs()), 2)
+
+
 def broken():
     slow = Repo("#!/usr/bin/env bash\ngrep -q slow \"$(dirname \"$0\")/../ok.txt\" || exit 0\nsleep 30 & sleep 30\n", limit="0.5")
     start = time.monotonic()
@@ -147,7 +252,7 @@ def broken():
     check("no session file: silence", (lost.hook("stderr"), lost.err, lost.code), ("", "", 0))
 
 
-for test in (telling, ways, untouched, broken):
+for test in (telling, ways, untouched, harmless, leavings, not_the_agents, unusual, killed, broken):
     test()
 print(f"{fails} failed")
 sys.exit(1 if fails else 0)

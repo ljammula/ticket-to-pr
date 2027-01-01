@@ -36,11 +36,11 @@ agent_command() {  # agent_command <prompt>
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
   # WebFetch asks api.anthropic.com about each domain first, which the box cannot reach with the login relay: the
   # network lock's list, which is on whenever the relay is, decides instead.
-  # One --settings for both: Claude Code takes the last it is given.
+  # One --settings for both: Claude Code takes the last it is given. A command that edits and then fails is an edit too.
   local s; s="$(jq -cn --arg relay "$(relay_on && echo on)" --arg hook "${EDIT_HOOK:-}" '
     (if $relay == "on" then {skipWebFetchPreflight: true} else {} end)
-    + (if $hook == "" then {} else {hooks: {PostToolUse: [{matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash",
-        hooks: [{type: "command", command: "python3 \($hook)/edit_check.py stderr", timeout: 60}]}]}} end)')"
+    + (if $hook == "" then {} else {hooks: ([{matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash",
+        hooks: [{type: "command", command: "python3 \($hook)/edit_check.py stderr", timeout: 60}]}] | {PostToolUse: ., PostToolUseFailure: .})} end)')"
   [ "$s" = '{}' ] || AGENT_CMD+=(--settings "$s")
   AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
 }

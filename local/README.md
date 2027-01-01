@@ -897,8 +897,8 @@ decides, as without it.
 - **What is new:** a line the script does not print on the base commit, line numbers aside, as the gate judges it.
 - **What runs:** `scripts/` as the base commit has it (with a local kit, the kit's), on a copy of the working files. It is mounted
   read-only outside `/work`, so an agent that edits the script changes nothing here. What the script writes stays in the copy.
-- **Slow or broken scripts:** a check is stopped after 10 seconds. After two that were stopped or could not run, the hook is off
-  for that session. The build goes on.
+- **Slow or broken scripts:** a check is stopped after 10 seconds. After two that were stopped or could not run, or after 3
+  minutes of checks together, the hook is off for that session. The build goes on.
 - **No script, or the `external` agent:** the run says so once and goes on without it.
 
 `result.tsv` has how often it ran, its seconds and how many problems it told, and the PR's details say the same. The box reports
