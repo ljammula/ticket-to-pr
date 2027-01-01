@@ -248,28 +248,33 @@ def select_history(root, full):
     declined, kept = declines(root / "base", trusted)
     (root / "turned-down.json").write_text(json.dumps(declined, indent=1))
     (root / "kept.json").write_text(json.dumps(kept, indent=1))
-    since = ""
-    if trusted and not full:
-        latest = trusted[0]
-        cutoff = metadata(latest)[0]
-        merges = [p for p in merges if timestamp(p["merged_at"]) > cutoff]
-        since = f" since rules PR {latest['number']} (--full reads the last 300)"
-    selected = newest(merges)
-    print(f"Reading {len(selected)} PRs merged{since}" if selected else f"No PRs merged{since}", flush=True)
-    if len(merges) > len(selected):
-        print(f"Left out {len(merges) - len(selected)} older PRs", flush=True)
+    latest = trusted[0] if trusted and not full else None
+    cutoff = metadata(latest)[0] if latest else ""
+    total_new = sum(p["merged_at"] > cutoff for p in merges)
+    selected = newest(merges) if total_new else []
+    new = {pr for merged, pr in selected if merged > cutoff}
+    if not selected:
+        since = f" since rules PR {latest['number']} (--full reads the last 300)" if latest else ""
+        print(f"No PRs merged{since}", flush=True)
+    elif latest:
+        print(f"Reading {len(selected)} PRs, {len(new)} of them merged since rules PR {latest['number']}", flush=True)
+    else:
+        print(f"Reading {len(selected)} PRs merged", flush=True)
+    if total_new > len(new):
+        print(f"Left out {total_new - len(new)} older PRs", flush=True)
     (root / "mark").write_text(selected[0][0] if selected else "")
-    return selected
+    return selected, new
 
 
 def history(repo, marker, run, full):
     root = Path(run)
-    pulls = select_history(root, full == "1")
+    pulls, new = select_history(root, full == "1")
     authors = set()
     with (root / "history.jsonl").open("w") as out:
         for record in records(repo, marker, pulls):
             if "user" in record:
                 authors.add(record["user"])
+            record["new"] = record["pr"] in new
             print(json.dumps(record), file=out)
     (root / "authors").write_text("".join(user + "\n" for user in sorted(authors)))
 
@@ -408,7 +413,24 @@ def problem(item, evidence):
         e["pr"] == pr and e["kind"] == kind and quote in e["text"] for e in evidence
     ):
         return "quote must match 20–300 characters from one cited source"
-    return invalid_line(item.get("rule"), pr)
+
+
+def addition(obj):
+    if not isinstance(obj, dict):
+        return {}
+    sources = obj.get("sources")
+    return dict(file=obj.get("file"), rule=obj.get("rule"), sources=[
+        {k: row.get(k) for k in ("pr", "kind", "quote")} if isinstance(row, dict) else {}
+        for row in sources
+    ] if isinstance(sources, list) else [])
+
+
+def attributed(line, pr):
+    if not isinstance(line, str) or len(line) > 1000:
+        return None
+    # A session may still write its own, such as "(from PR 3, PR 5, PR 9)." or two in a row.
+    suffix = r"(?: +\(from PRs? *#?[0-9]+(?:(?:,| and|, and) *(?:PR )?#?[0-9]+)*\)\.?)+ *\Z"
+    return re.sub(suffix, "", line, flags=re.IGNORECASE) + f" (from PR {pr})"
 
 
 def invalid_line(line, pr):
@@ -420,11 +442,27 @@ def invalid_line(line, pr):
         return "link, markup or invisible character"
 
 
-def validate_rule(item, evidence, files, seen):
+def validate_rule(item, evidence, files, seen, authored=True):
     name = item.get("file")
     if name not in tuple(files):
         return "unknown rules file"
-    why = problem(item, evidence)
+    sources = item["sources"]
+    if not 2 <= len(sources) <= 5:
+        return "expected 2 to 5 sources"
+    for index, source in enumerate(sources, 1):
+        why = problem(source, evidence)
+        if why:
+            return f"source {index}: {why}"
+    prs = {source["pr"] for source in sources}
+    if len(prs) < 2:
+        return "expected at least two different PRs"
+    # Host evidence remains in merge order, even when a comment was posted later.
+    latest = next((row for row in evidence if row["pr"] in prs and row["new"]), None)
+    if latest is None:
+        return "must cite at least one new PR"
+    if authored:
+        item["rule"] = attributed(item["rule"], latest["pr"])
+    why = invalid_line(item["rule"], latest["pr"])
     if why:
         return why
     if wording(item["rule"]) in seen:
@@ -432,7 +470,7 @@ def validate_rule(item, evidence, files, seen):
 
 
 def append_rule(item, evidence, files, seen):
-    why = validate_rule(item, evidence, files, seen)
+    why = validate_rule(item, evidence, files, seen, authored=item["challenge"][0] == "narrow")
     if why:
         return why
     if len(bullets(files)) >= 20:
@@ -455,9 +493,11 @@ def clipped(reason):
 def dropped(preview, number, item, why, removal=False):
     rule = item.get("rule")
     wording = safe(rule)[:300] if isinstance(rule, str) else "no wording"
-    pr = item.get("pr") if type(item.get("pr")) is int else "unknown"
     label = "Removal" if removal else "Rule"
-    citation = "" if removal else f"\n  Cites PR {pr}"
+    citation = ""
+    if not removal:
+        prs = ", ".join(f"PR {s['pr']}" for s in item.get("sources", []) if type(s.get("pr")) is int)
+        citation = f"\n  Cites {prs or 'PR unknown'}"
     print(f"{label} {number} dropped: {why}\n  {wording}{citation}")
     preview["total"] += 1
     if len(preview["drops"]) < 10:
@@ -553,14 +593,14 @@ def proposals(run, repo, base, limit):
     preview = dict(rules=[], removals=[], drops=[], total=0)
     request = answer(run, "propose", "rules", "removals")
     for number, obj in enumerate(request.get("rules", []), 1):
-        item = {k: obj.get(k) for k in ("file", "rule", "pr", "kind", "quote")} if isinstance(obj, dict) else {}
+        item = addition(obj)
         why = "over quota" if number > int(limit) else validate_rule(item, evidence, files, seen)
         if why:
             dropped(preview, number, item, why)
         else:
             seen.add(wording(item["rule"]))
             accepted.append(dict(item, id=number))
-    cited = {item["pr"] for item in accepted}
+    cited = {source["pr"] for item in accepted for source in item["sources"]}
     checked = removals(run, repo, base, request.get("removals", []), files, preview)
     context = dict(rules=accepted, removals=checked, evidence=[e for e in evidence if e["pr"] in cited])
     (Path(run) / "input.json").write_text(json.dumps(context, indent=1))
@@ -593,7 +633,7 @@ def challenge(item, decisions, repo, base):
         return "invalid decision or reason"
     if action == "drop":
         return safe(reason)
-    if item["kind"] == "description":
+    if any(s["kind"] == "description" for s in item["sources"]):
         fix, path = verdict.get("fix"), verdict.get("file")
         if not isinstance(fix, str) or not safe(fix).strip() or not tracked(repo, base, path):
             return "no fix identified in a tracked file"
@@ -644,7 +684,7 @@ def confirmed_removals(context, decisions, files, preview):
         files[name] = mode, data[:start] + data[end:]
 
 
-def finalize(run, repo, base):
+def finalize(run, repo, base, url=""):
     decisions = answer(run, "challenge", "decisions")["decisions"]
     context = json.loads((Path(run) / "input.json").read_bytes())
     files, seen = validation_inputs(run, repo, base)
@@ -657,13 +697,20 @@ def finalize(run, repo, base):
         if why:
             dropped(preview, number, item, why)
             continue
-        title = f"Rule {number} for {item['file']} from PR {item['pr']} ({item['kind']})"
-        quote = safe(item["quote"])
+        title = f"Rule {number} for {item['file']}"
         action, reason = item["challenge"]
         first = [f"Original: {original}"] if original != item["rule"] else []
-        print(title, f"Quote: {quote}", *first, f"{action}: {reason}", item["rule"], sep="\n")
-        text = "\n".join([title, item["rule"], *first, "Quote:", quote, action + ":", clipped(reason)])
-        preview["rules"].append(dict(pr=item["pr"], rule=item["rule"], text=text))
+        quotes = []
+        print(title)
+        for source in item["sources"]:
+            pr = source["pr"]
+            label = f"PR {pr} ({source['kind']})"
+            quote = safe(source["quote"])
+            print(f"{label} {url}/pull/{pr}" if url else label, f"Quote: {quote}", sep="\n")
+            quotes.extend([label + ":", quote])
+        print(*first, f"{action}: {reason}", item["rule"], sep="\n")
+        text = "\n".join([title, item["rule"], *first, *quotes, action + ":", clipped(reason)])
+        preview["rules"].append(dict(prs=[s["pr"] for s in item["sources"]], rule=item["rule"], text=text))
     if preview["rules"] or preview["removals"]:
         patch(run, repo, base, files)
     (Path(run) / "preview.json").write_text(json.dumps(preview))
