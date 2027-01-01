@@ -59,7 +59,7 @@ review_check() {
 # builder's functions go first, so an optional one the reviewer's lacks (agent_usage, agent_secrets)
 # is never the builder's.
 review_agent_load() {
-  unset -f agent_check agent_prepare agent_command agent_finish agent_secrets agent_usage agent_models agent_login
+  unset -f agent_check agent_prepare agent_command agent_finish agent_secrets agent_usage agent_models agent_login agent_hook
   load_agent "$REVIEW_AGENT"
 }
 

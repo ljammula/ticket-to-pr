@@ -26,6 +26,9 @@ agent_prepare() {  # agent_prepare <home> <run>
   AGENT_RELAY=(api.anthropic.com CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL "POST /v1/messages" "POST /v1/messages/count_tokens")
 }
 
+# The edit check (local/lib/editcheck.sh): agent_command's settings hold all of it.
+agent_hook() { HOOK_BOX=(); }  # agent_hook <hook dir>
+
 agent_command() {  # agent_command <prompt>
   # --output-format json: the log is the result as JSON (its text in .result), with the spend in it.
   AGENT_CMD=(claude -p "$1" --output-format json --max-turns 150 --permission-mode bypassPermissions)
@@ -33,7 +36,12 @@ agent_command() {  # agent_command <prompt>
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
   # WebFetch asks api.anthropic.com about each domain first, which the box cannot reach with the login relay: the
   # network lock's list, which is on whenever the relay is, decides instead.
-  ! relay_on || AGENT_CMD+=(--settings '{"skipWebFetchPreflight":true}')
+  # One --settings for both: Claude Code takes the last it is given.
+  local s; s="$(jq -cn --arg relay "$(relay_on && echo on)" --arg hook "${EDIT_HOOK:-}" '
+    (if $relay == "on" then {skipWebFetchPreflight: true} else {} end)
+    + (if $hook == "" then {} else {hooks: {PostToolUse: [{matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash",
+        hooks: [{type: "command", command: "python3 \($hook)/edit_check.py stderr", timeout: 60}]}]}} end)')"
+  [ "$s" = '{}' ] || AGENT_CMD+=(--settings "$s")
   AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
 }
 

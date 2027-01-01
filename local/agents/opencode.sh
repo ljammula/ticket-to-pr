@@ -39,8 +39,17 @@ agent_prepare() {  # agent_prepare <home> <run>
     autoupdate: false, share: "disabled"
   }' > "$1/.config/opencode/opencode.json"
   chmod 600 "$1/.config/opencode/opencode.json"
+  # OpenCode fetches @opencode-ai/plugin at a fresh home's first start, and a plugin (the edit check) waits for it,
+  # over a minute. Nothing here needs the package: an empty node_modules and this lockfile say it is there.
+  mkdir -p "$1/.config/opencode/node_modules"
+  echo '{"packages": {"": {"dependencies": {"@opencode-ai/plugin": "*"}}}}' > "$1/.config/opencode/package-lock.json"
   AGENT_ENV=(OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_SHARE=1)
   AGENT_HOSTS=("$(local_model_entry)")
+}
+
+# The edit check (local/lib/editcheck.sh), as a plugin, for the session that gets these settings only.
+agent_hook() {  # agent_hook <hook dir>
+  HOOK_BOX=(-e 'OPENCODE_CONFIG_CONTENT={"plugin":["file:///tp-hook/opencode.js"]}')
 }
 
 agent_command() {  # agent_command <prompt>

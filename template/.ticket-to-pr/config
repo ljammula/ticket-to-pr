@@ -61,3 +61,4 @@
 # TP_RED_ON_BASE=warn
 # on: lessons from earlier runs on this repo, shown to the agent.
 # TP_MEMORY=off
+# TP_EDIT_CHECK=off

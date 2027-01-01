@@ -1094,6 +1094,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_CA_DIR` | shell | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
 | `TP_IMAGE` | shell | `ticket-to-pr-agent:9` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_HOME` | shell | `~/.cache/ticket-to-pr` | where runs and logs go |
+| `TP_EDIT_CHECK` | file | `off` | `on`: after each edit or command of the building agent, the repo's own `scripts/check-repo.sh` runs in the box and the agent hears of each new problem at once ([The edit check](#the-edit-check)) |
 | `TP_MEMORY_DIR` | shell | `$TP_HOME/memory` | where the lessons live: one `lessons.jsonl` per repo |
 | `TP_LOCAL_MODEL_URL` | shell | none | `opencode` and `pi`: your model server ([agents](agents/README.md)), with `TP_LOCAL_MODEL_KEY` if it takes one |
 | `TP_EXTERNAL_SECRETS` | shell | none | `external`: the names of env vars (space-separated) whose values the runner checks the commit and the PR for |

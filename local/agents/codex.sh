@@ -59,6 +59,21 @@ agent_prepare() {  # agent_prepare <home> <run>
   AGENT_HOSTS=(chatgpt.com auth.openai.com api.openai.com)
 }
 
+# The edit check (local/lib/editcheck.sh), as a managed hook: one from the home folder or the repo waits for a person's trust.
+agent_hook() {  # agent_hook <hook dir>
+  cat > "$1/codex.toml" <<'T'
+[hooks]
+managed_dir = "/tp-hook"
+[[hooks.PostToolUse]]
+matcher = ".*"
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "python3 /tp-hook/edit_check.py stderr"
+timeout = 60
+T
+  HOOK_BOX=(-v "$1/codex.toml:/etc/codex/requirements.toml:ro")
+}
+
 agent_command() {  # agent_command <prompt>
   # --json: the log is codex's events as JSON lines, its token counts among them.
   AGENT_CMD=(codex exec --json --dangerously-bypass-approvals-and-sandbox)

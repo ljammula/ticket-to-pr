@@ -192,6 +192,12 @@ agent_prepare() {  # agent_prepare <home> <run>
   AGENT_HOSTS=(api.githubcopilot.com .githubcopilot.com api.github.com)
 }
 
+# The edit check (local/lib/editcheck.sh), as a policy hook: Copilot passes on only what a hook says as JSON.
+agent_hook() {  # agent_hook <hook dir>
+  jq -n '{version: 1, hooks: {postToolUse: [{type: "command", bash: "python3 /tp-hook/edit_check.py copilot", timeoutSec: 60}]}}' > "$1/copilot.json"
+  HOOK_BOX=(-v "$1/copilot.json:/etc/github-copilot/policy.d/edit-check.json:ro")
+}
+
 agent_command() {  # agent_command <prompt>
   # --allow-all-tools, never COPILOT_ALLOW_ALL=true (that also trusts the repo's own hooks and
   # plugins). No GitHub MCP server, no questions, no self-update. No deny rules for git or gh: a
