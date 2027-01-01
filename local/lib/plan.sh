@@ -217,7 +217,7 @@ plan_outside() {
   n="$(wc -l < "$run/outside-plan" | tr -d ' ')"
   [ "$n" != 0 ] || return 0
   [ ! -e "$run/approved-feedback" ] || late=" The plan's list is older than the feedback this build also read, which may have asked for them."
-  names="$(head -10 "$run/outside-plan" | while IFS= read -r n; do printf ', %s' "$(code_span "$n")"; done)"
+  names="$(head -10 "$run/outside-plan" | while IFS= read -r f; do printf ', %s' "$(code_span "$f")"; done)"
   echo "Not in the approved plan's file list: ${names#, }$([ "$n" -le 10 ] || echo " and $((n - 10)) more").$late"
 }
 

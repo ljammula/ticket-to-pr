@@ -157,6 +157,7 @@ out="$(PLAN_APPROVE=1 PLAN_TO_PR=0 RED_ON_BASE=warn; work_ticket ext "$lk" "$lk/
 check "--approve: built in one session" "$st|$(grep -c '^tp-agent' "$TMP/boxes")" "0|1"
 check "  the gate and red on base never see the plan folder" "$(grep -c '^plan folder' "$TMP/boxes")" 0
 has   "  red on base judges the commit: no test changed" "$out" "red on base: none"
+# shellcheck disable=SC2012  # run folder names are the runner's own
 hasnt "  a change the approved plan's list names: nothing about it in the PR" "$(cat "$(ls -td "$TP_HOME"/runs/*-t-5 | head -1)/body.md")" "approved plan"
 # review 11: the build's spend covers the plan's session, run earlier in another run folder.
 # shellcheck disable=SC2012  # run folder names are the runner's own
@@ -232,7 +233,7 @@ has   "  says how to open ready PRs" "$out" "TP_PR_READY=1 opens them ready"
 # plan_outside: what of a change the approved plan's list does not name.
 po="$TMP/po"; git init -q "$po"; mkdir -p "$po/web" "$po/docs"; echo 1 > "$po/a.go"; printf 'one\ntwo\nthree\n' > "$po/old.go"; echo t > "$po/T.md"
 git -C "$po" add -A; git -C "$po" commit -qm base; pob="$(git -C "$po" rev-parse HEAD)"
-git -C "$po" mv old.go new.go; echo 2 > "$po/a.go"; echo done > "$po/T.md"; for f in a_test.go web/x.test.ts go.sum docs/a.md; do echo x > "$po/$f"; done
+git -C "$po" mv old.go new.go; echo 2 > "$po/a.go"; echo built > "$po/T.md"; for f in a_test.go web/x.test.ts go.sum docs/a.md; do echo x > "$po/$f"; done
 git -C "$po" add -A; git -C "$po" commit -qm change
 outside() {  # outside <list> [<feedback>]: the line for that approved list
   local d; d="$(mktemp -d "$TMP/po.XXXXXX")"; printf '%b' "$1" > "$d/list"; printf '%s' "${2:-}" > "$d/fb"
