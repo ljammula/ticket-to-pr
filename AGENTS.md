@@ -44,6 +44,7 @@ An agent that the runner started, or that was asked on a PR, works on something 
 | `local/agents/<name>.sh` | One file per agent; the contract is in [`local/agents/README.md`](local/agents/README.md) | `run.sh --agent` |
 | `local/Dockerfile` | The container image. A change bumps the tag in `local/lib/box.sh` (every Mac then builds it on its next run); before merge, run `ticket-to-pr --gate-only` with the new image in each repo that uses the runner and list the results in the PR | `run.sh` |
 | `tests/local.sh`, `tests/install.sh` | Offline tests of the runner's functions, of install.sh's gate choice and of the Actions guard step | `lint.yml`, you |
+| `tests/stacks.sh`, `.github/workflows/stacks.yml` | Each stack's gate on throwaway repos; `--live` runs the real tools against planted faults (`STACKS_WHERE=host`: on this machine, not in the container), and CI does on a PR that changes a gate | `lint.yml`, `stacks.yml`, you |
 | `tests/gates.sh` | The guard's refusals and warnings and red on base, on throwaway repos (`--live`: red on base in the container) | `lint.yml`, you |
 | `local/lib/prove.sh`, `local/lib/prove.py`, `tests/prove.sh` | `--gate-only --prove`: one failing test per language, planted beside the repo's own, in one more run of its gate each; caught only when the test ran and the gate failed | `run.sh`, `lint.yml`, you |
 | `tests/complexity.py` | Each shell function holds at most 25 decision points (cyclomatic complexity: `if`, `elif`, loops, `case` branches, `&&`, `||`); a script's top level is not held to it. Split a function that goes over by responsibility. The Lint workflow holds Python to the same 25 with ruff (C901) | `tests/run-minors.sh`, you |
@@ -123,10 +124,11 @@ An agent that the runner started, or that was asked on a PR, works on something 
 make check               # bash -n, shellcheck and every offline test (no docker, no agent): the Makefile lists them
 actionlint .github/workflows/*.yml template/.github/workflows/*.yml
 bash tests/egress-live.sh                      # the network lock, live: needs docker and the image
+STACKS_WHERE=host bash tests/stacks.sh --live  # the gates against planted faults, about 6 minutes: after a change to stacks/ (needs go, golangci-lint, node and uv)
 bash tests/examples.sh   # each example: install, expect, gate (needs go and uv; --no-gate skips the gate)
 ```
 
-CI runs the same (`lint.yml`), on Linux and on a Mac. A new offline test goes in the Makefile and in both of `lint.yml`'s jobs.
+CI runs the same (`lint.yml`), on Linux and on a Mac; `stacks.yml` runs the gates against planted faults on a PR that changes them. A new offline test goes in the Makefile and in both of `lint.yml`'s jobs.
 
 The scripts run with a Mac's bash 3.2 and BSD tools: no `case ... in x)` inside `$( )` (write `(x)` or use a function), no
 `awk -v RS='\0'`, no GNU-only options.
