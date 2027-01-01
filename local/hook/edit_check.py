@@ -21,6 +21,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get("TP_EDIT_WORK", "/work")
+TEMP = os.environ.get("TP_EDIT_TEMP", "/tmp")  # not TMPDIR: a repo may set that to a folder in its own work tree
 NOTES = os.path.expanduser("~/.tp-edit-check")
 SCRIPT = "scripts/check-repo.sh"
 LIMIT = float(os.environ.get("TP_EDIT_LIMIT", "10"))  # seconds one check may take
@@ -138,7 +139,7 @@ def check(where):
         p.wait()
     if p.returncode and not out.strip() or p.returncode in (126, 127) or p.returncode < 0:  # the gate fails on these too
         raise Failed("could not run")
-    return [line.replace(where + "/", "").rstrip() for line in out.splitlines() if line.strip()] if p.returncode else []
+    return [line.replace(where + "/", "").replace(where, ".").rstrip() for line in out.splitlines() if line.strip()] if p.returncode else []
 
 
 def key(line):
@@ -151,7 +152,7 @@ def base_lines(base):
     kept = f"{NOTES}/base-{base}.json"
     if os.path.exists(kept):
         return load(kept)
-    with tempfile.TemporaryDirectory(prefix="tp-edit-base-") as where:
+    with tempfile.TemporaryDirectory(prefix="tp-edit-base-", dir=TEMP) as where:
         tree(where, base)
         git(where, "checkout-index", "-a", "-q")
         scripts_in(where)
@@ -177,7 +178,7 @@ def save(path, value):
 def look(state, base, kit):
     """Run the check on the working files as they are; the new problems the agent was not told of."""
     now = state["now"]
-    where = f"{tempfile.gettempdir()}/tp-edit-tree"
+    where = f"{TEMP}/tp-edit-tree"
     if not state["had"] or not os.path.isdir(f"{where}/.git"):
         tree(where, base)
         state["had"] = {}
@@ -188,7 +189,10 @@ def look(state, base, kit):
     sync(where, now, state["had"])
     scripts_in(where)  # each time: the agent can write to this copy
     state["had"] = now
-    git(where, "add", "-A", "-f")
+    for entry in git(where, "ls-files", "-s", "-z").split(b"\0"):
+        if entry.startswith(b"160000 "):  # a submodule: git add would drop one whose folder is missing
+            os.makedirs(f"{where}/{os.fsdecode(entry.split(bytes([9]), 1)[1])}", exist_ok=True)
+    git(where, "add", "-A", "-f", "--", ".", ":(exclude)scripts")  # scripts/ is the runner's: as the base commit tracks it
     state["tree"] = git(where, "write-tree").decode().strip()
     old = collections.Counter(key(line) for line in base_lines(base))
     told = collections.Counter(state["told"])

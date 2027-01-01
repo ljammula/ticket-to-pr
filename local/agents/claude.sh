@@ -40,7 +40,7 @@ agent_command() {  # agent_command <prompt>
   local s; s="$(jq -cn --arg relay "$(relay_on && echo on)" --arg hook "${EDIT_HOOK:-}" '
     (if $relay == "on" then {skipWebFetchPreflight: true} else {} end)
     + (if $hook == "" then {} else {hooks: ([{matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash",
-        hooks: [{type: "command", command: "python3 \($hook)/edit_check.py stderr", timeout: 60}]}] | {PostToolUse: ., PostToolUseFailure: .})} end)')"
+        hooks: [{type: "command", command: "python3 -I \($hook)/edit_check.py stderr", timeout: 60}]}] | {PostToolUse: ., PostToolUseFailure: .})} end)')"
   [ "$s" = '{}' ] || AGENT_CMD+=(--settings "$s")
   AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
 }

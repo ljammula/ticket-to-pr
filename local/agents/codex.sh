@@ -68,7 +68,7 @@ managed_dir = "/tp-hook"
 matcher = ".*"
 [[hooks.PostToolUse.hooks]]
 type = "command"
-command = "python3 /tp-hook/edit_check.py stderr"
+command = "python3 -I /tp-hook/edit_check.py stderr"
 timeout = 60
 T
   HOOK_BOX=(-v "$1/codex.toml:/etc/codex/requirements.toml:ro")
