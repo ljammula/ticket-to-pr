@@ -2,7 +2,7 @@
 # shellcheck extended-analysis=false  # these tests source the whole runner; the full analysis needs over 3 GB
 # Offline tests for run.sh's edges (reviews 7, 8): a failed commit, gh signed out, closes() on BSD sed,
 # docker compose, origin/HEAD unset, a git worktree's kit, hints for the OS, a failed fetch, plan-paths
-# the agent edits, update from a worktree, live.sh's comment, tests/complexity.py. No docker, no network.
+# the agent edits, update from a worktree, live.sh's comment, tests/complexity.py, AGENTS.md's size. No docker, no network.
 #   bash tests/run-minors.sh
 set -uo pipefail
 
@@ -760,6 +760,25 @@ rc=1"
   for i in $(seq 30); do echo "true && echo top"; done; } > "$TMP/quoted.sh"
 check "complexity: quoted text, heredocs and the top level are not held to it" "$(cx "$TMP/quoted.sh"; echo "rc=$?")" "rc=0"
 check "complexity: every function in the kit is within it" "$(cd "$ROOT" && cx; echo "rc=$?")" "rc=0"
+
+# --- this repo's AGENTS.md: at most 1,000 words, since every agent session here loads all of it ---
+# agents_size <file>: fails above the limit. The block that kit_in adds in an agent's work folder is not counted.
+agents_size() {
+  local n; n="$(sed '/ticket-to-pr:begin/,$d' "$1" | wc -w | tr -d ' ')"
+  [ "$n" -gt 1000 ] || return 0
+  echo "$1: $n words (at most 1,000). It holds only what an agent can't find out alone: the two jobs, the claim rule, the rules, the commands to check a change, one-line pointers. Move the rest: how the runner and the guard work to local/README.md, releasing to docs/release.md, what one file does to that file's header."
+  return 1
+}
+words() { awk -v n="$1" 'BEGIN { for (i = 1; i <= n; i++) print "word" }'; }
+words 1000 > "$TMP/at.md"; words 1001 > "$TMP/over.md"
+{ words 1000; echo '<!-- ticket-to-pr:begin (kit-owned) -->'; words 500; } > "$TMP/kit-in.md"
+check "AGENTS.md size: 1,000 words pass" "$(agents_size "$TMP/at.md"; echo "rc=$?")" "rc=0"
+out="$(agents_size "$TMP/over.md"; echo "rc=$?")"
+has   "AGENTS.md size: 1,001 fail, with the count" "$out" "over.md: 1001 words (at most 1,000)"
+has   "  the message says where the rest goes" "$out" "Move the rest: how the runner and the guard work to local/README.md"
+has   "  and it exits 1" "$out" "rc=1"
+check "AGENTS.md size: the kit's block in an agent's work folder is not counted" "$(agents_size "$TMP/kit-in.md"; echo "rc=$?")" "rc=0"
+check "AGENTS.md is within it" "$(cd "$ROOT" && agents_size AGENTS.md; echo "rc=$?")" "rc=0"
 
 # --- a test script that stops early, with status 0, must fail and say so (bash 3.2 ends a script on a parse error with the trap's 0) ---
 mkdir -p "$TMP/early/tests"
