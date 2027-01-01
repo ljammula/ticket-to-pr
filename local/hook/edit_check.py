@@ -3,7 +3,7 @@ what is new since the base: edit_check.py <text|stderr|copilot>. local/lib/editc
 
 It advises: it never blocks, and whatever goes wrong here ends it in silence, for the gate runs the same check.
 Beside it, from the runner: scripts/ as the base commit (or the local kit) has it, and session.json
-{"session": name, "base": commit}. Its notes are in ~/.tp-edit-check: runs.tsv (session, outcome,
+{"session": name, "base": commit, "kit": [a local kit's files]}. Its notes are in ~/.tp-edit-check: runs.tsv (session, outcome,
 milliseconds, problems told), which the runner reads as information only, since the agent could write there.
 """
 import collections
@@ -25,6 +25,7 @@ NOTES = os.path.expanduser("~/.tp-edit-check")
 SCRIPT = "scripts/check-repo.sh"
 LIMIT = float(os.environ.get("TP_EDIT_LIMIT", "10"))  # seconds one check may take
 STRIKES = 2  # checks stopped or not run before it stays off for the session
+TOTAL = float(os.environ.get("TP_EDIT_TOTAL", "180"))  # seconds all checks of a session may take, then it is off too
 MOST_LINES, MOST_BYTES = 20, 4000
 INTRO = f"{SCRIPT}, this repo's own check, after your last change. Finish the change you are making, then fix each line:"
 
@@ -34,36 +35,62 @@ class Failed(Exception):
 
 
 def git(where, *args, **kw):
-    cmd = ["git", "-C", where, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args]
-    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=True, **kw).stdout
+    cmd = ["git", "--no-optional-locks", "-C", where, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args]
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, **({"stdin": subprocess.DEVNULL} if "input" not in kw else {}), **kw).stdout
 
 
-def files():
+def own(path, kit):
+    """Whether a path is the runner's, not the change's: scripts/, its notes, a local kit's files."""
+    return path == "scripts" or path.startswith("scripts/") or re.fullmatch(r"\.ticket[^/]*", path) is not None or path in kit
+
+
+def files(kit):
     """{path: what would change with it} for each working file git tracks or would add."""
     found = {}
+    straight = {}  # {folder: whether it is reached without a link}
+    top = os.path.realpath(WORK)
     for raw in git(WORK, "ls-files", "-z", "-co", "--exclude-standard").split(b"\0"):
         path = os.fsdecode(raw)
-        if not path or path.startswith("scripts/"):
+        if not path or own(path, kit):
             continue
+        folder = os.path.dirname(path)
+        if folder not in straight:
+            straight[folder] = os.path.realpath(os.path.join(top, folder)) == os.path.normpath(os.path.join(top, folder))
+        full = os.path.join(WORK, path)
         try:
-            st = os.lstat(os.path.join(WORK, path))
+            st = os.lstat(full)
         except OSError:
             continue
-        if not os.path.isdir(os.path.join(WORK, path)) or os.path.islink(os.path.join(WORK, path)):
+        if straight[folder] and (os.path.islink(full) or not os.path.isdir(full)):
             found[path] = [st.st_mtime_ns, st.st_size, st.st_mode]
     return found
 
 
+def changed(kit):
+    """Whether the work folder differs from its commit in more than the runner's own files."""
+    entries = git(WORK, "status", "--porcelain", "--no-renames", "-z").split(b"\0")
+    return any(e and not own(os.fsdecode(e[3:]), kit) for e in entries)
+
+
 def tree(where, base):
-    """An empty checkout of <base> at <where>, with the repo's history and the saved scripts/."""
+    """An empty checkout of <base> at <where>, with the repo's history."""
     shutil.rmtree(where, ignore_errors=True)
     os.makedirs(where)
-    objects = git(WORK, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
-    git(where, "init", "-q")
+    objects, shallow = (git(WORK, "rev-parse", "--path-format=absolute", "--git-path", name).decode().strip() for name in ("objects", "shallow"))
+    git(where, "init", "-q", "--object-format=" + git(WORK, "rev-parse", "--show-object-format").decode().strip())
     with open(f"{where}/.git/objects/info/alternates", "w", encoding="utf-8") as f:
         f.write(objects + "\n")
+    if os.path.exists(shallow):
+        shutil.copy(shallow, f"{where}/.git/shallow")
     git(where, "update-ref", "--no-deref", "HEAD", base)
     git(where, "read-tree", base)
+
+
+def put_back(where, base, at):
+    """Undo what the last check wrote, changed or staged in <where>: its files are those of tree <at> again."""
+    git(where, "update-ref", "--no-deref", "HEAD", base)
+    git(where, "read-tree", "--reset", "-u", at)
+    git(where, "clean", "-ffdxq")
 
 
 def scripts_in(where):
@@ -80,7 +107,7 @@ def sync(where, now, had):
             to = f"{where}/{path}"
             remove(to)
             parent = os.path.dirname(to)
-            while parent != where and not os.path.isdir(parent):  # a file where a folder is now
+            while parent != where and (os.path.islink(parent) or not os.path.isdir(parent)):  # a file where a folder is now
                 remove(parent)
                 parent = os.path.dirname(parent)
             os.makedirs(os.path.dirname(to), exist_ok=True)
@@ -96,7 +123,9 @@ def remove(path):
 
 def check(where):
     """The check's lines on <where>, none when it passes."""
-    p = subprocess.Popen([f"./{SCRIPT}"], cwd=where, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    # timeout: a check whose hook was killed ends by itself. The box has it; a Mac, where the tests run too, does not.
+    ends = ["timeout", "-k", "1", str(LIMIT + 5)] if shutil.which("timeout") else []
+    p = subprocess.Popen([*ends, f"./{SCRIPT}"], cwd=where, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         out = p.communicate(timeout=LIMIT)[0].decode("utf-8", "replace")
     except subprocess.TimeoutExpired:
@@ -107,7 +136,7 @@ def check(where):
         except OSError:
             pass
         p.wait()
-    if p.returncode in (126, 127) or p.returncode < 0:
+    if p.returncode and not out.strip() or p.returncode in (126, 127) or p.returncode < 0:  # the gate fails on these too
         raise Failed("could not run")
     return [line.replace(where + "/", "").rstrip() for line in out.splitlines() if line.strip()] if p.returncode else []
 
@@ -145,17 +174,22 @@ def save(path, value):
     os.replace(path + ".new", path)
 
 
-def look(state, base):
+def look(state, base, kit):
     """Run the check on the working files as they are; the new problems the agent was not told of."""
     now = state["now"]
     where = f"{tempfile.gettempdir()}/tp-edit-tree"
-    if not state["had"] or not os.path.isdir(where):
+    if not state["had"] or not os.path.isdir(f"{where}/.git"):
         tree(where, base)
         state["had"] = {}
-        scripts_in(where)
+        held = {os.fsdecode(raw) for raw in git(where, "ls-files", "-z").split(b"\0")} & set(kit)
+        git(where, "checkout-index", "-f", "-z", "--stdin", input="".join(f"{path}\0" for path in held).encode())
+    else:
+        put_back(where, base, state["tree"])
     sync(where, now, state["had"])
+    scripts_in(where)  # each time: the agent can write to this copy
     state["had"] = now
-    git(where, "add", "-A")
+    git(where, "add", "-A", "-f")
+    state["tree"] = git(where, "write-tree").decode().strip()
     old = collections.Counter(key(line) for line in base_lines(base))
     told = collections.Counter(state["told"])
     new, still = [], []
@@ -176,6 +210,7 @@ def look(state, base):
 def say(how, lines):
     text = ""
     for line in lines[:MOST_LINES]:
+        line = line if len(line) <= 1000 else line[:1000] + "..."
         if len(text) + len(line) > MOST_BYTES:
             break
         text += f"\n{line}"
@@ -191,33 +226,44 @@ def say(how, lines):
     return 0
 
 
+def stop(*_):
+    raise Failed("stopped")
+
+
 def main(how):
     at = load(f"{HERE}/session.json")
+    kit = set(at.get("kit", ()))
     os.makedirs(NOTES, exist_ok=True)
     with open(f"{NOTES}/lock", "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # an agent's tools may run side by side
         kept = f"{NOTES}/{at['session']}.json"
-        state = load(kept, {"seen": "", "had": {}, "told": [], "strikes": 0})
-        if state["strikes"] >= STRIKES:
+        state = load(kept, {"seen": "", "had": {}, "told": [], "strikes": 0, "spent": 0})
+        if state["strikes"] >= STRIKES or state["spent"] >= TOTAL:
             return 0
-        now = files()
+        now = files(kit)
         seen = hashlib.sha256(json.dumps(now, sort_keys=True).encode()).hexdigest()
-        if seen == state["seen"] or not state["seen"] and not git(WORK, "status", "--porcelain"):
+        if seen == state["seen"] or not state["seen"] and not changed(kit):
             return 0
         state.update(seen=seen, now=now, strikes=state["strikes"] + 1)
-        save(kept, state)  # counted first: an agent that ends a slow hook ends this too
+        # Counted first, with the tree as unknown: an agent's CLI that kills a slow hook ends this too.
+        save(kept, {**state, "had": {}, "now": {}})
+        signal.signal(signal.SIGTERM, stop)
         start, new, outcome = time.monotonic(), [], "ran"
         try:
-            new = look(state, at["base"])
+            new = look(state, at["base"], kit)
             state["strikes"] -= 1
         except Failed as e:
             outcome = str(e)
+            state["had"] = {}
         except (OSError, subprocess.CalledProcessError):
             outcome = "could not run"
             state["had"] = {}
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        spent = time.monotonic() - start
+        state.update(now={}, spent=state["spent"] + spent)
         save(kept, state)
         with open(f"{NOTES}/runs.tsv", "a", encoding="utf-8") as f:
-            f.write(f"{at['session']}\t{outcome}\t{int((time.monotonic() - start) * 1000)}\t{len(new)}\n")
+            f.write(f"{at['session']}\t{outcome}\t{int(spent * 1000)}\t{len(new)}\n")
     return say(how, new) if new else 0
 
 

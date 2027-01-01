@@ -38,7 +38,11 @@ edit_scripts() {
   ( export GIT_INDEX_FILE="$1/index"
     git -C "$work" read-tree "$base" && git -C "$work" ls-files -z -- scripts | git -C "$work" checkout-index -z --stdin --prefix="$1/" ) || return 1
   rm -f "$1/index"
-  [ -z "$kit" ] || [ ! -d "$kit/scripts" ] || { [ ! -L "$1/scripts" ] || rm "$1/scripts"; mkdir -p "$1/scripts"; cp -Rp "$kit/scripts/." "$1/scripts/"; }
+  [ -n "$kit" ] || return 0
+  local rel   # file by file, each through clear_path: the base may hold a link where the kit has a file
+  while IFS= read -r rel; do
+    case "$rel" in scripts/*) clear_path "$1" "$rel"; cp -p "$kit/$rel" "$1/$rel" ;; esac
+  done < <(kit_list "$kit")
 }
 
 # edit_session <session name>: EDIT_HOOK (for agent_command) and EDIT_BOX for this session: set for one
@@ -47,7 +51,8 @@ edit_session() {
   EDIT_HOOK="" EDIT_BOX=()
   [ -n "$EDIT_DIR" ] || return 0
   case "$1" in agent-*|review-fix-*) ;; *) return 0 ;; esac
-  printf '{"session": "%s", "base": "%s"}\n' "$1" "$base" > "$EDIT_DIR/session.json"
+  # "kit": a local kit's files, which kit_in puts in the work folder for the session only.
+  { [ -z "$kit" ] || kit_list "$kit"; } | jq -cRn --arg s "$1" --arg b "$base" '{session: $s, base: $b, kit: [inputs]}' > "$EDIT_DIR/session.json"
   EDIT_HOOK=/tp-hook
   EDIT_BOX=(-v "$EDIT_DIR:/tp-hook:ro" ${HOOK_BOX[@]+"${HOOK_BOX[@]}"})
 }

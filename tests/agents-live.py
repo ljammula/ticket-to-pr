@@ -16,10 +16,10 @@ COUNT = itertools.count(1)
 USAGE = {"input_tokens": 1, "output_tokens": 1}
 
 
-# An edit with a mistake, a look at the file, a second mistake made by a command, an edit without one.
+# An edit with a mistake, a look at the file, a second mistake made by a command that then fails, an edit without one.
 # The explorer's note (TP_EXPLORE), and the builder reading what it was given of it.
 STEPS = {
-    "edit": [("bad.txt", "bad one\n"), "cat bad.txt", "echo 'bad two' > worse.txt", ("fine.txt", "good\n")],
+    "edit": [("bad.txt", "bad one\n"), "cat bad.txt", "echo 'bad two' > worse.txt; exit 1", ("fine.txt", "good\n")],
     "explore": [(".ticket-explore.md", "doc/tides.md: explains the tide tables\nnone.md: made up\n")],
     "note": ["cat .ticket-explore.md"],
 }
@@ -43,7 +43,8 @@ def call(body, steps):
         offers["bash"] = offers["Bash"]
     else:
         path, text = f"/work/{step[0]}", step[1]
-        patch = f"*** Begin Patch\n*** Add File: {step[0]}\n+{text}*** End Patch\n"
+        added = "".join("+" + line for line in text.splitlines(True))
+        patch = f"*** Begin Patch\n*** Add File: {step[0]}\n{added}*** End Patch\n"
         offers = {"Write": {"file_path": path, "content": text}, "write": {"path": path, "filePath": path, "content": text},
                   "create": {"path": path, "file_text": text}, "apply_patch": patch}
     for tool in body["tools"]:
