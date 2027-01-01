@@ -74,6 +74,13 @@ jobs:
       # shorter: a check.sh can read this and test only what changed (see stacks/go/check.sh).
       TICKET_AUTHOR_CHECK: quick
     steps:
+      - name: Check the agent is one Actions supports
+        run: |
+          case "$AGENT" in
+            claude|codex|copilot) ;;
+            *) echo "::error::unsupported agent '$AGENT': use claude, codex or copilot"; exit 1 ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
