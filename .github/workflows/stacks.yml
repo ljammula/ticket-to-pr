@@ -1,0 +1,61 @@
+name: Gates against planted faults
+
+# tests/stacks.sh --live: the kit's real Go, Python, Node and make gates on throwaway repos, many with a
+# planted fault that the gate must fail on. Its offline half runs in lint.yml. No model and no secret.
+# A file of its own, for the path filter: one in lint.yml would skip the other jobs too.
+on:
+  pull_request:
+    paths:
+      - 'stacks/**'
+      - 'tests/stacks.sh'
+      - 'local/Dockerfile'
+      - '.github/workflows/stacks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30   # the tests took 6 on a cloud machine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the box's tool versions (local/Dockerfile)
+        id: v
+        run: |
+          arg() { sed -nE "s/^ARG $1=([^ ]+)$/\1/p" local/Dockerfile; }
+          {
+            echo "go=$(arg GO_VERSION)"
+            echo "golangci=$(arg GOLANGCI_LINT_VERSION)"
+            echo "golangci_sha=$(arg GOLANGCI_LINT_SHA256_AMD64)"
+            echo "uv=$(sed -nE 's#^COPY --from=ghcr.io/astral-sh/uv:([0-9.]+)@.*#\1#p' local/Dockerfile)"
+            echo "node=$(sed -nE 's/^FROM node:([0-9.]+)-.*/\1/p' local/Dockerfile)"
+          } | tee "$RUNNER_TEMP/versions"
+          # An empty one would install whatever is newest, without a word.
+          if grep -qE '=$' "$RUNNER_TEMP/versions"; then echo "::error::a version above was not found in local/Dockerfile"; exit 1; fi
+          cat "$RUNNER_TEMP/versions" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.v.outputs.go }}
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.v.outputs.node }}
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: ${{ steps.v.outputs.uv }}
+      - name: golangci-lint
+        env:
+          V: ${{ steps.v.outputs.golangci }}
+          SHA: ${{ steps.v.outputs.golangci_sha }}
+        run: |
+          d="golangci-lint-$V-linux-amd64"
+          curl -fsSL -o "$RUNNER_TEMP/gl.tgz" "https://github.com/golangci/golangci-lint/releases/download/v$V/$d.tar.gz"
+          echo "$SHA  $RUNNER_TEMP/gl.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$d" >> "$GITHUB_PATH"
+      - name: the gates against planted faults
+        run: STACKS_WHERE=host bash tests/stacks.sh --live
