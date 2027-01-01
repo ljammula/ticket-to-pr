@@ -260,7 +260,7 @@ kit_was() {
     n=$((n + 1)); git -C "$here" cat-file blob "$b" > "$gen/was/$n"
     [ "$docs" = docs ] || sed -i.bak -e "s#docs/engineering-standards\.md#$docs/engineering-standards.md#g" -e "s#docs/design-guide#$docs/design-guide#g" "$gen/was/$n"
     echo "$gen/was/$n"
-  done < <(gate_versions "template/$trel"; case "$trel" in .agents/skills/*) gate_versions "template/.claude/${trel#.agents/}" ;; esac)
+  done < <(gate_versions "template/$trel"; case "$trel" in (.agents/skills/*) gate_versions "template/.claude/${trel#.agents/}" ;; esac)
 }
 
 # The kit's skills live in .agents/skills, with .claude/skills a link to it, so that every agent lists
