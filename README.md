@@ -84,7 +84,7 @@ Steps and options: [INSTALL.md](INSTALL.md). Or hand it to your coding agent:
 | `TP_PR_READY=1` | off: open PRs ready, not draft. Only for a repo whose CI holds no secrets. |
 | `TP_BEST_OF=3` | off: build the ticket 3 times at once (2 to 5) and push the one the gate and tests pick, the reviewer's findings breaking ties when one runs ([Best of N](local/README.md#best-of-n)). About 3x the tokens. |
 | `TP_REVIEW_AGENT=codex` | off: a second agent reviews each change after the gate. **Read first** points to up to three places to check in the draft. A sure, serious finding stops it after fix rounds by the ticket's size ([Cross-model review](local/README.md#cross-model-review)). |
-| `TP_REPRO_HARD=on` | off: for `size: hard` tickets, a session writes tests from the ticket alone before the build, and the build must pass them as written ([Reproduce first](local/README.md#reproduce-first)). One more session a ticket. |
+| `TP_TESTS_FIRST_HARD=on` | off: for `size: hard` tickets, a session writes tests from the ticket alone before the build, and the build must pass them as written ([Reproduce first](local/README.md#reproduce-first)). One more session a ticket. |
 
 Every option, setting and output: [Run tickets](local/README.md#run-tickets). Old runs: `ticket-to-pr clean`.
 

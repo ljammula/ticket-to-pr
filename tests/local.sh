@@ -3554,7 +3554,7 @@ gr_ticket() {  # gr_ticket <retries>: T-4 with a gate that always fails; prints 
 check "gate retries 0: one attempt" "$(gr_ticket 0)" 1
 check "gate retries 2: three attempts" "$(gr_ticket 2)" 3
 
-# --- Reproduce first (local/lib/repro.sh, TP_REPRO): tests from the ticket before the build --------
+# --- Reproduce first (local/lib/repro.sh, TP_TESTS_FIRST): tests from the ticket before the build --------
 rp="$TMP/rp"; git init -q "$rp"; echo 'X = 0' > "$rp/x.py"; mkdir -p "$rp/tests"; echo 'def test_old(): pass' > "$rp/tests/test_old.py"
 git -C "$rp" add -A; git -C "$rp" commit -qm base; rpb="$(git -C "$rp" rev-parse HEAD)"
 rp_tree() { git -C "$rp" checkout -q -- .; git -C "$rp" clean -qfd; for e in "$@"; do eval "$e"; done; git -C "$rp" add -A; git -C "$rp" write-tree; git -C "$rp" reset -q; }
@@ -3569,11 +3569,36 @@ has   "repro_build_prompt: names the files and what may change in them" "$(repro
 check "  nothing without an answer key" "$(rm -f "$run/repro-files"; repro_build_prompt)" ""
 has   "repro_prompt: one test goes in the way a user would" "$(repro_prompt backlog/T-1.md)" "at least one test must go in that same way, as a user would"
 check "repro_rows: nothing when it did not run" "$(REPRO_STATE=""; repro_rows)" ""
-check "config: TP_REPRO is off for every size by default" "$(config_sized TP_REPRO)" "easy=off medium=off hard=off"
-check "config_sized_set: TP_REPRO takes on or off" "$( (config_sized_set TP_REPRO on && echo "$REPRO_ON"; config_sized_set TP_REPRO maybe; echo "$CONFIG_ERR") )" "$(printf 'on\nTP_REPRO takes on or off, not '"'"'maybe'"'"'')"
+check "config: TP_TESTS_FIRST is off for every size by default" "$(config_sized TP_TESTS_FIRST)" "easy=off medium=off hard=off"
+check "config_sized_set: TP_TESTS_FIRST takes on or off" "$( (config_sized_set TP_TESTS_FIRST on && echo "$REPRO_ON"; config_sized_set TP_TESTS_FIRST maybe; echo "$CONFIG_ERR") )" "$(printf 'on\nTP_TESTS_FIRST (old name: TP_REPRO) takes on or off, not '"'"'maybe'"'"'')"
+# Its old name, TP_REPRO, in every layer and per size: a stronger layer's old name over a weaker one's new name.
+ctf() {  # ctf <size> <repo file> <global file> [env...]: the value and the key it came from, or why the file is refused
+  local z="$1" rf="$2" gf="$3" k; shift 3
+  ( for k in TP_TESTS_FIRST TP_REPRO; do unset "$k" "${k}_EASY" "${k}_MEDIUM" "${k}_HARD"; done
+    mkdir -p "$XDG_CONFIG_HOME/ticket-to-pr"
+    printf '%s\n' "$rf" > "$cf/.ticket-to-pr/config"; printf '%s\n' "$gf" > "$XDG_CONFIG_HOME/ticket-to-pr/config"
+    for e in "$@"; do export "${e?}"; done
+    config_resolve "$cf"; config_size "$z" 2>&1 | sed -n 's/.*reproduce first: //p' ) 2>&1
+}
+check "TP_REPRO: an old config still turns it on, its source named as it is written" "$(ctf hard "TP_REPRO=on" "")" "on (from repo config: TP_REPRO)"
+check "  per size" "$(ctf hard "TP_REPRO_HARD=on" "");$(ctf easy "TP_REPRO_HARD=on" "")" "on (from repo config: TP_REPRO_HARD);off (default for easy)"
+check "  the new name, per size" "$(ctf hard "TP_TESTS_FIRST_HARD=on" "")" "on (from repo config: TP_TESTS_FIRST_HARD)"
+check "  the repo's old name over your new one" "$(ctf hard "TP_REPRO=off" "TP_TESTS_FIRST_HARD=on")" "off (from repo config: TP_REPRO)"
+check "  your shell's old name over the repo's new one" "$(ctf hard "TP_TESTS_FIRST_HARD=on" "" TP_REPRO=off)" "off (from your shell: TP_REPRO)"
+check "  your shell's new name over the repo's old one" "$(ctf hard "TP_REPRO_HARD=on" "" TP_TESTS_FIRST=off)" "off (from your shell: TP_TESTS_FIRST)"
+check "  your file's old name over the default" "$(ctf medium "" "TP_REPRO_MEDIUM=on")" "on (from global config: TP_REPRO_MEDIUM)"
+check "  in one layer the size's own key wins, whichever name it has" \
+  "$(ctf hard "$(printf 'TP_TESTS_FIRST=off\nTP_REPRO_HARD=on')" "");$(ctf easy "$(printf 'TP_TESTS_FIRST=off\nTP_REPRO_HARD=on')" "")" \
+  "on (from repo config: TP_REPRO_HARD);off (from repo config: TP_TESTS_FIRST)"
+check "  both names of one key in your shell: the new one wins" "$(ctf hard "" "" TP_REPRO=on TP_TESTS_FIRST=off);$(ctf hard "" "" TP_REPRO_HARD=on TP_TESTS_FIRST_HARD=off)" \
+  "off (from your shell: TP_TESTS_FIRST);off (from your shell: TP_TESTS_FIRST_HARD)"
+has   "  in a file it is refused, as a key set twice is" "$(ctf hard "$(printf 'TP_REPRO=on\nTP_TESTS_FIRST=off')" "")" "line 2: TP_TESTS_FIRST is set twice, once by its old name: keep TP_TESTS_FIRST"
+has   "  per size too, in either order" "$(ctf hard "" "$(printf 'TP_TESTS_FIRST_HARD=on\nTP_REPRO_HARD=on')")" "line 2: TP_TESTS_FIRST_HARD is set twice, once by its old name"
+has   "  the old name twice, as before" "$(ctf hard "$(printf 'TP_REPRO=on\nTP_REPRO=on')" "")" "line 2: TP_REPRO is set twice"
+rm -f "$cf/.ticket-to-pr/config" "$XDG_CONFIG_HOME/ticket-to-pr/config"
 check "compare.py: the answer key's session is its own step" "$(python3 -c "import sys; sys.path.insert(0, '$ROOT/eval'); import compare; print(compare.step_of('repro'), compare.step_of('a2:repro'))")" "repro repro"
 
-# A whole ticket with TP_REPRO=on, every container stubbed: the answer-key session writes REPRO_DO,
+# A whole ticket with TP_TESTS_FIRST=on, every container stubbed: the answer-key session writes REPRO_DO,
 # red on base answers REPRO_RED, then the builder writes BUILD_DO.
 repro_ticket() {
   # shellcheck disable=SC2329  # called by work_ticket
@@ -3590,7 +3615,7 @@ repro_ticket() {
     }
     test_cmd() { echo true; }
     red_on_base() { if [ -f "$TMP/rp-red-done" ]; then echo red; else : > "$TMP/rp-red-done"; printf '%s\n' "${REPRO_LOG:-}" > "$4/redbase.log"; echo "$REPRO_RED"; fi; }
-    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; export TP_REPRO=on TP_GATE_RETRIES=1; rm -f "$TMP/rp-prompts" "$TMP/rp-did" "$TMP/rp-red-done" "$TMP/rp-saw"
+    EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0; export TP_TESTS_FIRST=on TP_GATE_RETRIES=1; rm -f "$TMP/rp-prompts" "$TMP/rp-did" "$TMP/rp-red-done" "$TMP/rp-saw"
     work_ticket ext "$rw" "$rw/backlog/T-4.md" 0 2>&1; echo "rc=$?" )
 }
 # The final arguments passed to the builder and reviewer, using an independent copy of T-4.
@@ -3776,7 +3801,7 @@ check "repro_only_new: a new conftest.py is refused" "$(repro_only_new "$rp" "$r
  echo k > "$rp/tests/test_k.py"; echo 'X = 5' > "$rp/x.py"; repro_drop "x" >/dev/null 2>&1
  check "repro_drop: the session's files go, its edit is undone" "$([ -e "$rp/tests/test_k.py" ] && echo left),$(cat "$rp/x.py")" ",X = 0"
  check "  the plan, the plans folder and .ticket.md stay" "$(cat "$rp/$pdir/plan.md" "$rp/$PLANS/T-9/x.md" "$rp/.ticket.md" | paste -sd, -)" "p,s,t")
-unset TP_REPRO TP_GATE_RETRIES
+unset TP_TESTS_FIRST TP_GATE_RETRIES
 
 # --- --issue: a GitHub issue as a ticket file; only a writer's is ready to run ------------------------------
 is="$TMP/issue-repo"; mkdir -p "$is"

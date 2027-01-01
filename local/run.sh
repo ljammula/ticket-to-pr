@@ -813,7 +813,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
   local attempt gate_ok=0 why="" unended="" tree="" infra="" gl retry="" first="" glogs="" rerun=""
   local TP_GUARD_SHOW; export TP_GUARD_SHOW   # guard.sh lists there the changed files a reviewer should read
   local mem=""; mem_start
-  local REPRO_STATE="" REPRO_CHECK=""   # reproduce first (local/lib/repro.sh, TP_REPRO; off by default), ticket_build's first step
+  local REPRO_STATE="" REPRO_CHECK=""   # reproduce first (local/lib/repro.sh, TP_TESTS_FIRST; off by default), ticket_build's first step
   ticket_build || return 1
   [ -n "$first" ] || first="$([ "$gate_ok" = 1 ] && echo pass || echo "$why")"
   [ -z "$mem" ] || mem_settle "$mem" "$gate_ok" "$attempt" || true
@@ -1136,7 +1136,7 @@ plan_new() {
 
 # ticket_build: work_ticket's steps 3-5, the build, guard and gate, with one retry.
 ticket_build() {
-  ticket_repro || return 1   # the answer key first, when TP_REPRO is on for the ticket's size
+  ticket_repro || return 1   # the answer key first, when TP_TESTS_FIRST is on for the ticket's size
   ticket_explore || return 1   # after it, so those tests come from the ticket alone (local/lib/explore.sh, TP_EXPLORE)
   # The first attempt, and as many more as the ticket's size allows (GATE_RETRIES, config_size).
   for attempt in $(seq 1 $(( ${GATE_RETRIES:-1} + 1 ))); do
@@ -1235,7 +1235,7 @@ attempt_check() {
     [ "$REVIEW_FENCE" = warn ] || { why="fence"; return 0; }
   fi
   gate_attempt
-  repro_verify   # the answer key as written, on the change (local/lib/repro.sh, TP_REPRO)
+  repro_verify   # the answer key as written, on the change (local/lib/repro.sh, TP_TESTS_FIRST)
   [ "$why" != gate ]
 }
 
