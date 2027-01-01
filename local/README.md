@@ -886,6 +886,25 @@ Actions. The guard refuses any change under the root `.agents/` but to the run's
 `.agents/` on the PR. `bash tests/agents-live.sh` shows, with a stand-in for the model, what each agent at its pinned version
 is told.
 
+### The edit check
+
+A builder is told to run `scripts/check.sh` before it finishes, so it hears of a repo's own rule only then. With
+`TP_EDIT_CHECK=on` (off by default) the repo's own [`scripts/check-repo.sh`](../INSTALL.md) runs in the box after each edit or
+command that changed a file, and the agent is told of each new problem once, in the script's words. It only tells: the gate
+decides, as without it.
+
+- **Which sessions:** builds, retries, `--revise` and review fixes. A plan, reproduce first, a review and `--learn` have no hook.
+- **What is new:** a line the script does not print on the base commit, line numbers aside, as the gate judges it.
+- **What runs:** `scripts/` as the base commit has it (with a local kit, the kit's), on a copy of the working files. It is mounted
+  read-only outside `/work`, so an agent that edits the script changes nothing here. What the script writes stays in the copy.
+- **Slow or broken scripts:** a check is stopped after 10 seconds. After two that were stopped or could not run, or after 3
+  minutes of checks together, the hook is off for that session. The build goes on.
+- **No script, or the `external` agent:** the run says so once and goes on without it.
+
+`result.tsv` has how often it ran, its seconds and how many problems it told, and the PR's details say the same. The box reports
+these numbers, so nothing depends on them. The PR warns when the check was on and never ran. `local/hook/edit_check.py` does the
+work, and each agent's file wires it in (`agent_hook`).
+
 ### Lessons from reviews
 
 To keep a correction for future tickets, put it in one of these optional files at the repo root.
@@ -1159,6 +1178,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_CA_DIR` | shell | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
 | `TP_IMAGE` | shell | `ticket-to-pr-agent:9` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_HOME` | shell | `~/.cache/ticket-to-pr` | where runs and logs go |
+| `TP_EDIT_CHECK` | file | `off` | `on`: after each edit or command of the building agent, the repo's own `scripts/check-repo.sh` runs in the box and the agent hears of each new problem at once ([The edit check](#the-edit-check)) |
 | `TP_MEMORY_DIR` | shell | `$TP_HOME/memory` | where the lessons live: one `lessons.jsonl` per repo |
 | `TP_LOCAL_MODEL_URL` | shell | none | `opencode` and `pi`: your model server ([agents](agents/README.md)), with `TP_LOCAL_MODEL_KEY` if it takes one |
 | `TP_EXTERNAL_SECRETS` | shell | none | `external`: the names of env vars (space-separated) whose values the runner checks the commit and the PR for |

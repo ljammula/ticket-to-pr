@@ -125,6 +125,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 . "$HERE/lib/spend.sh"
 # shellcheck source=local/lib/memory.sh
 . "$HERE/lib/memory.sh"
+# shellcheck source=local/lib/editcheck.sh
+. "$HERE/lib/editcheck.sh"
 # shellcheck source=local/lib/bestof.sh
 . "$HERE/lib/bestof.sh"
 # shellcheck source=local/lib/prove.sh
@@ -709,6 +711,8 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     local prompt
     prompt="$2$([ -z "$proj" ] || services_prompt)"
     case "$1" in plan|plan-revise|agent-*|review-fix-*) prompt="$prompt$build_rules" ;; esac
+    # shellcheck disable=SC2034  # read by agent_command
+    local EDIT_HOOK; edit_session "$1"   # the edit check, for a session that builds
     agent_command "$prompt"
     [ -z "$pdir" ] || rpi_in "$work"
     [ -z "$kit" ] || kit_in "$kit" "$kroot" "$work" "${built_on:-$base}"
@@ -717,9 +721,10 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     if ! relay_up "$run" "$stamp" "$net"; then end_run; ticket_end not-done "$tid: no login relay for the agent ($1). Work kept in $run"; return 1; fi
     local ast=0; AGENT_ERR=""
     BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} \
-      ${RELAY_ENV[@]+"${RELAY_ENV[@]}"} "${@:3}" -- "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || { ast=$?; say "agent exited non-zero ($1); see $run/$1.log"; }
+      ${RELAY_ENV[@]+"${RELAY_ENV[@]}"} ${EDIT_BOX[@]+"${EDIT_BOX[@]}"} "${@:3}" -- "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || { ast=$?; say "agent exited non-zero ($1); see $run/$1.log"; }
     relay_down "$stamp"
     notes_safe "$work"   # a note file the box left as a link is never read or written through
+    edit_take "$home"
     # cost.tsv: what the session cost (local/lib/spend.sh); SPEND_RUNS: the run folders, for main's total.
     spend_step "$run" "$1" "$home" "$ast"
     [ -z "${ledger:-}" ] || plan_ledger "$run" "$ledger"   # a saved plan's build: the ticket's spend so far
@@ -969,6 +974,7 @@ ticket_rules() {
     end_run; ticket_end not-done "$tid: ${err:-could not list the skills}"; return 1
   fi
   build_rules="$build_rules$skills"
+  edit_ready
   rule_warnings="$rule_warnings${rule_warnings:+${skill_warnings:+$'\n'}}$skill_warnings"
   [ -z "$rule_warnings" ] || say "$rule_warnings"
 }
@@ -1386,7 +1392,7 @@ ticket_result() {
   # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
   spend="$(spend_text "$run/cost.tsv")"
   { spend_rows "$run/cost.tsv"; made_rows "$run" "${made:-}"; } >> "$run/result.tsv"
-  { review_rows; repro_rows; printf 'size\t%s\ngate_retries\t%s\n' "${size:-medium}" "${GATE_RETRIES:-1}"; } >> "$run/result.tsv"
+  { review_rows; repro_rows; edit_rows; printf 'size\t%s\ngate_retries\t%s\n' "${size:-medium}" "${GATE_RETRIES:-1}"; } >> "$run/result.tsv"
   # Memory (TP_MEMORY): its mode and how many lessons this run showed, retired and wrote.
   [ -z "$mem" ] || printf 'memory\t%s\nlessons_shown\t%s\nlessons_retired\t%s\nlessons_written\t%s\n' \
     "$(mem_mode)" "$(echo "$MEM_SHOWN" | wc -w | tr -d ' ')" "$MEM_RETIRED" "$MEM_WRITTEN" >> "$run/result.tsv"
@@ -1556,6 +1562,9 @@ $warn}"
   gw="$(review_warn)"
   [ -z "$gw" ] || warn="${warn:+$warn
 }$gw"
+  gw="$(edit_warn)"
+  [ -z "$gw" ] || warn="${warn:+$warn
+}$gw"
   # Reproduce first (local/lib/repro.sh): the answer key's line, and what its session found open.
   gw="$(repro_note)"
   [ -z "$gw" ] || warn="${warn:+$warn
@@ -1567,7 +1576,7 @@ $warn}"
   build_parts "$run/body" "$ticket" "$in_repo" "$agent_label" "$plan_line" "$run/summary.md" "$run/complexity.md" "$touched" \
     "Gate \`scripts/check.sh\` passed locally before this PR opened ($tries, ${mins} min, no secrets).$red_line$net_line" "$run/gate.log" "$warn" "$run/guard-show.md" "$run/read-first.md" "$run/unasked.md"
   [ -z "$spend" ] || { echo; echo "Model spend: $spend."; } >> "$run/body/verify"
-  review_details >> "$run/body/verify"
+  { review_details; edit_details; } >> "$run/body/verify"
   template_at "$work" "$base" > "$run/template.md"   # from the base, never the change
   pr_body "$run/body" "$run/template.md" > "$run/body.md"
 }
@@ -2098,6 +2107,7 @@ main() {
   preflight_step="agent and reviewer sign-in"
   load_agent "$agent"
   agent_check
+  edit_setting
   review_check   # the reviewer's settings and sign-in (local/lib/review.sh), before any ticket
   preflight_step="Docker and image setup"
   need_docker; repo_memory "$repo"; repo_cpus; CACHE_REPO="$repo"; ensure_image "$rebuild" "$EGRESS"
