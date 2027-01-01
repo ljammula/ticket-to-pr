@@ -10,6 +10,7 @@ check: syntax lint
 	bash tests/gates.sh
 	bash tests/prove.sh
 	bash tests/memory.sh
+	bash tests/learncheck.sh
 	bash tests/stacks.sh
 	bash tests/eval.sh
 	python3 tests/egress.py

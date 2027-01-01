@@ -9,7 +9,8 @@
 #   ticket-to-pr --revise-all              the same for each of your open ticket PRs with a new comment or failed check
 #                                          (for cron; at most 3 rounds a PR)
 #   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
-#   ticket-to-pr --learn [repo-dir]        open a draft PR for rules learned from merged PRs
+#   ticket-to-pr --learn [repo-dir]        open a draft PR for rules learned from merged PRs, and another for one check
+#                                          that code can hold (Go and Python gates, scripts/check-repo.sh)
 #                                          If a rules PR is already open, print its link and stop.
 #                                          Review and merge by hand. No gate runs.
 #   ticket-to-pr --learn --no-pr           print and save proposals without pushing or opening a PR
@@ -119,6 +120,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 . "$HERE/lib/review.sh"
 # shellcheck source=local/lib/learn.sh
 . "$HERE/lib/learn.sh"
+# shellcheck source=local/lib/learncheck.sh
+. "$HERE/lib/learncheck.sh"
 # shellcheck source=local/lib/config.sh
 . "$HERE/lib/config.sh"
 # shellcheck source=local/lib/spend.sh

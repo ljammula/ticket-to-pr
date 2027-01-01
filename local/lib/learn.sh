@@ -80,6 +80,20 @@ For Order.validate, validate must be gone too.
 Copy that rule verbatim. Never target it too. Do not remove rules for age or reword them.
 Propose additions regardless of current room. The host checks limits after confirmed removals.
 PROMPT
+    [ "${3:-0}" != 1 ] || cat <<'PROMPT'
+At most one of your rules may also carry "check": the text of a bash script, for a mistake that code can see
+every time, such as a package that must not import another, a call that must not be used, or two things that
+must come together. It runs with every gate, so the mistake stops coming back. It runs from the top of the repo,
+prints one line for each violation as "path:line: what to write instead", and exits 1 if there is one, else
+prints nothing and exits 0. Use only bash 3.2, git, grep, sed and awk; no network, no here-document, no file
+written, at most 4,000 characters, a few seconds. Skip comments, tests and generated files where the rule does
+not hold there. Violations in today's code are fine.
+The host runs it on each PR you cite: it must flag the code that had the mistake and not the code that fixed it.
+So cite, for that rule, only PRs that had and fixed the mistake in their own commits. Read scripts/check-repo.sh,
+the linters' settings and the tests first: leave out what they already catch. A check that flags correct code is
+worse than none, and the rule alone is then the answer.
+Example: {"file":"...","rule":"- ...","sources":[...],"check":"git grep -nE 'time\\.Sleep' -- '*.go' ':!*_test.go' | sed -E 's/^([^:]*:[0-9]+):.*/\\1: wait on a channel instead/' | grep . && exit 1\nexit 0"}
+PROMPT
   else
     cat <<'PROMPT'
 Drop any lesson in .ticket-turned-down.json, even in other words.
@@ -99,6 +113,12 @@ check, missing code or covering rule. Keep the rule if unsure. In the same decis
 give one answer per removal, with a reason, e.g. {"id":4,"decision":"keep","reason":"why"}.
 Use "remove" only if the evidence clearly shows the rule is no longer needed.
 PROMPT
+    [ "${3:-0}" != 1 ] || cat <<'PROMPT'
+A rule with "check" comes with a script that would run in every gate in the rule's place. "proof" shows what it
+flagged in each PR, "today" what it flags now. Read the script. Try to show that it flags correct code, or lets
+the same mistake through when it is written in another usual way. In that rule's decision also answer
+"check":"keep" or "check":"drop". Drop it if unsure: the rule then stays as text.
+PROMPT
   fi
 }
 
@@ -114,7 +134,7 @@ learn_session() {
     cp "$run/kept.json" "$tree/.ticket-kept.json" &&
     cp "$run/turned-down.json" "$tree/.ticket-turned-down.json" &&
     cp "$run/$input" "$tree/.ticket-learn.json" || return 1
-  review_session "$run" "$tree" "$(learn_prompt "$step" "$7")" "$5" "$6" "$step" "$answer" || return 1
+  review_session "$run" "$tree" "$(learn_prompt "$step" "$7" "${learn_checks:-0}")" "$5" "$6" "$step" "$answer" || return 1
   rm_tree "$tree" || return 1
   if [ -f "$run/$step-leak" ]; then
     say "$step output held its own credential, revoke that sign-in"
@@ -242,12 +262,14 @@ learn_preview() {
 }
 
 learn_steps() {
+  local found="" kind
   learn_network
   say "$TP_AGENT is looking for lessons"
   learn_session "$run" "$snapshot" "$base" propose "$TP_AGENT" "$TP_MODEL" "$limit" 2>"$run/propose.err" ||
     learn_failed "$run" propose
-  learn_py proposals "$run" "$snapshot" "$base" "$limit" > "$run/report" 2>/dev/null ||
+  learn_py proposals "$run" "$snapshot" "$base" "$limit" "$learn_checks" > "$run/report" 2>/dev/null ||
     die "--learn could not read proposal JSON"
+  learn_check_step
   if jq -e '(.rules + .removals) | length > 0' "$run/input.json" >/dev/null; then
     say "$challenger is challenging them in a new session"
     learn_session "$run" "$snapshot" "$base" challenge "$challenger" "$challenge_model" "$limit" 2>"$run/challenge.err" ||
@@ -256,12 +278,20 @@ learn_steps() {
       die "--learn could not read challenge JSON or prepare the patch"
   fi
   cat "$run/report"
-  if [ ! -s "$run/pending.patch" ]; then say "No rules to propose"; return 0; fi
-  learn_preview > "$run/pending.md"
-  mv "$run/pending.md" "$run/pr.md"
-  mv "$run/pending.patch" "$run/rules.patch"
-  say "Saved $run/rules.patch and $run/pr.md"
-  if [ "$open_pr" = 1 ]; then learn_publish; fi
+  learn_check_save && found="check"
+  if [ -s "$run/pending.patch" ]; then
+    learn_preview > "$run/pending.md"
+    mv "$run/pending.md" "$run/pr.md"
+    mv "$run/pending.patch" "$run/rules.patch"
+    say "Saved $run/rules.patch and $run/pr.md"
+    found="rules $found"
+  fi
+  if [ -z "$found" ]; then say "No rules to propose"; return 0; fi
+  [ "$open_pr" = 1 ] || return 0
+  # Either PR's mark says that all this was read. So with no rules PR there is no check PR: the next run tries again.
+  for kind in $found; do
+    learn_publish "$kind"
+  done
 }
 
 # Run GitHub commands, including the history subprocesses, against this origin only.
@@ -270,40 +300,52 @@ learn_github() (
   cd "$snapshot" && "$@"
 )
 
-learn_head_pattern() { echo '^ticket/learn-[0-9]{8}-[0-9]{6}-[0-9]+$'; }
+# learn_head_pattern [rules|check]: the branches of --learn's PRs, or of one kind of them.
+learn_head_pattern() {
+  local kind="(check-)?"
+  case "${1:-}" in rules) kind="" ;; check) kind="check-" ;; esac
+  echo "^ticket/learn-${kind}[0-9]{8}-[0-9]{6}-[0-9]+\$"
+}
 
+# learn_open <rules|check>: the link of the open PR of that kind, or status 3 when there is none. A check PR's text
+# goes to <run>/check-open.json (select_history).
 # A failed or incomplete lookup must never be mistaken for an empty list.
 learn_open() {
   local link
-  link="$(learn_github gh pr list --state open --limit 500 --json headRefName,isCrossRepository,url |
-    jq -ers --arg pattern "$(learn_head_pattern)" '
+  learn_github gh pr list --state open --limit 500 --json headRefName,isCrossRepository,url,number,createdAt,body > "$run/open.json" ||
+    die "--learn could not check for an open $1 PR"
+  link="$(jq -ers --arg pattern "$(learn_head_pattern "$1")" '
       if length == 1 and (.[0] | type == "array" and all(.[];
           (.headRefName | type == "string") and (.isCrossRepository | type == "boolean")
           and (.url | type == "string" and length > 0)))
       then [.[0][] | select(.isCrossRepository == false and (.headRefName | test($pattern))) | .url][0] // ""
-      else error("invalid PR list") end')" || die "--learn could not check for an open rules PR"
-  [ -n "$link" ] || return 1
+      else error("invalid PR list") end' "$run/open.json")" || die "--learn could not check for an open $1 PR"
+  [ -n "$link" ] || return 3
+  [ "$1" = rules ] || jq --arg link "$link" '[.[] | select(.url == $link)][0] |
+    {number, created_at: .createdAt, merged_at: null, body}' "$run/open.json" > "$run/check-open.json"
   echo "$link"
 }
 
+# learn_refresh <patch> <path...>: the default branch still holds the checked commit, and the files the same text.
 learn_refresh() {
-  local rc=0
+  local rc=0 saved="Patch saved at $1"
+  shift
   git_net "$snapshot" fetch -q --no-tags origin "refs/heads/$TP_DEFAULT" ||
-    die "--learn failed to fetch $TP_DEFAULT again. Patch saved at $run/rules.patch"
+    die "--learn failed to fetch $TP_DEFAULT again. $saved"
   git -C "$snapshot" merge-base --is-ancestor "$base" FETCH_HEAD ||
-    die "Could not confirm $TP_DEFAULT still contains the checked commit. Nothing pushed. Patch saved at $run/rules.patch"
-  git -C "$snapshot" diff --quiet --no-ext-diff --no-textconv "$base" FETCH_HEAD -- rules.md REVIEW.md .agents/rules || rc=$?
+    die "Could not confirm $TP_DEFAULT still contains the checked commit. Nothing pushed. $saved"
+  git -C "$snapshot" diff --quiet --no-ext-diff --no-textconv "$base" FETCH_HEAD -- "$@" || rc=$?
   case "$rc" in
     0) ;;
-    1) die "The rules changed on $TP_DEFAULT. Nothing pushed. Patch saved at $run/rules.patch" ;;
-    *) die "Could not compare the rules on $TP_DEFAULT. Patch saved at $run/rules.patch" ;;
+    1) die "The rules changed on $TP_DEFAULT. Nothing pushed. $saved" ;;
+    *) die "Could not compare the rules on $TP_DEFAULT. $saved" ;;
   esac
 }
 
 # The checkout's own config decides who commits and how it is signed. The commit goes to the private clone's objects.
 learn_commit() {
   local sign="" signing tree
-  tree="$(cat "$run/tree")" || return 1
+  tree="$(cat "$2")" || return 1
   signing="$(git -C "$repo" config --bool --default false commit.gpgsign)" || return 1
   if [ "$signing" = true ]; then sign=-S; fi
   GIT_OBJECT_DIRECTORY="$snapshot/.git/objects" git -C "$repo" commit-tree ${sign:+"$sign"} "$tree" -p "$base" -m "$1"
@@ -333,25 +375,36 @@ learn_title() {
     end' "$1"
 }
 
+learn_publish_hint() {
+  if [ "$1" = rules ]; then draft_hint; return; fi
+  printf '. A check is only opened as a draft, which some private repos do not have: open it yourself from that branch, with %s. Later runs count what this one read as read only once a PR of it is there' "$run/check.md"
+}
+
+# learn_publish <rules|check>: push and open that PR. One with a check is always a draft: a model wrote its code.
 learn_publish() {
-  local branch="ticket/learn-$stamp" title commit draft=()
-  if learn_open; then return 0; fi
-  jq -Rse 'length <= 65536' "$run/pr.md" >/dev/null ||
-    die "--learn PR body exceeds 65,536 characters. Patch saved at $run/rules.patch"
-  learn_refresh
-  title="$(learn_title "$run/preview.json")"
-  commit="$(learn_commit "$title" 2>"$run/commit.log")" ||
-    die "--learn commit failed. Patch saved at $run/rules.patch"
+  local branch="ticket/learn-$stamp" title commit draft=() patch="$run/rules.patch" body="$run/pr.md" tree="$run/tree"
+  local files=(rules.md REVIEW.md .agents/rules)
+  if [ "$1" = check ]; then
+    branch="ticket/learn-check-$stamp" patch="$run/check.patch" body="$run/check.md" tree="$run/check-tree"
+    files=(scripts/check-repo.sh scripts/check.sh) TP_PR_READY=0
+  fi
+  if learn_open "$1"; then return 0; fi
+  jq -Rse 'length <= 65536' "$body" >/dev/null ||
+    die "--learn PR body exceeds 65,536 characters. Patch saved at $patch"
+  learn_refresh "$patch" "${files[@]}"
+  if [ "$1" = check ]; then title="Add a check learned from merged PRs"; else title="$(learn_title "$run/preview.json")"; fi
+  commit="$(learn_commit "$title" "$tree" 2>"$run/commit.log")" ||
+    die "--learn commit failed. Patch saved at $patch"
   learn_push "$branch" "$commit" 2>"$run/push.log" ||
-    die "--learn push failed. Patch saved at $run/rules.patch"
+    die "--learn push failed. Patch saved at $patch"
   if [ "${TP_PR_READY:-0}" != 1 ]; then draft=(--draft); fi
   learn_github gh pr create ${draft[@]+"${draft[@]}"} --base "$TP_DEFAULT" --head "$branch" \
-    --title "$title" --body-file "$run/pr.md" ||
-    die "--learn PR creation failed after pushing $branch. Patch saved at $run/rules.patch$(draft_hint)"
+    --title "$title" --body-file "$body" ||
+    die "--learn PR creation failed after pushing $branch. Patch saved at $patch$(learn_publish_hint "$1")"
 }
 
 main_learn() {
-  local run stamp snapshot base limit url host project challenger challenge_model net EGRESS_ENV=()
+  local learn_checks=1 off run stamp snapshot base limit url host project challenger challenge_model net EGRESS_ENV=()
   [ "$#$gate$PLAN_APPROVE$PLAN_TO_PR$REVISE$BEST_OF$ISSUE" = 000001 ] ||
     die "--learn runs alone without tickets, issue, gate, plan, revision or TP_BEST_OF"
   learn_start
@@ -363,10 +416,12 @@ main_learn() {
   [[ "$url" =~ ^https://([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)$ ]] ||
     die "--learn received an invalid repository URL"
   host="${BASH_REMATCH[1]}"; project="${BASH_REMATCH[2]}"
-  if [ "$open_pr" = 1 ] && learn_open; then return 0; fi
+  if [ "$open_pr" = 1 ] && learn_open rules; then return 0; fi
   learn_agents
   limit="$(learn_py capacity "$snapshot" "$base")" || die "--learn cannot read existing rules"
   if [ "$limit" = 0 ]; then say "Skipping learning because the rules are over 8,000 bytes"; return 0; fi
+  off="$(learn_check_off)" || die "--learn could not check for an open check PR"
+  if [ -n "$off" ]; then learn_checks=0; say "Suggesting rules only, no check: $off"; fi
   learn_github learn_collect "$project" "$run" "$host" || die "--learn could not read origin's GitHub history or permissions (see $run/history.err)"
   [ -s "$run/mark" ] || return 0
   if [ "$(jq 'any(.[]; .new)' "$run/evidence.json")" = false ]; then say "No eligible text to learn from"; return 0; fi

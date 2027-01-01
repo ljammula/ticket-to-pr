@@ -100,7 +100,9 @@ if it cuts anything. A link, another non-file or unreadable text stops the ticke
 These [shared rules](local/README.md#lessons-from-reviews) are separate from `TP_MEMORY`'s record of failed
 checks on one machine and the next steps in a plan folder's `REVIEW.md`.
 
-Run `ticket-to-pr --learn` to open a draft PR with up to three new rules and two removals.
+Run `ticket-to-pr --learn` to open a draft PR with up to three new rules and two removals. In a repo with the kit's Go or
+Python gate it may open a second one, with a [check that catches the mistake](local/README.md#a-check-in-place-of-a-rule)
+in place of a rule.
 If a rules PR is already open, the command prints its link and stops before reading the history.
 The runner checks for new merges since the mark in the most recently created closed or merged
 rules PR. With none, it stops before reading PR details. Otherwise it rereads the 300 newest merges,
