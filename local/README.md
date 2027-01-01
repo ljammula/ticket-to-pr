@@ -455,9 +455,9 @@ agent starts and names the missing files. There, a ticket merged in `backlog/` i
 golden files, test setup, dev-tool files that run commands on your machine when you open or check out the branch:
 `.vscode/`, `.idea/`, `.devcontainer/`, `.husky/`, `.mvn/`, `.envrc`, `.pre-commit-config.yaml`, `mise.toml`,
 `.tool-versions`, `.npmrc`, `.yarnrc*`, `.cargo/config*`, `.gitpod.yml`; coding-agent settings and instructions that
-an agent run in the branch obeys: `.mcp.json`, a nested `AGENTS.md`, `CLAUDE.md` or `.claude/`, `GEMINI.md`, `.cursor/`,
+an agent run in the branch obeys: `.mcp.json`, a nested `AGENTS.md`, `CLAUDE.md`, `.claude/` or `.agents/`, `GEMINI.md`, `.cursor/`,
 `.cursorrules`, `opencode.json`, `.opencode/`, `.gemini/`, `.codex/`, `.pi/`, `.deepagents/`, `.zed/` (a top-level
-`.claude/`, `AGENTS.md` or `CLAUDE.md` stays refused); Go code outside the tests that imports `testing`;
+`.claude/`, `.agents/`, `AGENTS.md` or `CLAUDE.md` stays refused); Go code outside the tests that imports `testing`;
 collapsed and cut to size), then the gate's result and the hosts the network lock let through and
 refused, by name. The agent's summary follows as quoted text in a code block, so nothing in it (an HTML comment,
 `Fixes #N`, an @mention) can hide the rest or act; the gate log's end is shown the same way. If the default
@@ -773,7 +773,7 @@ the guard's reasons in `.ticket-gate.log`, as for a failed gate.
 
 **Refused: files**
 
-- protected paths: `.github/`, `.claude/`, `.ticket-to-pr/`, `scripts/`, `backlog/`, a top-level `AGENTS.md`, `CLAUDE.md`,
+- protected paths: `.github/`, `.claude/`, `.agents/` (but the run's own plan folder), `.ticket-to-pr/`, `scripts/`, `backlog/`, a top-level `AGENTS.md`, `CLAUDE.md`,
   `rules.md`, `REVIEW.md` or Makefile, and, in any folder, `engineering-standards.md`, `design-guide/`, `.golangci.yml`,
   `ruff.toml`, `mypy.ini` and ESLint's config (`PROTECTED`);
 - `.gitattributes`, `.gitmodules`, symlinks and gitlinks;
@@ -818,8 +818,8 @@ diffs onto the PR:
 - a lockfile changed without its manifest, or a manifest without its lockfile;
 - a change to a compiled Python file the repo tracks;
 - dev-tool files that run commands on a reviewer's machine;
-- coding-agent settings and instructions: `.mcp.json`, a nested `AGENTS.md`, `CLAUDE.md` or `.claude/`, `GEMINI.md`, `.cursor/`,
-  `.cursorrules`, `opencode.json`, `.opencode/`, `.gemini/`, `.codex/`, `.pi/`, `.deepagents/`, `.zed/` (a top-level `.claude/`,
+- coding-agent settings and instructions: `.mcp.json`, a nested `AGENTS.md`, `CLAUDE.md`, `.claude/` or `.agents/`, `GEMINI.md`, `.cursor/`,
+  `.cursorrules`, `opencode.json`, `.opencode/`, `.gemini/`, `.codex/`, `.pi/`, `.deepagents/`, `.zed/` (a top-level `.claude/`, `.agents/`,
   `AGENTS.md` or `CLAUDE.md` stays refused);
 - Go code outside the tests that imports `testing` or sets a `test.` flag.
 
@@ -861,6 +861,30 @@ test and passed; when one ran nothing, the result is `unknown` and says which. F
 file, JS with no `package.json` above it) is named: `red (no runner for: A.java)`, or `unknown (no runner for: A.java;
 the others pass on base)` where the rest pass; when only such files changed, the result is as for a repo with no
 runner. The files named are worked out on the Mac, never read from the test's output. A repo's own `.ticket-to-pr/test-cmd` gets every file as arguments, and none is split. A file name with spaces, quotes, parentheses, brackets, `$` or a leading dash runs: each name reaches the box's shell as one word (a leading dash gets `./`; jest reads a name as a pattern, so its own characters are escaped), and a name cannot start another command. A name with a line break has no runner, nor has a Python test with `[` or `]` in its path (pytest refuses it), nor a JS test with `$` or a backtick in its name when the package manager is pnpm (old pnpm reads the arguments twice), nor a JS test whose name starts with a dash under `node --test` (node reads it as an option, even as `./-d.test.js`); alone, such a file is named too: `unknown (no runner for: ...)`. Under `node --test`, `[` is written `?` (a glob; `[[]` does not survive npm and yarn 1); the runner (jest, node) is read from the package's `test` script; a script that only calls another script of the package (`npm run unit`, `pnpm unit`, `yarn unit`) is followed one step, not more.
+
+### The repo's own skills
+
+A skill is a folder with a `SKILL.md`: its front matter says what it is for, the rest how to do it. A repo keeps its own in
+`.agents/skills/<name>/SKILL.md`. `.claude/skills` still works, and either folder may be a link to the other. Agents differ in
+what they find by themselves, so the prompt for planning, builds, retries, review fixes and PR revisions lists the rest:
+
+| Agent | Lists by itself | Told by the runner |
+|---|---|---|
+| `claude` | `.claude/skills` | `.agents/skills`, unless `.claude/skills` is a committed link to it (with a local kit: always) |
+| `copilot` | both | one whose unquoted description holds `: `, which it skips |
+| `opencode` | both | one without a `name`, which it skips |
+| `codex` | `.agents/skills`, without descriptions | both |
+| `pi`, `external` | none | both |
+
+The list gives each skill's name, description and path, read from the base commit (`local/lib/skills.py`). It is at most
+8,000 bytes: the skills past that are left out and named in the terminal and on the PR, as is one that is not UTF-8 text, has
+an odd name, or is a link to a place outside `.agents/` and `.claude/`. Some agents follow such a link by themselves, and the
+guard does not cover what it leads to, so keep the files in the folder. A skill in both folders is listed once, from
+`.agents/skills`; `claude` reads its copy in `.claude/skills`, so don't keep two that differ. A skill with `disable-model-invocation: true` is not listed, nor are the kit's own `tdd` and `before-done`, which
+the prompt names itself. The reviewer and the test writer (`TP_REPRO`) get no list. `ticket.yml` gives the same list on
+Actions. The guard refuses any change under the root `.agents/` but to the run's own plan folder, and names one under a nested
+`.agents/` on the PR. `bash tests/agents-live.sh` shows, with a stand-in for the model, what each agent at its pinned version
+is told.
 
 ### Lessons from reviews
 

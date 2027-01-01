@@ -64,6 +64,7 @@ plug-ins: [`local/agents/README.md`](local/agents/README.md). Evals: [`eval/READ
 make check               # bash -n, shellcheck and every offline test
 actionlint .github/workflows/*.yml template/.github/workflows/*.yml
 bash tests/egress-live.sh                      # the network lock, live: needs docker and the image
+bash tests/agents-live.sh                      # what each agent is told, with a stand-in model: the same needs
 STACKS_WHERE=host bash tests/stacks.sh --live  # after a change to stacks/ (go, golangci-lint, node, uv)
 bash tests/examples.sh   # each example: install, expect, gate (go, uv)
 ```
