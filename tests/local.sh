@@ -2293,6 +2293,30 @@ srun="$(ls -td "$TP_HOME"/runs/*-t-3 | head -1)"
 has   "spend run, external: done" "$out" "rc=0"
 check "spend run, external: not reported in result.tsv" "$(awk -F'\t' '$1 == "cost_usd" || $1 == "cost_sessions" { print $2 }' "$srun/result.tsv" | paste -sd, -)" "not reported,0 of 2"
 has   "spend run, external: said in the PR, as not recorded (no figures to read)" "$(cat "$srun/body.md")" "Model spend: not recorded (the agent's plug-in reads no spend: an external agent's is not seen by the kit)."
+# What made the run: the models, the kit and the image (made_rows), in result.tsv.
+row() { awk -F'\t' -v k="$1" '$1 == k { print $2 }' "${2:-$srun/result.tsv}"; }
+check "made, external: every row, with no model named" "$(for k in model models_used review_model review_models_used image image_id; do row "$k"; done | paste -sd'|' -)" "default|unknown|none|none|$IMAGE|unknown"
+check "made: the kit's commit" "$(row kit | sed 's/-dirty$//')" "$(git -C "$ROOT" rev-parse HEAD)"
+spend_ticket claude >/dev/null
+# shellcheck disable=SC2012  # run folder names are the runner's own
+srun="$(ls -td "$TP_HOME"/runs/*-t-3 | head -1)"
+check "made, claude: the model its result line names, once over two sessions" "$(row model),$(row models_used)" "default,claude-sonnet-4-5"
+mk="$TMP/made"; mkdir -p "$mk"; git init -q "$mk/kit"; mkdir -p "$mk/kit/local" "$mk/plain/local"; git -C "$mk/kit" commit -q --allow-empty -m one; echo x > "$mk/kit/f"; git -C "$mk/kit" add f; git -C "$mk/kit" commit -qm two
+check "made: a clean kit" "$(HERE="$mk/kit/local"; kit_version)" "$(git -C "$mk/kit" rev-parse HEAD)"
+echo y > "$mk/kit/f"
+check "made: a kit with uncommitted changes" "$(HERE="$mk/kit/local"; kit_version)" "$(git -C "$mk/kit" rev-parse HEAD)-dirty"
+check "made: a kit that is no git checkout, and no failure" "$(HERE="$mk/plain/local"; kit_version; echo " rc=$?")" "unknown rc=0"
+check "made: TP_IMAGE is custom and its ID" "$(docker() { echo "sha256:$(printf 'a%.0s' $(seq 64))"; }; TP_IMAGE=registry.test/someone/box:1; IMAGE="$TP_IMAGE"; made_of | tail -2 | paste -sd'|' -)" \
+  "$(printf 'image\tcustom|image_id\tsha256:%s' "$(printf 'a%.0s' $(seq 64))")"
+check "made: a docker that fails" "$(docker() { return 1; }; made_of | tail -1)" "$(printf 'image_id\tunknown')"
+check "made: a model that may name an account or a path" "$(model_plain arn:aws:bedrock:us-east-1:123456789012:x; model_plain /home/someone/m; model_plain gpt-6-luna)" $'custom\ncustom\ngpt-6-luna'
+printf '{"type":"result","modelUsage":{"z":{},"b\\u001b[31m\\tx":{},"a":{},"c":{}}}\n{"type":"result","modelUsage":["no"]}\nnoise "result"\n' > "$mk/agent-1.log"
+cp "$mk/agent-1.log" "$mk/plan.log"; printf '{"type":"result","modelUsage":{"r":{}}}\n' > "$mk/review.log"
+# shellcheck source=/dev/null
+( . "$ROOT/local/agents/claude.sh"; for n in plan agent-1 review gone; do models_step "$mk" "$n"; done )
+check "made: at most 3, sorted, plain characters; the reviewer's apart" "$(models_used "$mk" 0) $(models_used "$mk" 1)" "a,b31mx,c r"
+check "made: the reviewer's rows" "$(REVIEW_AGENT=claude TP_REVIEW_MODEL=opus TP_MODEL=sonnet; made_rows "$mk" x | cut -f2 | paste -sd'|' -)" "sonnet|a,b31mx,c|opus|r|x"
+check "made: a ticket whose size has no review" "$(REVIEW_AGENT=claude REVIEW_ON=off; made_rows "$mk" x | sed -n 3,4p | cut -f2 | paste -sd'|' -)" "none|none"
 # A plug-in whose agent_usage fails or prints junk never fails the session.
 ( agent_usage() { echo 'garbage'; return 3; }; spend_step "$su" broken; echo "rc=$?" ) > "$su/out"
 check "spend: a failing agent_usage is not reported, and no failure" "$(cat "$su/out")|$(sed -n 2p "$su/cost.tsv")" "rc=0|broken	-	-	-	-	-	no"

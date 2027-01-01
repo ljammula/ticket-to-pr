@@ -27,6 +27,7 @@ spend_clean() {
 # is <run>/<step>.log) and write the total again. Never fails: a parse error is "not reported".
 spend_step() {
   local f="$1/cost.tsv" u="" row
+  models_step "$1" "$2"
   if declare -F agent_usage >/dev/null; then u="$(agent_usage "$1/$2.log" "${3:-}" 2>/dev/null | head -1)" || u=""; fi
   row="$(printf '%s\n' "$u" | spend_clean)" || row=$'-\t-\t-\t-\t-'
   case "$row" in *[0-9]*) row="$row	yes" ;;
@@ -36,6 +37,65 @@ spend_step() {
   { [ -s "$f" ] && grep -v '^total	' "$f" || echo "$SPEND_HEAD"; printf '%s\t%s\n' "$2" "$row"; } > "$f.n" 2>/dev/null &&
     { cat "$f.n"; spend_total "$f.n"; } > "$f" 2>/dev/null
   rm -f "$f.n"; return 0
+}
+
+# What made a run, for result.tsv, so two runs can be told apart by more than the agent's name.
+#
+# model_plain <model>: a model's name as plain characters (mem_clean); "custom" for one that may name
+# an account or a place on this machine (an ARN, a 12-digit account, a path).
+model_plain() {
+  case "$1" in arn:*|/*|~*|*..*|*[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*) echo custom; return ;; esac
+  mem_clean "$1"; echo
+}
+
+# models_step <run> <step>: the models the session's CLI names (the plug-in's optional agent_models)
+# into <run>/models.tsv, step and model. The box wrote them, so they are cleaned. Never fails.
+models_step() {
+  local m
+  declare -F agent_models >/dev/null && [ -f "$1/$2.log" ] || return 0
+  { agent_models "$1/$2.log" 2>/dev/null || true; } | head -20 | while IFS= read -r m || [ -n "$m" ]; do
+    m="$(model_plain "$m")"; [ -z "$m" ] || printf '%s\t%s\n' "$2" "$m"
+  done >> "$1/models.tsv" 2>/dev/null || true
+}
+
+# models_used <run> <review 0|1>: the models the reviewer's sessions named (1) or every other session's
+# (0): at most 3, sorted, with commas; unknown when none was named.
+models_used() {
+  local l
+  l="$(awk -F'\t' -v r="$2" '($1 == "review") == (r == 1) { print $2 }' "$1/models.tsv" 2>/dev/null | LC_ALL=C sort -u | head -3 | paste -sd, -)" || l=""
+  printf '%s' "${l:-unknown}"
+}
+
+# kit_version: the kit's commit, "-dirty" after it when its files have changes; unknown where the kit
+# is not a git checkout of its own.
+kit_version() {
+  local d c s
+  d="$(cd "$HERE/.." && pwd -P)" || d=""
+  if [ -n "$d" ] && [ "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" = "$d" ] &&
+    c="$(git -C "$d" rev-parse --verify -q HEAD 2>/dev/null)" && s="$(git -C "$d" status --porcelain 2>/dev/null)"; then printf '%s%s' "$c" "${s:+-dirty}"
+  else printf unknown; fi
+}
+
+# made_of: the kit's and the image's rows, read when a ticket starts (an update may come while it runs).
+# An image of your own (TP_IMAGE) is "custom" and its ID: its name may hold an account.
+made_of() {
+  local id
+  id="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" || id=""
+  [[ "$id" =~ ^(sha256:)?[0-9a-f]{12,64}$ ]] || id=unknown
+  printf 'kit\t%s\nimage\t%s\nimage_id\t%s\n' "$(kit_version)" "$([ -n "${TP_IMAGE:-}" ] && echo custom || echo "$IMAGE")" "$id"
+}
+
+# made_rows <run> [<made_of's rows>]: result.tsv's rows on what made the run: model and review_model (as set;
+# default when not, none where no review is on), models_used and review_models_used (as the CLI named them), kit, image, image_id.
+made_rows() {
+  local m="default" r="none" ru="none"
+  [ -z "${TP_MODEL:-}" ] || m="$(model_plain "$TP_MODEL")"
+  if [ -n "${REVIEW_AGENT:-}" ] && [ "${REVIEW_ON:-on}" = on ]; then
+    r="default"; [ -z "${TP_REVIEW_MODEL:-}" ] || r="$(model_plain "$TP_REVIEW_MODEL")"
+    ru="$(models_used "$1" 1)"
+  fi
+  printf 'model\t%s\nmodels_used\t%s\nreview_model\t%s\nreview_models_used\t%s\n' "${m:-unknown}" "$(models_used "$1" 0)" "${r:-unknown}" "$ru"
+  printf '%s\n' "${2:-$(made_of)}"
 }
 
 # spend_total <cost.tsv>...: one total row over the session rows of every file (a field no session
