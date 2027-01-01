@@ -886,6 +886,25 @@ Actions. The guard refuses any change under the root `.agents/` but to the run's
 `.agents/` on the PR. `bash tests/agents-live.sh` shows, with a stand-in for the model, what each agent at its pinned version
 is told.
 
+### The edit check
+
+A builder is told to run `scripts/check.sh` before it finishes, so it hears of a repo's own rule only then. With
+`TP_EDIT_CHECK=on` (off by default) the repo's own [`scripts/check-repo.sh`](../INSTALL.md) runs in the box after each edit or
+command that changed a file, and the agent is told of each new problem once, in the script's words. It only tells: the gate
+decides, as without it.
+
+- **Which sessions:** builds, retries, `--revise` and review fixes. A plan, reproduce first, a review and `--learn` have no hook.
+- **What is new:** a line the script does not print on the base commit, line numbers aside, as the gate judges it.
+- **What runs:** `scripts/` as the base commit has it (with a local kit, the kit's), on a copy of the working files. It is mounted
+  read-only outside `/work`, so an agent that edits the script changes nothing here. What the script writes stays in the copy.
+- **Slow or broken scripts:** a check is stopped after 10 seconds. After two that were stopped or could not run, the hook is off
+  for that session. The build goes on.
+- **No script, or the `external` agent:** the run says so once and goes on without it.
+
+`result.tsv` has how often it ran, its seconds and how many problems it told, and the PR's details say the same. The box reports
+these numbers, so nothing depends on them. The PR warns when the check was on and never ran. `local/hook/edit_check.py` does the
+work, and each agent's file wires it in (`agent_hook`).
+
 ### Lessons from reviews
 
 To keep a correction for future tickets, put it in one of these optional files at the repo root.
