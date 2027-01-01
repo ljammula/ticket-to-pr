@@ -45,9 +45,14 @@ agent_prepare() {  # agent_prepare <home> <run>
   AGENT_HOSTS=("$(pi_model_entry)")
 }
 
+# The edit check (local/lib/editcheck.sh): an extension, loaded by agent_command.
+agent_hook() { HOOK_BOX=(); }  # agent_hook <hook dir>
+
 agent_command() {  # agent_command <prompt>
   # --mode json: the log is pi's session events as JSON lines, each reply's usage among them.
-  AGENT_CMD=(pi --mode json --no-session --offline -na --provider local --model "$TP_MODEL" "$1")
+  AGENT_CMD=(pi --mode json --no-session --offline -na --provider local --model "$TP_MODEL")
+  [ -z "${EDIT_HOOK:-}" ] || AGENT_CMD+=(-e "$EDIT_HOOK/pi.ts")
+  AGENT_CMD+=("$1")
 }
 
 # agent_usage <log>: the tokens and cost in pi --mode json's message_end events for the model's

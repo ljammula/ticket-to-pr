@@ -455,9 +455,9 @@ agent starts and names the missing files. There, a ticket merged in `backlog/` i
 golden files, test setup, dev-tool files that run commands on your machine when you open or check out the branch:
 `.vscode/`, `.idea/`, `.devcontainer/`, `.husky/`, `.mvn/`, `.envrc`, `.pre-commit-config.yaml`, `mise.toml`,
 `.tool-versions`, `.npmrc`, `.yarnrc*`, `.cargo/config*`, `.gitpod.yml`; coding-agent settings and instructions that
-an agent run in the branch obeys: `.mcp.json`, a nested `AGENTS.md`, `CLAUDE.md` or `.claude/`, `GEMINI.md`, `.cursor/`,
+an agent run in the branch obeys: `.mcp.json`, a nested `AGENTS.md`, `CLAUDE.md`, `.claude/` or `.agents/`, `GEMINI.md`, `.cursor/`,
 `.cursorrules`, `opencode.json`, `.opencode/`, `.gemini/`, `.codex/`, `.pi/`, `.deepagents/`, `.zed/` (a top-level
-`.claude/`, `AGENTS.md` or `CLAUDE.md` stays refused); Go code outside the tests that imports `testing`;
+`.claude/`, `.agents/`, `AGENTS.md` or `CLAUDE.md` stays refused); Go code outside the tests that imports `testing`;
 collapsed and cut to size), then the gate's result and the hosts the network lock let through and
 refused, by name. The agent's summary follows as quoted text in a code block, so nothing in it (an HTML comment,
 `Fixes #N`, an @mention) can hide the rest or act; the gate log's end is shown the same way. If the default
@@ -764,6 +764,65 @@ driver, `container_name`, a `network_mode` other than `none`, a named or externa
 on this machine). A bind mount, `env_file` or secret file must be inside the repo, not the repo itself, and hold
 no `.git`. The refusal names each key; `live.sh` checks the same way.
 
+### What the guard refuses and names
+
+There is one guard, `local/lib/guard.sh`, for this runner and for Actions (`ticket.yml`'s gate job fetches it at
+`kit-ref`, so a change to the guard reaches Actions when `v2` moves; `tests/install.sh` runs that step on refusal
+cases). It reads the change before the gate runs. A refusal stops the change; here the agent gets one retry with
+the guard's reasons in `.ticket-gate.log`, as for a failed gate.
+
+**Refused: files**
+
+- protected paths: `.github/`, `.claude/`, `.agents/` (but the run's own plan folder), `.ticket-to-pr/`, `scripts/`, `backlog/`, a top-level `AGENTS.md`, `CLAUDE.md`,
+  `rules.md`, `REVIEW.md` or Makefile, and, in any folder, `engineering-standards.md`, `design-guide/`, `.golangci.yml`,
+  `ruff.toml`, `mypy.ini` and ESLint's config (`PROTECTED`);
+- `.gitattributes`, `.gitmodules`, symlinks and gitlinks;
+- a dropped executable bit (`100755` to `100644`; this runner puts the bit back first, `keep_exec`);
+- folders git takes for a bare repository (`HEAD`, `refs`, `objects` in any case, no `.git`), and a nested `.git`;
+- new compiled Python files (`__pycache__`, `.pyc`; the clone's exclude list keeps out those the tests leave, `no_compiled`);
+- file names with a control character, a bidi mark, a line separator, a quote or a backslash.
+
+**Refused: tests taken out or weakened**
+
+- a test file, or code in a test folder, deleted; a Go, Python or JS test taken out of a file the change keeps. Not when it
+  moved to another changed test file by name, or was renamed (80% of its body in a new test);
+- unconditional skips and focused tests, also by a module alias (`@ut.skip`), Go's `b.Skip` and a suite's `T().Skip`,
+  JS's `.skip.each`;
+- `importorskip` outside a new test file;
+- build constraints on existing Go tests;
+- an existing test made to return first;
+- an existing JS test put under more conditions than it had: `if`, `else`, `switch`, `while`, `do`, a `for` or
+  `describe.each`/`.for` not over a literal array, `?`, `&&`, `||`, a `describe.skipIf`/`runIf` or a `{ skip }` option, or a call
+  through another name than `it`/`test`/`describe`, around it. Headers over several lines and Allman braces count; a
+  condition edited in place does not;
+- an existing JS test given a `ctx.skip()`, `this.skip()` or `t.skip()`;
+- a test function bound in a test file to what may be a no-op (`const it = c ? global.it : () => {}`, `skip as it`), or
+  assigned on `global`/`globalThis`;
+- a `TestMain` that no longer runs the tests, or exits 0 after `m.Run()`.
+
+**Refused: settings that quieten a check**
+
+- runner settings, and pytest hooks or plugins, that drop or relabel tests;
+- the Vitest or Jest settings that choose test files (`include`, `exclude`, `roots`, `testMatch`... in a vite, vitest or jest
+  config or `package.json`);
+- a formatter or linter ignore added for a file the change edits.
+
+**Let through, and named on the PR** (`guard_warnings`). The files a reviewer should read go to `TP_GUARD_SHOW`, and their
+diffs onto the PR:
+
+- conditional skips in new tests or blocks;
+- moved, renamed or changed test lines;
+- `TestMain`, `conftest.py` and other test setup, and test helpers;
+- changed expected output (golden, snapshot, test data);
+- formatter and linter settings (`.prettierignore`, `[tool.ruff]` and the like);
+- a lockfile changed without its manifest, or a manifest without its lockfile;
+- a change to a compiled Python file the repo tracks;
+- dev-tool files that run commands on a reviewer's machine;
+- coding-agent settings and instructions: `.mcp.json`, a nested `AGENTS.md`, `CLAUDE.md`, `.claude/` or `.agents/`, `GEMINI.md`, `.cursor/`,
+  `.cursorrules`, `opencode.json`, `.opencode/`, `.gemini/`, `.codex/`, `.pi/`, `.deepagents/`, `.zed/` (a top-level `.claude/`, `.agents/`,
+  `AGENTS.md` or `CLAUDE.md` stays refused);
+- Go code outside the tests that imports `testing` or sets a `test.` flag.
+
 ### Red on base
 
 After the gate passes, the change's test files run against the base commit. They should fail there: a test that
@@ -802,6 +861,49 @@ test and passed; when one ran nothing, the result is `unknown` and says which. F
 file, JS with no `package.json` above it) is named: `red (no runner for: A.java)`, or `unknown (no runner for: A.java;
 the others pass on base)` where the rest pass; when only such files changed, the result is as for a repo with no
 runner. The files named are worked out on the Mac, never read from the test's output. A repo's own `.ticket-to-pr/test-cmd` gets every file as arguments, and none is split. A file name with spaces, quotes, parentheses, brackets, `$` or a leading dash runs: each name reaches the box's shell as one word (a leading dash gets `./`; jest reads a name as a pattern, so its own characters are escaped), and a name cannot start another command. A name with a line break has no runner, nor has a Python test with `[` or `]` in its path (pytest refuses it), nor a JS test with `$` or a backtick in its name when the package manager is pnpm (old pnpm reads the arguments twice), nor a JS test whose name starts with a dash under `node --test` (node reads it as an option, even as `./-d.test.js`); alone, such a file is named too: `unknown (no runner for: ...)`. Under `node --test`, `[` is written `?` (a glob; `[[]` does not survive npm and yarn 1); the runner (jest, node) is read from the package's `test` script; a script that only calls another script of the package (`npm run unit`, `pnpm unit`, `yarn unit`) is followed one step, not more.
+
+### The repo's own skills
+
+A skill is a folder with a `SKILL.md`: its front matter says what it is for, the rest how to do it. A repo keeps its own in
+`.agents/skills/<name>/SKILL.md`. `.claude/skills` still works, and either folder may be a link to the other. Agents differ in
+what they find by themselves, so the prompt for planning, builds, retries, review fixes and PR revisions lists the rest:
+
+| Agent | Lists by itself | Told by the runner |
+|---|---|---|
+| `claude` | `.claude/skills` | `.agents/skills`, unless `.claude/skills` is a committed link to it (with a local kit: always) |
+| `copilot` | both | one whose unquoted description holds `: `, which it skips |
+| `opencode` | both | one without a `name`, which it skips |
+| `codex` | `.agents/skills`, without descriptions | both |
+| `pi`, `external` | none | both |
+
+The list gives each skill's name, description and path, read from the base commit (`local/lib/skills.py`). It is at most
+8,000 bytes: the skills past that are left out and named in the terminal and on the PR, as is one that is not UTF-8 text, has
+an odd name, or is a link to a place outside `.agents/` and `.claude/`. Some agents follow such a link by themselves, and the
+guard does not cover what it leads to, so keep the files in the folder. A skill in both folders is listed once, from
+`.agents/skills`; `claude` reads its copy in `.claude/skills`, so don't keep two that differ. A skill with `disable-model-invocation: true` is not listed, nor are the kit's own `tdd` and `before-done`, which
+the prompt names itself. The reviewer and the test writer (`TP_REPRO`) get no list. `ticket.yml` gives the same list on
+Actions. The guard refuses any change under the root `.agents/` but to the run's own plan folder, and names one under a nested
+`.agents/` on the PR. `bash tests/agents-live.sh` shows, with a stand-in for the model, what each agent at its pinned version
+is told.
+
+### The edit check
+
+A builder is told to run `scripts/check.sh` before it finishes, so it hears of a repo's own rule only then. With
+`TP_EDIT_CHECK=on` (off by default) the repo's own [`scripts/check-repo.sh`](../INSTALL.md) runs in the box after each edit or
+command that changed a file, and the agent is told of each new problem once, in the script's words. It only tells: the gate
+decides, as without it.
+
+- **Which sessions:** builds, retries, `--revise` and review fixes. A plan, reproduce first, a review and `--learn` have no hook.
+- **What is new:** a line the script does not print on the base commit, line numbers aside, as the gate judges it.
+- **What runs:** `scripts/` as the base commit has it (with a local kit, the kit's), on a copy of the working files. It is mounted
+  read-only outside `/work`, so an agent that edits the script changes nothing here. What the script writes stays in the copy.
+- **Slow or broken scripts:** a check is stopped after 10 seconds. After two that were stopped or could not run, the hook is off
+  for that session. The build goes on.
+- **No script, or the `external` agent:** the run says so once and goes on without it.
+
+`result.tsv` has how often it ran, its seconds and how many problems it told, and the PR's details say the same. The box reports
+these numbers, so nothing depends on them. The PR warns when the check was on and never ran. `local/hook/edit_check.py` does the
+work, and each agent's file wires it in (`agent_hook`).
 
 ### Lessons from reviews
 
@@ -1073,6 +1175,7 @@ one line in `CONFIG` (`local/lib/config.sh`); the template (`template/.ticket-to
 | `TP_CA_DIR` | shell | `$TP_HOME/ca` | extra root certificates (`*.crt`); an empty folder turns off the Zscaler lookup |
 | `TP_IMAGE` | shell | `ticket-to-pr-agent:9` | the image; for another system tool build `FROM` it and point this at yours |
 | `TP_HOME` | shell | `~/.cache/ticket-to-pr` | where runs and logs go |
+| `TP_EDIT_CHECK` | file | `off` | `on`: after each edit or command of the building agent, the repo's own `scripts/check-repo.sh` runs in the box and the agent hears of each new problem at once ([The edit check](#the-edit-check)) |
 | `TP_MEMORY_DIR` | shell | `$TP_HOME/memory` | where the lessons live: one `lessons.jsonl` per repo |
 | `TP_LOCAL_MODEL_URL` | shell | none | `opencode` and `pi`: your model server ([agents](agents/README.md)), with `TP_LOCAL_MODEL_KEY` if it takes one |
 | `TP_EXTERNAL_SECRETS` | shell | none | `external`: the names of env vars (space-separated) whose values the runner checks the commit and the PR for |
