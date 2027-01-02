@@ -7,6 +7,7 @@ check: syntax lint
 	bash tests/local.sh
 	bash tests/install.sh
 	bash tests/run-minors.sh
+	python3 tests/docs.py
 	bash tests/gates.sh
 	bash tests/prove.sh
 	bash tests/memory.sh

@@ -1,57 +1,53 @@
 #!/usr/bin/env bash
-# Work markdown tickets on this Mac, one at a time, and open a PR for each that passes the gate.
-# get.sh --local installs it as the command ticket-to-pr. From inside the repo:
+# ticket-to-pr: an agent plans and builds a markdown ticket in a container, your repo's checks judge it,
+# and a draft PR opens. Run it inside the repo, or name the repo's folder before the ticket.
 #
-#   ticket-to-pr T-001 [T-002...]          work these tickets (an id finds backlog/<id>-*.md)
-#   ticket-to-pr --issue 42                make GitHub issue #42 a ticket (backlog/T-GH42.md), then work it
-#   ticket-to-pr --approve T-001           build a plan you have reviewed
-#   ticket-to-pr --revise T-001            give the agent your review comments on the ticket's PR; it updates that PR
-#   ticket-to-pr --revise-all              the same for each of your open ticket PRs with a new comment or failed check
-#                                          (for cron; at most 3 rounds a PR)
-#   ticket-to-pr --plan-pr T-001           put the plan in a draft PR, for a coworker
-#   ticket-to-pr --learn [repo-dir]        open a draft PR for rules learned from merged PRs, and another for one check
-#                                          that code can hold (Go and Python gates, scripts/check-repo.sh)
-#                                          If a rules PR is already open, print its link and stop.
-#                                          Review and merge by hand. No gate runs.
-#   ticket-to-pr --learn --no-pr           print and save proposals without pushing or opening a PR
-#   ticket-to-pr --learn --full            revisit the newest 300 merges, including late comments
-#                                          Add --no-pr to preview without advancing the mark.
-#   With new merges since the latest closed or merged rules PR's mark, reread the 300 newest merges
-#   excluding rules PRs, at about the cost of --full. An invalid or missing mark uses creation time.
-#   The first run and --full count all as new. Sessions need eligible text from at least one new PR.
-#   Each addition needs the same mistake in two different PRs, including at least one new PR.
-#   The runner cites the one that merged last and links every source in the draft.
-#   Both modes filter rules turned down in the last 20 closed or merged rules PRs.
-#   Agents can miss paraphrases. With eligible text, expect up to three additions and two removals.
-#   A removal needs a tracked check, a name gone from the code or another rule covering it.
-#   Without a clear vote to remove, the rule stays. Even at 20 rules, a swap can fit.
-#   After removals, additions must fit within 20 rules total and 8,000 bytes per file.
-#   To keep a rule, put the line back before merging. Restored lines and removals from
-#   closed, unmerged drafts are protected. Merged removals count as turned down.
-#   ticket-to-pr --gate-only               run the repo's gate in the box, as tickets do
-#                                          (what a commit of the working tree would hold, never
-#                                          ignored files such as .env; compose services up); for installs
-#   ticket-to-pr --gate-only --prove       and once it passes, whether it can fail: once more for each
-#                                          language, with a failing test planted beside yours (no model)
-#   ticket-to-pr history                   local run records, one JSON object per line, including pruned runs
-#   ticket-to-pr status                    what is running and what waits for you, over all repos
-#   ticket-to-pr doctor                    is this Mac and this repo ready? changes nothing
-#   ticket-to-pr login --agent <name> ...  sign an agent in, for one that has no login of its own
-#                                          (copilot: local/agents/copilot.sh)
-#   ticket-to-pr prune --days N [--check] remove run folders older than N days, naming each (--check: only
-#                                          list); unlike clean, it leaves Docker leftovers
-#   ticket-to-pr update [--check]          update the kit, then this repo's kit files (install.sh --update)
-#   ticket-to-pr uninstall [--check]       take the kit out of this repo (install.sh --uninstall)
-#   ticket-to-pr clean [--older-than 14d]  remove run folders (logs, clones) older than that
-#   options: --agent <name> --model <model> --no-pr --rebuild
-#            --no-base-gate (or TP_BASE_GATE=off): skip the base gate below, for a red default branch
-#            TP_BEST_OF=N (2 to 5; 1, the default, is off): build each ticket N times at once and ship
-#            the attempt the gate and tests pick (best_of_ticket below)
-#   defaults: TP_AGENT (else claude) and TP_MODEL: a flag, then your shell, then the repo's
-#            .ticket-to-pr/config, then ~/.config/ticket-to-pr/config (local/lib/config.sh, which
-#            prints each choice and where it came from)
-#            TP_REVIEW_AGENT, TP_REVIEW_MODEL: a second agent reviews the change after the gate
-#            (local/lib/review.sh; off by default)
+# Work a ticket
+#   ticket-to-pr T-001 [T-002...]    run backlog/T-001-*.md (a file path works too); it needs "status: ready"
+#   ticket-to-pr --issue 42          make GitHub issue 42 a ticket (backlog/T-GH42.md), then run it
+#   ticket-to-pr --approve T-001     build the plan you read (.ticket-to-pr/plans/T-001/)
+#   ticket-to-pr --revise T-001      work the comments and failed checks on the ticket's PR
+#   ticket-to-pr --revise-all        the same for each of your open ticket PRs that has any (for cron)
+#   ticket-to-pr --plan-pr T-001     put the plan in a draft PR, for a coworker
+#
+# See what happened
+#   ticket-to-pr status              what runs and what waits for you, over all repos
+#   ticket-to-pr history             every run as JSON Lines
+#
+# Set up and check
+#   ticket-to-pr doctor              is this machine and repo ready? changes nothing, prints each fix
+#   ticket-to-pr --gate-only         run the repo's checks in the container, no agent
+#   ticket-to-pr --gate-only --prove   and plant a failing test, to show that they can fail
+#   ticket-to-pr login --agent copilot <client id>   sign Copilot in through a GitHub App (macOS)
+#   ticket-to-pr --learn             open a draft PR with rules learned from merged PRs
+#                                    (--no-pr: only print them; --full: read the last 300 merges again)
+#
+# Keep it tidy
+#   ticket-to-pr update [--check]    update the kit, then this repo's kit files (--check: only list)
+#   ticket-to-pr clean [--older-than 14d]   remove old run folders and Docker leftovers
+#   ticket-to-pr prune --days N [--check]   remove only run folders older than N days
+#   ticket-to-pr uninstall [--check] take the kit out of this repo
+#
+# Options
+#   --agent <name>      claude (default), codex, copilot, opencode, pi or external
+#   --model <name>      the agent's model (default: its own)
+#   --no-pr             stop after the commit: no push, no PR
+#   --no-base-gate      do not check the default branch first: for a ticket that fixes a red one
+#   --rebuild           rebuild the container image
+#
+# Settings: TP_AGENT, TP_MODEL, TP_REVIEW_AGENT (a second agent reviews the change), TP_BEST_OF=3 (build three
+# times, keep the best) and more, from your shell, <repo>/.ticket-to-pr/config or ~/.config/ticket-to-pr/config.
+# All of them: docs/settings.md in the kit (~/.ticket-to-pr).
+#
+# Each ticket ends with one line. Exit status 0: every ticket ended in one of the first two rows.
+#   DONE, ANSWERED, ALREADY BUILT    the line links the PR: read it, mark it ready, merge
+#   PLAN READY, PLAN WAITING, PLAN REVISED, PLANNED   read the plan, then --approve (a plan in a PR: its label)
+#   NO CHANGE, NEEDS HUMAN           no PR: the agent's answer or question is under the line
+#   NOT DONE, INTERRUPTED            the reason, and the folder with the logs
+#   BASE GATE FAILED                 the default branch fails its own checks: nothing ran
+# Guide: local/README.md in the kit, or https://github.com/ljammula/ticket-to-pr
+
+# The text above is what --help prints: it stops at the first line that is not a comment.
 #
 # Long form, from anywhere: local/run.sh [options] <repo-dir> <ticket.md or id>...
 #
@@ -1950,8 +1946,8 @@ main_opts() {
       --gate-only) gate=1; shift ;;
       --prove) PROVE=1; shift ;;
       --older-than) older="${2:-}"; shift 2 || die "--older-than takes a number of days, such as 14d" ;;
-      -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
-      -*) die "unknown option $1" ;;
+      -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
+      -*) die "unknown option $1 (see ticket-to-pr --help)" ;;
       *) break ;;
     esac
   done
@@ -2099,7 +2095,7 @@ main() {
   if [ "$learn" = 1 ]; then main_learn "$@"; return; fi
   [ -z "$ISSUE" ] || set -- "$@" "T-GH$ISSUE"   # made below, once the options are known to go together
   if [ "$gate" = 1 ]; then main_gate_only "$@"; return; fi
-  [ "$REVISE_ALL$#" != 00 ] || die "usage: ticket-to-pr [--agent <name>] [--model <model>] [--no-pr] [--approve|--plan-pr|--revise] [<repo-dir>] <ticket id or file>... | ticket-to-pr --revise-all [<repo-dir>] | ticket-to-pr --gate-only [<repo-dir>]"
+  [ "$REVISE_ALL$#" != 00 ] || die "name a ticket, such as: ticket-to-pr T-001   (every command: ticket-to-pr --help)"
   [ "$PLAN_APPROVE$PLAN_TO_PR" != 11 ] || die "--approve builds a plan, --plan-pr sends it for review: pick one"
   [ "$REVISE" = 0 ] || [ "$PLAN_APPROVE$PLAN_TO_PR$open_pr$BEST_OF" = 0011 ] || die "--revise updates the ticket's open PR: it goes without --approve, --plan-pr, --no-pr and TP_BEST_OF"
   [ "$PLAN_TO_PR$open_pr" != 10 ] || die "--plan-pr opens a PR: drop --no-pr"

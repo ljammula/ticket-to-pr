@@ -4652,20 +4652,16 @@ room_mutant "the removal of the file by its holder" $'finally:\n            take
 room_mutant "the file made once the lock is held" '        open(done, "w").close()' '        pass'
 room_mutant "the parent check while waiting" 'if PARENT is not None and os.getppid() != PARENT:' 'if False:'
 
-# The three entry points describe the same publishing choices.
+# --learn: the help and the README name it and its preview; its own page has the rest.
 "$ROOT/local/run.sh" --help > "$TMP/learn-help"
-for guide in "$TMP/learn-help" "$ROOT/README.md" "$ROOT/local/README.md"; do
-  if grep -q -- '--learn.*draft PR' "$guide" && grep -q -- '--learn --no-pr' "$guide" &&
-     grep -q 'rules PR is already open' "$guide" && grep -q -- '--learn --full' "$guide" &&
-     grep -q 'new merges' "$guide" && grep -q 'turned down' "$guide" &&
-     grep -q 'two removals' "$guide" && grep -q 'put .*back' "$guide" &&
-     grep -q '20 rules' "$guide" && grep -q '8,000 bytes' "$guide"; then
-    ok "learn publication and save-only instructions in $guide"
-  else fail "learn publication and save-only instructions in $guide"; fi
-  if grep -q '300 newest merges' "$guide" && grep -q 'two different PRs' "$guide" &&
-     grep -q 'at least one new' "$guide" && grep -q 'merged last' "$guide"; then
-    ok "learn repeats in $guide"
-  else fail "learn repeats in $guide"; fi
+for guide in "$TMP/learn-help" "$ROOT/README.md"; do
+  if grep -q -- '--learn.*draft PR' "$guide" && grep -q -- '--no-pr' "$guide"; then ok "learn: named in $guide"
+  else fail "learn: named in $guide"; fi
+done
+guide="$ROOT/docs/rules-and-skills.md"
+for said in '--learn .*draft PR' '--learn --no-pr' '--learn --full' 'rules PR is already open' 'new merges' 'turned down' \
+  'two removals' 'put its line back' '20 rules' '8,000 bytes' '300 newest merges' 'two different PRs'; do
+  if tr '\n' ' ' < "$guide" | grep -qi -- "$said"; then ok "learn: $said, in its page"; else fail "learn: $said, in its page"; fi
 done
 
 builder="$(learn_prompt propose 3)"

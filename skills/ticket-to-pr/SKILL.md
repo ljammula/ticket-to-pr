@@ -1,96 +1,88 @@
 ---
 name: ticket-to-pr
-description: Run markdown tickets through the ticket-to-pr runner, which plans and builds each one in a keyless container, gates it and opens a PR. Use only when the user asks for ticket-to-pr by name, for example "run T-003 with ticket-to-pr" or "ticket-to-pr these two tickets". For any other coding request, work as usual and do not use this skill.
+description: Run markdown tickets through the ticket-to-pr runner, which plans and builds each one in a keyless container, gates it and opens a PR. Use only when the user asks for ticket-to-pr by name, for example "run T-003 with ticket-to-pr", "ticket-to-pr these two tickets" or "what is waiting in ticket-to-pr". For any other coding request, work as usual and do not use this skill.
 ---
 
 # ticket-to-pr
 
-You start runs and report what happened. The runner's own agent does the work, in a container
-with no keys; the runner checks it (guard, then the repo's gate) and opens the PR. Doing any of
-that work yourself skips those checks.
+You start runs and report how they ended. The runner's own agent does the work in a container, and the runner checks it
+and opens the PR. All commands and options: `ticket-to-pr --help`.
 
 ## Never
 
-- Edit, build or test the ticket's code, the run's clone (`~/.cache/ticket-to-pr/runs/...`), or a
-  PR the runner opened. If the user wants you to do the work instead, they say so; then you stop
-  using ticket-to-pr for that ticket.
-- Run `--approve`, `--revise` or `--revise-all`, add the `plan-approved` label, or rerun with a changed ticket unless the user
-  asked for that in this conversation.
+- Edit, build or test the ticket's code, the run's clone (`~/.cache/ticket-to-pr/runs/...`) or a PR the runner opened.
+  If the user wants you to do the work yourself, they say so, and you stop using ticket-to-pr for that ticket.
+- Run `--approve`, `--revise`, `--revise-all` or `--learn`, add the `plan-approved` label, or rerun a changed ticket, unless the
+  user asked for it in this conversation.
 - Install or update the kit, or change `.ticket-to-pr/` settings, without the user's yes.
+- Handle a token. Signing in is the user's job, in their own terminal.
 
-## Run
+## Run a ticket
 
-1. In the repo's root: `ticket-to-pr doctor` (with `--agent <name>` when the user names one). It checks
-   the agent and reviewer a run would use, from the same settings. On a ❌, show its fix and stop. If it names your
-   terminal's sandbox, ticket-to-pr has to run outside it: ask the user to approve that. No
-   `ticket-to-pr` command at all: the setup is
-   `curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local`;
-   offer it, do not run it.
-2. The ticket: a markdown file with `id`, `title` and `status: ready`, or an id that finds
-   `backlog/<id>-*.md`, or a GitHub issue the user names: `ticket-to-pr --issue <number>`. When that stops because its
-   author cannot write to the repo, show the user the file; only they decide to set `status: ready`. When the user describes the work instead, write the ticket from
-   `backlog/TEMPLATE.md` (or `.ticket-to-pr/kit/backlog/TEMPLATE.md`), show it, and run it only
-   after they agree.
-3. Start it: `ticket-to-pr [--agent claude|codex|copilot|opencode|pi] [--model <name>] <ticket>...`.
-   Use the agent and model the user names; otherwise leave them out (the defaults are `TP_AGENT` and
-   `TP_MODEL`, from the user's shell or settings files). `opencode` and `pi` drive a model the user
-   serves (`TP_LOCAL_MODEL_URL`). Never pick `external`: it waits for someone to edit the run's clone.
-   Other settings (`TP_BEST_OF=3`, `TP_REVIEW_AGENT=codex`, `TP_TESTS_FIRST=on`; the list is under Settings in
-   the kit's `local/README.md`) go before the command, and only when the user asks. A run takes 3 to 20 minutes per ticket: start it as a background job if your
-   terminal can, and check back when it ends, not every few seconds. Give it a timeout of at
-   least 30 minutes per ticket.
+1. **Check.** In the repo's root run `ticket-to-pr doctor` (with `--agent <name>` if the user named one).
+   - ❌: show the line and its fix, and stop. ⚠️: go on.
+   - It names your sandbox, or docker or the network is refused: ask the user to approve running ticket-to-pr outside the sandbox.
+   - No such command: offer this setup, do not run it unasked:
+     `curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local`
+2. **Find the ticket.** One of:
+   - an id (`T-003` finds `backlog/T-003-*.md`) or a file, with `status: ready`;
+   - a GitHub issue: `ticket-to-pr --issue <number>`. If it stops because the author cannot write to the repo, show the
+     user the file. Only they set `status: ready`;
+   - the user's description: write the ticket from `.ticket-to-pr/kit/backlog/TEMPLATE.md` (or `backlog/TEMPLATE.md`), show
+     it, and run it once they agree.
+3. **Start it:** `ticket-to-pr [--agent claude|codex|copilot|opencode|pi] [--model <name>] <ticket>...`
+   - Leave out the agent and model unless the user named them. Never pick `external`.
+   - Other settings go before the command (`TP_REVIEW_AGENT=codex ticket-to-pr T-003`), only when the user asks.
+     The list: `~/.ticket-to-pr/docs/settings.md`.
+   - It takes 3 to 20 minutes a ticket, more for hard ones. Run it in the background if you can and wait for it to end.
+     Otherwise give it a timeout of at least 30 minutes a ticket. `ticket-to-pr status` shows a live run and its log.
+4. **Report.** Read the last lines of the output and give one line per ticket, then what the user can do.
 
-## Report
-
-The command exits 0 when every ticket ended `DONE`, `ANSWERED` or `ALREADY BUILT`, or its plan waits; `NOT DONE`, `NO CHANGE`,
-`NEEDS HUMAN` and `NO COMMENTS` make it exit non-zero. `doctor` exits 1 only for a ❌, never for a ⚠️. For numbers (minutes, cost, review
-findings) read `result.tsv` in the run folder the output names, not the prose.
-
-Read the last lines of the output. Reply with one line per ticket, then what the user can do:
+## What each ending means
 
 | Line starts with | Tell the user |
 |---|---|
-| `DONE` | The PR link, and that it is a draft: after reading it they mark it ready (`gh pr ready <n>` or its Ready for review button). A draft holds back only CI jobs that check for one (`github.event.pull_request.draft == false`, as the kit's workflows do): the repo's own `pull_request` jobs without that check, and `on: push` jobs with no branch filter, run the agent's code as soon as its `ticket/<slug>-<agent>-<stamp>` branch is pushed. `(ready for review)` instead when `TP_PR_READY=1`. Reviewing and merging it is theirs. |
-| `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | The plan, in the chat: see [Review a plan](#review-a-plan). |
-| `PLANNED`, or a `PLAN` line with a PR link (`PLAN WAITING`, `PLAN REVISED`, `PLAN UNCHANGED`) | A draft PR holds the plan for a coworker: the link. Comments there revise it on the next run; the `plan-approved` label builds it. |
-| `ALREADY BUILT` | Nothing was built: the ticket has an open PR, or the run finished opening the PR of an interrupted one. The link. To change that PR they comment on it and ask for a revision; merging or closing it lets the ticket run again. |
-| `NO CHANGE` | The agent changed no file; no PR. Show the summary printed under the line: it may be the answer to a question. |
-| `NEEDS HUMAN` | The agent stopped without a change and asks a person to decide; no PR. Show the reason printed under the line, and ask whether to change the ticket and rerun. When it says `Recovered <PR link>` instead, a PR is open: give the link, and have them compare the saved plan with it before any other build. |
-| `NOT DONE` | The reason, and the run folder it names. For a failed gate, show the end of `gate.log` there. Ask whether to change the ticket and rerun, or leave it. |
-| `INTERRUPTED` | The run was stopped (Ctrl-C, a closed terminal or `kill`) before this ticket ended. Ask whether to run it again. |
-| `BASE GATE FAILED` | No ticket ran: the gate already fails on the default branch, before any change (the base or the box, not a ticket). Show the end of the `gate.log` it names. If the user's ticket is the one that makes the base pass, offer to rerun it with `--no-base-gate`, and say its PR will note the skip; otherwise the base gets fixed first. Never add the flag to other tickets on your own. |
+| `DONE` | The PR link. It is a draft unless the line says `(ready for review)`: they read it, then `gh pr ready <n>` and merge. Never do that for them. With `--no-pr`, the folder that holds the commit. |
+| `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | The plan, in the chat: [Show a plan](#show-a-plan). |
+| `PLANNED`, or a `PLAN` line with a PR link | The link: a draft PR holds the plan. Comments there revise it on the next run; the `plan-approved` label builds it. |
+| `ALREADY BUILT` | The link to the ticket's open PR. Nothing new was built. They can revise, merge or close it. |
+| `ANSWERED` | The agent answered their comments on the PR, with no commit. |
+| `NO COMMENTS` | `--revise` found no new comment or failed check on the PR. |
+| `NO CHANGE` | No PR. Show the summary under the line: it may answer a question. |
+| `NEEDS HUMAN` | No PR. Show the reason under the line and ask whether to change the ticket and rerun. If it says `Recovered <PR link>`, give the link: they compare the saved plan with that PR before any other build. |
+| `NOT DONE` | The reason and the run folder. For a failed gate, show the end of `gate.log` there. Ask whether to change the ticket and rerun. |
+| `INTERRUPTED` | The run was stopped. Ask whether to run it again. |
+| `BASE GATE FAILED` | No ticket ran: the repo's checks already fail on the default branch. Show the end of the log it names. Only if this ticket is the fix for that, offer `--no-base-gate`. |
 
-When the user wants the PR changed: they comment on it and say "revise it", then `ticket-to-pr --revise <ticket>`. When
-they tell you the changes instead, offer to post their words, as they said them, as a comment on the PR first. It ends
-in `DONE` (same PR), `ANSWERED` (its answer is on the PR, no commit), `NO COMMENTS` (no new comment or failed check) or `NOT DONE`.
+Exit status: 0 when every ticket ended `DONE`, `ANSWERED`, `ALREADY BUILT` or with a plan waiting; else not 0. Minutes, cost and
+review findings are in `result.tsv` in the run folder.
 
-Asked what is running, or what waits for them ("what needs me?"): run `ticket-to-pr status` and show its list. It
-covers every repo on the machine and starts nothing.
+## Show a plan
 
-## Review a plan
+The plan is in `.ticket-to-pr/plans/<id>/`. Show it in at most 25 lines; don't only name the folder:
 
-Every plan waits for the user unless the ticket says `plan: auto` or `plan: skip`, or, for a ticket with no `plan:` line, the repo's `TP_PLAN` says so (by default an easy ticket gets no plan). The plan is in
-`.ticket-to-pr/plans/<id>/`: `summary.md`, a design discussion (`04-*`) and an outline (`05-*`). The
-user reviews it here, so bring it to them; don't just name the folder. In at most 25 lines:
+1. why it waits (on the `PLAN READY` line);
+2. the approach, in 2 or 3 lines, from `summary.md`, or the design discussion (`04-*`) if there is none;
+3. each item under `## Design Questions`: the question, its options, and the one the plan picked;
+4. the `## Phase` headings of the outline (`05-*`), one line each;
+5. "Edit the files in `<folder>` if you want, then say build."
 
-1. Why it waits: the reason on the `PLAN READY` line.
-2. The approach: `summary.md`, or the design discussion's desired end state, in 2 or 3 lines.
-3. Each item under `## Design Questions`: the question, its options in a few words, and which
-   one the plan picked. These are the decisions the user is there for.
-4. The outline's `## Phase` headings, one line each.
-5. The folder, and the next step: "Edit the plan files there if you want, then say build."
-   (`REVIEW.md` in the folder lists the same steps; it is not part of the plan.)
-
-Then ask, and do what they answer:
+Then do what they answer. Keep the options the run started with (`--agent`, `--model`, `--no-pr`):
 
 | They say | You do |
 |---|---|
-| Approve it ("go", "build it", "done editing") | `ticket-to-pr --approve <ticket>`: it builds the plan files as they stand, their edits included. |
-| Answers or changes, then build ("Q1 B, then build") | Write their words to `.ticket-to-pr/plans/<id>/feedback.md`, then `ticket-to-pr --approve <ticket>`: the build follows `feedback.md` over the plan. |
-| Changes to see first ("revise it: …") | Write their words to `feedback.md`, then `ticket-to-pr <ticket>`. The plan is revised and waits again: show it the same way. |
-| A coworker should review it | `ticket-to-pr --plan-pr <ticket>` |
+| "go", "build it" | `ticket-to-pr --approve <ticket>` |
+| "Q1 B, then build" | Write their words to `feedback.md` in the plan's folder, then `ticket-to-pr --approve <ticket>` |
+| "revise it: ..." | Write their words to `feedback.md`, then `ticket-to-pr <ticket>`. Show the new plan the same way. |
+| "let a coworker review it" | `ticket-to-pr --plan-pr <ticket>` |
 
-`<ticket>` is the same id or path the run started with, and every command keeps the options it
-started with (`--agent`, `--model`, `--no-pr`). Write the user's words into `feedback.md`
-as they said them, with the question they answer; that file is input to the runner, not code. Don't
-edit the plan's other files: the user edits them, or the planning agent revises them.
+Write their words as they said them, with the question they answer. Do not edit the plan's other files.
+
+## Change a PR
+
+They comment on the PR and say "revise it": `ticket-to-pr --revise <ticket>`. It updates the same PR. If they tell you the
+changes instead, offer to post their exact words as a comment on the PR first.
+
+## What needs me?
+
+`ticket-to-pr status` lists, for every repo on this machine, what is running and what waits for the user. It starts nothing.

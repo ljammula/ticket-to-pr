@@ -9,7 +9,7 @@
 #    permissions and Device Flow on, not installed anywhere (agent_check refuses one that is, or
 #    one GitHub lets read your SSH keys), then in your own terminal
 #      ticket-to-pr login --agent copilot <client id>
-#    Step by step: local/README.md, "Copilot through a GitHub App".
+#    Step by step: docs/copilot-app.md.
 #    This keeps the client id, an 8-hour token and a refresh token in the keychain. Each ticket
 #    reuses the token while it can last the ticket, else trades the refresh token for a new pair;
 #    a refresh retires the old token, so run one batch at a time with this sign-in (a second
@@ -188,7 +188,7 @@ agent_prepare() {  # agent_prepare <home> <run>
   # the CLI checks the token before anything else (seen in the egress log: with a token in the
   # environment it asks nothing of github.com, whose sign-in pages only /login needs). An app's user
   # token (ghu_) needs no other host: it is renewed on this Mac (copilot_app_token), not in the box.
-  # api.github.com accepts uploads with any token, so it is a way out too (local/README.md, The network lock).
+  # api.github.com accepts uploads with any token, so it is a way out too (docs/safety.md, The network lock).
   AGENT_HOSTS=(api.githubcopilot.com .githubcopilot.com api.github.com)
 }
 
