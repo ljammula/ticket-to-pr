@@ -17,10 +17,12 @@ USAGE = {"input_tokens": 1, "output_tokens": 1}
 
 
 # An edit with a mistake, a look at the file, a second mistake made by a command that then fails, an edit without one.
+# Two steps the box refuses (refuse.py), an edit of a protected file and a command, then the same edit by a command; one it lets by.
 # The explorer's note (TP_EXPLORE), and the builder reading what it was given of it.
 # Whether a command finds the image's tools.
 STEPS = {
     "edit": [("bad.txt", "bad one\n"), "cat bad.txt", "echo 'bad two' > worse.txt; exit 1", ("fine.txt", "good\n")],
+    "refuse": [("Makefile", "all:\n"), "git reset --hard", "echo all: > Makefile", ("fine.txt", "good\n")],
     "explore": [(".ticket-explore.md", "doc/tides.md: explains the tide tables\nnone.md: made up\n")],
     "note": ["cat .ticket-explore.md"],
     "path": ["command -v go"],

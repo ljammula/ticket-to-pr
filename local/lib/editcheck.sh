@@ -7,12 +7,10 @@
 #
 # What runs is local/hook/edit_check.py on a copy of the working files, with scripts/ as the base
 # commit (or the local kit) has it: both are mounted read-only at /tp-hook, outside the agent's reach.
-# An agent takes part with agent_hook and EDIT_HOOK in its file (local/agents/README.md). Sourced by run.sh.
+# local/lib/hooks.sh puts it in the agent's box. Sourced by run.sh.
 
 EDIT_CHECK="${TP_EDIT_CHECK:-off}"
 EDIT_DIR=""        # the run's hook folder, when this ticket's sessions get the hook
-EDIT_BOX=()        # the docker args a session with the hook gets
-HOOK_BOX=()        # those an agent's own wiring adds (agent_hook)
 EDIT_ROWS="$(printf '^[a-z0-9-]{1,40}\t(ran|stopped|could not run)\t[0-9]{1,9}\t[0-9]{1,6}$')"
 
 edit_setting() { case "$EDIT_CHECK" in on|off) ;; *) die "TP_EDIT_CHECK must be on or off, not '$EDIT_CHECK'" ;; esac; }
@@ -20,7 +18,7 @@ edit_setting() { case "$EDIT_CHECK" in on|off) ;; *) die "TP_EDIT_CHECK must be 
 # edit_ready: before a ticket's first session, its hook folder (<run>/hook) from $base, never from the
 # work tree. Leaves EDIT_DIR empty, and says why, where there is nothing to run or no way to run it.
 edit_ready() {
-  EDIT_DIR="" HOOK_BOX=()
+  EDIT_DIR=""
   [ "$EDIT_CHECK" = on ] || return 0
   local d="$run/hook"
   declare -F agent_hook >/dev/null || { say "edit check: on, but not for the $agent agent: it has no hook"; return 0; }
@@ -29,8 +27,7 @@ edit_ready() {
   if [ -L "$d/scripts" ] || [ -L "$d/scripts/check-repo.sh" ] || [ ! -f "$d/scripts/check-repo.sh" ] || [ ! -x "$d/scripts/check-repo.sh" ]; then
     say "edit check: on, but this repo has no scripts/check-repo.sh to run (INSTALL.md, The repo's own checks)"; return 0
   fi
-  cp "$HERE/hook/edit_check.py" "$HERE/hook/pi.ts" "$HERE/hook/opencode.js" "$d/"
-  agent_hook "$d" "$home"
+  cp "$HERE"/hook/edit_check.* "$d/"
   EDIT_DIR="$d"
 }
 # edit_scripts <dir>: scripts/ as the gate will have it: the base commit's, then the local kit's over it.
@@ -45,16 +42,14 @@ edit_scripts() {
   done < <(kit_list "$kit")
 }
 
-# edit_session <session name>: EDIT_HOOK (for agent_command) and EDIT_BOX for this session: set for one
-# that builds, empty for any other.
+# edit_session <session name>: EDIT_HOOK for this session (hook_session): set for one that builds, empty for any other.
 edit_session() {
-  EDIT_HOOK="" EDIT_BOX=()
+  EDIT_HOOK=""
   [ -n "$EDIT_DIR" ] || return 0
   case "$1" in agent-*|review-fix-*) ;; *) return 0 ;; esac
   # "kit": a local kit's files, which kit_in puts in the work folder for the session only.
   { [ -z "$kit" ] || kit_list "$kit"; } | jq -cRn --arg s "$1" --arg b "$base" '{session: $s, base: $b, kit: [inputs]}' > "$EDIT_DIR/session.json"
   EDIT_HOOK=/tp-hook
-  EDIT_BOX=(-v "$EDIT_DIR:/tp-hook:ro" ${HOOK_BOX[@]+"${HOOK_BOX[@]}"})
 }
 
 # edit_take <home>: after a session, the hook's own record into <run>/edit-check.tsv: lines of the

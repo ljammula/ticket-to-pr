@@ -26,21 +26,29 @@ agent_prepare() {  # agent_prepare <home> <run>
   AGENT_RELAY=(api.anthropic.com CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL "POST /v1/messages" "POST /v1/messages/count_tokens")
 }
 
-# The edit check (local/lib/editcheck.sh): agent_command's settings hold all of it.
+# The hooks (local/lib/hooks.sh): claude_settings holds all of them.
 agent_hook() { HOOK_BOX=(); }  # agent_hook <hook dir>
+
+# claude_settings: what --settings takes, as JSON ({} for nothing): one for all, for Claude Code takes the last it is given.
+claude_settings() {
+  # WebFetch asks api.anthropic.com about each domain first, which the box cannot reach with the login relay: the
+  # network lock's list, which is on whenever the relay is, decides instead.
+  # A command that edits and then fails is an edit too.
+  jq -cn --arg relay "$(relay_on && echo on)" --arg hook "${EDIT_HOOK:-}" --arg refuse "${REFUSE_HOOK:-}" '
+    def on($script; $secs): [{matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash",
+      hooks: [{type: "command", command: "python3 -I \($script) stderr", timeout: $secs}]}];
+    (if $relay == "on" then {skipWebFetchPreflight: true} else {} end)
+    + ((if $refuse == "" then {} else {PreToolUse: on("\($refuse)/refuse.py"; 10)} end)
+       + (if $hook == "" then {} else on("\($hook)/edit_check.py"; 60) | {PostToolUse: ., PostToolUseFailure: .} end)
+       | if . == {} then {} else {hooks: .} end)'
+}
 
 agent_command() {  # agent_command <prompt>
   # --output-format json: the log is the result as JSON (its text in .result), with the spend in it.
   AGENT_CMD=(claude -p "$1" --output-format json --max-turns 150 --permission-mode bypassPermissions)
   # Before --disallowedTools: that flag takes a list and would swallow what follows.
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(--model "$TP_MODEL")
-  # WebFetch asks api.anthropic.com about each domain first, which the box cannot reach with the login relay: the
-  # network lock's list, which is on whenever the relay is, decides instead.
-  # One --settings for both: Claude Code takes the last it is given. A command that edits and then fails is an edit too.
-  local s; s="$(jq -cn --arg relay "$(relay_on && echo on)" --arg hook "${EDIT_HOOK:-}" '
-    (if $relay == "on" then {skipWebFetchPreflight: true} else {} end)
-    + (if $hook == "" then {} else {hooks: ([{matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash",
-        hooks: [{type: "command", command: "python3 -I \($hook)/edit_check.py stderr", timeout: 60}]}] | {PostToolUse: ., PostToolUseFailure: .})} end)')"
+  local s; s="$(claude_settings)"
   [ "$s" = '{}' ] || AGENT_CMD+=(--settings "$s")
   AGENT_CMD+=(--disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(gh:*)")
 }

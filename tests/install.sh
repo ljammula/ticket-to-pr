@@ -1070,6 +1070,27 @@ TMPDIR="$tmpd" "$mk_kit/install.sh" --update "$mn" >/dev/null 2>&1
 TMPDIR="$tmpd" PATH="$fb:$PATH" "$mk_kit/install.sh" --update --check "$mn" >/dev/null 2>&1
 check "--update leaves no temp folder behind" "$(find "$tmpd" -mindepth 1 | wc -l | tr -d ' ')" 0
 
+# What stops a harmful step on Actions: the step as ticket.yml runs it, with the folders of root's below <dir> and no sudo.
+WF_HOOK="$(wfstep "$WF" "Stop harmful steps before they run")"
+# wfhook <agent>: the step's folder; then hook <dir> <how> <a tool call's JSON>: what that agent is told, and the exit.
+wfhook() {
+  local t s; t="$(mktemp -d "$TMP/wfh.XXXXXX")"; mkdir "$t/home"
+  s="${WF_HOOK//https:\/\/raw.githubusercontent.com\/ljammula\/ticket-to-pr\/\$\{KIT_REF\}/file://$ROOT}"
+  s="${s//sudo /}"; s="${s// \/tp-hook/ $t/tp-hook}"; s="${s//\/etc\/codex/$t/codex}"
+  # shellcheck disable=SC2329  # the step calls it
+  ( export AS="$t/home"; tp-as-agent() { HOME="$AS" "$@"; }; export -f tp-as-agent
+    AGENT="$1" RUNNER_TEMP="$t" KIT_REF=test BASE_SHA=base bash --noprofile --norc -eo pipefail -c "$s" ) > "$t/out" 2>&1 || echo "failed: $(tail -2 "$t/out")"
+  echo "$t"
+}
+hook() { printf '%s' "$3" | HOME="$1/home" TP_HOOK_WORK=/w python3 -I "$1/tp-hook/refuse.py" "$2" 2>&1 | cut -c1-60; }
+h="$(wfhook claude)"
+check "Actions: claude's settings run the refusals before a step, and no edit check" "$(jq -c '.hooks | map_values(.[0].hooks[0].command)' "$h/tp-hook/claude.json")" '{"PreToolUse":"python3 -I /tp-hook/refuse.py stderr"}'
+check "  a protected file, by the guard's own list" "$(hook "$h" stderr '{"tool_name": "Edit", "tool_input": {"file_path": "/w/scripts/a"}}')" "Refused before it ran: scripts/a is a protected path: a chan"
+check "  any other" "$(hook "$h" stderr '{"tool_name": "Edit", "tool_input": {"file_path": "/w/a"}}')" ""
+h="$(wfhook codex)"; check "Actions: codex reads it from its requirements" "$(grep -c 'PreToolUse\]\]\|refuse.py stderr' "$h/codex/requirements.toml")" 2
+h="$(wfhook copilot)"; check "Actions: copilot reads it from its home" "$(jq -r '.hooks | keys[], .preToolUse[0].bash' "$h/home/.copilot/hooks/ticket-to-pr.json" | paste -sd' ' -)" "preToolUse python3 -I /tp-hook/refuse.py copilot"
+check "  every agent of the workflow is covered, before it starts" "$(awk '/name: Stop harmful steps/ { a = NR } /name: Agent works the ticket/ { n++; if (a && a < NR) ok++ } END { print n, ok }' "$WF"; grep -c -- '--settings /tp-hook/claude.json' "$WF")" $'3 3\n1'
+
 # The repo's own rules on Actions: the steps as ticket.yml and review.yml run them, this checkout as the kit.
 WF_RULES_B="$(wfstep "$WF" "The prompt, the same for every agent")"; WF_RULES_R="$(wfstep "$ROOT/.github/workflows/review.yml" "The repo's review rules")"
 # wfrules <build|review> <repo> <base sha> <variable>: that variable as Actions reads it from GITHUB_ENV, then

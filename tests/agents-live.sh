@@ -59,7 +59,7 @@ git -C "$TMP/edit" add -A; git -C "$TMP/edit" commit -qm base
 # the edit check when EDIT_CHECK is on), with a made-up sign-in and the stand-in's address.
 agent_run() (
   # shellcheck disable=SC2034  # EDIT_HOOK: read by agent_command
-  local agent="$1" id="$2${3:+-$3}-$1" env_args=() v skills base kit="" EDIT_HOOK="" run="$TMP/r-$2${3:+-$3}-$1"
+  local agent="$1" id="$2${3:+-$3}-$1" env_args=() v skills base kit="" pdir="" EDIT_HOOK="" REFUSE_HOOK="" run="$TMP/r-$2${3:+-$3}-$1"
   local work="$TMP/w-$id" home="$TMP/h-$id"
   git clone -q "$TMP/$2" "$work"; base="$(git -C "$work" rev-parse HEAD)"; mkdir -p "$run" "$home" "$TMP/m-$id/.codex"
   printf '{"auth_mode":"apikey","OPENAI_API_KEY":"made-up"}\n' > "$TMP/m-$id/.codex/auth.json"
@@ -76,17 +76,19 @@ agent_run() (
   for v in ${AGENT_ENV[@]+"${AGENT_ENV[@]}"}; do env_args+=(-e "$v"); done
   [ "$(id -u)" != 0 ] || env_args+=(-e IS_SANDBOX=1)   # Claude Code refuses to run unattended as root outside a sandbox
   python3 "$HERE/lib/skills.py" "$work" HEAD "$agent" > "$TMP/$id.skills"; IFS= read -r -d '' skills < "$TMP/$id.skills"
-  edit_ready; edit_session "${3:-agent}-1"
+  edit_ready; hook_session "${3:-agent}-1"
   # The explorer as the runner calls it (TP_EXPLORE), the stand-in in the login relay's place; then, as "note", a builder
   # with what it left.
   if [ "${3:-}" = explore ]; then
+    # shellcheck disable=SC2034  # read by agent_command; hook_session set it, which ticket_explore is never under
+    REFUSE_HOOK=""
     relay_up() { RELAY_ENV=("${env_args_of[@]}"); }; relay_down() { :; }; egress_allow() { :; }
     svc() { :; }   # no services in these repos
     local env_args_of=("${env_args[@]}") rel=.ticket.md ticket="$TMP/T-1.md" REVISE=0 pdir="" AGENT_OUTSIDE=0 SECRETS=() EXPLORE=on
     stamp="$stamp-$id"; ticket_explore 2> "$TMP/$id.log"; return
   elif [ "${3:-}" = note ]; then cp "$TMP/r-edit-explore-$1/explore.md" "$run/" 2>/dev/null; explore_back; fi
   agent_command "$(agent_prompt backlog/T-1.md)$(explore_build_prompt)$skills"
-  box "tp-agent-$stamp-$id" "$work" "$home" "$net" 120 "${EGRESS_ENV[@]}" ${env_args[@]+"${env_args[@]}"} ${EDIT_BOX[@]+"${EDIT_BOX[@]}"} -- "${AGENT_CMD[@]}" > "$TMP/$id.log" 2>&1 < /dev/null
+  box "tp-agent-$stamp-$id" "$work" "$home" "$net" 120 "${EGRESS_ENV[@]}" ${env_args[@]+"${env_args[@]}"} ${HOOK_ARGS[@]+"${HOOK_ARGS[@]}"} -- "${AGENT_CMD[@]}" > "$TMP/$id.log" 2>&1 < /dev/null
   echo $? > "$TMP/$id.exit"
   edit_take "$home"
 )
@@ -98,7 +100,8 @@ all agents; all claude; wait
 all link; all both; wait
 all noname; all colon; wait
 EDIT_CHECK=on; all edit agent; all edit plan; wait
-EDIT_CHECK=off; all edit off; all edit path; wait
+EDIT_CHECK=off; all edit off; all edit refuse; wait
+all edit path; wait
 mkdir "$TMP/edit/doc"; echo tides > "$TMP/edit/doc/tides.md"; git -C "$TMP/edit" add -A; git -C "$TMP/edit" commit -qm doc; echo 'id: T-1' > "$TMP/T-1.md"
 all edit explore; wait
 all edit note; wait
@@ -123,7 +126,28 @@ for a in $AGENTS; do
     "$(cat "$TMP/edit-agent-$a.exit"):$(heard "edit-agent-$a")" "0:4 steps 1:bad.txt:1 3:worse.txt:1"
   check "$a:   it ran after the three changes, not after the read" "$(cut -f1,2,4 "$TMP/r-edit-agent-$a/edit-check.tsv" | paste -sd, - | tr '\t' ' ')" "agent-1 ran 1,agent-1 ran 1,agent-1 ran 0"
   check "$a:   a planning session has no hook" "$(heard "edit-plan-$a"):$(ls "$TMP/h-edit-plan-$a/.tp-edit-check" 2>/dev/null)" "4 steps:"
-  check "$a:   off: no hook" "$(heard "edit-off-$a"):$(ls -d "$TMP/h-edit-off-$a/.tp-edit-check" "$TMP/r-edit-off-$a/hook" 2>/dev/null)" "4 steps:"
+  check "$a:   off: no hook" "$(heard "edit-off-$a"):$(ls -d "$TMP/h-edit-off-$a/.tp-edit-check" 2>/dev/null)" "4 steps:"
+done
+
+# refused <run>: after which steps the model was told that one was refused, in its last call.
+refused() {
+  python3 - "$run/seen/$1" <<'PY'
+import glob, json, re, sys
+calls = [json.load(open(f, encoding="utf-8")) for f in sorted(glob.glob(sys.argv[1] + "/*.json"))]
+calls = [c for c in calls if c.get("tools")]
+said, step = [], 0
+marks = ('"type": "tool_result"', '"role": "tool"', '"type": "function_call_output"', '"type": "custom_tool_call_output"')
+for item in (calls[-1].get("messages") or calls[-1].get("input")) if calls else []:
+    text = json.dumps(item)
+    step += sum(text.count(m) for m in marks)
+    said += [f"{step}:{w}" for w in re.findall(r"Refused before it ran: (Makefile|this throws away)", text)]
+print(f"{step} steps", *said)
+PY
+}
+for a in $AGENTS; do
+  check "$a: a protected file and a harmful command are refused, and it hears why" "$(cat "$TMP/edit-refuse-$a.exit"):$(refused "edit-refuse-$a")" "0:4 steps 1:Makefile 2:this throws away 3:Makefile"
+  check "$a:   nothing of them happened, and the step after did" "$(git -C "$TMP/w-edit-refuse-$a" status --porcelain)" "?? fine.txt"
+  check "$a:   and the run counts them" "$(run="$TMP" home="$TMP/h-edit-refuse-$a"; refused_row | cut -f2)" 3
 done
 
 case " $AGENTS " in *" opencode "*)

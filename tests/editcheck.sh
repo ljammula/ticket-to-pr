@@ -30,21 +30,25 @@ printf '#!/bin/sh\nexit 0\n' > "$work/scripts/check-repo.sh"; echo x > "$work/sc
 . "$ROOT/local/agents/claude.sh"
 
 EDIT_CHECK=off; out="$(edit_ready 2>&1)"; edit_ready; edit_session agent-1
-check "off: no folder, no hook, not a word" "$out|$EDIT_DIR|$EDIT_HOOK|${#EDIT_BOX[@]}|$(ls "$run")" "|||0|"
+check "off: no folder, no hook, not a word" "$out|$EDIT_DIR|$EDIT_HOOK|$(ls "$run")" "|||"
 check "off: result.tsv says so" "$(edit_rows)" "$(printf 'edit_check\toff')"
 EDIT_CHECK=on; before="$(git -C "$work" status --porcelain)"; edit_ready
 check "on: the script is the base's, not the work tree's" "$("$run/hook/scripts/check-repo.sh")|$(ls "$run/hook/scripts")" "base|check-repo.sh"
 check "  the clone's index is as it was" "$(git -C "$work" status --porcelain)" "$before"
 for s in agent-1 agent-2 review-fix-1; do
-  edit_session "$s"; check "$s: has the hook, read-only" "$EDIT_HOOK|${EDIT_BOX[*]}|$(jq -r .session "$run/hook/session.json")" "/tp-hook|-v $run/hook:/tp-hook:ro|$s"
+  hook_session "$s"; check "$s: has the hook, read-only" "$EDIT_HOOK|${HOOK_ARGS[*]}|$(jq -r .session "$run/hook/session.json")" "/tp-hook|-v $run/hook:/tp-hook:ro|$s"
 done
-for s in plan-1 repro-1 review-1 recheck-1 learn-1 explore-1; do edit_session "$s"; check "$s: no hook" "$EDIT_HOOK|${#EDIT_BOX[@]}" "|0"; done
+for s in plan-1 repro-1 review-1 recheck-1 learn-1 explore-1; do hook_session "$s"; check "$s: no edit check, and the refusals all the same" "$EDIT_HOOK|$REFUSE_HOOK|${HOOK_ARGS[*]}" "|/tp-hook|-v $run/hook:/tp-hook:ro"; done
 
 # Claude takes one --settings: the relay's and the hook's are in it together.
 settings() { agent_command hello; printf '%s\n' "${AGENT_CMD[@]}" | grep -A1 -x -- --settings | tail -1; }
-relay_on() { return 1; }; EDIT_HOOK=""; check "claude: neither: no --settings" "$(settings)" ""
+relay_on() { return 1; }; EDIT_HOOK="" REFUSE_HOOK=""; check "claude: neither: no --settings" "$(settings)" ""
 relay_on() { return 0; }; check "claude: the relay alone, as before" "$(settings)" '{"skipWebFetchPreflight":true}'
-EDIT_HOOK=/tp-hook; check "claude: both" "$(settings | jq -r '[.skipWebFetchPreflight, .hooks.PostToolUse[0].hooks[0].command] | @tsv')" "$(printf 'true\tpython3 -I /tp-hook/edit_check.py stderr')"
+EDIT_HOOK=/tp-hook REFUSE_HOOK=/tp-hook
+check "claude: the refusals before a step, the edit check after it" "$(settings | jq -c '.hooks | map_values(.[0].hooks[0].command)')" \
+  '{"PreToolUse":"python3 -I /tp-hook/refuse.py stderr","PostToolUse":"python3 -I /tp-hook/edit_check.py stderr","PostToolUseFailure":"python3 -I /tp-hook/edit_check.py stderr"}'
+EDIT_HOOK=""; check "claude: the refusals alone" "$(settings | jq -r '.hooks | keys | join(" ")')" PreToolUse
+REFUSE_HOOK="" EDIT_HOOK=/tp-hook; check "claude: both" "$(settings | jq -r '[.skipWebFetchPreflight, .hooks.PostToolUse[0].hooks[0].command] | @tsv')" "$(printf 'true\tpython3 -I /tp-hook/edit_check.py stderr')"
 EDIT_HOOK=""
 
 # A link on the base where the kit has a file: the kit's file goes in its place, never through it.
@@ -98,13 +102,13 @@ ticket() (   # RAN=1: the hook reports a run
   EGRESS=off PLAN_TO_PR=0 PLAN_APPROVE=0 ROOM_WAIT=off; : > "$TMP/boxes"; work_ticket ext "$tr" "$tr/backlog/T-1.md" 0 2>&1 )
 # shellcheck disable=SC2012  # run folder names are the runner's own
 lastrun() { ls -td "$TP_HOME"/runs/* | head -1; }
-wired() { awk '{ print (/:\/tp-hook:ro/ ? "hook" : "none") (/WIRED=1/ ? "+" : "") }' "$TMP/boxes" | paste -sd' ' -; }
+wired() { awk '{ print (/^build \/tp-hook / ? "edit" : /:\/tp-hook:ro/ ? "refuse" : "none") (/WIRED=1/ ? "+" : "") }' "$TMP/boxes" | paste -sd' ' -; }
 EDIT_CHECK=on; out="$(RAN=1 ticket)"
-check "a ticket: the plan and the gate have no hook, the build does" "$(wired)" "none hook+ none"
+check "a ticket: the plan has the refusals, the build the edit check too, the gate nothing" "$(wired)" "refuse+ edit+ none"
 check "  result.tsv has the rows" "$(grep '^edit_' "$(lastrun)/result.tsv" | cut -f2 | paste -sd' ' -)" "on 1 0 1 2"
 has "  the PR's details say what it did" "$(cat "$(lastrun)/body.md")" "Edit check: ran 1 time(s)"
 out="$(ticket)"; has "  on and never ran: the PR warns" "$(cat "$(lastrun)/body.md")" "was on and never ran to its end"
-EDIT_CHECK=off; out="$(ticket)"; check "off: no box has it" "$(wired)|$(grep '^edit_' "$(lastrun)/result.tsv")" "$(printf 'none none none|edit_check\toff')"
+EDIT_CHECK=off; out="$(ticket)"; check "off: no box has the edit check" "$(wired)|$(grep '^edit_' "$(lastrun)/result.tsv")" "$(printf 'refuse+ refuse+ none|edit_check\toff')"
 check "a wrong value stops ticket-to-pr before any ticket" "$(grep -c '^ *edit_setting' "$ROOT/local/run.sh")" 1
 
 echo "$FAILS failed"

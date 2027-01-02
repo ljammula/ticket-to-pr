@@ -60,17 +60,13 @@ agent_prepare() {  # agent_prepare <home> <run>
 }
 
 # The edit check (local/lib/editcheck.sh), as a managed hook: one from the home folder or the repo waits for a person's trust.
+codex_hook() {  # codex_hook <event> <script> <seconds>
+  printf '[[hooks.%s]]\nmatcher = ".*"\n[[hooks.%s.hooks]]\ntype = "command"\ncommand = "python3 -I /tp-hook/%s stderr"\ntimeout = %s\n' "$1" "$1" "$2" "$3"
+}
 agent_hook() {  # agent_hook <hook dir>
-  cat > "$1/codex.toml" <<'T'
-[hooks]
-managed_dir = "/tp-hook"
-[[hooks.PostToolUse]]
-matcher = ".*"
-[[hooks.PostToolUse.hooks]]
-type = "command"
-command = "python3 -I /tp-hook/edit_check.py stderr"
-timeout = 60
-T
+  { printf '[hooks]\nmanaged_dir = "/tp-hook"\n'
+    codex_hook PreToolUse refuse.py 10
+    [ -z "${EDIT_HOOK:-}" ] || codex_hook PostToolUse edit_check.py 60; } > "$1/codex.toml"
   HOOK_BOX=(-v "$1/codex.toml:/etc/codex/requirements.toml:ro")
 }
 
