@@ -3500,7 +3500,7 @@ has "  the reviewer gets the full list" "$(cat "$TMP/rw-prior")" "Finding 2"
 check "  the builder gets the blocker, then the sure medium one, and no other" "$(grep -E '^(Severity|Problem)' "$TMP/rw-findings" | paste -sd'|' -)" \
   "Severity: high|Problem: key leak|Severity: medium|Problem: cursor bug"
 has "  it is told that a medium one holds nothing back" "$(cat "$TMP/rw-prompts")" "Only a high one holds the change back"
-has "  left open, it does not stop the ticket" "$out" "DONE T-4"
+check "  left open, it does not stop the ticket" "$(grep -c '^DONE T-4' <<<"$out")" 1
 out="$(REVIEW_OUT='{"findings":[{"severity":"medium","confidence":"high","file":"x.py","title":"cursor bug"}]}' review_ticket high)"; r="$(rrun)"
 check "a sure medium finding alone starts no fix round" "$(cut -f1 "$r/cost.tsv" | grep -c '^review-fix'),$(grep -c '^DONE T-4' <<<"$out")" "0,1"
 has "  and is in the PR" "$(cat "$r/body.md")" "cursor bug"
@@ -3562,7 +3562,7 @@ check "  result.tsv: fail:fence" "$(grep '^result	' "$r/result.tsv")" "$(printf 
 REVIEW_OUT='{"findings":[{"severity":"high","confidence":"high","file":"x.py","line":1,"title":"hard-coded key"},{"severity":"medium","confidence":"high","file":"other.py","line":1,"title":"no undo"}]}'
 REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true},{"id":2,"closed":true}]}'
 out="$(FIX_ALSO=1 REVIEW_FENCE=file review_ticket high)"; r="$(rrun)"
-has   "fence file: a file that a sent medium finding names may change" "$out" "DONE T-4"
+check "fence file: a file that a sent medium finding names may change" "$(grep -c '^DONE T-4' <<<"$out")" 1
 has   "  the agent was told to leave a medium one that does not fit" "$(cat "$TMP/rw-prompts")" "leave such a medium one as it is"
 REVIEW_OUT2=""
 # Gate retries by size: 0, one attempt only; 2, three attempts.
