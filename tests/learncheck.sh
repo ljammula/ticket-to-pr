@@ -77,7 +77,7 @@ squash() { # squash <n>: the branch pr as PR <n>, merged
   git -C "$up" merge -q --squash pr >/dev/null; git -C "$up" commit -qm "PR $1"; git -C "$up" branch -qD pr; git -C "$up" rev-parse HEAD
 }
 put_file api/view.py 'import json'; put_file store/cache.py 'from api import view'
-printf 'repo_check() { :; }\nrepo_check || exit 1\n' > "$up/scripts/check.sh"; commit init >/dev/null
+printf 'repo_check() { :; }\nif true; then\n  repo_check || exit 1\nfi\n' > "$up/scripts/check.sh"; commit init >/dev/null
 git -C "$up" checkout -qb pr; put_file store/db.py 'import api.view'; said="$(commit 'add db')"
 put_file store/db.py 'import json'; commit 'review: no api in store' >/dev/null; m1="$(squash 1)"
 git -C "$up" checkout -qb pr; put_file store/cache.py 'import json'; commit 'fix layering' >/dev/null; m2="$(squash 2)"

@@ -264,7 +264,7 @@ def off(repo, base):
     gate, old = show("scripts/check.sh"), show(PATH)
     if gate is None:
         why = "the gate, scripts/check.sh, is not in git (a local kit)"
-    elif not re.search(r"^repo_check\b(?!\(\))", gate, re.M):
+    elif not re.search(r"^[ \t]*repo_check\b(?!\(\))", gate, re.M):
         why = f"scripts/check.sh has no step for {PATH} (the Go and Python gates have one)"
     elif old is not None and not (
             learn.tracked(repo, base, PATH) and "\ufffd" not in old and re.match(r"#!\s*/(?:\S*/env\s+(?:-S\s+)?|\S*/)bash\b.*\n", old)):

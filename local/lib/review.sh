@@ -291,25 +291,39 @@ review_session() {
   return "$status"
 }
 
+# review_read <tree> <earlier findings, or nothing>: one review session on a fresh checkout of the change, with its
+# diff and ticket beside it (ticket_review's locals). Fails only when the checkout does.
+review_read() {
+  local rt="$1" prior="$2" files prompt
+  rm_tree "$rt"
+  rm -f "$run/review.json" "$run/review.status" "$run/review-leak"   # an earlier session's
+  checkout_tree "$work" "$base" "$tree" "$rt" || return 1
+  rm -rf "$rt/.ticket-review.json" "$rt/.ticket-review.diff" "$rt/.ticket-review-ticket.md" "$rt/.ticket-review-prior.md"   # never the change's own
+  git -C "$work" diff -a --no-ext-diff --no-textconv --no-color --no-renames "$base" "$tree" > "$rt/.ticket-review.diff"
+  cp "$ticket" "$rt/.ticket-review-ticket.md"
+  files="$(review_files "$work" "$base" "$tree")"
+  # A re-check after a fix round (review_fix): all earlier findings, including nonblockers.
+  [ ! -s "$prior" ] || { review_brief "$prior"; review_strays_brief "$run"; } > "$rt/.ticket-review-prior.md"
+  prompt="$(review_prompt "$files" "$([ -s "$prior" ] && echo recheck)")"
+  review_box "$run" "$rt" "$prompt${review_rules:-}" || true
+}
+
 # ticket_review: work_ticket's review step, after red on base and before the run's network goes
 # (work_ticket's locals: run, work, base, tree, ticket, gate_ok, red_v). Sets rev_v (review_verdict,
 # empty when no review ran) and writes <run>/review.tsv with the findings.
 ticket_review() {
   rev_v=""; review_on && [ "${REVIEW_ON:-on}" = on ] && [ "$gate_ok" = 1 ] && [ "$red_v" != block ] || return 0
-  local rt="$run/review-tree" files prompt state=ok st prior="${1:-}"
+  local rt="$run/review-tree" state=ok st prior="${1:-}"
   rm -f "$run/locations.tsv" "$run/located.tsv"
   : > "$run/look.tsv"
   say "review: $(review_label) reads the change"
-  if ! checkout_tree "$work" "$base" "$tree" "$rt"; then state="could not check out the change"
+  if ! review_read "$rt" "$prior"; then state="could not check out the change"
   else
-    rm -rf "$rt/.ticket-review.json" "$rt/.ticket-review.diff" "$rt/.ticket-review-ticket.md" "$rt/.ticket-review-prior.md"   # never the change's own
-    git -C "$work" diff -a --no-ext-diff --no-textconv --no-color --no-renames "$base" "$tree" > "$rt/.ticket-review.diff"
-    cp "$ticket" "$rt/.ticket-review-ticket.md"
-    files="$(review_files "$work" "$base" "$tree")"
-    # A re-check after a fix round (review_fix): all earlier findings, including nonblockers.
-    [ ! -s "$prior" ] || { review_brief "$prior"; review_strays_brief "$run"; } > "$rt/.ticket-review-prior.md"
-    prompt="$(review_prompt "$files" "$([ -s "$prior" ] && echo recheck)")"
-    review_box "$run" "$rt" "$prompt${review_rules:-}" || true
+    # A session that ended well and only left no result is asked once more, from a fresh checkout.
+    if [ "$(cat "$run/review.status" 2>/dev/null)" = 0 ] && [ ! -f "$run/review-leak" ] && [ ! -s "$run/review.json" ]; then
+      say "review: it ended without its result; asking once more"
+      review_read "$rt" "$prior" || true
+    fi
     st="$(cat "$run/review.status" 2>/dev/null || echo 1)"
     if [ -f "$run/review-leak" ]; then state="its output held its own credential, so none of it is used: revoke that sign-in"
     elif [ ! -s "$run/review.json" ]; then state="it wrote no .ticket-review.json (exit $st; log runs/$(basename "$run")/review.log)"
