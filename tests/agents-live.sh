@@ -80,7 +80,8 @@ agent_run() (
   # The explorer as the runner calls it (TP_EXPLORE), the stand-in in the login relay's place; then, as "note", a builder
   # with what it left.
   if [ "${3:-}" = explore ]; then
-    REFUSE_HOOK=""   # set by hook_session, which ticket_explore is never under
+    # shellcheck disable=SC2034  # read by agent_command; hook_session set it, which ticket_explore is never under
+    REFUSE_HOOK=""
     relay_up() { RELAY_ENV=("${env_args_of[@]}"); }; relay_down() { :; }; egress_allow() { :; }
     svc() { :; }   # no services in these repos
     local env_args_of=("${env_args[@]}") rel=.ticket.md ticket="$TMP/T-1.md" REVISE=0 pdir="" AGENT_OUTSIDE=0 SECRETS=() EXPLORE=on

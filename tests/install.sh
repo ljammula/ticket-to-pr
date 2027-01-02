@@ -1077,14 +1077,15 @@ wfhook() {
   local t s; t="$(mktemp -d "$TMP/wfh.XXXXXX")"; mkdir "$t/home"
   s="${WF_HOOK//https:\/\/raw.githubusercontent.com\/ljammula\/ticket-to-pr\/\$\{KIT_REF\}/file://$ROOT}"
   s="${s//sudo /}"; s="${s// \/tp-hook/ $t/tp-hook}"; s="${s//\/etc\/codex/$t/codex}"
-  ( tp-as-agent() { HOME="$t/home" "$@"; }; export -f tp-as-agent
+  # shellcheck disable=SC2329  # the step calls it
+  ( export AS="$t/home"; tp-as-agent() { HOME="$AS" "$@"; }; export -f tp-as-agent
     AGENT="$1" RUNNER_TEMP="$t" KIT_REF=test BASE_SHA=base bash --noprofile --norc -eo pipefail -c "$s" ) > "$t/out" 2>&1 || echo "failed: $(tail -2 "$t/out")"
   echo "$t"
 }
 hook() { printf '%s' "$3" | HOME="$1/home" TP_HOOK_WORK=/w python3 -I "$1/tp-hook/refuse.py" "$2" 2>&1 | cut -c1-60; }
 h="$(wfhook claude)"
 check "Actions: claude's settings run the refusals before a step, and no edit check" "$(jq -c '.hooks | map_values(.[0].hooks[0].command)' "$h/tp-hook/claude.json")" '{"PreToolUse":"python3 -I /tp-hook/refuse.py stderr"}'
-check "  a protected file, by the guard's own list" "$(hook "$h" stderr '{"tool_name": "Edit", "tool_input": {"file_path": "/w/scripts/a"}}')" "Refused before it ran: scripts/a is a protected path: a chang"
+check "  a protected file, by the guard's own list" "$(hook "$h" stderr '{"tool_name": "Edit", "tool_input": {"file_path": "/w/scripts/a"}}')" "Refused before it ran: scripts/a is a protected path: a chan"
 check "  any other" "$(hook "$h" stderr '{"tool_name": "Edit", "tool_input": {"file_path": "/w/a"}}')" ""
 h="$(wfhook codex)"; check "Actions: codex reads it from its requirements" "$(grep -c 'PreToolUse\]\]\|refuse.py stderr' "$h/codex/requirements.toml")" 2
 h="$(wfhook copilot)"; check "Actions: copilot reads it from its home" "$(jq -r '.hooks | keys[], .preToolUse[0].bash' "$h/home/.copilot/hooks/ticket-to-pr.json" | paste -sd' ' -)" "preToolUse python3 -I /tp-hook/refuse.py copilot"
