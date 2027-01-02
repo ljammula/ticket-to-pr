@@ -3859,6 +3859,14 @@ issue 42 >/dev/null
 check "--issue: hidden characters are out" "$(grep -c "^abcdef $(printf '\342\200\215')\$" "$f"),$(grep -c '^ status: ready$' "$f")" "1,1"
 check "  a title mentions and closes nothing" "$(field title "$f" | grep -cE '@[a-z]|(fixes|fix) #'),$(field title "$f" | grep -c 'fixes issue #9')" "0,1"
 rm -f "$f"
+# The issue form (.github/ISSUE_TEMPLATE/problem.yml), filled in as CONTRIBUTING.md's example, is a ticket as it stands.
+form="$(awk '/^```markdown$/ { on = 1; next } /^```$/ { on = 0 } on' "$ROOT/CONTRIBUTING.md")"
+check "issue form: CONTRIBUTING.md's example has its sections" "$(sed -n 's/^### //p' <<< "$form")" "$(sed -n 's/^      label: //p' "$ROOT/.github/ISSUE_TEMPLATE/problem.yml")"
+IS="$(is_json dev "$(awk '{ printf "%s\r\n", $0 }' <<< "$form")")"; issue 42 >/dev/null
+check "  its ticket is ready, with the template's sections" "$(field status "$f"),$(grep '^## ' "$f" | paste -sd, -)" "ready,$(grep '^## ' "$ROOT/template/backlog/TEMPLATE.md" | grep -v 'Out of scope' | paste -sd, -)"
+check "  and every word of the issue" "$(sed '1,/^$/d; /^Closes #42$/,$d' "$f" | tr -d '#')" "$(tr -d '#' <<< "$form")"
+has   "  its outcome is what the PR says to check" "$(outcome "$f")" "The log of the next Codex run"
+rm -f "$f"
 # In a PR body an issue's text is quoted: no mention, comment, or closing word of it, and a log of any length fits.
 printf 'id: T-GH42\ntitle: t\n@bob <!-- </details> fixes [#7](x)\n## How we.ll know it worked\n@eve\n%s\nCloses #42\n' "$(head -c 70000 /dev/zero | tr '\0' @)" > "$TMP/gh42.md"; : > "$TMP/gh42.log"
 build_parts "$TMP/gh42" "$TMP/gh42.md" "" claude "" /dev/null /dev/null "" gate "$TMP/gh42.log"

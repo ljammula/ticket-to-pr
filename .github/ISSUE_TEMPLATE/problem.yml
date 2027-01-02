@@ -1,0 +1,57 @@
+# The labels are the sections of the ticket that `ticket-to-pr --issue` makes of the issue (local/lib/issue.sh).
+# CONTRIBUTING.md's example has the same ones: change both (tests/local.sh compares them).
+name: Report a problem
+description: Something in ticket-to-pr fails, or does not work where you need it.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This becomes a ticket for an agent, as you write it. One problem per issue, and search the [open and closed issues](https://github.com/ljammula/ticket-to-pr/issues?q=is%3Aissue) first.
+
+        **Everything here is public.** No tokens, no employer, client or private repo names, no internal paths or hosts, no code that is not yours to share: [what to leave out](https://github.com/ljammula/ticket-to-pr/blob/main/CONTRIBUTING.md#leave-out-what-is-private).
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What happened, and what you expected instead. Copy the error as text, without private names and paths.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: From a repo anyone could make, with the exact command. Say so if it fails only sometimes, or only on one machine.
+      placeholder: |
+        1. In a new Go repo with the kit installed, run `ticket-to-pr ...`
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: The kit's commit is `git -C ~/.ticket-to-pr rev-parse --short HEAD`. Add what is unusual about the machine or network, in general words.
+      placeholder: |
+        - Kit: 5c02960
+        - System: macOS 15, Colima
+        - Agent: claude
+        - Network: a proxy that replaces TLS certificates
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Acceptance criteria
+      description: What must be true once it is fixed. One thing a test can check per line, best as an input and its result.
+      placeholder: |
+        - [ ] `ticket-to-pr ...` prints ...
+        - [ ] Without the proxy, nothing changes.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How we'll know it worked
+      description: What to look at after the merge, where the problem was. Not "the tests pass".
+    validations:
+      required: true
