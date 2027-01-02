@@ -15,8 +15,8 @@ Write a ticket in markdown. An agent plans it, builds it and opens a draft PR. Y
 - **Agents:** Claude Code, Codex or GitHub Copilot on your own subscription; OpenCode or Pi with a model you serve.
 - **Repos:** Go, Python and Node, or any repo whose checks run from a Makefile.
 - **Runs on:** your Mac or Linux machine, or GitHub Actions.
-- **Safe by default:** the agent works in a container without your keys, a code PR opens only after your repo's checks
-  pass, and nothing merges without you.
+- **Safe by default:** the agent gets no GitHub token, a code PR opens only after your repo's checks pass, and nothing
+  merges without you. On your machine it works in a container, away from your files and keys.
 
 ## Install
 
@@ -28,7 +28,8 @@ gh auth login                  # it opens PRs as you
 ```
 
 On a Mac this installs what is missing (it needs Homebrew). On Linux, bring
-[docker, git, python3, jq and gh](local/README.md#on-linux). Nothing is committed to your repo.
+[docker, git, python3, jq and gh](local/README.md#on-linux). The kit goes in `.ticket-to-pr/kit/`, ignored by git. A repo that
+already has a `scripts/check.sh` in git gets the kit's files in the repo instead: [INSTALL.md](INSTALL.md) says what to do then.
 
 Sign in one agent, once per machine, in your own terminal:
 
@@ -47,6 +48,8 @@ Then check the setup:
 ticket-to-pr doctor            # every problem comes with its fix
 ticket-to-pr --gate-only       # your repo's checks, in the container: must end in GATE PASSED
 ```
+
+`command not found`? Add the `PATH` line that the install printed and open a new terminal, or run `~/.local/bin/ticket-to-pr`.
 
 If the checks are not the right ones, edit `.ticket-to-pr/kit/scripts/check.sh`. To share the setup with a team, or to
 run on GitHub Actions, follow [INSTALL.md](INSTALL.md).
@@ -83,15 +86,17 @@ The agent starts the run, shows you the plan, waits for your "go" and gives you 
 itself. Codex has to run the command outside its sandbox: approve that when it asks. For any other agent, point it at
 [the skill](skills/ticket-to-pr/SKILL.md) or `ticket-to-pr --help`.
 
-## What the last line means
+## How a ticket ends
 
-| The run ends with | Do this |
+Each ticket ends with one of these lines. The run's total comes after them.
+
+| The line starts with | Do this |
 |---|---|
-| `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | Read the plan, then `ticket-to-pr --approve <id>`. Or write what to change in the plan folder's `feedback.md` and run the ticket again. |
+| `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | Read the plan, then `ticket-to-pr --approve <id>`. Or write what to change in the plan folder's `feedback.md` and run the ticket again. A plan in a PR (`--plan-pr`) is built once the PR has the label `plan-approved`. |
 | `DONE` | Review the draft PR. |
 | `ALREADY BUILT` | The ticket has an open PR: review it, or comment and `--revise`. |
-| `NO CHANGE`, `NEEDS HUMAN` | No PR. Read the agent's answer or question under the line. |
-| `NOT DONE` | Read the reason and the run folder it names. Fix the ticket, run it again. |
+| `NO CHANGE`, `NEEDS HUMAN` | No new PR. Read the agent's answer or question under the line. |
+| `NOT DONE` | Read the reason and the run folder it names. Fix the ticket, or what the reason names, and run it again. |
 | `BASE GATE FAILED` | Your checks already fail on the default branch. Fix that first. |
 
 All of them: [local/README.md](local/README.md#how-a-run-ends).
@@ -107,14 +112,16 @@ All of them: [local/README.md](local/README.md#how-a-run-ends).
 | `TP_REVIEW_AGENT=codex` | a second agent reviews each change before the PR opens |
 | `TP_BEST_OF=3` | build three times, keep the best; about three times the tokens |
 
-Put the ones you always want in `~/.config/ticket-to-pr/config`, or per repo in `.ticket-to-pr/config`:
-[every setting](docs/settings.md).
+To always use an agent, model or reviewer, set `TP_AGENT`, `TP_MODEL` or `TP_REVIEW_AGENT` in `~/.config/ticket-to-pr/config`,
+or per repo in `.ticket-to-pr/config`. `TP_BEST_OF` goes only in front of the command, and a settings file with it stops every
+run. [Every setting](docs/settings.md).
 
 ## What the agent can reach
 
-The container has the ticket's clone and a short list of hosts: package registries, the agent's own model API and what you
+On your machine, the container has the ticket's clone and a short list of hosts: package registries, the agent's own model API and what you
 add in `.ticket-to-pr/allow-hosts`. It has no keys, no home folder and no GitHub token. Claude's and Codex's sign-ins stay
-outside it; Copilot's is inside. Details and limits: [docs/safety.md](docs/safety.md).
+outside it; Copilot's is inside. On GitHub Actions there is no container: the agent runs as its own user behind the same kind
+of network lock, and it holds its own sign-in. Details and limits: [docs/safety.md](docs/safety.md).
 
 ## Limits
 

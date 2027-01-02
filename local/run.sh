@@ -35,14 +35,16 @@
 #   --no-base-gate      do not check the default branch first: for a ticket that fixes a red one
 #   --rebuild           rebuild the container image
 #
-# Settings: TP_AGENT, TP_MODEL, TP_REVIEW_AGENT (a second agent reviews the change), TP_BEST_OF=3 (build three
-# times, keep the best) and more, from your shell, <repo>/.ticket-to-pr/config or ~/.config/ticket-to-pr/config.
+# Settings: TP_AGENT, TP_MODEL, TP_REVIEW_AGENT (a second agent reviews the change) and more, from your shell,
+# <repo>/.ticket-to-pr/config or ~/.config/ticket-to-pr/config. From your shell only: TP_BEST_OF=3 (build three
+# times, keep the best), and what loosens the container.
 # All of them: docs/settings.md in the kit (~/.ticket-to-pr).
 #
 # Each ticket ends with one line. Exit status 0: every ticket ended in one of the first two rows.
 #   DONE, ANSWERED, ALREADY BUILT    the line links the PR: read it, mark it ready, merge
-#   PLAN READY, PLAN WAITING, PLAN REVISED, PLANNED   read the plan, then --approve (a plan in a PR: its label)
-#   NO CHANGE, NEEDS HUMAN           no PR: the agent's answer or question is under the line
+#   PLAN READY, PLAN WAITING, PLAN REVISED, PLAN UNCHANGED, PLANNED
+#                                    read the plan, then --approve (a plan in a PR: the label plan-approved)
+#   NO CHANGE, NEEDS HUMAN           no new PR: the agent's answer or question is under the line
 #   NOT DONE, INTERRUPTED            the reason, and the folder with the logs
 #   BASE GATE FAILED                 the default branch fails its own checks: nothing ran
 # Guide: local/README.md in the kit, or https://github.com/ljammula/ticket-to-pr

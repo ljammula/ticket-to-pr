@@ -22,6 +22,10 @@ terminal, with `gh secret set NAME -R <owner>/<repo>`:
 | `COPILOT_GITHUB_TOKEN` | Copilot | fine-grained, only **Copilot Requests**, repository access "Public repositories" (steps: top of `local/agents/copilot.sh`). The Copilot GitHub App is for the local runner only. |
 | `TICKET_BOT_TOKEN` | only without the app | the old way: a long-lived token that can push and open PRs here. Delete it once the app works. |
 
+The agent job can read its agent's own sign-in, Claude's and Codex's too: the login relay is for the local runner only.
+
+Does your organization allow only its own actions? Fork this repo into it and point the workflows at the fork.
+
 Then require the checks `gate` and `secret-scan` in branch protection.
 
 ## The publishing app
@@ -88,7 +92,7 @@ job with no secrets that you are happy to run on any change (a linter, a secret 
 `TP_PR_READY=1` (on Actions, the repo variable of that name) opens PRs ready instead of as drafts. Only for a repo whose CI holds no secrets
 and runs nothing on the open network.
 
-**The kit's own workflows** already do this: `ci.yml` and `claude-review.yml` skip drafts and run on a push to `main` only. `claude.yml` (an
+**The kit's own workflows** already do this: `ci.yml` and `claude-review.yml` skip drafts, and a push starts `ci.yml` on `main` only. `claude.yml` (an
 `@claude` comment asks Claude to push a fix) does not run on a draft, a PR from a fork, a comment the runner posted, or a PR that changes
 `.agents/` (or what a link in it leads to), `rules.md` or `REVIEW.md`: a person makes that fix. It gives Claude the comments of the person who
 asked and of the review bots; to add others, pass their logins and the bots' as `comments-from` (see `fix.yml`).

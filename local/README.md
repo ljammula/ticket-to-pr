@@ -67,7 +67,7 @@ it. With another `TP_HOME`, or a kit cloned elsewhere, a run stops and names the
 |---|---|
 | Docker 26 or later, with the compose plugin | without sudo: your user in the `docker` group |
 | git 2.43 or later | an older one stops the run |
-| python3 | needed by a run that opens PRs; `doctor` does not check for it |
+| python3 | needed by every ticket; `doctor` does not check for it |
 | jq, gh, curl | `gh auth login` before runs that open PRs |
 
 Keep agent tokens in your environment ([README](../README.md#install)). Behind a corporate proxy set
@@ -116,8 +116,9 @@ Each ticket ends with one line on the terminal:
 
 | Line | Meaning | Next |
 |---|---|---|
-| `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | The plan waits for you. | [Plan before code](#plan-before-code) |
+| `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | The plan waits for you, in its folder or in its PR. | [Plan before code](#plan-before-code) |
 | `PLANNED` | The plan is in a draft PR (`--plan-pr`). | Comment there, or add the `plan-approved` label; then run the ticket again. |
+| `PLAN UNCHANGED` | The plan's PR had new comments, and the plan stayed as it was. | The same as `PLANNED`. |
 | `DONE` | The PR is open, as a draft. | Review it, `gh pr ready <n>`, merge. Or comment and `--revise`. |
 | `ALREADY BUILT` | The ticket has an open PR. | Review, `--revise`, merge or close it. |
 | `ANSWERED` | `--revise` answered your comments without a commit. | Read the reply on the PR. |
@@ -158,6 +159,7 @@ The folder's `REVIEW.md` lists the same steps. After the build, `built.md` names
 - The runner keeps only plain `*.md` files in a plan folder and says what it removed. It stops if `.ticket-to-pr`, its `plans`
   folder or a plan's folder is a link.
 - Copilot's free plan has about 50 premium requests a month, and planning doubles them: use `plan: skip` on small tickets.
+  It takes no `--model` but `auto`, so set none.
 
 **A plan in a PR.** `ticket-to-pr --plan-pr T-001` opens a draft PR with the plan. Only people who can write to the repo count. Then
 run `ticket-to-pr T-001` again:

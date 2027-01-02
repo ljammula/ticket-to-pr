@@ -75,7 +75,7 @@ rule it wants to remove, put its line back first. Your checkout is never changed
   file it fits, else `general.md` (or the root `rules.md` in a repo that has only that). New topics are for people to start.
 - **A removal:** a tracked check that now catches the mistake, a name in the rule that is gone from the code, or another rule that covers it.
 - **A second session** (your `TP_REVIEW_AGENT`, else the builder again) challenges each one. A rule is removed only on a clear vote.
-- **The limits:** 20 rules in total and 8,000 bytes a file. At 20 it can still propose a swap.
+- **The limits:** 20 rules in total, and the sizes [above](#lessons-from-reviews). At 20 it can still propose a swap.
 - **What you turned down stays down.** Closing the draft or deleting a line counts, for the last 20 rules PRs, with `--full` too. A reworded copy can slip through.
 
 **If something goes wrong**

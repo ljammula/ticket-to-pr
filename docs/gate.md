@@ -131,14 +131,14 @@ It runs the gate on what a commit of your working tree would hold.
 - **On the default branch, in sync with origin,** there is no change to judge. Build, tests, `go vet`, mypy and your own scripts run whole; lint and format only
   count the repo's issues, in a `TP-NOTE`. So a gate that passes here can still fail a ticket on the issues it adds.
 - **With a remote but no base** (no `origin`, an empty origin, a shallow clone) everything counts as new, and the last line says how to fix that.
-- **With no remote at all** it compares with `HEAD`.
+- **With no remote at all** it compares with `HEAD`; in a push, everything counts as new.
 
 Its last line says what it compared with.
 
 ## The pre-push hook
 
-`install.sh --hook` adds it, for a kit that is in the repo. It judges the commit you push, never uncommitted changes, in the container when the runner is installed, else in a temporary worktree
-(which lacks the files git ignores). It judges only the checked-out branch. `git push --no-verify` skips it. A push that names another repository with its own
+`install.sh --hook` adds it, for a kit that is in the repo. It judges the commit you push, never uncommitted changes, in the container when the runner is installed. Without the runner it runs
+on this machine, outside any container: in your folder, or in a temporary worktree (without the files git ignores) when you have uncommitted changes. It judges only the checked-out branch. `git push --no-verify` skips it. A push that names another repository with its own
 `GIT_DIR` is refused, with the way out. An installed hook is never replaced: delete `.git/hooks/pre-push` and run `install.sh --hook` again for a newer one.
 
 ## Known gaps

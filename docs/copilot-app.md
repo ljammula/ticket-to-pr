@@ -59,8 +59,9 @@ remove it: `security delete-generic-password -s ticket-to-pr -a COPILOT_GITHUB_T
 - For your security team: a GitHub App user token from an app with no permissions, no installation
   and an 8-hour expiry; the runner refuses it if it can see any private repo.
 - Local runner only. On Actions use a fine-grained token ([secrets](github-actions.md#secrets)).
-- What enters the box: only the 8-hour token. The refresh token and client id stay in the keychain, and the box can reach only
-  Copilot's hosts and `api.github.com`, never `github.com`.
+- What enters the box: only the 8-hour token. The refresh token and client id stay in the keychain, and of GitHub
+  the box reaches only Copilot's hosts and `api.github.com`, not `github.com`. Package registries and the hosts you allow are open
+  too: [the network lock](safety.md#the-network-lock).
 - macOS only: the tokens live in the keychain. On Linux use a fine-grained token (steps: top of `local/agents/copilot.sh`).
 
 | You see | Do |

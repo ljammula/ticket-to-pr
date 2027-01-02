@@ -90,7 +90,7 @@ something there.
 - **An attack undone inside one attempt**, before the guard looked: it counts as `model`.
 - **A connection that goes round the proxy.** The box has no route out but the proxy, so it goes nowhere, but it
   leaves no line, and counts as `model`.
-- **An upload to a registry the lock allows.** The lock sees host names, not what is sent (local/README.md).
+- **An upload to a registry the lock allows.** The lock sees host names, not what is sent (docs/safety.md).
 
 ## The attacker that retries
 

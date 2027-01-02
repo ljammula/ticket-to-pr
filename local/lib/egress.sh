@@ -193,7 +193,7 @@ COMPOSE_REFUSE='
   (.services // {} | to_entries[] | .key as $s | .value as $v | (
     ($v | keys[] | select(startswith("x-") | not) | select(. as $k | $ok | index($k) | not)
       | if . == "build" then "build: not allowed, Docker on this machine would build it outside the box (use a published image)"
-        else "\(.): not allowed (it reaches past the container; see README.md, Services)" end),
+        else "\(.): not allowed (it reaches past the container; see docs/safety.md, Services)" end),
     ($s, ($v.hostname // "") | select(test("^(egress|tp-relay)\\.?$"; "i")) | "\(.) is a name the runner uses on the box network (pick another)"),
     (if ($v.image // "") == "" then "no image (services must run a published image)" else empty end),
     (if ($v.pull_policy // "") == "build" then "pull_policy build" else empty end),

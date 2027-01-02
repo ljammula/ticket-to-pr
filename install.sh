@@ -832,7 +832,7 @@ Optional:
   - Your agent, model and reviewer: ~/.config/ticket-to-pr/config, or .ticket-to-pr/config for this repo.
   - For agents you run by hand, a line for the repo's own AGENTS.md:
     The repo's skills are in .agents/skills/<name>/SKILL.md: read the one that fits before you start.
-  - To share the kit with your team, install again with --local --commit (INSTALL.md).
+  - To share the kit with your team: INSTALL.md, "From a local kit to one in the repo".
 Every command: ticket-to-pr --help
 MSG
 exit 0

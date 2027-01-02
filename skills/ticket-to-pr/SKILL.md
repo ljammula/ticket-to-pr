@@ -22,7 +22,7 @@ and opens the PR. All commands and options: `ticket-to-pr --help`.
 1. **Check.** In the repo's root run `ticket-to-pr doctor` (with `--agent <name>` if the user named one).
    - ❌: show the line and its fix, and stop. ⚠️: go on.
    - It names your sandbox, or docker or the network is refused: ask the user to approve running ticket-to-pr outside the sandbox.
-   - No such command: offer this setup, do not run it unasked:
+   - No such command: use `~/.local/bin/ticket-to-pr` if it is there. Else offer this setup, do not run it unasked:
      `curl -fsSL https://raw.githubusercontent.com/ljammula/ticket-to-pr/main/get.sh | bash -s -- --local`
 2. **Find the ticket.** One of:
    - an id (`T-003` finds `backlog/T-003-*.md`) or a file, with `status: ready`;
@@ -44,15 +44,16 @@ and opens the PR. All commands and options: `ticket-to-pr --help`.
 |---|---|
 | `DONE` | The PR link. It is a draft unless the line says `(ready for review)`: they read it, then `gh pr ready <n>` and merge. Never do that for them. With `--no-pr`, the folder that holds the commit. |
 | `PLAN READY`, `PLAN WAITING`, `PLAN REVISED` | The plan, in the chat: [Show a plan](#show-a-plan). |
-| `PLANNED`, or a `PLAN` line with a PR link | The link: a draft PR holds the plan. Comments there revise it on the next run; the `plan-approved` label builds it. |
+| `PLANNED`, `PLAN UNCHANGED`, or another `PLAN` line with a PR link | The link: a draft PR holds the plan. Comments there revise it on the next run; the `plan-approved` label builds it. |
 | `ALREADY BUILT` | The link to the ticket's open PR. Nothing new was built. They can revise, merge or close it. |
 | `ANSWERED` | The agent answered their comments on the PR, with no commit. |
 | `NO COMMENTS` | `--revise` found no new comment or failed check on the PR. |
 | `NO CHANGE` | No PR. Show the summary under the line: it may answer a question. |
-| `NEEDS HUMAN` | No PR. Show the reason under the line and ask whether to change the ticket and rerun. If it says `Recovered <PR link>`, give the link: they compare the saved plan with that PR before any other build. |
-| `NOT DONE` | The reason and the run folder. For a failed gate, show the end of `gate.log` there. Ask whether to change the ticket and rerun. |
+| `NEEDS HUMAN` | No new PR (with `--revise`, the PR is as it was). Show the reason under the line and ask whether to change the ticket and rerun. If it says `Recovered <PR link>`, give the link: they compare the saved plan with that PR before any other build. |
+| `NOT DONE` | The reason and the run folder. For a failed gate, show the end of `gate.log` there. If it names `doctor` or the base gate, the ticket is not the problem: show that fix. Else ask whether to change the ticket and rerun. |
 | `INTERRUPTED` | The run was stopped. Ask whether to run it again. |
 | `BASE GATE FAILED` | No ticket ran: the repo's checks already fail on the default branch. Show the end of the log it names. Only if this ticket is the fix for that, offer `--no-base-gate`. |
+| `error:`, and no ticket line | No ticket ran. Show the line: it names the fix. |
 
 Exit status: 0 when every ticket ended `DONE`, `ANSWERED`, `ALREADY BUILT` or with a plan waiting; else not 0. Minutes, cost and
 review findings are in `result.tsv` in the run folder.
