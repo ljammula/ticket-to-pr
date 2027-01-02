@@ -237,3 +237,7 @@ More: [INSTALL.md](INSTALL.md) (setup, reviewer, doctor, update, uninstall), [lo
 ## License
 
 [Apache-2.0](LICENSE). The rpi skill in `local/vendor/rpi/` is HumanLayer's, under its own [MIT license](local/vendor/rpi/LICENSE).
+
+## Something wrong?
+
+[How to open an issue](CONTRIBUTING.md), and have ticket-to-pr fix it.

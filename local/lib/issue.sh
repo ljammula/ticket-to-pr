@@ -13,12 +13,15 @@ ISSUE=""   # --issue's number
 # of the ticket's own (closes). What a reader does not see goes first (term_text's list; soft hyphens, zero-width
 # spaces, tag characters): nothing is taken out after a line was judged. An @ in the title, which the commit and the
 # PR carry, gets a zero-width space (as quiet_refs does): no mention. The issue's comments are not in it.
+# GitHub writes an issue form's labels as "### ": those that are sections of a ticket (TEMPLATE.md) become "## ", which
+# is how outcome and ticket.yml find them.
 issue_text() {
   (cd "$1" && gh issue view "$2" --json number,title,body --jq '
     def plain: gsub("[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2060-\u2069\u00ad\u200b\ufeff\udb40\udc00-\udb40\udc7f]"; "")
       | gsub("(?<k>\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)):?[ \t]+(?<r>#[0-9]|gh-[0-9]|https?://|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#)"; "\(.k) issue \(.r)"; "i");
     "---\nid: T-GH\(.number)\ntitle: \(.title | gsub("[\n\t]"; " ") | plain | gsub("@"; "@\u200b"))\nstatus: '"$3"'\n---\n\n"
-    + ((.body // "") | plain | split("\n") | map(sub("^(?<k>(id|title|type|status|plan|size)[ \t]*:)"; " \(.k)"; "i")) | join("\n"))
+    + ((.body // "") | plain | split("\n") | map(sub("^(?<k>(id|title|type|status|plan|size)[ \t]*:)"; " \(.k)"; "i")
+        | sub("^### (?<h>Context|Acceptance criteria|How we.ll know it worked|Out of scope)[ \t]*$"; "## \(.h)")) | join("\n"))
     + "\n\nCloses #\(.number)"')
 }
 
