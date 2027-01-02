@@ -815,7 +815,7 @@ fi
 if [ "$kit_mode" = local ]; then
 cat <<MSG
 
-The kit is in .ticket-to-pr/kit/, ignored by git: nothing is committed.
+The kit is in .ticket-to-pr/kit/, ignored by git and never committed.
 
 Next, in this order:
   1. The checks every ticket must pass: .ticket-to-pr/kit/scripts/check.sh

@@ -4658,10 +4658,10 @@ for guide in "$TMP/learn-help" "$ROOT/README.md"; do
   if grep -q -- '--learn.*draft PR' "$guide" && grep -q -- '--no-pr' "$guide"; then ok "learn: named in $guide"
   else fail "learn: named in $guide"; fi
 done
-guide="$ROOT/docs/rules-and-skills.md"
+guide="$(tr '\n' ' ' < "$ROOT/docs/rules-and-skills.md")"
 for said in '--learn .*draft PR' '--learn --no-pr' '--learn --full' 'rules PR is already open' 'new merges' 'turned down' \
   'two removals' 'put its line back' '20 rules' '8,000 bytes' '300 newest merges' 'two different PRs'; do
-  if tr '\n' ' ' < "$guide" | grep -qi -- "$said"; then ok "learn: $said, in its page"; else fail "learn: $said, in its page"; fi
+  if grep -qi -- "$said" <<< "$guide"; then ok "learn: $said, in its page"; else fail "learn: $said, in its page"; fi
 done
 
 builder="$(learn_prompt propose 3)"
