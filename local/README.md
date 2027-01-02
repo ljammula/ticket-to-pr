@@ -906,6 +906,26 @@ Its tokens are the `explore` row of `cost.tsv`; `result.tsv` and the PR's detail
 it costs is not known. Before you leave it on, build the same tickets with `TP_PLAN_EASY=auto` too: that researches easy tickets
 already, and waits for you only when the plan touches a risky path. [Best of N](#best-of-n) is another way to spend the tokens.
 
+### Steps the box refuses
+
+An agent that edits a protected file finds out only from the guard, at the cost of an attempt. So in every repo, with no setting,
+the box stops two kinds of step before they run, and tells the agent what to do instead:
+
+- **A change to a protected path**, with an edit tool or a plain command (`>`, `tee`, `sed -i`, `rm`, `mv`, `cp`, `chmod`...). The
+  paths are [the guard's own](#what-the-guard-refuses-and-names). The agent may still undo one (`git checkout -- <file>`) or delete a file it added there.
+- **A command that only does harm here:**
+
+| Refused | Told instead |
+|---|---|
+| `git push`, with or without force | the runner publishes the work |
+| `git reset --hard`; `git clean -f`, `git checkout` or `git restore` of the whole tree; `git checkout -f` | undo by file name: nothing of the ticket is committed yet |
+| `rm -r` of the repository, its `.git`, the home folder or anything above them | delete by name |
+| a download piped into a shell or an interpreter (`curl ... \| sh`) | the repo's package manager |
+
+The same commands in a repository of the agent's own, such as one a test makes in a temp folder, run. `local/hook/refuse.py` holds the
+list (`COMMANDS`); it reads a command as written, so a script gets past it, and the guard still decides. It covers every
+session that works on the ticket, with all five agents, and on Actions with `claude`, `codex` and `copilot`. `result.tsv` has how many steps it refused (`steps_refused`).
+
 ### The edit check
 
 A builder is told to run `scripts/check.sh` before it finishes, so it hears of a repo's own rule only then. With
@@ -913,7 +933,7 @@ A builder is told to run `scripts/check.sh` before it finishes, so it hears of a
 command that changed a file, and the agent is told of each new problem once, in the script's words. It only tells: the gate
 decides, as without it.
 
-- **Which sessions:** builds, retries, `--revise` and review fixes. A plan, reproduce first, a review and `--learn` have no hook.
+- **Which sessions:** builds, retries, `--revise` and review fixes. A plan, reproduce first, a review and `--learn` go without.
 - **What is new:** a line the script does not print on the base commit, line numbers aside, as the gate judges it.
 - **What runs:** `scripts/` as the base commit has it (with a local kit, the kit's), on a copy of the working files. It is mounted
   read-only outside `/work`, so an agent that edits the script changes nothing here. What the script writes stays in the copy.

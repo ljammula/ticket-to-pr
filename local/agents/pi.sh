@@ -51,7 +51,8 @@ agent_hook() { HOOK_BOX=(); }  # agent_hook <hook dir>
 agent_command() {  # agent_command <prompt>
   # --mode json: the log is pi's session events as JSON lines, each reply's usage among them.
   AGENT_CMD=(pi --mode json --no-session --offline -na --provider local --model "$TP_MODEL")
-  [ -z "${EDIT_HOOK:-}" ] || AGENT_CMD+=(-e "$EDIT_HOOK/pi.ts")
+  [ -z "${REFUSE_HOOK:-}" ] || AGENT_CMD+=(-e "$REFUSE_HOOK/refuse.ts")
+  [ -z "${EDIT_HOOK:-}" ] || AGENT_CMD+=(-e "$EDIT_HOOK/edit_check.ts")
   AGENT_CMD+=("$1")
 }
 

@@ -130,6 +130,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX GIT_OBJECT_
 . "$HERE/lib/memory.sh"
 # shellcheck source=local/lib/editcheck.sh
 . "$HERE/lib/editcheck.sh"
+# shellcheck source=local/lib/hooks.sh
+. "$HERE/lib/hooks.sh"
 # shellcheck source=local/lib/explore.sh
 . "$HERE/lib/explore.sh"
 # shellcheck source=local/lib/bestof.sh
@@ -717,7 +719,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     prompt="$2$([ -z "$proj" ] || services_prompt)"
     case "$1" in plan|plan-revise|agent-*|review-fix-*) prompt="$prompt$build_rules" ;; esac
     # shellcheck disable=SC2034  # read by agent_command
-    local EDIT_HOOK; edit_session "$1"   # the edit check, for a session that builds
+    local EDIT_HOOK REFUSE_HOOK; hook_session "$1"   # what stops a harmful step, and the edit check
     agent_command "$prompt"
     [ -z "$pdir" ] || rpi_in "$work"
     [ -z "$kit" ] || kit_in "$kit" "$kroot" "$work" "${built_on:-$base}"
@@ -726,7 +728,7 @@ work_ticket() {  # work_ticket <agent> <repo> <ticket> <open_pr>; returns 2 when
     if ! relay_up "$run" "$stamp" "$net"; then end_run; ticket_end not-done "$tid: no login relay for the agent ($1). Work kept in $run"; return 1; fi
     local ast=0; AGENT_ERR=""
     BOX_GIT="$gitd" box "tp-agent-$stamp" "$work" "$home" "$net" "$AGENT_TIMEOUT" ${env_args[@]+"${env_args[@]}"} \
-      ${RELAY_ENV[@]+"${RELAY_ENV[@]}"} ${EDIT_BOX[@]+"${EDIT_BOX[@]}"} "${@:3}" -- "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || { ast=$?; say "agent exited non-zero ($1); see $run/$1.log"; }
+      ${RELAY_ENV[@]+"${RELAY_ENV[@]}"} ${HOOK_ARGS[@]+"${HOOK_ARGS[@]}"} "${@:3}" -- "${AGENT_CMD[@]}" > "$run/$1.log" 2>&1 || { ast=$?; say "agent exited non-zero ($1); see $run/$1.log"; }
     relay_down "$stamp"
     notes_safe "$work"   # a note file the box left as a link is never read or written through
     edit_take "$home"
@@ -1399,7 +1401,7 @@ ticket_result() {
   # Model spend, where the agent's CLI reports it (cost.tsv; "not reported" where not): tracked, no limit.
   spend="$(spend_text "$run/cost.tsv")"
   { spend_rows "$run/cost.tsv"; made_rows "$run" "${made:-}"; } >> "$run/result.tsv"
-  { review_rows; repro_rows; edit_rows; explore_rows; printf 'size\t%s\ngate_retries\t%s\n' "${size:-medium}" "${GATE_RETRIES:-1}"; } >> "$run/result.tsv"
+  { review_rows; repro_rows; edit_rows; refused_row; explore_rows; printf 'size\t%s\ngate_retries\t%s\n' "${size:-medium}" "${GATE_RETRIES:-1}"; } >> "$run/result.tsv"
   # Memory (TP_MEMORY): its mode and how many lessons this run showed, retired and wrote.
   [ -z "$mem" ] || printf 'memory\t%s\nlessons_shown\t%s\nlessons_retired\t%s\nlessons_written\t%s\n' \
     "$(mem_mode)" "$(echo "$MEM_SHOWN" | wc -w | tr -d ' ')" "$MEM_RETIRED" "$MEM_WRITTEN" >> "$run/result.tsv"
