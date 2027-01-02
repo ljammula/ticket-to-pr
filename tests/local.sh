@@ -3864,7 +3864,7 @@ form="$(awk '/^```markdown$/ { on = 1; next } /^```$/ { on = 0 } on' "$ROOT/CONT
 check "issue form: CONTRIBUTING.md's example has its sections" "$(sed -n 's/^### //p' <<< "$form")" "$(sed -n 's/^      label: //p' "$ROOT/.github/ISSUE_TEMPLATE/problem.yml")"
 IS="$(is_json dev "$(awk '{ printf "%s\r\n", $0 }' <<< "$form")")"; issue 42 >/dev/null
 check "  its ticket is ready, with the template's sections" "$(field status "$f"),$(grep '^## ' "$f" | paste -sd, -)" "ready,$(grep '^## ' "$ROOT/template/backlog/TEMPLATE.md" | grep -v 'Out of scope' | paste -sd, -)"
-check "  and every word of the issue" "$(sed '1,/^$/d; /^Closes #42$/,$d; s/^#* //' "$f")" "$(sed 's/^#* //' <<< "$form")"
+check "  and every word of the issue" "$(sed '1,/^$/d; /^Closes #42$/,$d' "$f" | tr -d '#')" "$(tr -d '#' <<< "$form")"
 has   "  its outcome is what the PR says to check" "$(outcome "$f")" "The log of the next Codex run"
 rm -f "$f"
 # In a PR body an issue's text is quoted: no mention, comment, or closing word of it, and a log of any length fits.
