@@ -217,7 +217,7 @@ jobs:
                    COPILOT_GITHUB_TOKEN COPILOT_AUTO_UPDATE GITHUB_ACTIONS CI; do
             [ -z "${!v+x}" ] || keep+=("$v=${!v}")
           done
-          exec sudo -u tp-agent env -i -C /home/tp-agent/work GITHUB_WORKSPACE=/home/tp-agent/work HOME=/home/tp-agent USER=tp-agent LOGNAME=tp-agent PATH="$PATH" LANG=C.UTF-8 \
+          exec sudo -u tp-agent env -i -C /home/tp-agent/work GITHUB_WORKSPACE=/home/tp-agent/work TP_HOOK_WORK=/home/tp-agent/work HOME=/home/tp-agent USER=tp-agent LOGNAME=tp-agent PATH="$PATH" LANG=C.UTF-8 \
             GOMODCACHE="$HOME/go/pkg/mod" GOCACHE="$HOME/.cache/go-build" \
             HTTPS_PROXY=$p https_proxy=$p HTTP_PROXY=$p http_proxy=$p NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 \
             NODE_USE_ENV_PROXY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 "${keep[@]}" "$@"
@@ -249,6 +249,33 @@ jobs:
           open="$(tp-as-agent sh -c 'for d; do [ ! -w "$d" ] || echo "$d"; done' sh "${dirs[@]}" | sort -u)"
           [ -z "$open" ] || { echo "::error::the agent could write to a folder on the PATH: $open"; exit 1; }
 
+      - name: Stop harmful steps before they run
+        # The local runner's hook (local/lib/hooks.sh): an edit of a protected path or a command that only does harm is
+        # refused, and the agent told what to do instead. In a folder of root's. The gate job's guard still decides.
+        shell: bash
+        env:
+          KIT_REF: ${{ inputs.kit-ref }}
+          BASE_SHA: ${{ steps.ticket.outputs.base_sha }}
+        run: |
+          k="$RUNNER_TEMP/kit"; mkdir -p "$k/lib" "$k/agents" "$k/hook" "$k/run" "$k/home"
+          for f in lib/guard.sh lib/egress.sh lib/editcheck.sh lib/hooks.sh "agents/$AGENT.sh" hook/refuse.py; do
+            curl -fsSL "https://raw.githubusercontent.com/ljammula/ticket-to-pr/${KIT_REF}/local/$f" -o "$k/$f"
+          done
+          say() { echo "::warning::$*"; }
+          relay_on() { return 1; }
+          # shellcheck source=/dev/null
+          for f in "$k"/lib/*.sh "$k/agents/$AGENT.sh"; do . "$f"; done
+          # shellcheck disable=SC2034  # read by hook_session
+          HERE="$k" run="$k/run" home="$k/home" base="$BASE_SHA"
+          hook_session agent-1
+          [ "$AGENT" != claude ] || claude_settings > "$run/hook/claude.json"
+          sudo mkdir -p /tp-hook /etc/codex
+          sudo cp -R "$run/hook/." /tp-hook/
+          sudo chmod -R a+rX,go-w /tp-hook
+          [ "$AGENT" != codex ] || sudo cp /tp-hook/codex.toml /etc/codex/requirements.toml
+          # shellcheck disable=SC2016  # tp-agent's shell expands it
+          [ "$AGENT" != copilot ] || tp-as-agent sh -c 'mkdir -p "$HOME/.copilot/hooks" && cp /tp-hook/copilot.json "$HOME/.copilot/hooks/ticket-to-pr.json"'
+
       - name: Install Claude Code
         if: env.AGENT == 'claude'
         run: npm install -g @anthropic-ai/claude-code
@@ -266,7 +293,7 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          tp-as-agent claude -p "$PROMPT" ${MODEL:+--model "$MODEL"} --max-turns 150 --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git add:*)" "Bash(gh:*)" --output-format json > "$RUNNER_TEMP/agent.json"
+          tp-as-agent claude -p "$PROMPT" ${MODEL:+--model "$MODEL"} --max-turns 150 --settings /tp-hook/claude.json --disallowedTools "Bash(git commit:*)" "Bash(git push:*)" "Bash(git add:*)" "Bash(gh:*)" --output-format json > "$RUNNER_TEMP/agent.json"
           jq -r '"models: \(.modelUsage // {} | keys | join(","))  turns: \(.num_turns)  cost_usd: \(.total_cost_usd)  is_error: \(.is_error)"' "$RUNNER_TEMP/agent.json"
           jq -r '.result' "$RUNNER_TEMP/agent.json" | tail -40
 

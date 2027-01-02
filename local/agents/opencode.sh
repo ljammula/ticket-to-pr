@@ -49,7 +49,7 @@ agent_prepare() {  # agent_prepare <home> <run>
 
 # The edit check (local/lib/editcheck.sh), as a plugin, for the session that gets these settings only.
 agent_hook() {  # agent_hook <hook dir>
-  HOOK_BOX=(-e 'OPENCODE_CONFIG_CONTENT={"plugin":["file:///tp-hook/opencode.js"]}')
+  HOOK_BOX=(-e "OPENCODE_CONFIG_CONTENT={\"plugin\":[\"file:///tp-hook/refuse.js\"${EDIT_HOOK:+,\"file:///tp-hook/edit_check.js\"}]}")
 }
 
 agent_command() {  # agent_command <prompt>

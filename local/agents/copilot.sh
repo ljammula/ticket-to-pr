@@ -192,13 +192,14 @@ agent_prepare() {  # agent_prepare <home> <run>
   AGENT_HOSTS=(api.githubcopilot.com .githubcopilot.com api.github.com)
 }
 
-# The edit check (local/lib/editcheck.sh): Copilot passes on only what a hook says as JSON. A hook of the home folder, since
+# The hooks (local/lib/hooks.sh): Copilot passes on only what a hook says as JSON. A hook of the home folder, since
 # one in /etc/github-copilot/policy.d runs only when root owns the file, which no mount from this machine gives it.
 agent_hook() {  # agent_hook <hook dir> <home>
-  box_path_ok "$2" .copilot/hooks/edit-check.json || die "$2/.copilot leads through a link: not written"
-  mkdir -p "$2/.copilot/hooks"; : > "$2/.copilot/hooks/edit-check.json"   # the mount's place: docker would make it as root
-  jq -n '{version: 1, hooks: {postToolUse: [{type: "command", bash: "python3 -I /tp-hook/edit_check.py copilot", timeoutSec: 60}]}}' > "$1/copilot.json"
-  HOOK_BOX=(-v "$1/copilot.json:/home/agent/.copilot/hooks/edit-check.json:ro")
+  box_rm "$2" .copilot/hooks || return 1   # what the last session left there, a link too
+  mkdir -p "$2/.copilot/hooks"; : > "$2/.copilot/hooks/ticket-to-pr.json"   # the mount's place: docker would make it as root
+  jq -n --arg edit "${EDIT_HOOK:-}" 'def run($script; $secs): [{type: "command", bash: "python3 -I /tp-hook/\($script) copilot", timeoutSec: $secs}];
+    {version: 1, hooks: ({preToolUse: run("refuse.py"; 10)} + if $edit == "" then {} else {postToolUse: run("edit_check.py"; 60)} end)}' > "$1/copilot.json"
+  HOOK_BOX=(-v "$1/copilot.json:/home/agent/.copilot/hooks/ticket-to-pr.json:ro")
 }
 
 agent_command() {  # agent_command <prompt>

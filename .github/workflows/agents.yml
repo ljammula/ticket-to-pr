@@ -2,7 +2,7 @@ name: What each agent is told
 
 # tests/agents-live.sh: every agent at its pinned version, in the runner's image and behind the network
 # lock, with a stand-in for its model: each must be told of the repo's own skills,
-# and of the edit check's problems (TP_EDIT_CHECK). No model, no secret.
+# and of the edit check's problems (TP_EDIT_CHECK), and refused the steps local/hook/refuse.py names. No model, no secret.
 on:
   pull_request:
     paths:
@@ -14,6 +14,7 @@ on:
       - 'local/lib/relay.sh'
       - 'local/hook/**'
       - 'local/lib/editcheck.sh'
+      - 'local/lib/hooks.sh'
       - 'local/lib/explore.*'
       - 'local/lib/review.sh'
       - 'local/lib/skills.py'
