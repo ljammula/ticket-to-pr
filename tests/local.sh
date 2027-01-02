@@ -3862,7 +3862,7 @@ rm -f "$f"
 # The issue form (.github/ISSUE_TEMPLATE/problem.yml), filled in as CONTRIBUTING.md's example, is a ticket as it stands.
 form="$(awk '/^```markdown$/ { on = 1; next } /^```$/ { on = 0 } on' "$ROOT/CONTRIBUTING.md")"
 check "issue form: CONTRIBUTING.md's example has its sections" "$(sed -n 's/^### //p' <<< "$form")" "$(sed -n 's/^      label: //p' "$ROOT/.github/ISSUE_TEMPLATE/problem.yml")"
-IS="$(is_json dev "${form//$'\n'/$'\r\n'}")"; issue 42 >/dev/null
+IS="$(is_json dev "$(awk '{ printf "%s\r\n", $0 }' <<< "$form")")"; issue 42 >/dev/null
 check "  its ticket is ready, with the template's sections" "$(field status "$f"),$(grep '^## ' "$f" | paste -sd, -)" "ready,$(grep '^## ' "$ROOT/template/backlog/TEMPLATE.md" | grep -v 'Out of scope' | paste -sd, -)"
 check "  and every word of the issue" "$(sed '1,/^$/d; /^Closes #42$/,$d; s/^#* //' "$f")" "$(sed 's/^#* //' <<< "$form")"
 has   "  its outcome is what the PR says to check" "$(outcome "$f")" "The log of the next Codex run"

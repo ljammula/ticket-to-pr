@@ -234,10 +234,10 @@ against Haiku 5.5 (Dec 20: 6 of 6 against 5 of 6), in [eval/medium/README.md](ev
 More: [INSTALL.md](INSTALL.md) (setup, reviewer, doctor, update, uninstall), [local/README.md](local/README.md)
 (the Mac runner), [AGENTS.md](AGENTS.md) (changing the kit itself).
 
-## License
-
-[Apache-2.0](LICENSE). The rpi skill in `local/vendor/rpi/` is HumanLayer's, under its own [MIT license](local/vendor/rpi/LICENSE).
-
 ## Something wrong?
 
 [How to open an issue](CONTRIBUTING.md), and have ticket-to-pr fix it.
+
+## License
+
+[Apache-2.0](LICENSE). The rpi skill in `local/vendor/rpi/` is HumanLayer's, under its own [MIT license](local/vendor/rpi/LICENSE).
