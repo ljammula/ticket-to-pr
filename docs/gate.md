@@ -137,7 +137,7 @@ Its last line says what it compared with.
 
 ## The pre-push hook
 
-`install.sh --hook` adds it. It judges the commit you push, never uncommitted changes, in the container when the runner is installed, else in a temporary worktree
+`install.sh --hook` adds it, for a kit that is in the repo. It judges the commit you push, never uncommitted changes, in the container when the runner is installed, else in a temporary worktree
 (which lacks the files git ignores). It judges only the checked-out branch. `git push --no-verify` skips it. A push that names another repository with its own
 `GIT_DIR` is refused, with the way out. An installed hook is never replaced: delete `.git/hooks/pre-push` and run `install.sh --hook` again for a newer one.
 

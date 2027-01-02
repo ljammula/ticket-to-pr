@@ -42,7 +42,7 @@ agents you have. In the repo it adds:
 | `--make "<targets>"` or `--make none` | you want the gate to run these make targets, or not your Makefile at all |
 | `--review claude\|copilot\|codex\|none` | you want another PR reviewer (step 5) |
 | `--docs <dir>` | the standards should go in another folder |
-| `--hook` | you want a pre-push hook that runs the gate on the pushed commit ([details](docs/gate.md#the-pre-push-hook)) |
+| `--hook` | the kit goes in the repo and you want a pre-push hook that runs the gate on the pushed commit ([details](docs/gate.md#the-pre-push-hook)) |
 
 **Your own git.** On every machine that runs tickets or checks out their branches, run
 `git config --global safe.bareRepository explicit`. Without it, a folder in a branch that looks like a git repository can run a program on your next
