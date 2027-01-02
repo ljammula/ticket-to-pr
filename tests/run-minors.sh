@@ -766,7 +766,7 @@ check "complexity: every function in the kit is within it" "$(cd "$ROOT" && cx; 
 agents_size() {
   local n; n="$(sed '/ticket-to-pr:begin/,$d' "$1" | wc -w | tr -d ' ')"
   [ "$n" -gt 1000 ] || return 0
-  echo "$1: $n words (at most 1,000). It holds only what an agent can't find out alone: the two jobs, the claim rule, the rules, the commands to check a change, one-line pointers. Move the rest: how the runner and the guard work to local/README.md, releasing to docs/release.md, what one file does to that file's header."
+  echo "$1: $n words (at most 1,000). It holds only what an agent can't find out alone: the two jobs, the claim rule, the rules, the commands to check a change, one-line pointers. Move the rest: how the runner and the guard work to docs/, releasing to docs/release.md, what one file does to that file's header."
   return 1
 }
 words() { awk -v n="$1" 'BEGIN { for (i = 1; i <= n; i++) print "word" }'; }
@@ -775,7 +775,7 @@ words 1000 > "$TMP/at.md"; words 1001 > "$TMP/over.md"
 check "AGENTS.md size: 1,000 words pass" "$(agents_size "$TMP/at.md"; echo "rc=$?")" "rc=0"
 out="$(agents_size "$TMP/over.md"; echo "rc=$?")"
 has   "AGENTS.md size: 1,001 fail, with the count" "$out" "over.md: 1001 words (at most 1,000)"
-has   "  the message says where the rest goes" "$out" "Move the rest: how the runner and the guard work to local/README.md"
+has   "  the message says where the rest goes" "$out" "Move the rest: how the runner and the guard work to docs/"
 has   "  and it exits 1" "$out" "rc=1"
 check "AGENTS.md size: the kit's block in an agent's work folder is not counted" "$(agents_size "$TMP/kit-in.md"; echo "rc=$?")" "rc=0"
 check "AGENTS.md is within it" "$(cd "$ROOT" && agents_size AGENTS.md; echo "rc=$?")" "rc=0"

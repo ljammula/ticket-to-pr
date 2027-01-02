@@ -1,3 +1,3 @@
-# Settings of the local runner for this repo (local/README.md, Settings).
+# Settings of the local runner for this repo (docs/settings.md).
 # make lint's one shellcheck process over all scripts peaks at about 3.3 GB.
 TP_BOX_MEMORY=4g

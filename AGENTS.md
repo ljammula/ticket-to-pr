@@ -23,8 +23,8 @@ machine names, home paths or personal details. An agent that the runner started,
 
 ### Where things are
 
-Each script's header says what it does. The runner and its settings: [`local/README.md`](local/README.md). Agent
-plug-ins: [`local/agents/README.md`](local/agents/README.md). Evals: [`eval/README.md`](eval/README.md).
+Each script's header says what it does. Commands: [`local/README.md`](local/README.md). How it works: `docs/`
+(`settings`, `checks`, `gate`, `safety`, `rules-and-skills`, `github-actions`). Agent plug-ins: [`local/agents/README.md`](local/agents/README.md). Evals: [`eval/README.md`](eval/README.md).
 
 ### Rules
 
@@ -32,7 +32,7 @@ plug-ins: [`local/agents/README.md`](local/agents/README.md). Evals: [`eval/READ
   tag moves, so nothing moves `v2` without the proof below. Releasing is
   [`docs/release.md`](docs/release.md): never start it unless the owner asks.
 - There is one guard, `local/lib/guard.sh`: the local runner and `ticket.yml`'s gate job both use it.
-  What it refuses and what it names on the PR: [`local/README.md`](local/README.md#what-the-guard-refuses-and-names);
+  What it refuses and what it names on the PR: [`docs/safety.md`](docs/safety.md#what-the-guard-refuses-and-names);
   change that list with it.
 - An agent never gets a GitHub token or a key. On Actions the agent and gate jobs have none; only
   `publish` holds a token: a GitHub App's, minted per run for that repo alone (contents, pull requests,
@@ -45,7 +45,7 @@ plug-ins: [`local/agents/README.md`](local/agents/README.md). Evals: [`eval/READ
 - The workflows in `template/.github/workflows/` run a ticket's code only on a PR that is ready for
   review: every `pull_request` job checks `github.event.pull_request.draft == false`, and no `push`
   trigger takes `ticket/**`.
-- A new setting is one line in `CONFIG` (`local/lib/config.sh`) and a row in `local/README.md`'s Settings.
+- A new setting is one line in `CONFIG` (`local/lib/config.sh`) and a row in `docs/settings.md`.
   A settings file never takes one that can loosen the box.
 - A change to `local/Dockerfile` bumps the image tag in `local/lib/box.sh`. Before merge, run
   `ticket-to-pr --gate-only` with the new image in each repo that uses the runner and list the results in the PR.
@@ -54,8 +54,9 @@ plug-ins: [`local/agents/README.md`](local/agents/README.md). Evals: [`eval/READ
 - The review rules live in `template/AGENTS-ticket-section.md` (Code Review Rules), with a
   fallback copy in `review.yml`: change both together.
 - Keep the kit small. First check whether the agent, the repo's own gate or GitHub already does it.
-- Docs change in the same PR as the behaviour: `README.md`, `INSTALL.md`, `local/README.md`,
-  `local/agents/README.md`, `template/backlog/README.md`, `install.sh`'s printed next steps.
+- Docs change in the same PR as the behaviour: `ticket-to-pr --help` (the top of `local/run.sh`), `skills/ticket-to-pr/SKILL.md`,
+  `README.md`, `INSTALL.md`, `local/README.md`, `docs/`, `local/agents/README.md`, `template/backlog/README.md`, `install.sh`'s next
+  steps. Say each thing in one place and link to it. `tests/docs.py` checks links, options and settings.
 - This file holds only what an agent can't find out alone, in at most 1,000 words (`tests/run-minors.sh`).
 
 ### Check a change

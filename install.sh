@@ -815,25 +815,25 @@ fi
 if [ "$kit_mode" = local ]; then
 cat <<MSG
 
-Local kit: in .ticket-to-pr/kit/, ignored by git (.git/info/exclude), never committed. Each
-ticket's clone gets a copy; its PR carries only the change. Tickets go in backlog/ (also ignored):
-mkdir -p backlog, then copy .ticket-to-pr/kit/backlog/TEMPLATE.md there.
+The kit is in .ticket-to-pr/kit/, ignored by git and never committed.
 
 Next, in this order:
-  1. .ticket-to-pr/kit/scripts/check.sh: $(if [ -n "$targets" ]; then echo "it runs make $targets. Check those are the repo's full
-     lint and unit tests (change MAKE_TARGETS if not)."; else echo "if the repo already has a full check (a CI job), make check.sh run
-     that instead. See INSTALL.md."; fi)
-  2. Optional: .ticket-to-pr/compose.yml for local services the tests need (no keys).
-     Optional: your agent, model and reviewer in ~/.config/ticket-to-pr/config, or this repo's own
-     in .ticket-to-pr/config (both all commented out; the repo's wins).
-  3. Prove it: ticket-to-pr --gate-only, until it prints GATE PASSED; its TP-NOTE lines say what it
-     did not judge (old failures, lint issue counts).
-  4. .ticket-to-pr/kit/AGENTS.md: the agent reads the repo's own AGENTS.md (if any), then this one.
-     Describe the repo there if the repo has no AGENTS.md of its own.
-  5. Run tickets, from the repo: ticket-to-pr T-001   (and ticket-to-pr doctor, any time)
-For agents you run by hand, a line for the repo's own AGENTS.md (the local kit does not touch it):
-  The repo's skills are in .agents/skills/<name>/SKILL.md: read the one that fits before you start.
-To share the kit with the team instead, reinstall with --commit and merge it (INSTALL.md).
+  1. The checks every ticket must pass: .ticket-to-pr/kit/scripts/check.sh
+     $(if [ -n "$targets" ]; then echo "It runs make $targets. Not the full lint and unit tests? Change MAKE_TARGETS there."; else echo "If the repo has a full check already (a CI job), make check.sh run that: INSTALL.md step 2."; fi)
+     Tests that need a database: list it in .ticket-to-pr/compose.yml (no keys).
+  2. Is everything ready?   ticket-to-pr doctor
+  3. Prove the checks:      ticket-to-pr --gate-only   (until it prints GATE PASSED; TP-NOTE lines say what
+                            it did not judge)
+  4. Write a ticket:        mkdir -p backlog && cp .ticket-to-pr/kit/backlog/TEMPLATE.md backlog/T-001-my-ticket.md
+  5. Run it:                ticket-to-pr T-001   (or tell Claude Code, Codex or Copilot: "run T-001 with ticket-to-pr")
+
+Optional:
+  - No AGENTS.md in the repo? Describe the repo in .ticket-to-pr/kit/AGENTS.md: the agent reads it.
+  - Your agent, model and reviewer: ~/.config/ticket-to-pr/config, or .ticket-to-pr/config for this repo.
+  - For agents you run by hand, a line for the repo's own AGENTS.md:
+    The repo's skills are in .agents/skills/<name>/SKILL.md: read the one that fits before you start.
+  - To share the kit with your team: INSTALL.md, "From a local kit to one in the repo".
+Every command: ticket-to-pr --help
 MSG
 exit 0
 fi
@@ -853,7 +853,8 @@ Next, in this order:
      TP-NOTE lines say what it did not judge (old failures, lint issue counts).
   4. AGENTS.md: describe the repo, its layout and its conventions above the ticket section.
   5. Commit on a branch, open a PR, merge it.
-  6. Run tickets, from the repo: ticket-to-pr T-001 (or $here/local/run.sh <repo> T-001; see $here/local/README.md)
+  6. Run tickets, from the repo: ticket-to-pr T-001 (or $here/local/run.sh <repo> T-001). Every command:
+     ticket-to-pr --help
 MSG
 exit 0
 fi
@@ -868,7 +869,7 @@ Next, in this order:
   4. Secrets (gh secret set NAME -R owner/repo, in your own terminal):
        CLAUDE_CODE_OAUTH_TOKEN  from `claude setup-token`
        TICKET_APP_PRIVATE_KEY   the publishing app's key, and the variable TICKET_APP_CLIENT_ID
-                                (gh variable set): a GitHub App that mints a token per run (INSTALL.md step 6)
+                                (gh variable set): a GitHub App that mints a token per run (docs/github-actions.md)
        CODEX_AUTH_JSON or OPENAI_API_KEY, only to run tickets with Codex
        COPILOT_GITHUB_TOKEN     only for Copilot: fine-grained, Copilot Requests only
   5. Branch protection on main: require a PR and the checks gate and secret-scan.

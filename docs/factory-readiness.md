@@ -67,7 +67,7 @@ Two concrete failures matter most.
 
 ### P1 — Bound unattended work and route exceptions
 
-[Per-step timeouts](../local/README.md#settings), cost records and infrastructure classification already exist. A ticket can still multiply sessions through retries, review fixes and best-of-N. A person must poll the local inbox. [Actions](../.github/workflows/ticket.yml) has job timeouts and concurrency, but the Mac inbox reads local files.
+[Per-step timeouts](settings.md), cost records and infrastructure classification already exist. A ticket can still multiply sessions through retries, review fixes and best-of-N. A person must poll the local inbox. [Actions](../.github/workflows/ticket.yml) has job timeouts and concurrency, but the Mac inbox reads local files.
 
 **Close when** a repo can cap concurrent work, total elapsed time and sessions across attempts, pause intake, and route stale or blocked tickets to an owner once. Treat missing price data as unknown. Demonstrate a hung agent, expired sign-in and unavailable GitHub without a retry storm. Start with a scheduled status check and existing CI notifications.
 

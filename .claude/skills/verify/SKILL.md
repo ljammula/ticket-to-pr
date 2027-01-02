@@ -17,7 +17,7 @@ every row that applies.
 | What an agent is told or started with (`local/agents/`, `local/lib/skills.py`) | `bash tests/agents-live.sh` | Needs docker and the image; no model |
 | The network lock (`local/egress/`, `local/lib/egress.sh`) | `bash tests/egress-live.sh` | Needs docker and the image |
 | Runner or workflow behaviour that only a real run shows | the sandbox runs in `AGENTS.md`, "Check a change" | Uses model tokens: ask the owner first |
-| Docs only (`*.md`) | No command; read the changed text | Free |
+| Docs only (`*.md`), an option or a setting | `python3 tests/docs.py` (links, options, settings); read the changed text | Free |
 | `AGENTS.md` | `bash tests/run-minors.sh` (its size limit) | Free |
 
 The scripts run under a Mac's bash 3.2, so a pass on Linux alone does not cover it. Report each

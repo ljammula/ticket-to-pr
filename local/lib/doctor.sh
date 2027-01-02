@@ -679,7 +679,7 @@ push_warnings() {
 }
 
 # The fix for what push_warnings names, said once after its lines (doctor, --gate-only).
-PUSH_FIX="under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); in a pull_request or pull_request_target workflow, give each job if: github.event.pull_request.draft == false and add ready_for_review to the event's types (types: [opened, synchronize, reopened, ready_for_review]); under on: workflow_run:, add branches-ignore: ['ticket/**']; have an issue_comment workflow that checks out a PR's head start only on a command that begins the comment (startsWith), which the runner's comments never do; see INSTALL.md, step 1 (drafts)"
+PUSH_FIX="under on: push:, add branches: [main] (or branches-ignore: ['ticket/**']); in a pull_request or pull_request_target workflow, give each job if: github.event.pull_request.draft == false and add ready_for_review to the event's types (types: [opened, synchronize, reopened, ready_for_review]); under on: workflow_run:, add branches-ignore: ['ticket/**']; have an issue_comment workflow that checks out a PR's head start only on a command that begins the comment (startsWith), which the runner's comments never do; see docs/github-actions.md, CI and drafts"
 
 # doctor_workflows <repo>: push_warnings, with the fix.
 doctor_workflows() {

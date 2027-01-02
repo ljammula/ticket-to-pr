@@ -6,7 +6,7 @@
 # file until a line in its file says otherwise. A plain word only, never a secret: a repo's file may
 # be committed, and the agent's box can read it. The network lock, caches, drafts and the image are
 # your shell's only. The Actions workflow (ticket.yml) reads none of this: its agent and model are
-# its own inputs. Every setting, in one table: local/README.md, Settings.
+# its own inputs. Every setting, in one table: docs/settings.md in the kit.
 #
 # Settings marked "by size" take a ticket's size, its size: line (easy, medium or hard; medium when
 # it has none): KEY=value sets every size, KEY_EASY=value (or _MEDIUM, _HARD) one size, and the
