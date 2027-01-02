@@ -1245,8 +1245,8 @@ attempt_check() {
 }
 
 # review_fix: the review's fix rounds (local/lib/review.sh; TP_REVIEW_FIX, by the ticket's size):
-# while the review blocks and rounds are left, the agent gets the blocking findings, structured, in
-# .ticket-review-findings.md and one more session on the same change. Then the guard, the fence (what
+# while the review blocks and rounds are left, the agent gets the blocking findings and the medium ones of
+# high confidence, structured, in .ticket-review-findings.md and one more session on the same change. Then the guard, the fence (what
 # those findings do not name: said, or a stop; TP_REVIEW_FENCE), the full gate (no retry), red on base, and
 # the review again as a re-check: each earlier finding closed or still open, and anything new. A round
 # the guard, fence or gate stops ends the ticket there. Fails as session does.
@@ -1256,8 +1256,8 @@ review_fix() {
     round=$((round + 1)); attempt=$((attempt + 1)); REV_ROUNDS="$round"
     say "review: the agent gets its findings for one more try (fix round $round of $REVIEW_FIX)"
     notes_back
-    # Only the blocking findings, structured (file, lines, problem, expected fix): the builder and fence use them.
-    review_blocking "$run/review.tsv" > "$run/review-prior.tsv"
+    # What this round sends, structured (severity, file, lines, problem, expected fix): the builder and fence use it.
+    review_to_fix "$run/review.tsv" > "$run/review-prior.tsv"
     clear_path "$work" .ticket-review-findings.md; review_brief "$run/review-prior.tsv" > "$work/.ticket-review-findings.md"
     cp "$run/review.tsv" "$run/review-before-fix-$round.tsv"; FENCE_FROM="$tree"
     session "review-fix-$round" "$(agent_prompt "$rel")$([ -z "$pdir" ] || build_with_plan "$pdir")$(review_fix_prompt)" || return 1
@@ -1267,7 +1267,7 @@ review_fix() {
     [ "$gate_ok" = 1 ] || { say "fix round $round: the $why stopped it"; return 0; }
     red_check
     ticket_review "$run/review-before-fix-$round.tsv"
-    # A file no blocking finding names goes on only because the re-check reads it: a re-check that did not finish read nothing.
+    # A file no finding it was sent names goes on only because the re-check reads it: a re-check that did not finish read nothing.
     if [ "$rev_v" = error ] && [ -n "$(review_strays "$run")" ]; then
       gate_ok=0 why="fence"; say "fix round $round: the re-check did not read the files its findings do not name, so the fence stops it"
     fi
