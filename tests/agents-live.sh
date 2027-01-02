@@ -101,6 +101,7 @@ all link; all both; wait
 all noname; all colon; wait
 EDIT_CHECK=on; all edit agent; all edit plan; wait
 EDIT_CHECK=off; all edit off; all edit refuse; wait
+all edit path; wait
 mkdir "$TMP/edit/doc"; echo tides > "$TMP/edit/doc/tides.md"; git -C "$TMP/edit" add -A; git -C "$TMP/edit" commit -qm doc; echo 'id: T-1' > "$TMP/T-1.md"
 all edit explore; wait
 all edit note; wait
@@ -156,6 +157,7 @@ esac
 
 # given <run> <text>: how many times the last call to the model holds the text.
 given() { local f; f="$(find "$run/seen/$1" -name '*.json' | sort | tail -1)"; grep -oF -- "$2" "$f" | wc -l | tr -d ' '; }
+for a in $AGENTS; do check "$a: its commands find the image's Go" "$(given "edit-path-$a" /usr/local/go/bin/go)" 1; done
 for a in $AGENTS; do
   check "$a: the explorer is asked to explore, and what holds of its note is kept" "$(given "edit-explore-$a" 'You only explore')|$(cat "$TMP/r-edit-explore-$a/explore.md")" "1|doc/tides.md: explains the tide tables"
   check "$a:   the builder is told of the note and reads it" "$(given "edit-note-$a" 'They are hints, not part of the ticket'),$(given "edit-note-$a" 'explains the tide tables')" "1,1"
