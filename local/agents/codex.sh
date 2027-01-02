@@ -77,6 +77,9 @@ T
 agent_command() {  # agent_command <prompt>
   # --json: the log is codex's events as JSON lines, its token counts among them.
   AGENT_CMD=(codex exec --json --dangerously-bypass-approvals-and-sandbox)
+  # Its commands in a plain shell, as the other agents run theirs: a login shell reads Debian's /etc/profile, which
+  # sets PATH anew, without the image's Go.
+  AGENT_CMD+=(-c allow_login_shell=false)
   [ -z "${TP_MODEL:-}" ] || AGENT_CMD+=(-m "$TP_MODEL")
   # With the login relay: a model provider of its own, at the relay, its key the placeholder (Codex's own
   # provider asks for more of the account than the relay passes on). No WebSocket: the relay takes plain calls.
