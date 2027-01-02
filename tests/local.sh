@@ -3224,7 +3224,8 @@ review_ticket() {   # review_ticket <block> [planted]: T-4 with a reviewer that 
                     [ -z "${2:-}" ] || [ "${PLANT:-}" != 1 ] || echo '{"findings":[]}' > "$2/.ticket-review.json" ;;
         tp-review-*) ls -A "$2" > "$TMP/rw-saw"; cat "$2/.ticket-review-prior.md" > "$TMP/rw-prior" 2>/dev/null; cat "$2/.ticket-review.diff" > "$TMP/rw-diff"
                      out="$REVIEW_OUT"; [ -z "${REVIEW_OUT2:-}" ] || ! grep -q 'X = 2' "$2/x.py" || out="$REVIEW_OUT2"
-                     [ -z "$out" ] || printf '%s' "$out" > "$2/.ticket-review.json"; echo "x" > "$2/x.py" ;;
+                     [ ! -e "$TMP/rw-mute" ] || { rm "$TMP/rw-mute"; out=""; }
+                     [ -z "$out" ] || printf '%s' "$out" > "$2/.ticket-review.json"; cat "$2/x.py" >> "$TMP/rw-read"; echo "x" > "$2/x.py"; [ -z "${REVIEW_RC:-}" ] || return "$REVIEW_RC" ;;
       esac
     }
     EGRESS=off PLAN_APPROVE=0 PLAN_TO_PR=0 REVIEW_AGENT=fake TP_REVIEW_MODEL=gpt-6-luna REVIEW_BLOCK="$1"; rm -f "$TMP/rw-prompts" "$TMP/rw-findings" "$TMP/review-prompts"
@@ -3275,6 +3276,7 @@ relay_ticket() (
     local kind="${1#tp-}" run a said=""; run="${2%/*}"
     for a in "$@"; do case "$a" in FAKE_LOGIN=tp-placeholder-*) said="$said placeholder" ;; FAKE_URL=*|FAKE_LOGIN*|REVIEW_LOGIN|*real-login*) said="$said $a" ;; esac; done
     echo "${kind%%-*}:$said $(grep -o 'api\..*' "$run/egress/allow" | paste -sd, -)" >> "$TMP/rl"
+    [ "${kind%%-*}" != review ] || echo '{"findings":[]}' > "$2/.ticket-review.json"
     [ "${kind%%-*}" != agent ] || { echo 'X = 1' > "$2/x.py"; echo 'def test_x(): pass' > "$2/test_x.py"; }
   }
   export FAKE_LOGIN=real-login; : > "$TMP/rl"
@@ -3302,6 +3304,15 @@ check "  result.tsv: error turned block" "$(grep -E '^review	' "$r/result.tsv")"
 out="$(review_ticket high)"; r="$(rrun)"
 has   "review high: no output is a warning, not a stop" "$out" "DONE T-4"
 has   "  said on the terminal" "$out" "review did not finish: it wrote no .ticket-review.json"
+reviews() { cut -f1 "$1/cost.tsv" | grep -c '^review$'; }
+check "  asked twice, no more" "$(reviews "$r")" 2
+out="$(REVIEW_RC=1 review_ticket high)"
+check "  a review that failed is not asked again" "$(reviews "$(rrun)"),$(grep -c 'asking once more' <<<"$out")" "1,0"
+REVIEW_OUT='{"findings":[],"summary":"fine"}'; : > "$TMP/rw-mute"; rm -f "$TMP/rw-read"
+out="$(review_ticket strict)"; r="$(rrun)"
+has   "review: the first session left no result, the second did: the ticket is done" "$out" "review: no findings"
+has   "  done" "$out" "DONE T-4"
+check "  two sessions in cost.tsv, each on a fresh checkout" "$(reviews "$r"),$(paste -sd'|' - < "$TMP/rw-read")" "2,X = 1|X = 1"
 
 # The fix round, and settings by the ticket's size (local/lib/config.sh: config_size).
 REVIEW_OUT='{"findings":[{"severity":"high","confidence":"high","category":"secrets","file":"x.py","line":1,"title":"hard-coded key","detail":"x"}]}'

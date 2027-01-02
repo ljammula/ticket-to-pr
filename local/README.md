@@ -1097,7 +1097,8 @@ builder's own checks, and that a weaker one helps little, so pick a capable mode
 - **What it may reach:** its own model API and `$TP_HOME/allow-hosts` only (no registry, no repo host); no keys,
   no services. Its sign-in sits in a home of its own and goes when it ends.
 - **Its answer:** `.ticket-review.json`, findings with severity and confidence. The runner keeps plain fields only
-  and checks the output for the reviewer's own credential before using any of it.
+  and checks the output for the reviewer's own credential before using any of it. A session that ends well but
+  leaves no result is asked once more, on a fresh checkout.
 - **What it changes:** a finding of high severity and high confidence stops the ticket (no push, no PR, work
   kept) under `TP_REVIEW_BLOCK=high` (the default). `off` puts every finding in the PR; `strict` also stops a
   ticket whose review did not finish. The draft says when no reviewer read the change.
