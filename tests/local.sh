@@ -3559,7 +3559,7 @@ has   "fence file: a fix round that changes a file no finding it was sent names 
 has   "  naming it" "$out" "other.py (no finding it was sent names it)"
 check "  result.tsv: fail:fence" "$(grep '^result	' "$r/result.tsv")" "$(printf 'result\tfail:fence')"
 # A file that only a sent medium finding names is inside the fence.
-REVIEW_OUT="${REVIEW_OUT%\]\}},{\"severity\":\"medium\",\"confidence\":\"high\",\"file\":\"other.py\",\"line\":1,\"title\":\"no undo\"}]}"
+REVIEW_OUT='{"findings":[{"severity":"high","confidence":"high","file":"x.py","line":1,"title":"hard-coded key"},{"severity":"medium","confidence":"high","file":"other.py","line":1,"title":"no undo"}]}'
 REVIEW_OUT2='{"findings":[],"prior":[{"id":1,"closed":true},{"id":2,"closed":true}]}'
 out="$(FIX_ALSO=1 REVIEW_FENCE=file review_ticket high)"; r="$(rrun)"
 has   "fence file: a file that a sent medium finding names may change" "$out" "DONE T-4"
