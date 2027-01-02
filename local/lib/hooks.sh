@@ -33,7 +33,7 @@ refuse_rules() {
 
 # refused_row: result.tsv's row, how many steps were refused, as the box reports it: it informs and decides nothing.
 refused_row() {
-  local n=0
-  ! box_path_ok "$home" .tp-refused || [ ! -f "$home/.tp-refused" ] || n="$(head -c 1000000 "$home/.tp-refused" | LC_ALL=C grep -acxE 'command|protected')"
+  local n=0 f="${home:-}/.tp-refused"
+  ! box_path_ok "${home:-}" .tp-refused || [ ! -f "$f" ] || n="$(head -c 1000000 "$f" | LC_ALL=C grep -acxE 'command|protected')" || true
   printf 'steps_refused\t%s\n' "${n:-0}"
 }
